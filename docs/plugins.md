@@ -68,12 +68,13 @@ At the bottom, the dialog says what no plugin can do: "Plugins run in a sandbox:
 
 ## Plugins that name a network
 
-A plugin can name a network: a way to get files that is not a torrent, which the bridge has to speak. No released bridge speaks one yet, so nothing of such a plugin's network works today. It can be installed, and nothing connects because of it.
+**Not offered yet.** A plugin will be able to name a network: a way to get files that is not a torrent, which the bridge has to speak. No released bridge speaks one, and this page refuses such a plugin with "needs a newer Mote". This is how it will be.
 
-The dialog then has a part for each network. What the plugin says about it stands in quotation marks. Below that is what the plugin may do there: search, look through what others offer, or fetch files after you press something. What there is to know about risk comes from your bridge and never from the plugin, such as whether your password travels unencrypted, what others there can see, and whether signing in shares your music. Without a bridge that speaks the network the dialog says "This bridge cannot speak to" it, or that it needs the bridge.
+The dialog has a part for each network. What the plugin says about it stands in quotation marks. Below that is what the plugin may do there: search, look through what others offer, or fetch files after you press something. What there is to know about risk comes from your bridge and never from the plugin, such as whether your password travels unencrypted, what others there can see, and whether signing in shares your music. Without a bridge that speaks the network the dialog says "This bridge cannot speak to" it, or that it needs the bridge.
 
 - An update that names another network, or wants to do more on one, is marked **new**. Other words about a network are marked **changed**.
-- When you remove or turn off the last plugin that names a network, and the network is on, Mote says so and turns it off at the bridge first. When the bridge does not answer, the plugin stays, and the dialog says why.
+- When you remove or turn off the last plugin that names a network, and the network is on, Mote says so and turns it off at the bridge first. An update that no longer names it does the same, and its dialog says so.
+- When the bridge does not answer, does not do it, or answers what this page cannot read, the dialog says what stays on there. You can still press **remove anyway** or **turn off anyway**. This browser then remembers the network, and turns it off when that bridge answers it again, unless a plugin that is on names it by then.
 
 This has been run in headless Chrome against a stand-in for the bridge only.
 

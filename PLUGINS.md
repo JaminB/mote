@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 10, but for the calls that go with `networks` (below); the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 9, but for `networks` (below), which comes with level 10 and is not offered yet; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -127,9 +127,9 @@ Unknown fields are refused, so a typo never passes silently.
 | `files` | every file of the package except `plugin.json` |
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
-| `networks` | which networks beside torrents the plugin brings or uses, at most 4 ([Networks](#networks)). Needs the `networks` permission and `"api": 10` |
+| `networks` | which networks beside torrents the plugin brings or uses, at most 4 ([Networks](#networks)). Needs the `networks` permission and `"api": 10`: not offered yet |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 10: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages, level 7 `show` of SOURCES.md, level 8 `visuals`, level 9 more than 4 of them, level 10 `networks`). An older page refuses a plugin that asks for more |
+| `api` | optional: the lowest API level it needs (this page is level 9: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages, level 7 `show` of SOURCES.md, level 8 `visuals`, level 9 more than 4 of them; level 10, not offered yet, will add `networks`). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -153,7 +153,7 @@ The install dialog shows each requested permission in these words.
 | `trackers` | Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download. Needs `hosts` |
 | `media` | Sort library items into a new kind, which then moves out of its usual section. |
 | `visuals` | Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play. Needs `"api": 8` |
-| `networks` | Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are. Needs `"api": 10` |
+| `networks` | Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are. Needs `"api": 10`: not offered yet |
 
 Parsing HTML and XML (`mote.parse`) needs no permission.
 
@@ -169,9 +169,8 @@ installed one. Nothing is ever installed or updated automatically.
 ## Networks
 
 A **network** is a way to get files that is not a torrent. The bridge has to speak it: a plugin names networks, it cannot
-bring the code for one. **No released bridge speaks a network yet, and the calls to use one are not in this page:** a plugin
-that names one installs, and the dialog says that nothing of it works. The form of the manifest is settled, so that
-it can be read and agreed to.
+bring the code for one. **`networks` comes with API level 10 and is not offered yet:** no released bridge speaks a network, the calls
+to use one are not in this page, and a plugin that names one is refused as needing a newer Mote. This section says how it will be.
 
 ```json
 "api": 10,
@@ -198,7 +197,9 @@ it. A plugin has no key for any of that. Without a bridge that speaks the networ
 
 Installing never turns a network on and never signs in. An update that adds a network or a use asks again, with the
 new lines marked; another `name` or `about` is marked as changed. When the last plugin that names a network is
-removed or turned off, Mote turns that network off at the bridge first.
+removed or turned off, Mote turns that network off at the bridge first. An update that drops a network no other plugin
+names ends it too, and its dialog says so. A bridge that does not answer never keeps a plugin installed or on: the dialog says
+what stays on there, and Mote turns it off when that bridge answers this browser again.
 
 ## Contributions
 

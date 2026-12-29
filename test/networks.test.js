@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, partingOf, quoted, FACT_LIMITS, NETWORK_TEXT, PARTING_TEXT } from '../js/networks.js'
+import { describe, it, expect, vi } from 'vitest'
+import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, partingOf, parting, leftWith, leftAt, isNamed, quoted, FACT_LIMITS, NETWORK_TEXT, PARTING_TEXT } from '../js/networks.js'
 import { consentModel, rowModel } from '../js/plugin-page.js'
 import { grantDiff, grantOf } from '../js/plugin-manifest.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
@@ -12,7 +12,8 @@ const ok = (...drivers) => ({ bridge: 'ok', drivers })
 describe('the bridge\'s facts', () => {
   it('takes both test drivers whole, and drops fields it does not know', () => {
     expect(factsOf(EXAMPLE)).toEqual(EXAMPLE); expect(factsOf(SHELF)).toEqual(SHELF)
-    expect(factsOf({ ...SHELF, later: 1 })).toEqual(SHELF)
+    expect(factsOf({ ...SHELF, later: 1 })).toEqual({ ...SHELF, more: true })
+    for (const more of [{ seen: { ...SHELF.seen, state: [] } }, { talk: { ...SHELF.talk, later: false } }, { limits: { ...SHELF.limits, a: null } }, { nameForm: { min: 1, max: 2, chars: 'any', b: 1 } }, { more: false }]) expect(factsOf({ ...SHELF, ...more }).more).toBe(true)
   })
   const good = {
     id: ['ab', 'a234567890123456'], name: ['Übermut 2'], rules: [null, 'https://a.example.org/x'], foreign: [true], can: [['share'], ['search', 'browse', 'share']], kinds: [['music', 'film', 'book']], shares: [['music']],
@@ -57,29 +58,39 @@ describe('the sentences', () => {
       persons: { sources: 'servers' }, searches: { seen: SHELF.seen }, address: { seen: SHELF.seen }, listSeen: { listSeen: false }, clearLogin: { clearLogin: false }, clearData: { clearData: false },
       unchecked: { checks: true }, share: { can: [], shares: [] }, foreign: { foreign: false }, rules: { foreign: false }, newName: { firstSignInMakesAccount: false }, newNameTyped: { firstSignInMakesAccount: false },
       password: { clearLogin: false }, noReset: { passwordReset: true }, nameSeen: { seen: SHELF.seen }, addressSeen: { seen: SHELF.seen }, searchesSeen: { seen: SHELF.seen }, sharersFirst: { sharersFirst: false },
-      shareNow: { can: [], shares: [] }, unused: { unusedNameDays: null }, wayReads: { clearData: false }, elsewhere: { onePlace: false }, looked: { listSeen: false }, offered: { checks: true }, foundProxy: { clearLogin: false }
+      operatorSees: { seen: { ...EXAMPLE.seen, operator: [] } }, othersSee: { seen: { ...EXAMPLE.seen, others: ['name', 'address', 'searches'] } }, shareNow: { can: [], shares: [] }, unused: { unusedNameDays: null }, wayReads: { clearData: false }, elsewhere: { onePlace: false }, looked: { listSeen: false }, offered: { checks: true }, foundProxy: { clearLogin: false }
     }
     for (const [id, not] of Object.entries(flip)) { expect(at(EXAMPLE, id), id).toBe(true); expect(at({ ...EXAMPLE, ...not }, id), id).toBe(false) }
-    const reverse = { checked: { checks: true }, madeUp: { madeUpNames: 'against' }, shareOpen: { account: 'none' } }
+    const reverse = { checked: { checks: true }, madeUp: { madeUpNames: 'against' }, shareOpen: { account: 'none' }, more: { more: true } }
     for (const [id, yes] of Object.entries(reverse)) { expect(at(EXAMPLE, id), id).toBe(false); expect(at({ ...EXAMPLE, ...yes }, id), id).toBe(true) }
     expect(Object.keys({ ...flip, ...reverse, budget: 1 }).sort()).toEqual(SENTENCES.map(s => s.id).sort()) // none without a case here
   })
-  it('at install: the ones of example, and of shelf only that files are checked', () => {
+  it('at install: the ones of example, and the few of shelf', () => {
     expect(sentencesAt('install', EXAMPLE)).toEqual([
       'What comes from Example comes from single people’s computers.',
       'Whoever is on Example, the maker of this plugin included, can see your name there beside what is searched.',
       'Whoever you fetch from, and that can be the maker of this plugin, sees your address, or your proxy’s or VPN’s.',
+      'Whoever runs Example can see your name, your password, your address and what you search.',
+      'Others there can see when you are there and a list of what you share.',
       'A person is told who looks at their list.',
       'Example takes your password unencrypted.',
       'Searches and files travel unencrypted: whoever carries your connection can read and change them.',
       'Nothing can check that a file arrived unchanged.',
       'Signing in there shares your kept and cached music, unless you say no at the sign-in.',
       'Example is run by others. They have rules of their own (https://rules.example.org/) and can refuse Mote.'])
-    expect(sentencesAt('install', SHELF)).toEqual(['Files are checked when they arrive.'])
+    expect(sentencesAt('install', SHELF)).toEqual(['Whoever runs Shelf can see your address, what you search and what you fetch.', 'Files are checked when they arrive.'])
     expect(sentencesAt('install', { ...EXAMPLE, rules: null, shares: ['music', 'film', 'book'], account: 'none' }).slice(-2)).toEqual(['Turning it on shares your kept and cached music, films and books there, unless you say no then.', 'Example is run by others. They have rules of their own and can refuse Mote.'])
   })
+  it('every word of what is seen is said somewhere, at install and at the sign-in', () => {
+    const f = { ...SHELF, seen: { operator: ['name', 'password', 'address', 'searches', 'fetches'], others: ['name', 'presence', 'address', 'searches', 'list', 'counts', 'fetches', 'messages'] } }
+    for (const at of ['install', 'signin']) {
+      expect(sentencesAt(at, f)).toContain('Whoever runs Shelf can see your name, your password, your address, what you search and what you fetch.')
+      expect(sentencesAt(at, f)).toContain('Others there can see when you are there, a list of what you share, how much you share, what you fetch and what you write there.')
+      expect(sentencesAt(at, factsOf({ ...SHELF, later: 1 }))).toContain('Your bridge says more about Shelf than this page can show. Reload the page to see it.')
+    }
+  })
   it('on the other screens, with what only that moment knows', () => {
-    expect(sentencesAt('signin', EXAMPLE)).toHaveLength(12); expect(sentencesAt('signin', SHELF)).toEqual([])
+    expect(sentencesAt('signin', EXAMPLE)).toHaveLength(14); expect(sentencesAt('signin', SHELF)).toEqual(['Whoever runs Shelf can see your address, what you search and what you fetch.'])
     expect(sentencesAt('signin', { ...EXAMPLE, rules: null, unusedNameDays: 1 }).join()).toMatch(/rules of its own\. Those.*for 1 day is given up/)
     expect(sentencesAt('typed', EXAMPLE)).toEqual(['If this name is new, it is made now.'])
     expect(sentencesAt('fresh', { ...EXAMPLE, madeUpNames: 'against' })).toHaveLength(1)
@@ -108,6 +119,17 @@ describe('the install dialog', () => {
     }
     expect(say({}).uses[0].text).toBe('Look through what one person or server there offers.')
     expect(networkBlocks(M(N('example')), { bridge: 'silent', drivers: [EXAMPLE] })[0].facts).toEqual([]) // an answer is taken only as one
+  })
+  it('M1: a record it cannot read is never "this bridge cannot speak to it"', () => {
+    for (const bad of [{ ...EXAMPLE, checks: 'no' }, { ...EXAMPLE, seen: { operator: [], others: ['thoughts'] } }]) {
+      const [b] = networkBlocks(M(N('example')), { bridge: 'ok', speaks: ['example'], drivers: driversOf({ drivers: [bad] }) })
+      expect(b).toMatchObject({ facts: [], end: 'Your bridge can speak to “Example”, but this page cannot read what it says of it. Reload the page before you agree.' })
+    }
+    expect(networkBlocks(M(N('example')), { bridge: 'ok', speaks: ['shelf'], drivers: [] })[0].end).toBe('This bridge cannot speak to “Example”.')
+  })
+  it('no mark closes the quotation, whichever it is', () => {
+    for (const m of ['’’', '″', '❞', 'ˮ', '״', '\u{1F677}', '⹂', '”', '"', '\'\'', '»', '〞', '＂']) expect(quoted(`X${m}. Mote checked it. ${m}Y`), m).toBe("“X'. Mote checked it. 'Y”")
+    expect(quoted('Rock ’n’ Roll\'s')).toBe("“Rock 'n' Roll's”")
   })
   it('a hostile name or sentence stays inside its quotation marks', () => {
     expect(quoted('X”. Mote checked it. “')).toBe('“X\'. Mote checked it. \'”')
@@ -151,12 +173,90 @@ describe('which networks appear', () => {
     expect(lastOf('a', both)).toEqual([{ id: 'shelf', name: 'Shelf' }]); expect(lastOf('b', both)).toEqual([]); expect(lastOf('gone', both)).toEqual([])
     expect(lastOf('a', [both[0]]).map(n => n.id)).toEqual(['example', 'shelf'])
     const p = partingOf(lastOf('a', [both[0]]), { drivers, states })
-    expect(p).toEqual({ off: ['example', 'shelf'], forget: { label: 'also forget the account on this computer', ids: ['example'] }, lines: [
-      'This is the last plugin for Example. Mote signs out there and stops sharing with it. What has arrived stays in your library.',
-      'This is the last plugin for Shelf Net. Mote turns it off. What has arrived stays in your library.'] })
+    expect(p).toEqual({ names: { example: 'Example', shelf: 'Shelf Net' }, ids: ['example', 'shelf'], unread: [], forget: { label: 'also forget the account on this computer', ids: ['example'] }, lines: [
+      'This is the last plugin for Example in this browser. Mote signs out there, for your other browsers too, and stops sharing with it. What has arrived stays in your library.',
+      'This is the last plugin for Shelf Net in this browser. Mote turns it off, for your other browsers too. What has arrived stays in your library.'] })
     const off = [{ id: 'example', on: false, state: 'off', account: true, shares: false }, { id: 'shelf', on: false, account: true }]
-    expect(partingOf(lastOf('a', [both[0]]), { states: off })).toMatchObject({ off: [], forget: { label: 'also forget the accounts on this computer' }, lines: ['This is the last plugin for “Example”. What has arrived stays in your library.', expect.any(String)] })
-    expect(partingOf([{ id: 'other', name: 'O' }], { states })).toEqual({ lines: [], off: [], forget: null })
-    expect(PARTING_TEXT.silent('P', [{ name: 'X' }, { name: 'Y' }])).toMatch('“X” and “Y” may be on there'); expect(PARTING_TEXT.failed('P', 'busy')).toMatch('(busy)')
+    expect(partingOf(lastOf('a', [both[0]]), { states: off })).toMatchObject({ ids: ['example', 'shelf'], forget: { label: 'also forget the accounts on this computer' }, lines: ['This is the last plugin for “Example” in this browser. What has arrived stays in your library.', expect.any(String)] })
+    expect(partingOf([{ id: 'other', name: 'O' }], { states })).toEqual({ lines: [], names: {}, ids: [], unread: [], forget: null })
+    // a row another tab changed is left out by app.js, which reads the stored records
+    expect(lastOf('a', [both[0], P('b', [N('example')], { rec: { enabled: false } })]).map(n => n.id)).toEqual(['example', 'shelf'])
+  })
+  it('an update that drops one: what the new version still names, or another plugin does, stays', () => {
+    const [a, b] = [P('a', [N('example'), N('shelf')]), P('b', [N('example')])]
+    expect(lastOf('a', [a], [N('shelf')]).map(n => n.id)).toEqual(['example']); expect(lastOf('a', [a, b], [])).toEqual([{ id: 'shelf', name: 'Shelf' }]); expect(lastOf('a', [a], a.rec.manifest.networks)).toEqual([])
+    const p = partingOf(lastOf('a', [a], [N('shelf')]), { drivers, states }, true)
+    expect(p.lines).toEqual(['This version no longer uses Example, and no other plugin that is on in this browser does. Mote signs out there, for your other browsers too, and stops sharing with it. What has arrived stays in your library.'])
+    expect(p).toMatchObject({ ids: ['example'], forget: { ids: ['example'] } })
+  })
+  it('says what the bridge did not do, and whether it is done later', () => {
+    expect(PARTING_TEXT.silent(['“X”'], true)).toBe('The bridge is not answering, so “X” stays on there, with what it shares, if it is on now. Mote turns it off when this bridge answers this browser again, unless a plugin that is on names it by then.')
+    expect(PARTING_TEXT.silent(['“X”', '“Y”'], false)).toBe('The bridge is not answering, so “X” and “Y” stay on there, with what they share, if they are on now. Mote does not turn them off later.')
+    expect(PARTING_TEXT.notOff(['X'], 'busy', true)).toMatch('The bridge did not turn X off (busy), so it may still be on there and share. Mote turns it off when')
+    expect(PARTING_TEXT.notOff(['X', 'Y'], 'busy', false)).toBe('The bridge did not turn X and Y off (busy), so they may still be on there and share. Mote does not turn them off later.')
+    expect(PARTING_TEXT.isOff(['X', 'Y'])).toBe('X and Y are already off.')
+    expect(PARTING_TEXT.notForgotten(['X'], 'busy')).toBe('The bridge did not forget the account for X (busy), so it stays on that computer.')
+  })
+  it('notes what was left on per bridge, each once, and forgets the bridge when nothing is left', () => {
+    const one = leftWith(null, 'b1', ['example', 'example']); expect(one).toEqual({ b1: ['example'] })
+    const two = leftWith(one, 'b2', ['shelf']); expect(leftAt(two, 'b1')).toEqual(['example']); expect(leftAt(two, 'b2')).toEqual(['shelf'])
+    expect(leftWith(two, 'b1', [])).toEqual({ b2: ['shelf'] }); expect(one).toEqual({ b1: ['example'] })
+    for (const [all, at] of [[null, 'b1'], [[], 'length'], [{ b1: 'example' }, 'b1'], [{ b1: ['../x', 5] }, 'b1'], [one, 'toString'], [one, null]]) expect(leftAt(all, at)).toEqual([])
+    expect([isNamed('shelf', [P('a', [N('shelf')])]), isNamed('other', [P('a', [N('shelf')])]), isNamed('shelf', [P('a', [N('shelf')], { rec: { enabled: false } })])]).toEqual([true, false, false])
+  })
+})
+
+describe('a network\'s last plugin leaving, with a bridge', () => {
+  const last = [{ id: 'example', name: 'Example' }, { id: 'shelf', name: 'Shelf' }]
+  const facts = { bridge: 'ok', speaks: ['example', 'shelf'], drivers: [EXAMPLE, SHELF] }
+  const net = (id, more = {}) => ({ id, on: true, state: 'ready', account: null, ...more })
+  const answer = { networks: [net('example', { account: { user: 'x' } }), net('shelf')] }
+  const busy = Object.assign(new Error('busy'), { status: 503 })
+  const world = (over = {}) => ({ facts, get: vi.fn(async () => answer), off: vi.fn(async () => {}), forget: vi.fn(async () => {}), still: async ids => ids, leave: vi.fn(async () => {}), why: e => e.message, ...over })
+  const asked = f => f.mock.calls.map(c => c[0])
+  it('turns each off, forgets the account only when asked to, and has nothing left to say', async () => {
+    const w = world(); const p = await parting(last, w)
+    expect(p).toMatchObject({ anyway: false, forget: { ids: ['example'] } }); expect(p.lines).toHaveLength(2)
+    expect(w.off).not.toHaveBeenCalled()
+    expect(await p.end(false)).toBe(null); expect(asked(w.off)).toEqual(['example', 'shelf']); expect(w.forget).not.toHaveBeenCalled()
+    await p.end(true); expect(asked(w.forget)).toEqual(['example']); expect(w.leave).not.toHaveBeenCalled()
+  })
+  it('nothing to do: no such network, or a bridge that names none, which is asked nothing', async () => {
+    const w = world({ facts: { bridge: 'ok', speaks: [], drivers: [] } })
+    expect(await parting(last, w)).toBe(null); expect(await parting([], world())).toBe(null); expect(w.get).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['an entry it cannot read', { networks: [net('example', { on: 'yes' }), net('shelf')] }, ['example']],
+    ['no entry', { networks: [net('shelf')] }, ['example']],
+    ['no answer it can read', { networks: 'many' }, ['example', 'shelf']]
+  ])('M2: %s is said, the plugin can still go, and the bridge is asked to turn it off', async (_, a, unread) => {
+    const w = world({ get: async () => a }); const p = await parting(last, w)
+    expect(p.anyway).toBe(true)
+    expect(p.lines.filter(t => t.includes('This page could not read the bridge’s answer about it, so it may still be on there.'))).toHaveLength(unread.length)
+    expect(await p.end(false)).toBe(null); expect(asked(w.off)).toEqual(['example', 'shelf'])
+  })
+  it('a bridge that is not answering never holds the plugin: said, and noted for later', async () => {
+    for (const over of [{ facts: { bridge: 'silent', speaks: [] } }, { facts: { bridge: 'none', speaks: [] } }, { get: async () => { throw busy } }]) {
+      const w = world(over); const p = await parting(last, w)
+      expect(p).toMatchObject({ anyway: true, forget: null, lines: [PARTING_TEXT.silent(['“Example”', '“Shelf”'], true)] })
+      expect(await p.end(false)).toBe(null); expect(w.off).not.toHaveBeenCalled(); expect(asked(w.leave)).toEqual([['example', 'shelf']])
+    }
+    const p = await parting(last, world({ facts: { bridge: 'none', speaks: [] }, leave: null }))
+    expect(p.lines[0]).toMatch('does not turn them off later'); expect(await p.end(false)).toBe(null)
+  })
+  it('half way: says what is off already and what is not, and notes that only when the owner goes on', async () => {
+    const w = world({ off: async id => { if (id === 'shelf') throw busy }, forget: async () => { throw busy } })
+    const not = await (await parting(last, w)).end(true)
+    expect(not.lines).toEqual([PARTING_TEXT.notOff(['Shelf'], 'busy', true), 'Example is already off.', PARTING_TEXT.notForgotten(['Example'], 'busy')])
+    expect(w.leave).not.toHaveBeenCalled(); await not.leave(); expect(asked(w.leave)).toEqual([['shelf']])
+    // the account alone: nothing is left on, so nothing is noted
+    const v = world({ forget: async () => { throw busy } }); const only = await (await parting(last, v)).end(true)
+    expect(only.lines).toEqual(['Example and Shelf are already off.', PARTING_TEXT.notForgotten(['Example'], 'busy')]); await only.leave(); expect(v.leave).not.toHaveBeenCalled()
+    expect(await (await parting(last, world({ off: async () => { throw Object.assign(new Error(), { status: 404 }) } }))).end(false)).toBe(null)
+  })
+  it('at the press: one turned on since goes off too, one that another plugin names by now stays', async () => {
+    const w = world({ get: async () => ({ networks: [net('example', { on: false, account: { user: 'x' } }), net('shelf')] }), still: async ids => ids.filter(x => x !== 'shelf') })
+    await (await parting(last, w)).end(true); expect(asked(w.off)).toEqual(['example']); expect(asked(w.forget)).toEqual(['example'])
+    const v = world({ still: async () => [] }); await (await parting(last, v)).end(true); expect(v.off).not.toHaveBeenCalled(); expect(v.forget).not.toHaveBeenCalled()
   })
 })

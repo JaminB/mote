@@ -40,7 +40,7 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, NET_TEXT } from './netitem.js'
-import { driversOf, statesOf, lastOf, partingOf, PARTING_TEXT, NETWORK_TEXT } from './networks.js'
+import { driversOf, lastOf, parting, leftWith, leftAt, isNamed, NETWORK_TEXT } from './networks.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
 import { DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, DOOR_NOTE, noteStore, noticeNews, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
@@ -3927,6 +3927,7 @@ async function dropEntry (id, entry) {
 }
 // The info-hash is enough, as in a share link: its page fetches the list of files, and the row plays once that is known.
 function addBack (hh) {
+  if (!lib.netOf(hh) && refusedNew(hh)) return // nor is it a torrent when this browser no longer knows the item
   lib.upsert(hh, { n: '', tr: libraryTrackers(null, []) })
   lib.touch(hh)
   location.hash = href.torrent(hh)
@@ -7777,7 +7778,7 @@ const pageActions = {
   },
   // as a share link that says play: it starts as soon as its files are known
   play: (fields, pid) => { S.autoplay = { hash: fields.infoHash, idx: null }; return pageActions.open(fields, pid) },
-  open: async (fields, pid) => { const link = sourceLink(fields, rulesOf(pid)); if (!link || !(await openFromPlugin(link.magnet, pid, fields))) throw new Error('no torrent for this item'); return true },
+  open: async (fields, pid) => { const link = sourceLink(fields, rulesOf(pid)); const ok = link && await openFromPlugin(link.magnet, pid, fields); if (!ok) throw new Error(ok === null && link ? NET_TEXT.state : 'no torrent for this item'); return true },
   add: (fields, pid) => {
     const link = sourceLink(fields, rulesOf(pid))
     if (!link) throw new Error('no torrent for this item')
@@ -8576,6 +8577,7 @@ async function offerPackage (pkg, source, opts = {}) {
     ? await PL.store.kv(m.id, cur.rec.data).stored().then(u => u.names.length ? u : null, () => ({ bytes: null, names: [] }))
     : null
   const nets = m.networks.length ? await netFacts() : {}
+  const ending = cur ? await netParting(m.id, m.networks) : null // networks this version drops
   const at = PL.host.get(m.id)
   if (at?.rec !== cur?.rec || (cur && at.state === 'changed')) return offerPackage(pkg, source, opts) // changed while that was read
   const model = consentModel(m, source, {
@@ -8592,6 +8594,7 @@ async function offerPackage (pkg, source, opts = {}) {
   const hand = model.dataChoice && h('input', { type: 'checkbox', id: 'pin-data', 'aria-describedby': 'pin-data-note', onchange: () => label() })
   // while the data is not handed over, the button itself says what it deletes
   const label = () => { const b = $('#pin-go'); if (b && model.confirmDrop) { b.textContent = hand.checked ? model.confirm : model.confirmDrop; b.classList.toggle('danger', !hand.checked) } }
+  const forget = ending?.forget && h('input', { type: 'checkbox', id: 'pin-account' })
   const go = async () => {
     const take = withSettings && (!choice || choice.checked) ? brings : null
     try {
@@ -8599,6 +8602,8 @@ async function offerPackage (pkg, source, opts = {}) {
       if (cur) await PL.host.update(pkg, { source, granted, settings: take, retype: absent, keepData: !!hand?.checked, seen: data?.names })
       else await PL.host.install(pkg, { source, granted, settings: take, retype: absent })
       PL.failed = null
+      const not = await ending?.end(!!forget?.checked) // after the update: one that fails keeps its networks
+      if (not) { await not.leave(); confirmBox(`${m.name} is updated`, not.lines.map(t => h('p', {}, t)), []) }
       await diskQueue(async () => {
         PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
         await saveMeta('sync', PL.sync)
@@ -8624,6 +8629,8 @@ async function offerPackage (pkg, source, opts = {}) {
       : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
     ...netParts(model.networks),
+    ...(ending?.lines || []).map(t => h('p', { class: 'notice' }, t)),
+    forget && h('label', { class: 'opt', for: 'pin-account' }, forget, ending.forget.label),
     h('p', { class: 'small' }, model.note),
     choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
@@ -8631,7 +8638,7 @@ async function offerPackage (pkg, source, opts = {}) {
     hand && h('p', { class: 'small', id: 'pin-data-note' }, model.dataNote)
   ].filter(Boolean), [{ label: model.confirm, id: 'pin-go', padNo: true, run: go }])
   label()
-  if (model.networks.length) $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
+  if (model.networks.length || ending) $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
 }
 
 /* What plugins name as networks (networks.js), in one place: the facts for the dialog above, its blocks, and a network's last plugin leaving. */
@@ -8654,49 +8661,66 @@ const netParts = blocks => blocks.length
       b.facts.length > 0 && h('ul', { class: 'paccess' }, b.facts.map(t => h('li', {}, t))),
       b.end && h('p', { class: 'notice' }, b.end)))]
   : []
-/**
- * The last plugin of a network goes, or is turned off: the bridge turns the network off first, or the plugin stays.
- * -> null (nothing to say or do) | { stop: why it stays } | { lines, forget, off(forgetToo) -> done? }
- */
-async function netParting (id, name) {
-  const last = lastOf(id, PL.host.list())
-  if (!last.length || (engine.mode !== 'bridge' && !engine.savedPairing())) return null
-  const facts = await netFacts()
-  if (facts.bridge === 'ok' && !last.some(n => facts.speaks.includes(n.id))) return null
-  const states = facts.bridge === 'ok' && await engine.networks.get().then(statesOf, () => null)
-  if (!states) return { stop: PARTING_TEXT.silent(name, last) }
-  const p = partingOf(last, { drivers: facts.drivers, states })
-  if (!p.lines.length) return null
-  return {
-    ...p,
-    off: async forgetToo => {
-      try {
-        for (const x of p.off) await engine.networks.off(x)
-        if (forgetToo) for (const x of p.forget.ids) await engine.networks.forget(x)
-        return true
-      } catch (err) { confirmBox(`${name} stays`, [h('p', {}, PARTING_TEXT.failed(name, bridgeError(err.status, err.message)))], []); return false }
-    }
-  }
+// The plugins as stored: another tab may have removed or replaced one that this tab still lists.
+async function storedPlugins () {
+  try { return (await PL.store.list()).map(rec => ({ id: rec.id, rec, state: PL.host.get(rec.id)?.state === 'removing' ? 'removing' : 'idle' })) } catch { return PL.host.list().filter(p => p.state !== 'changed') }
 }
+/** A network's last plugin goes, is turned off, or is replaced (next: the networks the new version names) -> networks.js parting */
+async function netParting (id, next = null) {
+  if (!PL.host.get(id)?.rec.manifest.networks?.length || (engine.mode !== 'bridge' && !HOST && !engine.savedPairing())) return null
+  const last = lastOf(id, await storedPlugins(), next || [])
+  if (!last.length) return null
+  const at = await bridgeSum()
+  return parting(last, {
+    facts: await netFacts(),
+    get: engine.networks.get,
+    off: engine.networks.off,
+    forget: engine.networks.forget,
+    still: async ids => { const others = (await storedPlugins()).filter(p => p.id !== id); return ids.filter(x => !isNamed(x, others)) },
+    leave: at && (ids => leftQueue(async () => { const all = await PL.store.meta.get('leftOn'); await saveLeft(leftWith(all, at, [...leftAt(all, at), ...ids])) }).catch(() => toast('Mote could not note that a network may still be on at the bridge', 'bad'))),
+    why: err => bridgeError(err.status, err.message)
+  }, !!next)
+}
+// the bridge first, then the plugin; when the bridge did not do its part, the owner decides (does: 'remove' or 'turn off')
+async function afterParting (nets, forgetToo, does, name, then) {
+  const not = await nets?.end(forgetToo)
+  if (!not) return then()
+  confirmBox(`${does} ${name} anyway?`, not.lines.map(t => h('p', {}, t)), [{ label: `${does} anyway`, danger: does === 'remove', run: async () => { await not.leave(); then() } }])
+}
+const leftQueue = serial()
+const saveLeft = v => Object.keys(v).length ? PL.store.meta.set('leftOn', v) : PL.store.meta.delete('leftOn')
+const bridgeSum = async () => { try { return HOST ? 'here' : await tokenSum(engine.liveToken() ?? engine.savedPairing().token) } catch { return null } } // null: no sums here (plain http)
+// Networks left on at this bridge while it did not answer: turned off now, but for one that a plugin names again. After each reading of its plugin store.
+const endLeftOn = () => leftQueue(async () => {
+  const all = await PL.store.meta.get('leftOn')
+  const at = all && await bridgeSum()
+  const speaks = leftAt(all, at).length && networksOf(await engine.bridgeInfo())
+  if (!speaks) return
+  const still = []; const plugins = await storedPlugins()
+  for (const id of leftAt(all, at)) {
+    if (!speaks.includes(id) || isNamed(id, plugins)) continue
+    if (await bridgeSum() !== at) return // another bridge since
+    try { await engine.networks.off(id) } catch (err) { if (err.status !== 404) still.push(id) }
+  }
+  await saveLeft(leftWith(all, at, still))
+}).catch(err => console.warn('networks left on', err))
 async function switchPlugin (p, box) {
   const on = box.checked
   const set = () => PL.host.setEnabled(p.id, on).catch(err => toast(err.message, 'bad'))
-  if (on || !lastOf(p.id, PL.host.list()).length) return set()
-  const nets = await netParting(p.id, p.rec.name)
+  const nets = on ? null : await netParting(p.id)
   if (!nets) return set()
   box.checked = true // until it is agreed to, and done
-  if (nets.stop) return confirmBox(`${p.rec.name} stays on`, [h('p', {}, nets.stop)], [])
-  confirmBox(`turn off ${p.rec.name}?`, nets.lines.map(t => h('p', {}, t)), [{ label: 'turn off', run: async () => { if (await nets.off(false)) set() } }])
+  confirmBox(`turn off ${p.rec.name}?`, nets.lines.map(t => h('p', {}, t)), [{ label: nets.anyway ? 'turn off anyway' : 'turn off', run: () => afterParting(nets, false, 'turn off', p.rec.name, set) }])
 }
 
 async function removePlugin (row) {
-  const nets = lastOf(row.id, PL.host.list()).length ? await netParting(row.id, row.name) : null
-  if (nets?.stop) return confirmBox(`${row.name} stays`, [h('p', {}, nets.stop)], [])
+  const nets = await netParting(row.id)
   const forget = nets?.forget && h('input', { type: 'checkbox', id: 'prm-account' })
   const model = removeModel(row)
   const also = model.added && h('input', { type: 'checkbox', id: 'prm-added' })
-  const run = clear => async () => {
-    if (nets && !(await nets.off(!!forget?.checked))) return
+  const word = nets?.anyway ? 'remove anyway' : 'remove'
+  const run = clear => () => afterParting(nets, !!forget?.checked, 'remove', row.name, () => take(clear))
+  const take = async clear => {
     const p = PL.host.get(row.id)
     const drop = also?.checked ? lib.unopenedBy(row.id, onDiskByChoice) : []
     // nothing else is cleaned up unless the store really deleted it: a failed removal stays listed (stopped)
@@ -8719,8 +8743,8 @@ async function removePlugin (row) {
   }
   confirmBox(model.title, [h('p', {}, model.body), ...(nets?.lines || []).map(t => h('p', {}, t)), forget && h('label', { class: 'opt', for: 'prm-account' }, forget, nets.forget.label), model.notes && h('p', {}, model.notes), also && h('label', { class: 'opt', for: 'prm-added' }, also, model.added)].filter(Boolean),
     model.notes
-      ? [{ label: 'remove, keep notes', run: run(false), danger: true }, { label: 'remove, clear notes', run: run(true), danger: true }]
-      : [{ label: 'remove', run: run(false), danger: true }])
+      ? [{ label: `${word}, keep notes`, run: run(false), danger: true }, { label: `${word}, clear notes`, run: run(true), danger: true }]
+      : [{ label: word, run: run(false), danger: true }])
 }
 
 // Repositories: fetched through the bridge when one with /fetch is connected (no CORS limits), else
@@ -8893,6 +8917,7 @@ async function syncPluginsDisk () {
     const sig = JSON.stringify([r.offer, r.gone])
     if (sig !== diskSig && pageRoute().view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
     diskSig = sig
+    endLeftOn()
   } catch (err) { console.warn('plugin disk sync', err) } finally { diskSyncing = false }
 }
 async function installDiskOffer (o) {

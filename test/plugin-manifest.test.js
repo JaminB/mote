@@ -404,9 +404,9 @@ describe('plugin-manifest: the health permission', () => {
     expect(validateManifest(dataOnly).errors).toEqual([])
   })
   it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
-    expect(API_LEVEL).toBe(10)
+    expect(API_LEVEL).toBe(9)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
-    expect(validateManifest({ ...base, api: 11 }).errors.join()).toMatch('needs a newer Mote (host API 11; this page has 10)')
+    expect(validateManifest({ ...base, api: 10 }).errors.join()).toMatch('needs a newer Mote (host API 10; this page has 9)')
   })
 })
 
@@ -437,7 +437,13 @@ describe('plugin-manifest: values of the wrong type never throw', () => {
 
 describe('plugin-manifest: networks', () => {
   const one = (over = {}) => ({ id: 'example', name: 'Example', about: 'People who share music.', use: ['search'], ...over })
-  const net = (networks, over = {}) => validateManifest(base({ api: 10, permissions: ['networks'], networks, ...over }))
+  const net = (networks, over = {}) => validateManifest(base({ api: 10, permissions: ['networks'], networks, ...over }), { level: 10 })
+  it('this page does not offer the level yet: such a plugin needs a newer Mote, and is told nothing else', () => {
+    const m = base({ api: 10, permissions: ['networks'], networks: [one()] })
+    expect(validateManifest(m)).toEqual({ manifest: null, errors: ['needs a newer Mote (host API 10; this page has 9)'] })
+    expect(validateManifest(m, { level: 10 }).errors).toEqual([])
+    expect(validateManifest({ ...m, api: 9 }).errors).toEqual(['networks need "api": 10'])
+  })
   it('reads them in the order written, the uses in a fixed one; without the key there are none', () => {
     const r = net([one({ id: 'shelf', name: ' Shelf ', use: ['fetch', 'browse'] }), one({ use: ['fetch', 'search', 'browse'] }), one({ id: 'ab' }), one({ id: 'a234567890123456', name: 'x'.repeat(40), about: 'y'.repeat(160) })])
     expect(r.errors).toEqual([])

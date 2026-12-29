@@ -87,6 +87,12 @@ describe('nothing asks about it as a torrent', () => {
       expect(b.indexOf('refusedNew('), from).toBeGreaterThan(0); expect(b.indexOf('refusedNew('), from).toBeLessThan(b.indexOf('lib.upsert('))
     }
   })
+  it('app.js: a song\'s "add it back" makes no torrent of such an id, and a refused one says so once and rightly', () => {
+    const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
+    const b = app.slice(app.indexOf('function addBack'), app.indexOf('\n}', app.indexOf('function addBack')))
+    expect(b).toMatch(/\{\n {2}if \(!lib\.netOf\(hh\) && refusedNew\(hh\)\) return[^\n]*\n {2}lib\.upsert\(/)
+    expect(/\n {2}open: async \(fields, pid\)[^\n]*/.exec(app)[0]).toContain('ok === null && link ? NET_TEXT.state')
+  })
   // app.js is not run by a test: its one way to an engine is read
   it('app.js makes a magnet of an item only through sourceOf, and connects only through magnetOf', () => {
     const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
@@ -214,6 +220,21 @@ describe('a copy made anew from the bare id', () => {
   })
 })
 
+describe('a bare copy made here, on a cold start at its address', () => {
+  it('takes the nw, and what else only the other copy knows, stamped past both', () => {
+    lib.upsert(NET, {}); lib.touch(NET); lib.setProgress(NET, 1, 5, 200); lib.upsert(TOR, {})
+    const mine = lib.wireDoc(NET).u; const tor = lib.wireDoc(TOR)
+    const told = vi.fn(); lib.onStamp(told)
+    expect(lib.applyRemote([netDoc(), torDoc()])).toMatchObject({ applied: [NET], arrivedIds: [] })
+    const now = lib.wireDoc(NET)
+    expect(now).toMatchObject({ nw: NW, n: 'An Album', size: 30, pos: { 1: [5, 200, expect.any(Number)] } }); expect(now.u).toBeGreaterThan(mine)
+    expect(lib.get(NET)).toMatchObject({ net: 'example', files: [{ p: '01 - One.mp3' }, {}] })
+    expect(lib.wireDoc(TOR)).toEqual(tor); expect(told.mock.calls).toEqual([[NET, 'normal']])
+    expect(lib.applyRemote([netDoc()]).applied).toEqual([]) // once is enough
+    lib.remove(NET); lib.wireDoc(NET); lib.applyRemote([netDoc()]); expect(lib.has(NET)).toBe(false) // a removal stands
+  })
+})
+
 /* ---------------------------------------------------------------- library files */
 
 describe('library files', () => {
@@ -302,4 +323,58 @@ describe('the page of 0.10.2', () => {
     lib.applyRemote([netDoc(), more])
     expect(lib.playlist('_plabcdefghijkl').songs[0]).toMatchObject({ h: NET, i: 0 })
   })
+  // Two devices of this page and one of 0.10.2 on one bridge, each with a clock of its own, doing what makes, loses and brings back
+  // such items. Ordinary titles must go exactly as last writer wins has them; everything must settle.
+  it('at random, with two devices of this page: it settles, and no ordinary title is changed', async () => {
+    let filled = 0
+    for (let seed = 1; seed <= 60; seed++) {
+      let x = seed * 7919; const rnd = n => { x = (x * 48271) % 2147483647; return x % n }
+      vi.useFakeTimers({ toFake: ['Date'] }); let clock = 1.8e12
+      const at = skew => { clock += 1 + rnd(5000); vi.setSystemTime(clock + skew) }
+      const devices = []
+      for (const make of [load, load, loadOld]) {
+        const storage = new MemStorage(); vi.stubGlobal('localStorage', storage); backend = durable()
+        devices.push({ m: await make(), storage, skew: rnd(9000) - 4500, isNew: make === load })
+      }
+      const bridge = new Map([[NET, netDoc({ u: 1.7e12 })], [TOR, torDoc({ u: 1.7e12 })]])
+      const written = new Map([[TOR, bridge.get(TOR)]]) // the newest copy of the ordinary one anybody wrote
+      const note = d => { const doc = d.m.wireDoc(TOR); if (doc && doc.u > written.get(TOR).u) written.set(TOR, doc) }
+      const docs = d => [NET, TOR].map(h => d.m.wireDoc(h)).filter(Boolean)
+      const sync = (d, pushFirst) => {
+        vi.stubGlobal('localStorage', d.storage); at(d.skew)
+        const push = () => {
+          const out = docs(d); const back = []
+          for (const c of out) { const cur = bridge.get(c.h); if (!cur || c.u > cur.u) bridge.set(c.h, structuredClone(c)); else if (canon(cur) !== canon(c)) back.push(structuredClone(cur)) }
+          d.m.applyRemote(back, new Map(out.map(c => [c.h, c.u])))
+        }
+        if (pushFirst) push()
+        d.m.applyRemote(structuredClone([...bridge.values()])); push()
+      }
+      for (let step = 0; step < 25; step++) {
+        const d = devices[rnd(3)]; vi.stubGlobal('localStorage', d.storage); at(d.skew)
+        const h = rnd(2) ? NET : TOR; const had = d.m.has(h)
+        const what = rnd(7)
+        if (what === 0) d.m.upsert(h, {})
+        else if (what === 1 && had) d.m.remove(h)
+        else if (what === 2 && had) d.m.setWatched(h, 0, !!rnd(2))
+        else if (what === 3 && had) d.m.setProgress(h, 0, 1 + rnd(90), 200)
+        else if (what === 4 && had) d.m.touch(h)
+        else {
+          const bare = d.isNew && d.m.has(NET) && !d.m.netOf(NET) && bridge.get(NET).nw && d.m.wireDoc(NET).u > bridge.get(NET).u // today's page keeps the bare one
+          sync(d, rnd(2)); if (bare && d.m.netOf(NET)) filled++
+          continue
+        }
+        note(d)
+      }
+      const known = devices.some(d => d.isNew && d.m.has(NET) && d.m.netOf(NET))
+      for (let i = 0; i < 4; i++) for (const d of devices) sync(d, false)
+      const end = canon([...bridge.entries()].sort()); const rest = devices.map(d => canon(docs(d)))
+      for (const d of devices) sync(d, true)
+      expect(canon([...bridge.entries()].sort()), 'seed ' + seed).toBe(end); expect(devices.map(d => canon(docs(d)))).toEqual(rest)
+      for (const h of [NET, TOR]) for (const d of devices) { const doc = d.m.wireDoc(h); if (doc) expect(canon(doc), 'seed ' + seed).toBe(canon(bridge.get(h))) }
+      expect(canon(bridge.get(TOR)), 'seed ' + seed).toBe(canon(written.get(TOR)))
+      if (known) expect(!!(bridge.get(NET).nw || bridge.get(NET).x), 'seed ' + seed).toBe(true)
+    }
+    expect(filled).toBeGreaterThan(0) // the case this is about came up
+  }, 60000)
 })

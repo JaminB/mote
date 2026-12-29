@@ -4,7 +4,7 @@
 import { NET_ID } from './netitem.js'
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
-export const API_LEVEL = 10
+export const API_LEVEL = 9
 // characters a text setting holds; a key may be a long token
 export const TEXT_MAX = 200
 export const SECRET_MAX = 1000
@@ -12,7 +12,7 @@ const SECRET_API = 4 // the level that added "secret" settings
 const ITEM_API = 6 // the level that added actions on a film's or a show's page
 const VISUALS_API = 8 // the level that added pictures for the music player, four in a plugin
 const MORE_VISUALS_API = 9 // the level that takes twelve
-const NETWORKS_API = 10 // the level that added "networks"
+const NETWORKS_API = 10 // the level that adds "networks": this page checks and shows them, and offers the level once it has the calls
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
@@ -190,9 +190,9 @@ function networksIn (v, P, api, errors) {
 
 /**
  * json: the parsed plugin.json. -> { manifest: a normalised copy or null, errors: [plain sentences] }
- * Checks the manifest on its own; package.js checks it against the files.
+ * Checks the manifest on its own; package.js checks it against the files. level: the host API level; only tests pass another.
  */
-export function validateManifest (json) {
+export function validateManifest (json, { level = API_LEVEL } = {}) {
   const errors = []
   if (!isObj(json)) return { manifest: null, errors: ['plugin.json must be a JSON object'] }
   for (const k of Object.keys(json)) if (!KEYS.includes(k)) errors.push(`unknown field "${k}"`)
@@ -213,7 +213,7 @@ export function validateManifest (json) {
     if (!u || u.protocol !== 'https:' || u.username || u.password || String(json.homepage).length > 200) errors.push('"homepage" must be an https address')
   }
   if (json.api != null && (!Number.isInteger(json.api) || json.api < 1)) errors.push('"api" must be a whole number, the lowest host API level the plugin needs')
-  else if (json.api > API_LEVEL) errors.push(`needs a newer Mote (host API ${json.api}; this page has ${API_LEVEL})`)
+  else if (json.api > level) errors.push(`needs a newer Mote (host API ${json.api}; this page has ${level})`)
 
   // files
   const files = Array.isArray(json.files) ? json.files : null

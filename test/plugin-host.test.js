@@ -432,7 +432,7 @@ describe('plugin host: lifecycle', () => {
 
   it('a network, and each new use of one, needs consent of its own, and is kept with what was agreed to', async () => {
     const host = createPluginHost({ store: createPluginStore(null), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
-    const of = (version, use) => packageOf(files({ version, api: 10, permissions: ['networks'], hosts: [], contributes: undefined, networks: [{ id: 'example', name: 'Example', about: 'What it is.', use }] }))
+    const of = (version, use) => packageOf(files({ version, api: 10, permissions: ['networks'], hosts: [], contributes: undefined, networks: [{ id: 'example', name: 'Example', about: 'What it is.', use }] }), { level: 10 })
     const one = await of('1.0.0', ['search'])
     await expect(host.install(one, { source: {}, granted: { permissions: ['networks'], hosts: [] } })).rejects.toThrow('did not agree')
     const rec = await host.install(one, { source: {}, granted: grantOf(one.manifest) })

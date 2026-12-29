@@ -74,10 +74,10 @@ export function listDir (dir, base = dir) {
 }
 
 /** A package from an object of file contents ({ 'plugin.json': {...}, 'main.js': '...' }). */
-export async function packageOf (obj) {
+export async function packageOf (obj, opts) {
   const files = new Map()
   for (const [k, v] of Object.entries(obj)) files.set(k, v instanceof Uint8Array ? v : te.encode(typeof v === 'string' ? v : JSON.stringify(v)))
-  const r = await fromFiles(files)
+  const r = await fromFiles(files, opts)
   if (!r.ok) throw new Error('package refused: ' + r.errors.join('; '))
   return r.pkg
 }
