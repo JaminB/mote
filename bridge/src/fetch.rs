@@ -51,6 +51,13 @@ async fn destination(
     let (name, addrs) = match check_url(url, scope).map_err(FetchErr::Blocked)? {
         Dest::Addr(a) => (None, vec![a]),
         Dest::Name(host, port) => {
+            // the proxy looks it up, and its network is not this one
+            if gate.names_at_proxy(who) {
+                return match crate::netguard::public_name(&host) {
+                    true => Ok((Some(host), vec![])),
+                    false => Err(FetchErr::Blocked(Block::Resolves)),
+                };
+            }
             let addrs = lookup(&host, port, gate, who).await?;
             addrs_ok(&host, &addrs, scope).map_err(FetchErr::Blocked)?;
             (Some(host), addrs)
@@ -457,6 +464,7 @@ mod tests {
             ),
             "/to-same-307" => resp("307 Temporary Redirect", "Location: /echo\r\n", b""),
             "/to-private" => resp("302 Found", "Location: http://192.168.1.1/\r\n", b""),
+            "/to-home" => resp("302 Found", "Location: http://nas.local/\r\n", b""),
             "/loop" => resp("302 Found", "Location: /loop\r\n", b""),
             "/gzip" => {
                 use std::io::Write;
@@ -497,6 +505,139 @@ mod tests {
             (404, &b"nope"[..]),
             "upstream status passes through"
         );
+    }
+
+    use crate::egress::testkit::{FakeProxy, Heard, Manners};
+
+    /// A proxy that leads everything to the server at `port`.
+    async fn proxy(port: u16) -> FakeProxy {
+        FakeProxy::start(Manners {
+            leads_to: Some(([127, 0, 0, 1], port).into()),
+            ..Default::default()
+        })
+        .await
+    }
+
+    fn behind(f: &FakeProxy) -> Gate {
+        Gate::behind(f.addr, None, &Default::default())
+    }
+
+    async fn through(g: &Gate, url: &str) -> Result<Outcome, FetchErr> {
+        let r = parse_request(format!(r#"{{"url":"{url}"}}"#).as_bytes()).unwrap();
+        run(r, Scope::Public, g).await
+    }
+
+    /// The names of `.example` have no address anywhere, so a lookup here could only fail.
+    #[tokio::test]
+    async fn the_proxy_is_asked_by_name() {
+        let f = proxy(server(routes).await).await;
+        let o = through(&behind(&f), "http://media.example/to-hello").await;
+        let o = o.unwrap();
+        assert_eq!(
+            (o.body.as_slice(), o.url.as_str()),
+            (&b"<p>hi</p>"[..], "http://media.example/hello")
+        );
+        let asked = Heard::ToName(1, "media.example".into(), 80);
+        let heard = f.heard();
+        assert_eq!(heard.iter().filter(|h| **h == asked).count(), 2);
+        assert_eq!(heard.len(), 4, "{heard:?}");
+    }
+
+    #[tokio::test]
+    async fn a_private_literal_is_refused_before_the_proxy_hears() {
+        let f = proxy(server(routes).await).await;
+        let g = behind(&f);
+        for host in [
+            "192.168.1.1",
+            "127.0.0.1",
+            "2130706433",
+            "0x7f.1",
+            "[::1]",
+            "[fe80::1]",
+            "localhost",
+            "a.localhost",
+            "nas",
+            "nas.local",
+            "router.home.arpa.",
+        ] {
+            let got = through(&g, &format!("http://{host}/hello")).await;
+            assert!(matches!(got, Err(FetchErr::Blocked(_))), "{host}");
+        }
+        assert!(f.heard().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_a_private_literal_is_refused() {
+        let f = proxy(server(routes).await).await;
+        let g = behind(&f);
+        for path in ["to-private", "to-home"] {
+            let got = through(&g, &format!("http://media.example/{path}")).await;
+            assert!(matches!(got, Err(FetchErr::Blocked(_))), "{path}");
+        }
+        assert_eq!(f.heard().len(), 4, "the first hop of each");
+    }
+
+    #[tokio::test]
+    async fn proxy_down_nothing_goes_direct() {
+        let p = server(routes).await;
+        let f = proxy(p).await;
+        let (g, at) = (behind(&f), f.addr);
+        let go = async || {
+            let url = format!(r#"{{"url":"http://127.0.0.1:{p}/hello"}}"#);
+            run(
+                parse_request(url.as_bytes()).unwrap(),
+                Scope::TestLoopback,
+                &g,
+            )
+            .await
+        };
+        assert!(go().await.is_ok());
+        assert_eq!(
+            f.heard().last(),
+            Some(&Heard::ToAddr(1, ([127, 0, 0, 1], p).into()))
+        );
+        // gone, and the watch has not seen it yet
+        drop(f);
+        while tokio::net::TcpStream::connect(at).await.is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(matches!(go().await, Err(FetchErr::Upstream(_))));
+        g.proxy_down();
+        assert!(matches!(go().await, Err(FetchErr::Upstream(m)) if m == STOPPED));
+    }
+
+    #[tokio::test]
+    async fn a_wrong_login_is_not_in_the_error() {
+        let f = FakeProxy::start(Manners {
+            login: Some(("Tt-user-7", "another")),
+            ..Default::default()
+        })
+        .await;
+        let g = Gate::behind(
+            f.addr,
+            Some(("Tt-user-7", "Tt-pass-7")),
+            &Default::default(),
+        );
+        let Err(FetchErr::Upstream(m)) = through(&g, "http://media.example/").await else {
+            panic!("it got through")
+        };
+        assert!(!m.contains("Tt-") && !m.contains("127."), "{m}");
+        assert!(f.heard().len() >= 2);
+    }
+
+    /// A renderer at home is the owner's own traffic, and the update and the tracker list come from their own hosts.
+    #[tokio::test]
+    async fn own_and_upkeep_requests_do_not_use_it() {
+        let p = server(routes).await;
+        let f = proxy(p).await;
+        let g = behind(&f);
+        for who in [Purpose::Own, Purpose::Upkeep] {
+            let at = SocketAddr::from(([127, 0, 0, 1], p));
+            let c = g.http(who, Some("localhost"), &[at]).unwrap();
+            let r = c.get(format!("http://localhost:{p}/hello")).send().await;
+            assert_eq!(r.unwrap().status(), 200);
+        }
+        assert!(f.heard().is_empty());
     }
 
     #[tokio::test]

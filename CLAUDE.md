@@ -61,7 +61,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `door.js`; never synced or exported) is the proof of the last new pairing made in this browser, 64 hex letters: written right after the 202, read by every tab before a press, without a time limit. It
    goes only when the bridge of an accepted link has answered, an answer that fits it has connected, or a newer pairing takes its place.
    `mote:door-note` (`noteStore`, the same way) is the `tokenSum` of the bridge whose notice was shown here and not answered yet, never the token; it goes with **ok** or **turn it off**.
-   `mote:gate` (`gateMemory` in `gate.js`; never synced or exported) says that the bridge this browser is paired with holds torrents to a VPN or a proxy, or stopped them; no bridge before 0.11 ever sets it.
+   `mote:gate` (`gateMemory` in `gate.js`; never synced or exported) says that the bridge this browser is paired with holds torrents to a VPN or a proxy, or stopped them, or still waits for the choice before the first torrent; no bridge before 0.11 ever sets it.
    While it is there and the bridge does not answer, this browser starts no torrent itself and sends no plugin request, plugin picture or repository request itself (`getClient` in `engine.js`, `goDirect` in `app.js`).
    It goes only when a whole answer of that bridge says that nothing is held and that the owner had set something there at some time (`set: true`), or by **use Mote without it**. Beside an open gate with `set: false` (the bridge lost its record, or it is a new one) it stays and the page asks the owner; a missing or malformed answer, a pairing link, a new pairing and undo never take it away. In `sessionStorage`, for
    one tab: `mote:link`, a bridge's link that waits (`linkKeeper`), until it is taken, refused, replaced, or only the old bridge answers. Changing the shape of the localStorage or
@@ -91,7 +91,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    port taken, `api::keep_up` keeps trying until the exit begins (`PUT /share` saves such a wish only with
    `"wait": true`; without it, as an older page sends, it fails and saves nothing), at most every 2 s and at least every 30 s, and a failure
    never turns it off, `steady.rs`), a separate listener on its own port
-   with exactly five routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
+   with exactly six routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
    progress, plugins or plugin data), and this machine's own addresses. It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
@@ -103,7 +103,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    changes nothing until the owner allows it in the page), and `GET`/`HEAD /pair/{pid}/list` is the same metadata for a
    bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed), with one field a guest never gets:
    while the setting `sharePlugins` is on (off by default, applied at once), `plugins`, the id, version and sha256 of each installed package
-   (at most 64) and nothing else: no name, package, setting, plugin data or source, and no route that gives a package (`share::pair_listing`). The last two are for a
+   (at most 64) and nothing else: no name, package, setting, plugin data or source, and no route that gives a package (`share::pair_listing`). The next two are for a
    bridge the owner allowed and let stream (`stream` on that pair, off until the owner turns it on):
    `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
    for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
@@ -112,7 +112,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    private and that this bridge already holds, verified in its bitfield or in a kept file, read only from the cache or
    keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Every connection of the share
    listener is closed 90 s after it was accepted, and one address holds at most 8 (`share::Conns`). Lending never loads, starts,
-   selects, touches or pins a torrent, announces nothing and fetches nothing. Beside them the
+   selects, touches or pins a torrent, announces nothing and fetches nothing. The sixth is the one route of the share listener through which another device makes
+   this bridge fetch: `POST /pair/{pid}/want` (`want_host.rs`), for a bridge the owner allowed and let ask (`fetch` on that pair, off until the owner turns it on, only
+   on the computer the bridge runs on: `own_computer`). Peer, `Host` and no `Origin` as for a pair's list; the body sealed, at most 1 KiB before the sealing (28 bytes more as sent), and nothing of it opened before a MAC under
+   the pair's secret over the whole request is right; a counter that is never accepted twice; the answer sealed. The engine gets the hash, and which file numbers to fetch, and nothing else that came from the other side:
+   never a name, tracker, address or path. What it fetches goes through the gate, only into the cache, never to `keep`, never a private torrent, and gives way to
+   what the owner has: nothing of the owner's leaves the cache for it but a torrent the bridge knows, at that moment, to be watched to the end. While a download of his own gets something, it waits. A torrent that was not here before is in the lists of the pairs that asked for it,
+   lent to them, and in no other list and lent to nobody else until the owner makes it his own; one that was his stays in the lists it was in, with what is fetched in it. The switch off, the pair removed or sharing stopped ends what waits and runs, once that is saved. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
    more bytes than it was asked with; nothing is announced unasked. Being visible may have an end (`PUT /nearby` with `for`, 60 to 600 s,
@@ -206,12 +212,16 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the bridge's own install id from its list), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. A fifth kind is the gate's record
-   (`egress/record.rs`; `PUT /gate` writes only the stop and "off" so far, and only for a page on this computer: `own_computer` in `egress/ask.rs`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
+   (`egress/record.rs`; `PUT /gate` writes the stop, "off" and a proxy, and only for a page on this computer: `own_computer` in `egress/ask.rs`; a proxy only once
+   the bridge itself has tried it out, `prove` / `may_be_stored`; the watch over it adds what its checks found, in memory at once (`learned`) and then in the file, `mark`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
    the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json` (on Windows both have the directory's own rights), with the empty
    `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, is gone
-   or holds nothing while `gate.held` stands means closed, never direct. It is read before the engine's session is made, and that
+   or holds nothing while `gate.held` stands means closed, never direct. A stop over a hold that could not be written there is an empty `gate.stop`. It is read before the engine's session is made, and that
    session has its way out from the gate alone (`session_options`, `egress/gate.rs`). A bridge without the lock, or with `--no-cache`,
-   obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
+   obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else. The login is in no answer, no error and no log line.
+   A sixth is the book of what other Motes asked this one to download (`wants.rs`, #280), `<data>/wants.json`, owner-only: per request the
+   pair, the hash, a name, the size it expects, file numbers, the time, the state and whether the owner said yes (one that was taken back stays a day, for the owner only), and per torrent and file whose the bytes are; never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
+   are off, off and none in every file without them. They, and every change to a request (`/wants`), are taken only from this bridge's own computer (`own_computer`). (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -220,7 +230,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `POST /quit` and `POST /update` take no body, `POST /pairing/rotate` none or exactly `{"door":false}` (the door
    is saved as off before there is a new token, and nobody turns it on until the restart). The pairing is per install, not per
    run: `<data>/pairing.json` (owner-only, the bridge's own `{"v":1,"port","token"}`) keeps the port and token
-   across starts, and only `POST /pairing/rotate` changes the token. `PUT /viewing` (`viewers.rs`) holds
+   across starts, and only `POST /pairing/rotate` changes the token. `PUT /t/{hash}/watched` holds file numbers and a yes or no, for a torrent that is in the index; only the page sends it. `PUT /viewing` (`viewers.rs`) holds
    leases in memory only (4 KiB, exactly `client`/`watch`/`idle` and an optional `next`, 8 entries each, `next` 2,
    16 clients, 90 s).
    `autostart` in `PUT /settings` is a boolean; the bridge writes only its own fixed start-at-login entry
@@ -279,7 +289,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    reads outside those directories. Requests the page forwards for plugins must be safe even if the page's
    own checks fail: `POST /fetch` (`netguard.rs` decides, `fetch.rs` carries out) reaches only public
    addresses (every resolved address checked, the connection pinned to them, every redirect checked again,
-   no cookies, credentials or proxy), or with `lan: true` only an `ip:port` a discovery in this run recorded;
+   no cookies or credentials, and no proxy but the owner's own of the gate, which then looks names up: `public_name` judges their form, those of trackers too), or with `lan: true` only an `ip:port` a discovery in this run recorded;
    `POST /lan/ssdp` (`ssdp.rs`) searches only for media targets and records a renderer only when its
    `LOCATION` is the private IPv4 address that answered and the description fetched from there over
    TCP is a media renderer and no gateway. Fetch also refuses this machine and its IPv6 /64. A test-only scope (`cfg(test)`) is the only way to
@@ -325,7 +335,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    contract is `bridge/API.md`; change it with the code. A new place that opens a socket, looks a name up, makes an HTTP client
    or starts a program needs a row in the tables of `egress/sources.rs`, with whose traffic it is; code under `bridge/src/net/` never gets one.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `parse_ask` / `own_computer` in `egress/ask.rs`, `change` / `reread` / `turn` / `run` in `egress/gate.rs`, `judge` / `same` in `egress/watch.rs`, `shape` / `asks` / `possible` in `hello.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `already` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `parse_ask` / `own_computer` in `egress/ask.rs`, `press` / `carry_out` / `write` / `keep` / `reread` / `look_again` / `turn` / `run` / `by` / `learned` / `marked` / `with_marks_of` / `prove` / `tried` in `egress/gate.rs`, `Watch` / `find` / `may_be_stored` in `egress/proxied.rs`, `public_name` / `decide_trackers_by_form` in `netguard.rs`, `judge` / `same` in `egress/watch.rs`, `shape` / `asks` / `possible` in `hello.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -343,7 +353,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `peer_given` / `step` / `why` / `no_list` / `list_due` / `list_backoff` / `Motes::silenced` / `slowest_needed` / `geometry_of` /
    `Pull::forget_host` / `Motes::forgotten_since` / `Motes::back` in `relay_pull.rs`, the local peer's
    `fits` / `handshake_ok` / `parse_message` / `Asks` (never a cancelled block, never an unverified piece) in `relay_peer.rs`, `held_in` / `session_bits` (`Lending::held`) in
-   `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
+   `store/mod.rs`, `put_pair` / `streaming` / `parse_fetch` / `set_fetch` / `check_want` / `fetching` in `nearby.rs`, `Request::parse` / `parse_op` / `parse_file` and every bound of `Wants` in `wants.rs`, `is_want` / `request_ok` / `Host::admit` / `answer` (the MAC before the body is opened) / `settle` in `want_host.rs`, `begin` / `clear_one` / `undo` / `warm` in `store/asked.rs`, `asked_room` / `watched_out` / `unasked` in `cache.rs`, `parse_told` / `takes_old` / `plays_again` / `known` in `store/watched.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
    `remotes.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
@@ -541,6 +551,7 @@ js/disk.js      keep and warm without playing: which files an item's press cover
                 and its choice, where that choice opens (tested)
 js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
                 queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
+js/watchtell.js tells the bridge which files were watched to the end, and which are not after all until it has heard it (tested)
 js/viewing.js   the viewing lease: what this page's players watch, the open title's next and the next song, the 0.8.0 gate (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
@@ -590,6 +601,9 @@ js/gate.js      what the bridge says of its hold on torrent traffic (`gate`, fro
                 without `can.stop` the page shows nothing of it and asks nothing. The switch for the VPN and the proxy's form need `can.vpn` and
                 `can.proxy`; which connections there are comes from `GET /gate` alone, asked for when the group or the choice is opened. A press is the answer: no
                 question after it, what happens stands beside the button. A reason or a kind of connection this page does not know stays closed, or is called unknown, and always has a way out. The proxy's password leaves its field as it is sent, and is kept nowhere (tested)
+js/protect.js   before the first torrent (`gate.why: choose`): the choice's rows and words, what a press that starts a torrent meets, the press that
+                waits (done once; 2 minutes, not counted while the choice is open or a proxy is tried, 10 at most), what the torrent's page, another device and a remote are told, and when the reminder is due (a line under the header, asked for at a start by hand and drawn after it, not over a film, unanswered at most once a day). Nothing is
+                preselected, and a browser never loads a torrent itself while the choice is open (tested)
 js/proxy-presets.js  proxies whose provider says how to reach them, as data; one nobody has tried with Mote is not shown (tested)
 js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, never saved over another token without a question (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
@@ -638,13 +652,13 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
                 resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), index_file.rs (index.json's one writer), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
-                (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
+                (trackers checked, reloads, `tracker_upkeep`), watched.rs (what was watched to the end: the page's word, and all that takes it back), asked.rs (what other Motes asked for: the runner that starts, clears and undoes it), hole.rs (a hole in a file, by the system's own call), test_support.rs (helpers its tests share)
                 egress/ one gate for all traffic, built up in steps: ask.rs (what a page may ask, and is it on this computer?), http.rs (the only maker of
                 a client for torrents and plugins), gate.rs (what holds now and its number; it shuts and opens the engine's
                 way out), rules.rs (every rule that can be turned, one
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
                 new crates and functions of the system too), record.rs (what the owner
-                asked for: gate.json and gate.held, a proxy's host, address and login), way.rs (pure: what holds now, who is held, what the engine
+                asked for: gate.json, gate.held and gate.stop, a proxy's host, address and login), way.rs (pure: what holds now, who is held, what the engine
                 is made with), watch.rs (is the chosen VPN there, and does everything leave through it? from what a look found), clock.rs (a clock
                 that counts sleep, the only one read there), socks.rs (the SOCKS5 client over a stream it is given,
                 opening none; its fake proxy for tests, `testkit`; tested), tamper.rs (is a site's certificate still its own
@@ -691,6 +705,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 process against 127.0.0.1 through a cfg(test)-only scope)
                 nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
+                wants.rs what other Motes asked this one to download: the wire, the book and its states, wants.json (tested)
+                want_host.rs the door for such a request (`POST /pair/{pid}/want`), and the one place that keeps the book and saves it
                 steady.rs sharing and the UDP port come up by themselves: when to try again, what to log, `waiting` (tested)
                 playlink.rs play links: a code that makes one device a pair that may play; both sides' protocol (tested)
                 meet.rs the meeting point: which STUN request is answered, to whom, how often, `/bridge`'s `meet` (tested)
@@ -766,7 +782,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `peersicon`, `gate`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `connect`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `peersicon`, `gate`, `protect`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `connect`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -925,6 +941,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
 
+* **Torrents through a SOCKS5 proxy** (`egress/proxied.rs`, `gate.rs`): run in tests only, against the fake proxy of `socks.rs` on
+  127.0.0.1, with the engine and the real HTTP client; never against a real proxy, and whether the five built-in `http` trackers answer was not
+  tried. The page's form was not run against a bridge with a real proxy either. What cannot be closed: a proxy on this computer or in the home network looks names up from there,
+  so a torrent's tracker or a plugin's request with a name that looks public (or a redirect) and leads to a home address reaches it, which a direct run refuses; librqbit's
+  tracker client follows redirects unchecked. A proxy that lets the two sites of the check alone, or answers them with silence, is not
+  caught. Whoever answers for the proxy's name can move it, and gets the login in clear text. An index lost during a proxied run loses the torrents' own `udp:` trackers.
 * **The bridge's link in a paired browser** (`pairlink.js`): what it decides is tested; that `app.js` asks, saves and connects by it was looked at in
   headless Chrome and Edge with two stand-in bridges, by hand, never with two real ones.
 * **The page's part of the door** was run in headless Chrome and Edge with a stand-in bridge and door, the built files handed to the
@@ -2537,6 +2559,29 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never put back for data the bridge itself moved (`Resume::Discard`: a moved cache, a kept file moved back). Data changed
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
+* Download on another Mote (#280): the asked side is there (`wants.rs`, `want_host.rs`, `store/asked.rs`), with the cache's order for what is asked for (`cache.rs`).
+  No page gives the permission and no Mote asks yet, and it was never run between two devices. The runner turns every 2 s and when a request came. Something new counts only
+  once it is saved (`Host::change`); what already happened, or takes a permission away, counts at once and is saved again until it is (`Host::must`). Locks: `nearby`, then the
+  book, then the index. A torrent's file details are looked for by its hash alone, and what was found is kept until the line starts or ends. Before something of the owner's
+  is cleared the bridge asks at that moment whether it is watched (`clear_one`). While a watched film is not whole, what was asked for counts as `stream` (`apply_as`). It waits
+  too while a download of the owner's own gets at least 1 MiB in 60 s (`HisFirst`). A disk that did not get freer, by two readings, is remembered for every request, in the book (`Stuck`). A disk that ran under `DISK_MARGIN` clears once per reading of the disk. The rules it keeps: `pick_evictions` clears the owner's torrents exactly as if nothing had been asked for, and what was asked
+  for on top until the whole fits; in a torrent of the owner's only the asked files go (`Go::asked_only`), and of them only the
+  pieces that lie wholly in them (`clear_lone_pieces`), so his file beside them stays whole. Whose the bytes are is kept once, per
+  torrent and file, apart from the requests (`Mark` in `wants.rs`), and every sum is worked out from it: a request can end, be trimmed or be asked again
+  without touching it, or its bytes would count as the owner's. A mark goes when the bytes are gone or the owner takes that file over (`taken_over`: kept, warmed,
+  played, changed, or the torrent added). After a time with an older bridge, a torrent whose last use is not the one noted in
+  its mark at the last save of `wants.json` is the owner's, and so is what he keeps; nothing is undone before `settle` said so. So whoever adds a torrent for a request, or moves
+  the last use of a marked one, saves the book after it. Before one starts, `asked_room` may clear torrents of the owner's that are known to be watched to the
+  end (`CacheItem::watched`), and nothing else of the owner's, ever. The bridge's own record of that
+  is in `store/watched.rs` (`FileEntry::watched`); `CacheItem::watched` is false but where the runner asked `watched_now`. The page tells it
+  (`js/watchtell.js`, `PUT /t/{hash}/watched`): that a file is watched only when this page played at least half of it (what another day or browser played it does not know)
+  or the owner marked it by hand, so the library's tick says more than the bridge hears. That one is not watched is kept in localStorage (`mote:unwatched`) until the bridge
+  it was meant for has taken it (a 404 counts only in the store's own words: a bare one is a token refused, perhaps by another bridge), and said again with each connection to that one, or a stale mark would stand. `/bridge` names the marks (`watched`, `marks_id` in the index);
+  while the name is not known, the word waits for the next bridge of the same pairing. A new pairing token before that loses it. Played is what went no further than the clock and
+  the speed allow; a lost `true` only keeps a file. The bridge takes it back by itself too, also at a piece lent
+  to another Mote, and does not take it for a file that a TV (`Activity::renderers`) or a reader no page answers for has open. In doubt a file is not watched: a tab from before 0.11, a mark that came by
+  a sync, an older bridge in between. A torrent counts only when every file with bytes of its own
+  is watched, so the first minute of another episode or a sample keeps all of it; subtitles go along, and pictures and notes while together they are under a tenth of what was watched. Not tried with real films.
 * Deferred to 0.8.1 (found by the review before 0.8.0): the reload path (`put_resume`'s rename of `<hash>.bitv.new`
   over `<hash>.bitv`) worked on NTFS in a hand run before 0.8.1, which tries it again after 50, 100, 200 and 400 ms
   (`RESUME_RETRY_MS`; 0.8.0 waited 50 ms twice). On a volume without POSIX rename semantics (exFAT, some shares) it may

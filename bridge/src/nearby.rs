@@ -912,11 +912,22 @@ pub struct Pair {
     /// Made by a play link, or by opening another bridge's (0.11, no `via`), and the owner has not said yet
     /// that they saw it.
     pub new: bool,
+    /// The owner lets it ask this bridge to download (`wants.rs`): off until turned on. A file without the
+    /// key reads as off; a bridge before 0.11 ignores it and drops it on its next save: off, never on.
+    pub fetch: bool,
+    /// Each request waits for the owner's yes: off unless the owner wants it.
+    pub fetch_ask: bool,
+    /// The most bytes its requests may hold here, one of `ROOMS`; `None`: no limit of its own.
+    pub fetch_room: Option<u64>,
     /// Its claim offered the other direction (0.11): this bridge may play from it too, once the owner says it
     /// is theirs (`Nearby::mine`). Kept here and not among `hosts`, so nothing can ask it before, and a bridge
     /// that does not know the field drops it.
     pub back: Option<Back>,
 }
+
+const GIB: u64 = 1 << 30;
+/// What `fetch_room` may be, beside none.
+pub const ROOMS: [u64; 6] = [5 * GIB, 10 * GIB, 20 * GIB, 50 * GIB, 100 * GIB, 200 * GIB];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blocked {
@@ -1036,7 +1047,9 @@ impl Data {
             .map(|p| {
                 json!({ "pid": p.pid, "secret": hex(&p.secret), "name": p.name, "bid": p.bid,
                         "ip": p.ip.to_string(), "made": p.made, "stream": p.stream,
-                        "via": p.via, "new": p.new, "back": p.back.as_ref().map(Back::to_json) })
+                        "via": p.via, "new": p.new, "fetch": p.fetch,
+                        "fetchAsk": p.fetch_ask, "fetchRoom": p.fetch_room,
+                        "back": p.back.as_ref().map(Back::to_json) })
             })
             .collect();
         let blocked: Vec<Value> = self
@@ -1212,7 +1225,29 @@ fn parse_brief(e: &Value) -> Option<Brief> {
         })
 }
 
+/// `fetch`, `fetchAsk` and `fetchRoom` of a stored pair. One that this version cannot read (a later one's size)
+/// turns asking off and costs nothing else: setting the file aside would lose every pair.
+fn parse_fetch(e: &Value, new: bool) -> (bool, bool, Option<u64>) {
+    let flag = |k: &str| match e.get(k) {
+        None => Some(false),
+        Some(v) => v.as_bool(),
+    };
+    let room = match e.get("fetchRoom") {
+        None | Some(Value::Null) => Some(None),
+        Some(v) => v.as_u64().filter(|r| ROOMS.contains(r)).map(Some),
+    };
+    match (flag("fetch"), flag("fetchAsk"), room) {
+        (Some(on), Some(ask), Some(room)) => (on && !new, ask, room),
+        (_, ask, room) => (false, ask.unwrap_or(true), room.flatten()),
+    }
+}
+
 fn parse_pair(e: &Value) -> Option<Pair> {
+    let new = match e.get("new") {
+        None => false,
+        Some(v) => v.as_bool()?,
+    };
+    let (fetch, fetch_ask, fetch_room) = parse_fetch(e, new);
     Some(Pair {
         pid: stored_pid(e)?,
         secret: unhex(e.get("secret")?.as_str()?)?,
@@ -1231,10 +1266,10 @@ fn parse_pair(e: &Value) -> Option<Pair> {
                 Some(v.to_string())
             }
         },
-        new: match e.get("new") {
-            None => false,
-            Some(v) => v.as_bool()?,
-        },
+        new,
+        fetch,
+        fetch_ask,
+        fetch_room,
         // one that cannot be read is none: less access, and no reason to lose the pairs
         back: e.get("back").and_then(Back::parse),
     })
@@ -1337,10 +1372,36 @@ pub fn parse_answer(b: &[u8]) -> Option<Verdict> {
     (!(v.allow && v.block) && (v.allow || !v.stream)).then_some(v)
 }
 
-/// `PUT /nearby/pairs/{pid}`: exactly `{"stream": bool}`.
-pub fn parse_pair_change(b: &[u8]) -> Option<bool> {
+/// What the owner may change about one pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairChange {
+    Stream(bool),
+    /// The owner saw the new pair.
+    Seen,
+    /// It may ask this bridge to download; each time with a question; at most so many bytes.
+    Fetch(bool),
+    FetchAsk(bool),
+    FetchRoom(Option<u64>),
+}
+
+/// `PUT /nearby/pairs/{pid}`: exactly one of `{"stream": bool}`, `{"seen": true}`, `{"fetch": bool}`,
+/// `{"fetchAsk": bool}` and `{"fetchRoom": one of ROOMS or null}`. The route takes only the first two so far
+/// (`put_pair`), and `seen` with `back` beside it (`seen_change`).
+pub fn parse_pair_change(b: &[u8]) -> Option<PairChange> {
     let m = object(b).filter(|m| m.len() == 1)?;
-    m.get("stream")?.as_bool()
+    let (k, v) = m.iter().next()?;
+    match (k.as_str(), v) {
+        ("stream", v) => v.as_bool().map(PairChange::Stream),
+        ("seen", Value::Bool(true)) => Some(PairChange::Seen),
+        ("fetch", v) => v.as_bool().map(PairChange::Fetch),
+        ("fetchAsk", v) => v.as_bool().map(PairChange::FetchAsk),
+        ("fetchRoom", Value::Null) => Some(PairChange::FetchRoom(None)),
+        ("fetchRoom", v) => {
+            let r = v.as_u64().filter(|r| ROOMS.contains(r))?;
+            Some(PairChange::FetchRoom(Some(r)))
+        }
+        _ => None,
+    }
 }
 
 /// `PUT /nearby/pairs/{pid}` with exactly `{"seen": true}`: the owner saw the new pair. With `"back": true`
@@ -1353,6 +1414,19 @@ pub fn seen_change(b: &[u8]) -> Option<bool> {
         2 if m.get("back") == yes => Some(true),
         _ => None,
     }
+}
+
+/// What came of a change to a pair's asking (`Nearby::set_fetch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FetchSet {
+    Done,
+    /// No such pair.
+    Missing,
+    /// A claim made it (a play link's, or this bridge's own of another's) and the owner has not said that they
+    /// saw it: it cannot be let ask yet.
+    New,
+    /// No change of this kind.
+    Other,
 }
 
 /// `{"bid"}` of a bridge a search found.
@@ -2112,6 +2186,9 @@ impl Nearby {
             stream: link.stream,
             via: Some(link.id.clone()),
             new: true,
+            fetch: false,
+            fetch_ask: false,
+            fetch_room: None,
             back,
         };
         if spend(&link.id).is_err() {
@@ -2268,6 +2345,9 @@ impl Nearby {
                 stream: v.stream,
                 via: None,
                 new: false,
+                fetch: false,
+                fetch_ask: false,
+                fetch_room: None,
                 back: None,
             };
             crate::share::commit(
@@ -2393,6 +2473,56 @@ impl Nearby {
         r.tag_ok(&p.secret, &tag).then_some(p.secret).ok_or(404)
     }
 
+    /// A request to download (`wants.rs`): a live pair the owner lets ask, and a MAC under its key for this over
+    /// the whole request, its body included. Nothing of the body is opened before.
+    /// -> the pair's secret, or 404 for every refusal (nothing tells which)
+    pub fn check_want(&self, r: &crate::wants::Request, m: &str) -> Result<[u8; 32], u16> {
+        let may = |p: &&Pair| p.pid == r.pid.as_str() && p.fetch && !p.new;
+        let p = self.data.pairs.iter().find(may).ok_or(404u16)?;
+        let tag = unhex::<32>(m).ok_or(404u16)?;
+        r.tag_ok(&p.secret, &tag).then_some(p.secret).ok_or(404)
+    }
+
+    /// The pairs that may ask this bridge to download now.
+    pub fn fetching(&self) -> Vec<String> {
+        let on = self.data.pairs.iter().filter(|p| p.fetch && !p.new);
+        on.map(|p| p.pid.clone()).collect()
+    }
+
+    /// May this pair ask now? -> whether the owner is asked each time, and the most it may hold here.
+    pub fn asks(&self, pid: &str) -> Option<(bool, Option<u64>)> {
+        let may = |p: &&Pair| p.pid == pid && p.fetch && !p.new;
+        let p = self.data.pairs.iter().find(may)?;
+        Some((p.fetch_ask, p.fetch_room))
+    }
+
+    /// The owner's three switches for what a pair may ask (`Fetch`, `FetchAsk`, `FetchRoom`). Saved first. The
+    /// route that calls it must take them only from this bridge's own computer.
+    pub fn set_fetch<E>(
+        &mut self,
+        pid: &str,
+        to: PairChange,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<FetchSet, E> {
+        let Some(at) = self.data.pairs.iter().position(|p| p.pid == pid) else {
+            return Ok(FetchSet::Missing);
+        };
+        let mut p = self.data.pairs[at].clone();
+        match to {
+            PairChange::Fetch(true) if p.new => return Ok(FetchSet::New),
+            PairChange::Fetch(on) => p.fetch = on,
+            PairChange::FetchAsk(on) => p.fetch_ask = on,
+            PairChange::FetchRoom(r) => p.fetch_room = r,
+            PairChange::Stream(_) | PairChange::Seen => return Ok(FetchSet::Other),
+        }
+        let set = |d: &mut Data| {
+            d.pairs[at] = p;
+            Ok(())
+        };
+        crate::share::commit(&mut self.data, set, save)?;
+        Ok(FetchSet::Done)
+    }
+
     /// The pairs the owner lets stream now.
     pub fn streaming(&self) -> Vec<String> {
         let on = self.data.pairs.iter().filter(|p| p.stream);
@@ -2415,14 +2545,17 @@ impl Nearby {
     }
 
     /// `PUT /nearby/pairs/{pid}`: exactly `{"stream": bool}`, then the switch. -> `None`: a bad
-    /// body (nothing changed, nothing saved); `Some(Ok(false))`: no such pair.
+    /// body (nothing changed, nothing saved); `Some(Ok(false))`: no such pair. A change to what the pair may ask
+    /// is a bad body here: any holder of the token can send this, in lan mode from another device too.
     pub fn put_pair<E>(
         &mut self,
         pid: &str,
         body: &[u8],
         save: impl FnOnce(&Data) -> Result<(), E>,
     ) -> Option<Result<bool, E>> {
-        let on = parse_pair_change(body)?;
+        let PairChange::Stream(on) = parse_pair_change(body)? else {
+            return None;
+        };
         Some(self.set_stream(pid, on, save))
     }
 
@@ -3826,6 +3959,9 @@ mod tests {
             stream: true,
             via: Some("k0000001".into()),
             new: true,
+            fetch: false,
+            fetch_ask: false,
+            fetch_room: None,
             back: Some(Back {
                 pid: "p7777777".into(),
                 port: 7001,
@@ -4081,13 +4217,25 @@ mod tests {
             parse_answer(br#"{"rid":"a1b2c3d4","allow":false,"block":false,"stream":false}"#),
             Some(verdict("a1b2c3d4", false, false))
         );
-        assert_eq!(parse_pair_change(br#"{"stream":true}"#), Some(true));
-        assert_eq!(parse_pair_change(br#"{"stream":false}"#), Some(false));
+        let ok = |b: &str| parse_pair_change(b.as_bytes());
+        assert_eq!(ok(r#"{"stream":true}"#), Some(PairChange::Stream(true)));
+        assert_eq!(ok(r#"{"stream":false}"#), Some(PairChange::Stream(false)));
+        assert_eq!(ok(r#"{"seen":true}"#), Some(PairChange::Seen));
+        assert_eq!(ok(r#"{"fetch":true}"#), Some(PairChange::Fetch(true)));
+        assert_eq!(
+            ok(r#"{"fetchAsk":false}"#),
+            Some(PairChange::FetchAsk(false))
+        );
         for bad in [
             &br#"{"stream":1}"#[..],
             br#"{"stream":"true"}"#,
             br#"{"stream":true,"name":"x"}"#,
             br#"{"visible":true}"#,
+            br#"{"seen":false}"#,
+            br#"{"fetch":1}"#,
+            br#"{"fetch":null}"#,
+            br#"{"fetch":true,"fetchAsk":false}"#,
+            br#"{"fetchAsk":"no"}"#,
             br#"{}"#,
             b"true",
         ] {
@@ -4578,6 +4726,9 @@ mod tests {
                 stream: false,
                 via: None,
                 new: false,
+                fetch: false,
+                fetch_ask: false,
+                fetch_room: None,
                 back: None,
             });
         }
@@ -4912,6 +5063,214 @@ mod tests {
         assert_eq!(n.check_relay(&r, &m), Err(404), "removed");
     }
 
+    // ---- what a pair may ask this bridge to download ----
+
+    #[test]
+    fn room_only_from_the_list_or_none() {
+        let room = |v: &str| parse_pair_change(format!(r#"{{"fetchRoom":{v}}}"#).as_bytes());
+        for r in ROOMS {
+            assert_eq!(room(&r.to_string()), Some(PairChange::FetchRoom(Some(r))));
+        }
+        assert_eq!(room("null"), Some(PairChange::FetchRoom(None)));
+        for bad in ["0", "1", "5368709121", "-1", "5.0", "\"20\"", "true", "[]"] {
+            assert_eq!(room(bad), None, "{bad}");
+        }
+    }
+
+    /// Until the route can tell that a request comes from this computer, it changes nothing of these.
+    #[test]
+    fn the_route_does_not_take_the_new_switches_yet() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        n.data.pairs[0].new = false;
+        let was = n.data.clone();
+        for b in [
+            r#"{"fetch":true}"#,
+            r#"{"fetchAsk":true}"#,
+            r#"{"fetchRoom":null}"#,
+        ] {
+            let r = n.put_pair("p3f9c0a6", b.as_bytes(), |_| -> Result<(), ()> {
+                panic!("saved")
+            });
+            assert!(r.is_none(), "{b}");
+        }
+        assert!(n.data == was);
+    }
+
+    #[test]
+    fn the_three_switches_are_saved_before_they_hold() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        n.data.pairs[0].new = false;
+        let pid = "p3f9c0a6";
+        assert!(n.fetching().is_empty(), "off until turned on");
+        let on = PairChange::Fetch(true);
+        assert_eq!(n.set_fetch(pid, on, |_| Err(7)), Err(7));
+        assert!(n.fetching().is_empty(), "not saved, not changed");
+        assert_eq!(n.set_fetch(pid, on, saved), Ok(FetchSet::Done));
+        assert_eq!(n.fetching(), [pid]);
+        let p = &n.data.pairs[0];
+        assert!(
+            !p.fetch_ask && p.fetch_room.is_none(),
+            "no question, no limit"
+        );
+        let room = PairChange::FetchRoom(Some(ROOMS[2]));
+        for c in [PairChange::FetchAsk(true), room] {
+            assert_eq!(n.set_fetch(pid, c, saved), Ok(FetchSet::Done));
+        }
+        let p = &n.data.pairs[0];
+        assert!(p.fetch && p.fetch_ask && p.fetch_room == Some(ROOMS[2]) && p.stream);
+        assert_eq!(n.set_fetch("p0000000", on, saved), Ok(FetchSet::Missing));
+        for c in [PairChange::Seen, PairChange::Stream(false)] {
+            assert_eq!(n.set_fetch(pid, c, saved), Ok(FetchSet::Other));
+        }
+        let off = PairChange::Fetch(false);
+        assert_eq!(n.set_fetch(pid, off, saved), Ok(FetchSet::Done));
+        assert!(n.fetching().is_empty() && n.data.pairs[0].stream);
+    }
+
+    #[test]
+    fn a_new_play_pair_cannot_be_given_fetch() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs; // from a play link, not acknowledged
+        let on = PairChange::Fetch(true);
+        let never = |_: &Data| -> Result<(), ()> { panic!("saved") };
+        assert_eq!(n.set_fetch("p3f9c0a6", on, never), Ok(FetchSet::New));
+        // whatever the file says
+        n.data.pairs[0].fetch = true;
+        assert!(n.fetching().is_empty());
+        assert!(!Data::parse_file(&n.data.file_bytes()).unwrap().pairs[0].fetch);
+        n.data.pairs[0].fetch = false;
+        assert_eq!(n.seen("p3f9c0a6", saved), Ok(true));
+        assert!(n.fetching().is_empty(), "acknowledged is not allowed");
+        assert_eq!(n.set_fetch("p3f9c0a6", on, saved), Ok(FetchSet::Done));
+        assert_eq!(n.fetching(), ["p3f9c0a6"]);
+    }
+
+    /// A code that connects both ways gives this bridge that one to play from, and that one no right to ask it to
+    /// download: neither when it is made nor with the owner's "mine".
+    #[test]
+    fn a_pair_of_both_directions_asks_only_after_its_own_switch() {
+        let mut n = host();
+        n.data = full_data();
+        let on = PairChange::Fetch(true);
+        assert!(n.data.pairs[0].new && n.data.pairs[0].back.is_some());
+        assert_eq!(n.set_fetch("p3f9c0a6", on, saved), Ok(FetchSet::New));
+        let hosts = n.data.hosts.len();
+        let mine = n.mine("p3f9c0a6", "00000099".into(), 0, 5, saved);
+        assert!(matches!(mine, Ok(true)));
+        assert_eq!(n.data.hosts.len(), hosts + 1);
+        assert!(n.fetching().is_empty() && !n.data.pairs[0].fetch);
+        assert_eq!(n.set_fetch("p3f9c0a6", on, saved), Ok(FetchSet::Done));
+        assert_eq!(n.fetching(), ["p3f9c0a6"]);
+        assert!(Data::parse_file(&n.data.file_bytes()).unwrap() == n.data);
+    }
+
+    /// A pair that may ask, with a limit and the question, as its file has it.
+    fn asking_file() -> (Data, String) {
+        let mut d = full_data();
+        d.pairs[0].new = false;
+        d.pairs[0].fetch = true;
+        d.pairs[0].fetch_ask = true;
+        d.pairs[0].fetch_room = Some(ROOMS[0]);
+        let text = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(Data::parse_file(text.as_bytes()).unwrap() == d);
+        (d, text)
+    }
+
+    #[test]
+    fn a_file_without_the_keys_reads_off_no_question_no_limit() {
+        let (d, text) = asking_file();
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        for k in ["fetch", "fetchAsk", "fetchRoom"] {
+            v["pairs"][0].as_object_mut().unwrap().remove(k).unwrap();
+        }
+        let p = Data::parse_file(v.to_string().as_bytes()).unwrap().pairs;
+        assert!(!p[0].fetch && !p[0].fetch_ask && p[0].fetch_room.is_none());
+        assert!(p[0].stream && p[0].secret == d.pairs[0].secret);
+    }
+
+    /// What a bridge before 0.11 keeps of a pair: it reads this file, and its own save has only its own keys.
+    #[test]
+    fn an_older_save_drops_the_keys() {
+        let (_, text) = asking_file();
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["v"], 1, "or an older bridge would set the file aside");
+        const OLD: [&str; 9] = [
+            "pid", "secret", "name", "bid", "ip", "made", "stream", "via", "new",
+        ];
+        let pair = v["pairs"][0].as_object_mut().unwrap();
+        assert!(OLD.iter().all(|k| pair.contains_key(*k)));
+        pair.retain(|k, _| OLD.contains(&k.as_str()));
+        let back = Data::parse_file(v.to_string().as_bytes()).unwrap();
+        assert!(!back.pairs[0].fetch, "off, never on");
+        assert!(back.pairs[0].stream);
+    }
+
+    #[test]
+    fn a_switch_it_cannot_read_turns_asking_off_and_loses_no_pair() {
+        let (d, text) = asking_file();
+        for (k, bad) in [
+            ("fetch", json!(1)),
+            ("fetchAsk", json!("yes")),
+            ("fetchRoom", json!(500 * GIB)),
+        ] {
+            let mut v: Value = serde_json::from_str(&text).unwrap();
+            v["pairs"][0][k] = bad;
+            let got = Data::parse_file(v.to_string().as_bytes()).unwrap();
+            assert!(!got.pairs[0].fetch && got.pairs[0].fetch_ask, "{k}");
+            assert!(got.pairs[0].secret == d.pairs[0].secret, "{k}");
+        }
+    }
+
+    fn want(pid: &str, body: &[u8]) -> crate::wants::Request {
+        let q = format!("e={}&c=5&n={}&m=x", "01".repeat(8), "02".repeat(12));
+        crate::wants::Request::parse(pid, Some(&q), body).unwrap().0
+    }
+
+    #[test]
+    fn check_want_needs_fetch_on() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        n.data.pairs[0].new = false;
+        let r = want("p3f9c0a6", &[0; 40]);
+        let m = hex(&r.tag(&[3; 32]));
+        assert_eq!(n.check_want(&r, &m), Err(404), "off, though it may stream");
+        n.data.pairs[0].fetch = true;
+        assert_eq!(n.check_want(&r, &m), Ok([3; 32]));
+        n.data.pairs[0].stream = false;
+        assert_eq!(n.check_want(&r, &m), Ok([3; 32]), "apart from streaming");
+        n.data.pairs[0].new = true;
+        assert_eq!(n.check_want(&r, &m), Err(404), "not acknowledged");
+    }
+
+    #[test]
+    fn check_want_is_404_for_every_refusal() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        n.data.pairs[0].new = false;
+        n.data.pairs[0].fetch = true;
+        let s = [3; 32];
+        let r = want("p3f9c0a6", &[0; 40]);
+        let m = hex(&r.tag(&s));
+        let other = want("p3f9c0a6", &[1; 40]);
+        let unknown = want("p0000000", &[0; 40]);
+        for (why, r, m) in [
+            ("another body", &other, m.clone()),
+            ("unknown pair", &unknown, hex(&unknown.tag(&s))),
+            ("another secret", &r, hex(&r.tag(&[4; 32]))),
+            ("the list's key", &r, hex(&mac(&mac(&s, b"req"), &r.msg()))),
+            ("lending's key", &r, hex(&mac(&mac(&s, b"relay"), &r.msg()))),
+            ("the secret itself", &r, hex(&mac(&s, &r.msg()))),
+            ("uppercase", &r, m.to_uppercase()),
+            ("short", &r, m[..62].to_string()),
+            ("empty", &r, String::new()),
+        ] {
+            assert_eq!(n.check_want(r, &m), Err(404), "{why}");
+        }
+        assert_eq!(n.check_want(&r, &m), Ok(s));
+    }
+
     /// An allow with `stream` stores the pair with streaming on; a plain allow, off.
     #[test]
     fn an_allow_says_whether_it_may_stream() {
@@ -4927,6 +5286,7 @@ mod tests {
             };
             n.answer(10, 1, &v, saved).unwrap();
             assert_eq!(n.data.pairs[0].stream, on);
+            assert!(!n.data.pairs[0].fetch, "asking is a switch of its own");
         }
     }
 

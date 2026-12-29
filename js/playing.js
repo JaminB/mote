@@ -9,6 +9,14 @@ export function playingModel ({ book = false, file = null, name = '', source = '
   return { source, title, artist: m.artist || '', album: m.album || '', line: [title, m.artist].filter(Boolean).join(' · ') }
 }
 
+/** The moving bars at a song's number while it plays. A row that is no song (an episode, a file) has no number and gets none. */
+export function songMark (row, now, make) {
+  const num = row.matches('.trk') ? row.querySelector('.num') : null
+  const mark = num?.querySelector('.eq')
+  if (now && num && !mark) num.append(make())
+  else if (!now) mark?.remove()
+}
+
 /** wide: queue beside the stage, controls in one row. tall: a phone or a narrow window. low: a phone held sideways, controls beside the stage. */
 export const playingLayout = (w, h) => h < 520 && w >= 600 ? 'low' : w > 1100 ? 'wide' : 'tall'
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
+import { GATE_TEXT, gateOf, gateModel, markOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
 import { PRESETS, shownPresets } from '../js/proxy-presets.js'
 
 const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'vpn-turned', 'vpn-twice', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
@@ -20,7 +20,7 @@ describe('what the bridge says of its gate', () => {
   it('no gate, no controls: a bridge from before it, and no bridge', () => {
     for (const info of [null, undefined, {}, { version: '0.10.2', settings: {} }]) {
       const g = gateOf(info)
-      expect(g).toBeNull(); expect(gateModel(g)).toBeNull(); expect(markOf(g)).toBeNull(); expect(adviceOf(g)).toBeNull(); expect(whyWords(g)).toBe('')
+      expect(g).toBeNull(); expect(gateModel(g)).toBeNull(); expect(markOf(g)).toBeNull(); expect(whyWords(g)).toBe('')
     }
   })
   it('anything that is not exactly one is none', () => {
@@ -102,7 +102,7 @@ describe('the words', () => {
     expect(whyWords(gate({ way: 'vpn', hold: VPN }))).toBe('')
   })
   it('never promise what Mote cannot know', () => {
-    const said = [...texts(GATE_TEXT), ...states.flatMap(g => texts(choiceOf(g))), ...states.flatMap(g => [...texts(gateModel(g)), ...texts(markOf(g)), ...texts(adviceOf(g))])]
+    const said = [...texts(GATE_TEXT), ...states.flatMap(g => texts(choiceOf(g))), ...states.flatMap(g => [...texts(gateModel(g)), ...texts(markOf(g))])]
     expect(said.length).toBeGreaterThan(100)
     for (const s of said) expect(s).not.toMatch(/\b(safe|safely|protect\w*|anonym\w*|secure\w*|private(ly)?|hidden|hides?|invisible)\b/i)
   })
@@ -125,10 +125,6 @@ describe('the words', () => {
     expect(markOf(gate())).toBeNull()
     expect(markOf(gate({ vpn: 'likely' }))).toMatchObject({ word: 'VPN, probably', acts: [{ id: 'vpn', label: 'hold to it' }] })
     expect(markOf(gate({ vpn: 'likely', can: { stop: true } })).acts).toEqual([])
-  })
-  it('the advice: only where something can be done, and nothing was seen', () => {
-    expect(ids(adviceOf(gate({ hint: true })).acts)).toEqual(['more', 'hint'])
-    for (const more of [{ hint: false }, { hint: true, vpn: 'likely' }, { hint: true, editable: false }, { hint: true, can: { stop: true } }, { hint: true, way: 'vpn', hold: VPN }]) expect(adviceOf(gate(more))).toBeNull()
   })
 })
 
@@ -175,7 +171,7 @@ describe('what may be pressed', () => {
   it('must 1: a key held down presses nothing, and the choice does not begin on a connection', () => {
     for (const key of ['Enter', ' ']) { expect(heldKey({ key, repeat: true })).toBe(true); expect(heldKey({ key, repeat: false })).toBe(false) }
     for (const key of ['Tab', 'a', 'ArrowDown']) expect(heldKey({ key, repeat: true })).toBe(false)
-    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet'\)\) \{ ev\.preventDefault\(\)/)
+    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect, \.waitchoose'\)\) \{ ev\.preventDefault\(\)/)
     expect(app.match(/class: 'gate-sheet'/g)).toHaveLength(2) // the sheets, and the proxy's form
     expect(app).toMatch("querySelector('.gate-sheet [data-k=gate-close]')?.focus()")
   })
@@ -296,7 +292,7 @@ describe('the stop by hand, as the page shows it', () => {
   it('while the bridge does not answer nothing is said to be so', () => {
     for (const g of states) {
       const m = markOf(shownGate(g, false)); if (g.can.stop && markOf(g)) expect(m).toEqual({ word: 'not known', stopped: false, text: GATE_TEXT.notKnown, acts: [] }); else expect(m).toBeNull()
-      expect(adviceOf(shownGate(g, false))).toBeFalsy(); const rows = gateModel(shownGate(g, false))?.rows ?? []; for (const r of rows) expect(r).toMatchObject({ k: 'stop', text: GATE_TEXT.notKnown, acts: [] })
+      const rows = gateModel(shownGate(g, false))?.rows ?? []; for (const r of rows) expect(r).toMatchObject({ k: 'stop', text: GATE_TEXT.notKnown, acts: [] })
     }
     expect(closedNow(shownGate(closed('stopped'), false))).toEqual({ word: 'not known', text: GATE_TEXT.notKnown, own: false, known: false }); expect(closedNow(shownGate(gate(), false))).toBeNull()
   })
@@ -631,5 +627,45 @@ describe('where it is used', () => {
     const files = [...readdirSync('js').filter(f => /^(plugin|pad)-/.test(f)).map(f => 'js/' + f), 'remote/remote.js']
     expect(files.length).toBeGreaterThan(20)
     for (const f of files) expect(src(f), f).not.toMatch(/['"][./]*(js\/)?gate\.js['"]/)
+  })
+})
+
+describe('the choice that is open, and the reminder’s fields', () => {
+  const open = more => gate({ way: 'closed', why: 'choose', set: false, ...more })
+  it('a bridge that sends none of the new fields gives the same object as before', () => {
+    expect('remind' in gate()).toBe(false); expect('look' in gate().can).toBe(false)
+    expect('look' in gate({ can: { ...ALL, look: true } }).can).toBe(false)
+  })
+  it('remind and can.look are passed on, checked', () => {
+    expect(gate({ remind: { age: 5, n: 1, never: false }, can: { ...ALL, look: false } })).toMatchObject({ remind: { age: 5, n: 1, never: false }, can: { look: false } })
+    expect(gate({ remind: { age: '5', n: -1, never: 0 } }).remind).toEqual({ age: null, n: null, never: null })
+    expect('remind' in gate({ remind: 'no' })).toBe(false)
+  })
+  it('this browser holds back while it is open, also though nothing was ever set; go on without lifts it', () => {
+    for (const x of [raw({ way: 'closed', why: 'choose', set: false }), { way: 'closed', why: 'choose', n: 1, set: false }, { way: 'closed', why: 'choose' }]) expect(holdSeen(x)).toBe('set')
+    const kept = new Map()
+    const m = gateMemory({ getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: k => kept.delete(k) })
+    m.hear(raw({ way: 'closed', why: 'choose', set: false })); expect(m.on()).toBe(true)
+    m.hear(raw()); expect(m.on()).toBe(false)
+  })
+  it('is said as not chosen, with one button that opens the choice', () => {
+    expect(open().why).toBe('choose')
+    expect(markOf(open())).toEqual({ word: 'not chosen', stopped: false, text: 'Nothing is loaded yet. Choose how torrents connect.', acts: [{ id: 'choose', label: 'choose' }] })
+    expect(markOf(open({ editable: false }))).toMatchObject({ text: 'This has to be chosen on the computer Mote runs on.', acts: [] })
+    expect(closedNow(open())).toMatchObject({ word: 'waiting', own: false })
+    expect(row(open(), 'choose')).toMatchObject({ label: 'How torrents connect', acts: [{ id: 'choose' }] })
+    expect(row(open(), 'hold').text).not.toContain(GATE_TEXT.holdOff)
+    expect(row(gate(), 'choose')).toBeUndefined()
+    expect(row(gate(), 'hold').text).toContain(GATE_TEXT.holdOff)
+  })
+  it('go on without is done only when the choice is gone', () => {
+    expect(wasDone('off', gate())).toBe(true)
+    expect(wasDone('off', open())).toBe(false)
+  })
+  it('never and again', () => {
+    expect(askBody('never')).toEqual({ body: { hint: 'never' } }); expect(askBody('again')).toEqual({ body: { hint: 'again' } })
+    const off = gate({ remind: { age: 1, n: 1, never: true } }); const on = gate({ remind: { age: 1, n: 1, never: false } })
+    expect([wasDone('never', off), wasDone('never', on), wasDone('never', gate())]).toEqual([true, false, false])
+    expect([wasDone('again', on), wasDone('again', off), wasDone('again', gate())]).toEqual([true, false, false])
   })
 })

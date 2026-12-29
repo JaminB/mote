@@ -225,7 +225,7 @@ async fn hear<S: AsyncRead + Unpin, const N: usize>(s: &mut S) -> Result<[u8; N]
 
 /// A SOCKS5 proxy for tests, on 127.0.0.1 or over a pipe. It writes down what it was asked, and misbehaves as told.
 #[cfg(test)]
-pub(in crate::egress) mod testkit {
+pub(crate) mod testkit {
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;

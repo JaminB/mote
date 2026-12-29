@@ -187,6 +187,34 @@ From bridge 0.11 on (not released yet), **stop all torrent traffic** is on the *
 - On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
 - If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
 
+### Before the first torrent
+
+A new installation of a bridge that asks this loads nothing from peers until you have said how torrents connect; no released bridge does yet. Peers and trackers can see the address of whoever loads a torrent. An installation that was there before is not asked.
+
+The choice comes when you start a torrent (play, open, warm, keep or add), or in the [first run](getting-started.md#open-mote) under **How torrents connect**, where nothing is picked for you:
+
+- **set up a VPN**: hold torrents to the VPN that is running, as under [Torrents only through a VPN](#torrents-only-through-a-vpn). If none is running, Mote says so and looks again every few seconds. On Android, Mote cannot hold to one and says how Android does it itself.
+- **use a proxy**: the form of [Torrents through a proxy](#torrents-through-a-proxy).
+- **go on without**: torrents use this computer's normal connection.
+
+The torrent you started goes on by itself once you have chosen, if you are still on the page where you started it; going to another page forgets it, and so does a proxy that fails with its form closed. Only the newest press waits, also one made while a proxy is checked. The two minutes it waits do not count while the choice or one of its forms is open or a proxy is being tried; ten minutes is the most. Closing the choice sends nothing and loads nothing, and the next torrent asks again; the torrent's page says that it waits, with **choose**. Meanwhile the header says **not chosen**, with the same choice behind it, and so does the **network** tab. The bridge keeps the answer for every browser paired with it. A torrent started by a plugin or another page does not wait: it is refused until somebody has chosen. Plugin searches are not held back.
+
+Only a browser on the bridge's own computer can choose. Another device, or a remote's press, is told that it has to be done on the computer. A browser without a bridge is not asked.
+
+While the choice is open, a browser that has heard of it starts no torrent and sends no plugin request itself when the bridge is away, as after a stop.
+
+### The reminder
+
+If torrents go out on the computer's normal connection and Mote sees no VPN running, it reminds you from time to time, with a line at the top of the page: first a week after your choice (or after the update, on an installation that was there before), then about once a month. No released bridge does this yet.
+
+It comes only when you start a torrent yourself, on the bridge's own computer, and after the start is under way. It does not come while something plays, at a remote's press, or for a torrent that a plugin or another page started. It stops nothing and delays nothing. It is not shown while a film is open: it comes when the player is closed. A line you do not answer comes at most once a day in the same browser.
+
+- **what can be done** opens the same three choices as before the first torrent. Opening them counts as an answer, whether you choose one or not.
+- **not now** puts it away until the next time.
+- **don't remind me** ends it. To undo that, press **remind me about a VPN or proxy** on the **network** tab.
+
+Mote can miss a VPN, for example one that runs in your router. On Android it cannot see whether one is on, and says so.
+
 ### Torrents only through a VPN
 
 On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it; no released bridge can yet.
@@ -211,7 +239,10 @@ Also under **torrent traffic**, and only beside a bridge that can do it. A VPN o
 - For the check the bridge connects to `mote.watch` and `one.one.one.one` through the proxy. "Not caught tampering" is all that says: whoever runs the proxy still sees what passes, and SOCKS5 does not encrypt.
 - If a later check fails, torrents stop. **check again** asks once more; **choose another** and **turn off** are beside it. The cause may also be a network or a program on the way.
 - The bridge keeps the login and never gives it back. The page forgets the password as soon as it is sent, so type it again to try again or to change the proxy. After **turn off** the bridge no longer keeps the login.
-- With a proxy Mote finds peers through fewer ways, so fewer torrents start.
+- With a proxy Mote finds peers through fewer ways, so fewer torrents start: a SOCKS5 proxy as Mote uses it carries no UDP, so there is no DHT, no `udp:` tracker, no local discovery, no incoming connection and no stream health.
+- When the proxy is off or refuses the login, torrents and plugin requests stop until it is back. They never go beside it. It can read and change what plain `http` trackers are asked and answer.
+- Updates, the public tracker list, your other Motes and devices at home do not use it.
+- It has been run only in tests so far, never with a real proxy.
 
 Only a browser on the bridge's own computer can change either. Another device sees how it stands.
 
@@ -323,7 +354,7 @@ A bridge does not start when `--site`, `--data-dir`, `--cache-dir` or `--keep-di
 
 On Linux, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_DOWNLOAD_DIR` move them. Only the Windows folders have been used by a running bridge; the others are tested in code only. The bridge's page shows the folders it uses. The page can never name a folder: only the flags above can.
 
-The library-and-settings folder holds the bridge's index of torrents, a copy of your library (so every browser paired with it shows the same library), its settings, the pairing, its sharing and tracker-list files, and the log.
+The library-and-settings folder holds the bridge's index of torrents, a copy of your library (so every browser paired with it shows the same library), its settings, the pairing, its sharing and tracker-list files, what other Motes asked it to download (0.11), and the log.
 
 ## The log
 

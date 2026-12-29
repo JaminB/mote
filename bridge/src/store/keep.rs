@@ -652,13 +652,13 @@ fn moved_file(r: Option<&std::io::Result<()>>, src_there: bool, dst_there: bool)
 
 /// A torrent's piece length, total length and each file's (offset, length): what `land` needs to
 /// clear a kept file's pieces.
-struct Geo {
-    piece: u64,
-    total: u64,
-    offsets: Vec<(u64, u64)>,
+pub(super) struct Geo {
+    pub(super) piece: u64,
+    pub(super) total: u64,
+    pub(super) offsets: Vec<(u64, u64)>,
 }
 
-fn geo_of(h: &ManagedTorrent) -> Result<Geo, Fail> {
+pub(super) fn geo_of(h: &ManagedTorrent) -> Result<Geo, Fail> {
     h.with_metadata(|m| Geo {
         piece: m.lengths().default_piece_length() as u64,
         total: m.lengths().total_length(),
@@ -1711,6 +1711,7 @@ pub async fn delete_kept(app: &Arc<App>, hx: &str, i: usize) -> Result<(), Fail>
                 t.files[i].kept = None;
                 t.files[i].mode = Mode::Stream;
             }
+            app.store.unwatch(hx, &[i]);
             app.store.clear_holds(hx, &[i]);
             app.store.mark_dirty();
             Ok(())

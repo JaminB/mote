@@ -1,13 +1,13 @@
 // The watch over the proxy in use: does it answer, does it take the login, and was it caught opening connections? It
 // decides what `way::decide` is told (`ProxyNow`). First the decisions, pure, with the times given to them; then what
 // asks the proxy. Nothing here ever goes around the proxy, and nobody else than the proxy looks the check's sites up.
-#![allow(dead_code)] // until the gate starts it
 
-use super::record::{addr_allowed, Host, Login, Proxy};
+use super::record::{addr_allowed, Hold, Host, Loaded, Login, Proxy};
 use super::rules::{PROXY_GREET_EVERY, PROXY_MISSES, TAMPER_EVERY, TAMPER_START_WAIT};
 use super::socks::{self, SocksErr};
 use super::tamper::{self, Outcome, Target, TARGETS};
 use super::way::{ProxyNow, ProxyUse};
+use super::Gate;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -101,6 +101,10 @@ pub struct Watch {
     again: Option<[bool; 2]>,
     passed: Option<u64>,
     unknown: u32,
+    /// So many rounds of checks have ended, whatever they found.
+    ended: u64,
+    /// Somebody else caught it while it was down: both sites are due once it is back.
+    doubted: bool,
 }
 
 impl Watch {
@@ -123,7 +127,19 @@ impl Watch {
             again: None,
             passed: None,
             unknown: 0,
+            ended: 0,
+            doubted: false,
         }
+    }
+
+    /// As the record has it. One that a single site had caught is asked again by itself, and that site has to be content.
+    pub fn of(p: &Proxy) -> Watch {
+        let mut w = Watch::new(p.tampered.is_some());
+        if let (None, Some(by)) = (p.tampered, p.suspect) {
+            w.state = State::Suspect(by);
+            w.check_again();
+        }
+        w
     }
 
     pub fn state(&self) -> State {
@@ -153,6 +169,13 @@ impl Watch {
             false => Next::At(self.greet_at),
         };
         match self.state {
+            // without an answer (no network yet, say) the question stands
+            State::Suspect(by) if checks.is_none() && self.again.is_some() && running => {
+                match now >= self.check_at {
+                    true => Next::Now(Step::Check(by)),
+                    false => Next::At(self.check_at),
+                }
+            }
             State::Suspect(_) | State::Tampered => checks.unwrap_or(Next::Never),
             State::Down | State::Refused => greet,
             State::Starting if self.greeted.is_some() => checks.unwrap_or(Next::Never),
@@ -197,7 +220,10 @@ impl Watch {
                 }
                 State::Down | State::Refused => {
                     self.state = State::Ok;
-                    self.due = [self.turn].into();
+                    self.due = match std::mem::take(&mut self.doubted) {
+                        true => [0, 1].into(),
+                        false => [self.turn].into(),
+                    };
                 }
                 _ => {}
             }
@@ -261,6 +287,7 @@ impl Watch {
             State::Starting if o == Outcome::Pass || self.due.is_empty() => self.open(),
             _ => {}
         }
+        self.ended += u64::from(self.due.is_empty());
     }
 
     /// The owner's **check again**. Only for one that was caught.
@@ -269,6 +296,19 @@ impl Watch {
             self.again = Some([false; 2]);
             self.due = [0, 1].into();
         }
+    }
+
+    /// A try caught it: both sites are asked now. One that is in its start or was caught is asked already.
+    pub fn doubt(&mut self) {
+        match self.state {
+            State::Ok => self.due = [0, 1].into(),
+            State::Down | State::Refused => self.doubted = true,
+            _ => {}
+        }
+    }
+
+    fn caught(&self) -> bool {
+        matches!(self.state, State::Suspect(_) | State::Tampered)
     }
 
     /// Silence clears nothing: a proxy that was caught could else be silent to the next check. One site's word needs
@@ -370,7 +410,13 @@ pub trait World {
 }
 
 /// The real one.
-pub struct Here;
+pub struct Here(usize);
+
+impl Here {
+    pub const WATCH: Here = Here(0);
+    /// Its lookups have places of their own: some that hang do not keep the watch from asking.
+    pub const TRY: Here = Here(1);
+}
 
 impl World for Here {
     type S = tokio::net::TcpStream;
@@ -383,9 +429,10 @@ impl World for Here {
     }
 
     async fn look(&self, name: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
-        // its own places, so that a hundred silent trackers do not keep the proxy waiting
-        static PLACES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(4)));
-        let place = PLACES.clone().acquire_owned().await;
+        // not those of the trackers, so that a hundred silent ones do not keep the proxy waiting
+        static PLACES: LazyLock<[Arc<Semaphore>; 2]> =
+            LazyLock::new(|| [(); 2].map(|()| Arc::new(Semaphore::new(4))));
+        let place = PLACES[self.0].clone().acquire_owned().await;
         let place = place.map_err(std::io::Error::other)?;
         super::names::lookup(place, name, port).await
     }
@@ -443,32 +490,98 @@ async fn find<W: World>(
 /// What the watch says, at each change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Told {
-    /// `Tampered` is to be written into the record, and `Suspect` is not.
     pub now: ProxyNow,
+    /// The site that alone caught it. Like `Tampered` this goes into the record.
+    pub suspect: Option<usize>,
     /// When a check last found nothing wrong, by the clock of `World`.
     pub passed: Option<u64>,
     pub cannot_be_checked: bool,
     pub perhaps_the_login: bool,
+    /// Rises when a round of checks has ended: a page that asked for one waits for it, also when nothing else changes.
+    pub checks: u64,
+}
+
+impl Told {
+    pub const NOTHING: Told = Told {
+        now: ProxyNow::Unproven,
+        suspect: None,
+        passed: None,
+        cannot_be_checked: false,
+        perhaps_the_login: false,
+        checks: 0,
+    };
+
+    /// For the page: how it stands, what the checks said, and whether it may be the login that it does not take.
+    pub fn words(&self) -> (&'static str, &'static str, bool) {
+        let state = match self.now {
+            ProxyNow::Unproven => "unproven",
+            ProxyNow::Ok(_) => "ok",
+            ProxyNow::Down => "down",
+            ProxyNow::Refused => "refused",
+            ProxyNow::Suspect => "suspect",
+            ProxyNow::Tampered => "tampered",
+        };
+        let check = match self.passed {
+            _ if self.cannot_be_checked => "unknown",
+            Some(_) => "pass",
+            None => "never",
+        };
+        (state, check, self.perhaps_the_login)
+    }
+
+    /// Seconds since a check last found nothing wrong.
+    pub fn checked_ago(&self) -> Option<u64> {
+        let ms = Here::WATCH.now()?.checked_sub(self.passed?)?;
+        Some(ms / 1000)
+    }
+
+    #[cfg(test)]
+    pub fn now(now: ProxyNow) -> Told {
+        Told {
+            now,
+            ..Told::NOTHING
+        }
+    }
 }
 
 /// How the gate speaks to a running watch.
 pub struct Ties {
+    /// Where the engine's session goes. Of several addresses of a name it is this one, or each start would end in
+    /// another.
+    pub first: Option<SocketAddr>,
+    /// The session was made for this very proxy, so `first` is where it is.
+    pub same: bool,
     /// Something goes through the proxy, or would.
     pub running: watch::Receiver<bool>,
     /// The owner's **check again**, with `notify_one`, which is kept until the watch looks.
     pub again: Arc<Notify>,
+    /// The same from the start.
+    pub ask: bool,
+    /// Somebody else caught it (`Watch::doubt`).
+    pub doubt: Arc<Notify>,
     pub told: watch::Sender<Told>,
 }
 
 /// The watch over `p`, for as long as it is in the record. Never returns; whoever changes the record drops it.
-pub async fn run<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], mut ties: Ties) {
-    let mut watch = Watch::new(p.tampered.is_some());
+pub async fn run<W: World + Sync>(
+    w: &W,
+    p: &Proxy,
+    own_ports: impl Fn() -> Vec<u16>,
+    mut ties: Ties,
+) {
+    let mut watch = Watch::of(p);
+    if ties.ask {
+        watch.check_again();
+    }
     let mut at: Option<SocketAddr> = None;
+    // where it was before the owner asked for another check
+    let mut was: Option<SocketAddr> = None;
+    let mut first = ties.first.filter(|_| ties.same);
     let login = p.login.as_ref();
     loop {
         let Some(now) = w.now() else {
             // no clock: nothing can be said to be fresh
-            tell(&ties.told, &Watch::new(p.tampered.is_some()), None);
+            tell(&ties.told, &Watch::of(p), None);
             tokio::time::sleep(NAP).await;
             continue;
         };
@@ -477,9 +590,22 @@ pub async fn run<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], mut ties:
         let running = *ties.running.borrow_and_update();
         match (watch.next(now, running), at) {
             (Next::Now(Step::Greet), _) => {
+                // where the session goes already. A name that gives one address at a time, in turn, would else lead
+                // from one start into the next
+                let first = first
+                    .take()
+                    .filter(|a| addr_allowed(*a, &p.by, &own_ports()));
+                if let (Some(a), None) = (first, at) {
+                    let heard = heard(greet(w, a, login).await, login.is_some());
+                    if heard != Heard::Missed {
+                        at = Some(a);
+                        watch.greeted(w.now().unwrap_or(now), heard);
+                        continue;
+                    }
+                }
                 // one that works is not looked up again: its address stays while it answers
                 if at.is_none() || watch.state() != State::Ok {
-                    let new = find(w, p, at, own_ports).await;
+                    let new = find(w, p, at.or(ties.first), &own_ports()).await;
                     // a name nobody can look up now says nothing against the address it had
                     let new = new.or(at.filter(|_| new == Err(NoAddr::NoName)).ok_or(()));
                     if at.is_some() && new.ok() != at {
@@ -511,13 +637,21 @@ pub async fn run<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], mut ties:
                 watch.checked(w.now().unwrap_or(now), t, o, rand::random());
             }
             // caught in an earlier run, and now to be checked again: it has no address yet
-            (Next::Now(Step::Check(t)), None) => match find(w, p, None, own_ports).await {
-                Ok(a) => at = Some(a),
-                Err(_) => {
-                    let none = Outcome::Unknown(tamper::Dull::NoAnswer);
-                    watch.checked(now, t, none, rand::random());
+            (Next::Now(Step::Check(t)), None) => {
+                match find(w, p, was.or(ties.first), &own_ports()).await {
+                    Ok(a) => {
+                        if was.take().is_some_and(|b| b != a) {
+                            watch.moved();
+                        }
+                        at = Some(a);
+                    }
+                    Err(NoAddr::NoName) if was.is_some() => at = was.take(),
+                    Err(_) => {
+                        let none = Outcome::Unknown(tamper::Dull::NoAnswer);
+                        watch.checked(now, t, none, rand::random());
+                    }
                 }
-            },
+            }
             (next, _) => {
                 let nap = match next {
                     Next::At(t) => Duration::from_millis(t.saturating_sub(now)).min(NAP),
@@ -529,7 +663,14 @@ pub async fn run<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], mut ties:
                         // the gate is gone, and with it whoever wants to know
                         return;
                     },
-                    _ = ties.again.notified() => watch.check_again(),
+                    _ = ties.again.notified() => {
+                        watch.check_again();
+                        // nobody greets one that was caught, so its name is looked up here: it may lead elsewhere now
+                        if watch.caught() {
+                            was = at.take().or(was);
+                        }
+                    }
+                    _ = ties.doubt.notified() => watch.doubt(),
                 }
             }
         }
@@ -547,9 +688,14 @@ fn tell(to: &watch::Sender<Told>, w: &Watch, at: Option<SocketAddr>) {
     };
     let new = Told {
         now,
+        suspect: match w.state() {
+            State::Suspect(by) => Some(by),
+            _ => None,
+        },
         passed: w.passed(),
         cannot_be_checked: w.cannot_be_checked(),
         perhaps_the_login: w.perhaps_the_login(),
+        checks: w.ended,
     };
     to.send_if_modified(|t| std::mem::replace(t, new) != new);
 }
@@ -570,6 +716,98 @@ pub fn url(p: &ProxyUse) -> String {
         format!("{}:{}@", part(l.user()), part(l.pass()))
     });
     format!("socks5h://{login}{}", p.addr)
+}
+
+// ---- under the gate ----
+
+/// How long the start of the bridge waits for the proxy's name.
+const PIN_WAIT: Duration = Duration::from_secs(5);
+
+/// Where the proxy in the record is, for the session to be made with. Without an answer it is made without one and
+/// never sends; once the watch finds the proxy, the bridge starts again.
+pub async fn pin_of(record: &Loaded) -> Option<SocketAddr> {
+    let Loaded::Set(r) = record else { return None };
+    let Hold::Proxy(p) = &r.hold else { return None };
+    // the ports are not known yet. This opens nothing: the watch asks again before it does
+    let found = timeout(PIN_WAIT, find(&Here::WATCH, p, None, &[])).await;
+    found.ok()?.ok()
+}
+
+/// How often it is asked whether anything goes through the proxy.
+const BUSY_EVERY: Duration = Duration::from_secs(5);
+
+/// For so long after it was set, or after a start, a proxy is looked at whether anything runs or not: else the first
+/// request of a plugin would always be refused.
+const PROVED_FIRST: Duration = Duration::from_secs(60);
+
+/// For the whole run: watches the proxy that is in the record, and tells the gate.
+pub async fn keep(app: Arc<crate::App>) {
+    let busy = || {
+        let any = app.session.with_torrents(|it| {
+            let mut runs = false;
+            it.for_each(|(_, h)| runs |= !h.is_paused());
+            runs
+        });
+        // both are asked: the first forgets by being asked
+        app.gate.used() | any
+    };
+    keep_by(&Here::WATCH, &app.gate, || crate::own_ports(&app), busy).await
+}
+
+async fn keep_by<W: World + Sync>(
+    w: &W,
+    gate: &Gate,
+    own_ports: impl Fn() -> Vec<u16>,
+    busy: impl Fn() -> bool,
+) {
+    let mut record = gate.proxy();
+    loop {
+        let p = record.borrow_and_update().clone();
+        let Some(one) = p else {
+            if record.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        let (running, r) = watch::channel(true);
+        let (told, mut heard) = watch::channel(Told::NOTHING);
+        let ties = Ties {
+            first: gate.engine().opts.proxy.as_ref().map(|p| p.addr),
+            same: one.at_start(),
+            running: r,
+            again: gate.again(),
+            ask: one.ask,
+            doubt: gate.doubt(),
+            told,
+        };
+        let asks = async {
+            tokio::time::sleep(PROVED_FIRST).await;
+            loop {
+                tokio::time::sleep(BUSY_EVERY).await;
+                running.send_if_modified(|was| std::mem::replace(was, busy()) != *was);
+            }
+        };
+        let tells = async {
+            while heard.changed().await.is_ok() {
+                let t = *heard.borrow_and_update();
+                gate.learned(&one, t);
+                if gate.unmarked() {
+                    let gate = gate.clone();
+                    // to its end, even when this watch is over meanwhile
+                    let _ = tokio::task::spawn_blocking(move || gate.mark()).await;
+                }
+            }
+            std::future::pending().await
+        };
+        tokio::select! {
+            r = record.changed() => if r.is_err() {
+                return;
+            },
+            () = run(w, &one.proxy, &own_ports, ties) => {}
+            () = asks => {}
+            () = tells => {}
+        }
+    }
 }
 
 // ---- trying one out, before it is stored ----
@@ -593,10 +831,31 @@ pub struct Tried {
 impl Tried {
     /// May it be stored? It answered, took the login, and no site caught it.
     pub fn may_be_stored(&self) -> bool {
-        self.at.is_some() && !matches!(self.check, "one-failed" | "failed")
+        self.at.is_some() && !self.caught()
+    }
+
+    pub fn caught(&self) -> bool {
+        matches!(self.check, "one-failed" | "failed")
+    }
+
+    /// The same in a sentence. Of a proxy that passed no more can be said than this: one that knows the check can let
+    /// just that through.
+    pub fn says(&self) -> &'static str {
+        match (self.answers, self.login, self.check) {
+            ("no-name", ..) => "This name has no address.",
+            ("not-allowed", ..) => "Mote does not connect to this address.",
+            ("not-socks5", ..) => "What answers there is no SOCKS5 proxy.",
+            ("no", ..) => "Nothing answers there.",
+            (_, "refused", _) => "The proxy did not take this login.",
+            (_, "needed", _) => "The proxy wants a login.",
+            (_, "maybe", _) => "The proxy closed the connection. It may not take this login.",
+            (.., "failed") => "Secure connections through this proxy did not reach the real sites. The proxy, or a network or program on the way, opens them.",
+            (.., "one-failed") => "The check of this proxy failed at one site.",
+            (.., "pass") => "The proxy answers, and was not caught tampering.",
+            _ => "The proxy answers, but could not be checked.",
+        }
     }
 }
-
 pub async fn try_out<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16]) -> Tried {
     let mut got = Tried {
         answers: "no",
@@ -607,7 +866,6 @@ pub async fn try_out<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16]) -> Tr
     let _ = timeout(TRY_WAIT, try_into(w, p, own_ports, &mut got)).await;
     got
 }
-
 async fn try_into<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], got: &mut Tried) {
     let login = p.login.as_ref();
     let at = match find(w, p, None, own_ports).await {
@@ -1042,6 +1300,7 @@ mod tests {
             login: None,
             by: By::Owner,
             tampered: None,
+            suspect: None,
         }
     }
 
@@ -1049,6 +1308,7 @@ mod tests {
         told: watch::Receiver<Told>,
         running: watch::Sender<bool>,
         again: Arc<Notify>,
+        doubt: Arc<Notify>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -1060,26 +1320,29 @@ mod tests {
 
     impl Watched {
         fn over(s: &Arc<Stage>, p: Proxy) -> Watched {
-            let unproven = Told {
-                now: ProxyNow::Unproven,
-                passed: None,
-                cannot_be_checked: false,
-                perhaps_the_login: false,
-            };
-            let (told, t) = watch::channel(unproven);
+            Watched::made_for(s, p, None, false)
+        }
+
+        fn made_for(s: &Arc<Stage>, p: Proxy, first: Option<SocketAddr>, same: bool) -> Watched {
+            let (told, t) = watch::channel(Told::NOTHING);
             let (running, r) = watch::channel(true);
-            let again = Arc::new(Notify::new());
+            let (again, doubt) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
             let ties = Ties {
+                first,
+                same,
+                doubt: doubt.clone(),
+                ask: false,
                 running: r,
                 again: again.clone(),
                 told,
             };
             let s = s.clone();
-            let task = tokio::spawn(async move { run(&s, &p, &[6680], ties).await });
+            let task = tokio::spawn(async move { run(&s, &p, || vec![6680], ties).await });
             Watched {
                 told: t,
                 running,
                 again,
+                doubt,
                 task,
             }
         }
@@ -1110,6 +1373,81 @@ mod tests {
         assert_eq!(w.after(3 * 1800).await, ProxyNow::Tampered);
         w.again.notify_one();
         assert_eq!(w.after(1).await, ProxyNow::Ok(at(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_doubt_asks_both_sites_at_once_also_after_a_silence() {
+        for (a, b, ends) in [
+            (FAIL, FAIL, ProxyNow::Tampered),
+            (PASS, FAIL, ProxyNow::Suspect),
+            (PASS, PASS, ProxyNow::Ok(at(1))),
+        ] {
+            let s = Stage::new();
+            let w = Watched::over(&s, proxy("10.1.0.1"));
+            assert_eq!(w.after(1).await, ProxyNow::Ok(at(1)));
+            s.says(a, b);
+            // also with nothing that runs
+            w.running.send_replace(false);
+            assert_eq!(w.after(1).await, ProxyNow::Ok(at(1)));
+            w.doubt.notify_one();
+            assert_eq!(w.after(1).await, ends);
+            assert!(s.checked.lock().unwrap().len() >= 4);
+            // caught while it was down
+            let s = Stage::new();
+            let w = Watched::over(&s, proxy("10.1.0.1"));
+            w.after(1).await;
+            s.manners(None);
+            assert_eq!(w.after(100).await, ProxyNow::Down);
+            w.doubt.notify_one();
+            s.says(a, b);
+            s.manners(Some(Manners::default()));
+            assert_eq!(w.after(301).await, ends);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn check_again_looks_the_name_up_and_keeps_the_address_without_one() {
+        for names in [vec![at(2)], vec![at(2), at(1)], vec![]] {
+            let s = Stage::new();
+            s.says(FAIL, FAIL);
+            let w = Watched::over(&s, proxy("proxy.example.org"));
+            assert_eq!(w.after(1).await, ProxyNow::Tampered);
+            assert!(s.checked.lock().unwrap().iter().all(|c| c.1 == at(1)));
+            s.checked.lock().unwrap().clear();
+            s.says(PASS, PASS);
+            let now = if names == [at(2)] { at(2) } else { at(1) };
+            *s.names.lock().unwrap() = names;
+            w.again.notify_one();
+            assert_eq!(w.after(1).await, ProxyNow::Ok(now));
+            assert_eq!(*s.checked.lock().unwrap(), [(0, now), (1, now)]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_address_of_the_session_is_asked_before_the_name() {
+        let named = || proxy("proxy.example.org");
+        let own = SocketAddr::from(([10, 1, 0, 1], 6680));
+        for (first, same, looks, ends) in [
+            (at(1), true, false, at(1)),
+            // made for another proxy: that one is not to hear this login
+            (at(1), false, true, at(2)),
+            // the bridge's own port
+            (own, true, true, at(2)),
+        ] {
+            let s = Stage::new();
+            *s.names.lock().unwrap() = vec![at(2)];
+            let w = Watched::made_for(&s, named(), Some(first), same);
+            assert_eq!(w.after(1).await, ProxyNow::Ok(ends));
+            assert_eq!(s.looked_up.load(Ordering::SeqCst) > 0, looks);
+            assert!(s.dialled.lock().unwrap().iter().all(|a| *a == ends));
+        }
+        // nobody there: the name is asked in the same breath
+        let s = Stage::new();
+        *s.names.lock().unwrap() = vec![at(2)];
+        s.manners(None);
+        let _w = Watched::made_for(&s, named(), Some(at(1)), true);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(*s.dialled.lock().unwrap(), [at(1), at(2)]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1181,6 +1519,38 @@ mod tests {
         s.says(PASS, PASS);
         w.again.notify_one();
         assert_eq!(w.after(1).await, ProxyNow::Ok(at(1)));
+    }
+
+    /// P2 of the review: what one site found is not forgotten by a restart, and silence does not clear it.
+    #[tokio::test(start_paused = true)]
+    async fn one_suspected_before_is_opened_only_by_that_site() {
+        let p = Proxy {
+            suspect: Some(1),
+            ..proxy("10.1.0.1")
+        };
+        for (a, b, want) in [
+            (PASS, PASS, ProxyNow::Ok(at(1))),
+            (DULL, PASS, ProxyNow::Ok(at(1))),
+            (PASS, DULL, ProxyNow::Suspect),
+            (DULL, DULL, ProxyNow::Suspect),
+            (PASS, FAIL, ProxyNow::Suspect),
+            (FAIL, PASS, ProxyNow::Tampered),
+        ] {
+            let s = Stage::new();
+            s.says(a, b);
+            let w = Watched::over(&s, p.clone());
+            assert_eq!(w.after(1).await, want, "{a:?} {b:?}");
+            let site = (want == ProxyNow::Suspect).then_some(1);
+            assert_eq!(w.told.borrow().suspect, site);
+        }
+        // no network at the start: asked again by itself
+        let s = Stage::new();
+        s.says(DULL, DULL);
+        let w = Watched::over(&s, p);
+        assert_eq!(w.after(1).await, ProxyNow::Suspect);
+        s.says(PASS, PASS);
+        assert_eq!(w.after(1800).await, ProxyNow::Ok(at(1)));
+        assert_eq!(w.told.borrow().suspect, None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1366,5 +1736,173 @@ mod tests {
             login: None,
         };
         assert_eq!(url(&v6), "socks5h://[2001:db8::1]:1080");
+    }
+
+    /// The gate and the watch together: proved, gone, back, stopped by hand, another one, none.
+    #[tokio::test(start_paused = true)]
+    async fn the_gate_goes_by_the_watch() {
+        use super::super::record::Record;
+        let s = Stage::new();
+        let named = proxy("proxy.example.org");
+        let set = |stop, hold| Loaded::Set(Record { stop, hold });
+        let of = |p: &Proxy| Hold::Proxy(p.clone());
+        let gate = Gate::pinned(set(false, of(&named)), at(1));
+        // the name has two, in any order
+        *s.names.lock().unwrap() = vec![at(2), at(1)];
+        let busy = std::sync::atomic::AtomicBool::new(true);
+        let all = keep_by(
+            &s,
+            &gate,
+            || vec![6680],
+            || gate.used() | busy.load(Ordering::SeqCst),
+        );
+        let after = |secs| tokio::time::sleep(Duration::from_secs(secs));
+        let open = || !gate.closed() && gate.engine().way_out.is_open();
+        let test = async {
+            assert!(gate.closed());
+            after(1).await;
+            assert!(open());
+            s.manners(None);
+            after(100).await;
+            assert!(gate.closed());
+            s.manners(Some(Manners::default()));
+            after(301).await;
+            assert!(open());
+            // nothing runs: it is left alone, and stays as it was
+            busy.store(false, Ordering::SeqCst);
+            after(10).await;
+            let n = || s.dialled.lock().unwrap().len();
+            let before = n();
+            after(7200).await;
+            assert!(n() == before && open());
+            // a plugin's request is reason enough
+            gate.run(super::super::Purpose::Plugin, async {})
+                .await
+                .unwrap();
+            after(6).await;
+            assert_eq!(n(), before + 1);
+            gate.put(set(true, of(&named)));
+            busy.store(true, Ordering::SeqCst);
+            let before = n();
+            after(7200).await;
+            assert!(n() == before && gate.closed(), "stopped by hand");
+            gate.put(set(false, of(&named)));
+            after(1).await;
+            assert!(open(), "and proved anew");
+            assert!(n() > before);
+            gate.put(set(false, Hold::Off));
+            let before = n();
+            after(7200).await;
+            assert!(n() == before && gate.closed());
+        };
+        tokio::select! {
+            () = all => panic!("it ended"),
+            () = test => {}
+        }
+    }
+
+    /// The mark goes through the file: caught, started again, asked again, set anew.
+    #[tokio::test(start_paused = true)]
+    async fn both_targets_failing_is_written_and_stays_over_a_restart() {
+        use super::super::ask::Ask;
+        use super::super::gate::Place;
+        use super::super::record::{self, Record};
+        let d = std::env::temp_dir().join(format!("mote-gate-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = proxy("10.1.0.1");
+        let hold = Hold::Proxy(p.clone());
+        record::save(&d, &Record { stop: false, hold }).unwrap();
+        let marks = || match record::read(&d) {
+            Loaded::Set(Record {
+                hold: Hold::Proxy(p),
+                ..
+            }) => (p.tampered.is_some(), p.suspect),
+            _ => panic!("no proxy"),
+        };
+        let start = || {
+            let place = Place {
+                dir: Some(d.clone()),
+                mine: true,
+            };
+            Gate::at(place)
+        };
+        let after = |secs| tokio::time::sleep(Duration::from_secs(secs));
+        // one run of the bridge, with sites that say this
+        let run = async |a, b, test: &dyn Fn(&Gate, &Arc<Stage>), secs: u64| {
+            let (s, gate) = (Stage::new(), start());
+            s.says(a, b);
+            let all = keep_by(&s, &gate, Vec::new, || true);
+            let test = async {
+                after(1).await;
+                test(&gate, &s);
+                after(secs).await;
+                (!gate.closed(), s.dialled.lock().unwrap().len())
+            };
+            tokio::select! {
+                () = all => panic!("it ended"),
+                got = test => got,
+            }
+        };
+        let nothing = |_: &Gate, _: &Arc<Stage>| {};
+        assert!(run(PASS, PASS, &nothing, 1).await.0);
+        assert_eq!(marks(), (false, None));
+        // one site alone is remembered as that
+        assert!(!run(PASS, FAIL, &nothing, 1).await.0);
+        assert_eq!(marks(), (false, Some(1)));
+        assert!(
+            !run(DULL, DULL, &nothing, 1).await.0,
+            "silence opens nothing"
+        );
+        assert_eq!(marks(), (false, Some(1)));
+        assert!(run(PASS, PASS, &nothing, 1).await.0);
+        assert_eq!(marks(), (false, None));
+        // both
+        assert!(!run(FAIL, FAIL, &nothing, 1).await.0);
+        assert_eq!(marks(), (true, None));
+        assert_eq!(run(PASS, PASS, &nothing, 9999).await, (false, 0));
+        assert_eq!(marks(), (true, None));
+        let again = |g: &Gate, _: &Arc<Stage>| g.change(&Ask::Again).unwrap();
+        assert!(!run(PASS, DULL, &again, 60).await.0);
+        assert_eq!(marks(), (true, None));
+        assert!(run(PASS, PASS, &again, 60).await.0);
+        assert_eq!(marks(), (false, None));
+        // the owner sets the same one anew, which was tried out before: it is watched from the start
+        // (many times: which of the watch's ends is looked at first is drawn)
+        let anew = |g: &Gate, _: &Arc<Stage>| g.change(&Ask::Proxy(p.clone())).unwrap();
+        for _ in 0..20 {
+            assert!(!run(FAIL, FAIL, &nothing, 1).await.0);
+            assert!(!run(DULL, DULL, &anew, 60).await.0, "silent to the check");
+            assert_eq!(marks(), (true, None));
+            assert!(run(PASS, PASS, &anew, 60).await.0);
+            assert_eq!(marks(), (false, None));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn each_answer_has_its_sentence() {
+        let t = |answers, login, check| Tried {
+            answers,
+            login,
+            check,
+            at: None,
+        };
+        let mut all = std::collections::HashSet::new();
+        for t in [
+            t("no-name", "unknown", "unknown"),
+            t("not-allowed", "unknown", "unknown"),
+            t("not-socks5", "unknown", "unknown"),
+            t("no", "unknown", "unknown"),
+            t("yes", "refused", "unknown"),
+            t("yes", "needed", "unknown"),
+            t("yes", "maybe", "unknown"),
+            t("yes", "ok", "failed"),
+            t("yes", "ok", "one-failed"),
+            t("yes", "ok", "pass"),
+            t("yes", "ok", "unknown"),
+        ] {
+            assert!(all.insert(t.says()), "{t:?}");
+        }
     }
 }

@@ -31,7 +31,9 @@ use std::{
 };
 use tokio::io::{AsyncRead, ReadBuf};
 
+pub mod asked;
 mod holds;
+mod hole;
 mod index_file;
 mod keep;
 pub mod preroll;
@@ -41,6 +43,7 @@ mod session;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod tracking;
+pub mod watched;
 
 pub use self::preroll::preroll_holders;
 use self::preroll::{hold_prerolls, picked_prerolls, with_preroll};
@@ -152,6 +155,8 @@ pub struct Store {
     copy_slots: Arc<tokio::sync::Semaphore>,
     /// The pieces of torrents just paused on their way to their resume files (`saves.rs`).
     saves: Arc<Saves>,
+    /// Files marked as watched while a player had them open, and has them open since (`watched.rs`).
+    ending: Mutex<HashSet<(Id20, usize)>>,
 }
 
 /// What this run knows of one torrent beside the index. Memory only.
@@ -256,6 +261,8 @@ pub struct Activity {
     /// Requests that have the torrent's handle but have not registered their reader yet
     /// (`Opening`): a handle they hold must not be taken away meanwhile.
     pub opening: AtomicUsize,
+    /// Of the reads in flight, a TV's (`RendererRead`).
+    pub renderers: AtomicUsize,
     /// Open peek reads (`?peek=1`): reading inside a file for tags and covers. They keep the
     /// torrent connected while open but never make the file count as looked at.
     pub peekers: AtomicUsize,
@@ -291,6 +298,22 @@ impl Opening {
 impl Drop for Opening {
     fn drop(&mut self) {
         self.0.opening.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Counts a TV's request in `Activity::renderers` until its answer has ended.
+pub struct RendererRead(Arc<Activity>);
+
+impl RendererRead {
+    pub fn new(act: &Arc<Activity>) -> Self {
+        act.renderers.fetch_add(1, Ordering::SeqCst);
+        RendererRead(act.clone())
+    }
+}
+
+impl Drop for RendererRead {
+    fn drop(&mut self) {
+        self.0.renderers.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -508,6 +531,7 @@ impl Store {
             copies: Default::default(),
             copy_slots: Arc::new(tokio::sync::Semaphore::new(COPIES_AT_ONCE)),
             saves: Default::default(),
+            ending: Default::default(),
         }
     }
 
@@ -918,6 +942,18 @@ fn fail_internal(e: impl ToString) -> Fail {
     Fail::Internal(e.to_string())
 }
 
+/// The info dict on disk: written when missing, or when the stored one is torn (a write cut off) or not this torrent's.
+fn store_info(store: &Store, h: &str, info: &[u8], id: Id20) -> Result<(), Fail> {
+    let ip = store.info_path(h);
+    if std::fs::read(&ip).map_or(true, |old| info_usable(&old, id).is_none()) {
+        std::fs::create_dir_all(ip.parent().unwrap()).map_err(fail_internal)?;
+        let tmp = ip.with_extension("info.tmp");
+        std::fs::write(&tmp, info).map_err(fail_internal)?;
+        std::fs::rename(&tmp, &ip).map_err(fail_internal)?;
+    }
+    Ok(())
+}
+
 /// Record a torrent (verified info dict + trackers) in the index and load it.
 async fn register(
     app: &App,
@@ -934,14 +970,7 @@ async fn register(
     }
     let h = hex(meta.hash);
     app.store.note_private(meta.hash, meta.private);
-    let ip = app.store.info_path(&h);
-    // Written when missing, or when the stored one is torn (a write cut off) or not this torrent's.
-    if std::fs::read(&ip).map_or(true, |old| info_usable(&old, meta.hash).is_none()) {
-        std::fs::create_dir_all(ip.parent().unwrap()).map_err(fail_internal)?;
-        let tmp = ip.with_extension("info.tmp");
-        std::fs::write(&tmp, &info).map_err(fail_internal)?;
-        std::fs::rename(&tmp, &ip).map_err(fail_internal)?;
-    }
+    store_info(&app.store, &h, &info, meta.hash)?;
     {
         let mut idx = app.store.index.lock().unwrap();
         let t = now();
@@ -962,6 +991,7 @@ async fn register(
                         mode: Mode::Stream,
                         kept: None,
                         held: false,
+                        watched: None,
                     })
                     .collect(),
                 last_used: t,
@@ -976,6 +1006,32 @@ async fn register(
     app.store.mark_dirty();
     ensure_loaded(app, &h, false, peers).await?;
     Ok(h)
+}
+
+/// The trackers for file details of a torrent that has none of its own: the usable ones of the public list, checked
+/// first only while none of them is known usable.
+async fn public_trackers(app: &App) -> Vec<String> {
+    let public = crate::trackers::public_list();
+    let seen = || app.store.seen.lock().unwrap();
+    let wait = seen().must_wait_for_public(&[], false, &public);
+    if wait {
+        ask_trackers(app, &public).await;
+    }
+    let given = seen().session(&[], false, &crate::trackers::public_list());
+    given.0
+}
+
+/// On the list of what waits for file details, until the guard is dropped.
+fn resolving<'a>(store: &'a Store, h: &str, name: String, background: bool) -> ResolvingGuard<'a> {
+    let id = store.next_resolve.fetch_add(1, Ordering::Relaxed);
+    store.resolving.lock().unwrap().push(Resolving {
+        id,
+        hash: h.to_string(),
+        name,
+        since: now(),
+        background,
+    });
+    ResolvingGuard { store, id }
 }
 
 /// POST /t: magnet, http(s) .torrent URL, or .torrent bytes. Metadata from peers is fetched
@@ -1025,40 +1081,10 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                 // info dict is not here yet), so it gets none.
                 let mut given = checked.usable.clone();
                 if trackers.is_empty() {
-                    let public = crate::trackers::public_list();
-                    let wait =
-                        app.store
-                            .seen
-                            .lock()
-                            .unwrap()
-                            .must_wait_for_public(&[], false, &public);
-                    if wait {
-                        ask_trackers(app, &public).await;
-                    }
-                    given = app
-                        .store
-                        .seen
-                        .lock()
-                        .unwrap()
-                        .session(&[], false, &crate::trackers::public_list())
-                        .0;
+                    given = public_trackers(app).await;
                 }
                 let safe = build_magnet(&h, &name, &given);
-                let id = app.store.next_resolve.fetch_add(1, Ordering::Relaxed);
-                {
-                    let mut r = app.store.resolving.lock().unwrap();
-                    r.push(Resolving {
-                        id,
-                        hash: h.clone(),
-                        name,
-                        since: now(),
-                        background,
-                    });
-                }
-                let _guard = ResolvingGuard {
-                    store: &app.store,
-                    id,
-                };
+                let _guard = resolving(&app.store, &h, name, background);
                 let mut level = app.level.subscribe();
                 let stream_starts = async {
                     if background {
@@ -1068,7 +1094,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                     }
                 };
                 let lr = tokio::select! {
-                    r = list_only(app, AddTorrent::Url(safe.into())) => r?,
+                    r = list_magnet(app, safe) => r?,
                     _ = stream_starts => return Err(Fail::Busy("a stream is playing".into())),
                     _ = &mut stop => return Err(stopped(background)),
                 };
@@ -1134,6 +1160,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     let a = app.clone();
     to_end(g, async move {
         let h = register(&a, info, trackers, peers).await?;
+        asked::taken_over(&a, &h, None);
         let e = a
             .store
             .entry(&h)
@@ -1278,6 +1305,11 @@ async fn list_only(app: &App, add: AddTorrent<'_>) -> Result<librqbit::ListOnlyR
     }
 }
 
+/// The file details of a magnet link's torrent, from its peers.
+async fn list_magnet(app: &App, magnet: String) -> Result<librqbit::ListOnlyResponse, Fail> {
+    list_only(app, AddTorrent::Url(magnet.into())).await
+}
+
 fn in_session(app: &App, id: Id20) -> bool {
     app.session.get(TorrentIdOrHash::Hash(id)).is_some()
 }
@@ -1341,9 +1373,14 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
             x.next = true;
         }
     }
+    let level = *app.level.borrow();
+    if level.asked_waits() {
+        // what other Motes asked for waits while something is watched, not only while that starves, and while a
+        // download of the owner's own gets something
+        v = crate::cache::unasked(&v, &asked::warm_files(app, &id));
+    }
     let touched = now().saturating_sub(e.last_used) < READ_GRACE_SECS;
     let any_hold = f.iter().any(|x| x.hold != Hold::None);
-    let level = *app.level.borrow();
     // A peek keeps the torrent connected only while background work may run.
     let probing = downloads::peek_waiting(&f) && blocked(app).is_none();
     let p = plan(&v, alive, touched && !any_hold, probing, level.starved);
@@ -1456,6 +1493,14 @@ pub async fn set_mode(
             }
         }
         app.store.clear_holds(hx, &idxs);
+        if mode != Mode::Stream {
+            app.store.unwatch(hx, &idxs); // wanted again
+        }
+        // the owner's word on these files
+        match mode {
+            Mode::Stream => asked::stopped(app, hx, &idxs),
+            _ => asked::taken_over(app, hx, Some(&idxs)),
+        }
         app.store.mark_dirty();
         if mode != Mode::Keep {
             app.store.cancel_copies(hx, Some(&idxs));
@@ -1499,8 +1544,11 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
         }
         e.files.len()
     };
-    app.store.clear_holds(hx, &(0..n).collect::<Vec<_>>());
+    let all: Vec<usize> = (0..n).collect();
+    app.store.unwatch(hx, &all);
+    app.store.clear_holds(hx, &all);
     app.store.mark_dirty();
+    asked::cleared(app, id);
     Ok(())
 }
 
@@ -1551,14 +1599,19 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
                 delete_kept_file(app, f);
             }
         }
-        app.store.index.lock().unwrap().torrents.remove(hx);
-        let _ = std::fs::remove_file(app.store.info_path(hx));
-        let id = Id20::from_str(hx).map_err(fail_internal)?;
-        app.store.forget_runtime(id, Gone::Torrent);
-        app.store.mark_dirty();
-        Ok(())
+        forget_entry(app, hx)
     })
     .await
+}
+
+/// The torrent's place in the index and its info dict go, once its data did.
+fn forget_entry(app: &App, hx: &str) -> Result<(), Fail> {
+    app.store.index.lock().unwrap().torrents.remove(hx);
+    let _ = std::fs::remove_file(app.store.info_path(hx));
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    app.store.forget_runtime(id, Gone::Torrent);
+    app.store.mark_dirty();
+    Ok(())
 }
 
 /// Bytes of verified data per file of a loaded torrent (empty when not loaded/checking).
@@ -1600,6 +1653,8 @@ fn torrent_json_of(
         h.is_some_and(|h| crate::trackers::fallback_in_use(&handle_trackers(h), &e.trackers));
     let public_trackers =
         h.is_some_and(|h| crate::trackers::public_in_use(&handle_trackers(h), &e.trackers));
+    let (warmed, asked) = asked::asked_view(app, hx).unzip();
+    let warmed: Vec<u32> = warmed.unwrap_or_default();
     let files: Vec<Value> = e
         .files
         .iter()
@@ -1620,6 +1675,8 @@ fn torrent_json_of(
                 "held": f.held,
                 "localPath": kp.map(|p| p.display().to_string()),
                 "copying": app.store.copying(hx, Some(i)),
+                // warm for another Mote only: the cache may clear it before it is whole
+                "asked": warmed.contains(&(i as u32)),
             })
         })
         .collect();
@@ -1646,6 +1703,8 @@ fn torrent_json_of(
         "added": e.added,
         "cached": e.cached,
         "state": state,
+        // the devices that something here was fetched for; null: nothing
+        "asked": asked,
         "files": files,
     })
 }
@@ -1837,13 +1896,19 @@ pub async fn tick(app: &App) {
         return;
     }
     app.viewers.lock().unwrap().sweep(now());
+    app.store
+        .sweep_ending(|id, i| watched::open_now(app, id, i));
     {
         let f = all_facts(app);
-        let l = app.pressure.lock().unwrap().tick(
+        let his = asked::his_downloads(app);
+        let mut p = app.pressure.lock().unwrap();
+        p.his(app.clock.elapsed().as_secs(), &his);
+        let l = p.tick(
             now(),
             downloads::stream_incomplete(&f),
             downloads::reader_waiting(&f),
         );
+        drop(p);
         app.level
             .send_if_modified(|cur| std::mem::replace(cur, l) != l);
     }
@@ -1879,42 +1944,15 @@ pub async fn tick(app: &App) {
     settle_copies(app).await;
     if app.store.persistent {
         crate::api::limit_from_disk(app);
-        let alive = page_alive(app);
-        let mut rows: Vec<(String, u64, u64, bool, bool)> = Vec::new();
-        for &id in &ids {
-            let hx = hex(id);
-            let (Some(h), Some(e)) = (
-                app.session.get(TorrentIdOrHash::Hash(id)),
-                app.store.entry(&hx),
-            ) else {
+        let rows = cache_rows(app);
+        let evict = pick_evictions(&items_of(&rows), app.store.limit());
+        for go in evict {
+            let hx = go.hash;
+            if go.asked_only {
+                logln!("Cache over its limit: clearing what other Motes asked for in {hx}");
+                asked::clear_part(app, &hx).await;
                 continue;
-            };
-            let checking = !run_of(&h).settled();
-            let pin = crate::cache::evict_pinned(
-                checking,
-                pinned(&views(app, &h, &e, alive)),
-                app.store.any_readers(id),
-                app.store.holds_preroll(id),
-                app.store.copying(&hx, None),
-            );
-            let saving = app.store.saves.begun(id);
-            rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin, saving));
-        }
-        let items: Vec<CacheItem> = rows
-            .iter()
-            .map(|(h, b, l, p, s)| CacheItem {
-                hash: h,
-                bytes: *b,
-                last_used: *l,
-                pinned: *p,
-                saving: *s,
-            })
-            .collect();
-        let evict: Vec<String> = pick_evictions(&items, app.store.limit())
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        for hx in evict {
+            }
             logln!("Cache over its limit: evicting {hx}");
             if let Err(e) = drop_cache_locked(app, &hx).await {
                 elogln!("cache: evicting {hx}: {}", e.logged());
@@ -1923,6 +1961,72 @@ pub async fn tick(app: &App) {
     }
     app.store.save_soon();
     refresh_downloads(app);
+}
+
+/// One loaded torrent, as the cache's order sees it.
+pub(super) struct Row {
+    pub id: Id20,
+    pub hx: String,
+    pub bytes: u64,
+    pub last_used: u64,
+    pub pinned: bool,
+    pub saving: bool,
+    pub asked: crate::cache::Asked,
+    /// `watched::watched_now`, where the caller asked it.
+    pub watched: bool,
+}
+
+/// Every loaded torrent. What a request made warm pins nothing (`cache::unasked`).
+pub(super) fn cache_rows(app: &App) -> Vec<Row> {
+    let alive = page_alive(app);
+    let asked = asked::now_asked(app);
+    let all: Vec<Handle> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    let row = |h: Handle| {
+        let id = h.info_hash();
+        let hx = hex(id);
+        let e = app.store.entry(&hx)?;
+        let files = views(app, &h, &e, alive);
+        let files = match asked.contains_key(&id) {
+            true => crate::cache::unasked(&files, &asked::warm_files(app, &id)),
+            false => files,
+        };
+        let pin = crate::cache::evict_pinned(
+            !run_of(&h).settled(),
+            pinned(&files),
+            app.store.any_readers(id),
+            app.store.holds_preroll(id),
+            app.store.copying(&hx, None),
+        );
+        Some(Row {
+            id,
+            bytes: cached_bytes(app, id, &e),
+            last_used: e.last_used,
+            pinned: pin,
+            saving: app.store.saves.begun(id),
+            asked: asked.get(&id).copied().unwrap_or(crate::cache::Asked::No),
+            watched: false,
+            hx,
+        })
+    };
+    all.into_iter().filter_map(row).collect()
+}
+
+pub(super) fn items_of(rows: &[Row]) -> Vec<CacheItem<'_>> {
+    let item = |r| {
+        let r: &Row = r;
+        CacheItem {
+            hash: &r.hx,
+            bytes: r.bytes,
+            last_used: r.last_used,
+            pinned: r.pinned,
+            saving: r.saving,
+            asked: r.asked,
+            watched: r.watched,
+        }
+    };
+    rows.iter().map(item).collect()
 }
 
 /// Stream health's own observations (`health::Observed::fold`), from the tick: each live
@@ -2178,6 +2282,7 @@ pub async fn reconcile(app: &App) -> Recheck {
                 for i in gone {
                     t.files[i].kept = None;
                     t.files[i].mode = Mode::Stream;
+                    t.files[i].watched = None;
                 }
             }
             app.store.mark_dirty();
@@ -2200,7 +2305,9 @@ pub async fn reconcile(app: &App) -> Recheck {
 /// What lending reads of a torrent (`relay_host.rs`), from memory only: its index entry and, when
 /// librqbit holds it, librqbit's own bitfield. No `ops`, no file read: nothing is loaded, started,
 /// selected or touched.
-pub struct Lending(pub Arc<App>);
+///
+/// `1`: the pair it is lent to. What another Mote asked for is lent to that one only (`Wants::hidden_from`).
+pub struct Lending(pub Arc<App>, pub Option<String>);
 
 /// What lending needs of torrent `id` from the index, with what `loaded` says of it in the session
 /// (`session_bits`). `None`: not in the index.
@@ -2235,6 +2342,9 @@ pub fn session_bits(session: &Arc<librqbit::Session>, id: Id20) -> Option<Option
 
 impl crate::relay_host::Holder for Lending {
     fn held(&self, id: Id20) -> Option<crate::relay_host::Held> {
+        if crate::want_host::hidden(&self.0, self.1.as_deref()).contains(&id) {
+            return None;
+        }
         held_in(&self.0.store, id, |id| session_bits(&self.0.session, id))
     }
 
@@ -2244,6 +2354,11 @@ impl crate::relay_host::Holder for Lending {
             .keys()
             .filter_map(|h| Id20::from_str(h).ok())
             .collect()
+    }
+
+    /// In the index only, and written once: a file without the mark changes nothing.
+    fn lent(&self, id: Id20, files: &[usize]) {
+        self.0.store.unwatch(&hex(id), files);
     }
 }
 
@@ -2849,7 +2964,9 @@ mod tests {
         assert!(!mv.contains("copy_checked") && !mv.contains("note_part"));
         let tick = body_of(&code, "pubasyncfntick(");
         assert!(tick.contains("load_unloaded(app).await;settle_copies(app).await;"));
-        assert!(tick.contains("app.store.holds_preroll(id),app.store.copying(&hx,None),"));
+        assert!(tick.contains("letrows=cache_rows(app);letevict=pick_evictions(&items_of(&rows),"));
+        assert!(body_of(&code, "pub(super)fncache_rows(")
+            .contains("app.store.holds_preroll(id),app.store.copying(&hx,None),"));
         assert!(body_of(&code, "asyncfndrop_cache_locked(")
             .contains("app.store.cancel_copies(hx,None);drop_from_session(app,id).await;"));
         assert!(body_of(&code, "pubasyncfnset_mode(")
@@ -2875,6 +2992,7 @@ mod tests {
             "pubasyncfnreconcile(",
             "pubasyncfnsweep_parts_at_start(",
             "pub(super)asyncfnflush_all(",
+            "pub(super)asyncfnstep(", // the runner of what other Motes asked for
         ];
         for (file, _, code) in sources() {
             if file == "lib.rs" {
@@ -2928,7 +3046,10 @@ mod tests {
                     "pubasyncfntick(",
                     "ifapp.store.saves.begun(id){continue;}drop_from_session(app,id).await;",
                 ),
-                ("pubasyncfntick(", "letsaving=app.store.saves.begun(id);"),
+                (
+                    "pub(super)fncache_rows(",
+                    "saving:app.store.saves.begun(id),",
+                ),
                 (
                     "asyncfnapply_as(",
                     "ifp.run&&!start_blocked(app,id,None){restart_errored(",
@@ -3948,8 +4069,9 @@ mod tests {
         assert!(recheck.contains("std::iter::once(crate::trackers::public_list()).chain(lists)"));
         assert!(recheck.contains("verdicts.iter().skip(1)"));
         assert!(body_of(&code, "fnadd_asks_public(").contains(".must_wait_for_public("));
-        let add = body_of(&code, "pubasyncfnadd(");
-        assert!(add.contains(".must_wait_for_public(&[],false,&public);ifwait{"));
+        let public = body_of(&code, "asyncfnpublic_trackers(");
+        assert!(public.contains(".must_wait_for_public(&[],false,&public);ifwait{"));
+        assert!(body_of(&code, "pubasyncfnadd(").contains("given=public_trackers(app).await;"));
     }
 
     /// S4: what this run holds about a torrent goes with it. Before 0.8.0 the bytes fetched
@@ -4083,6 +4205,8 @@ mod tests {
             copies: _,
             // bridge-wide, nothing of one torrent
             copy_slots: _,
+            // per file, swept every tick once no player has it open
+            ending: _,
             // per torrent, ended by its own task, which writes nothing for one that left
             saves: _,
             // not per torrent
@@ -4591,6 +4715,7 @@ mod tests {
             mode: Mode::Stream,
             kept: None,
             held: false,
+            watched: None,
         }]);
         e.cached = cached;
         store.index.lock().unwrap().torrents.insert(hx, e);

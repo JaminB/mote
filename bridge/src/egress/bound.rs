@@ -124,7 +124,7 @@ async fn ages(gate: Gate) {
     let mut held = gate.held();
     while held.wait_for(Option::is_some).await.is_ok() {
         tokio::time::sleep(WATCH_POLL).await;
-        gate.again(clock::now());
+        gate.look_old(clock::now());
     }
 }
 

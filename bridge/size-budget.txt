@@ -17,9 +17,13 @@
 # Linux ARM64 raised for the trackers of a run behind a proxy: 1,016 bytes over in that pull request's run; its size + 1 %.
 # All raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; that run, plus 1 %.
 # Android raised for a code that connects both ways: 1,396 bytes over in that pull request's run; its size + 1 %.
+# macOS and Linux ARM64 raised for the settings of a pair that may ask for downloads: 3,034 and 3,239 bytes over in that pull request's run; its size + 1 %.
+# Windows and Linux x64 raised for the record of what was watched to the end: 15,605 and 6,580 bytes over in that pull request's run; its size + 1 %.
+# All raised for what other Motes ask this one to download (its route, its book, and the runner that starts, clears and undoes it): 91,619 to 192,025 bytes over in that pull request's run; its size + 1 %.
+# All raised with torrents and plugin requests through a proxy (#371): the watch over it, the check of two sites, trying one out; that run, plus 1 %. After that main grew too: the numbers are main's plus this growth.
 # All raised with holding to a VPN (#376): the watch, the names asked through it, reading the adapters; that run, plus 1 %.
-mote-bridge-windows-x64.exe 5931367
-mote-bridge-macos.tar.gz 5908874
-mote-bridge-linux-x64.tar.gz 3493183
-mote-bridge-linux-arm64.tar.gz 3200707
-mote-bridge-android-arm64.tar.gz 3854793
+mote-bridge-windows-x64.exe 6348166
+mote-bridge-macos.tar.gz 6297817
+mote-bridge-linux-x64.tar.gz 3709599
+mote-bridge-linux-arm64.tar.gz 3409409
+mote-bridge-android-arm64.tar.gz 4041694

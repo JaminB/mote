@@ -10,6 +10,7 @@ import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
 import { HOST, HOST_TEXT } from './host.js'
 import { refuses as refusesPage } from './oldbridge.js'
 import { isPairing } from './pairlink.js'
+import { sumOf, tookIt } from './watchtell.js'
 import { gateMemory, gateWatch, gateOf, holdSeen, askBody, askFailed, wasDone, triedWords, codeWords, GATE_KEY } from './gate.js'
 import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
@@ -103,6 +104,10 @@ let older = false // the last whole /state came with no `gate` at all, and nothi
 let told = false // this connection's bridge has said something of a gate
 let unset = false // the connected bridge holds nothing, and says that nothing was ever set in it
 let connection = 0
+const connectedListeners = new Set()
+/** fn(): the stream to a bridge has opened, for the first time or again: perhaps another bridge by now. */
+export const onConnected = fn => { connectedListeners.add(fn); return () => connectedListeners.delete(fn) }
+function connected () { if (cfg) cfg.marks = undefined; for (const fn of connectedListeners) fn() }
 // The whole gate of the connected bridge, for what the page shows of it: asked for only when the stream says it is another one.
 const watch = gateWatch({ ask: () => call('/gate'), moved: gateMoved })
 export const gateNow = watch.now
@@ -207,7 +212,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
       es.onopen = () => {
         clearTimeout(timer)
         if (first) {
-          if (settled) { if (events === es) { connection++; told = unset = false; watch.again() } return } // the browser opened it again by itself: perhaps another bridge by now
+          if (settled) { if (events === es) { connection++; told = unset = false; watch.again(); connected() } return } // the browser opened it again by itself: perhaps another bridge by now
           if (!may()) return fail()
         }
         settled = true
@@ -218,6 +223,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
         resting = false
         reopen = () => open(false)
         cfg = { base, alive: true }
+        connected()
         if (watch.now()) gateMoved()
         resolve(true)
       }
@@ -482,6 +488,39 @@ export async function viewing (client, lease) {
   if (r?.status === 404) { c.leaseGone = true; return 'unsupported' }
   if (r?.ok && seq === c.seq) c.heldEmpty = bodyEmpty(body)
   return r?.ok ? 'ok' : 'failed'
+}
+// Files watched to the end, or not after all (js/watchtell.js decides). A bridge that keeps marks names them: `watched` in its
+// /bridge is an id, asked for once per connection. An older one is sent nothing.
+export const marks = {
+  /** A short sum of the pairing in use, or null: which bridge is meant while none has answered. Never the token. */
+  of () {
+    if (HOST) return 'app'
+    const token = liveToken() ?? savedNow()?.token
+    return token ? sumOf(token) : null
+  },
+  /** The id of the marks of the bridge of this page; null: it keeps none; undefined: not known. */
+  now: () => cfg?.marks,
+  /** The same, asked for when it is not known. false: it did not answer. */
+  async ask () {
+    const c = cfg
+    if (!c || c.marks !== undefined) return c?.marks
+    const mine = connection
+    const r = await fetch(c.base + '/bridge', { signal: AbortSignal.timeout(10000) }).catch(() => null)
+    const v = r?.ok ? await r.json().then(i => typeof i?.watched === 'string' && /^[0-9a-f]{32}$/.test(i.watched) ? i.watched : null, () => false) : false
+    if (mine !== connection || c !== cfg) return false
+    if (v !== false) c.marks = v
+    return v
+  },
+  /** Is a bridge there? */
+  alive,
+  /** To the bridge whose marks are `id`, and to no other. -> has it taken them, or no such file? */
+  async tell (id, hash, files, watched) {
+    const c = cfg
+    if (!id || c?.marks !== id) return false
+    // "not watched" must outlive the page
+    const r = await fetch(`${c.base}/t/${hash}/watched`, { ...json({ files, watched }), keepalive: !watched, signal: AbortSignal.timeout(10000) }).catch(() => null)
+    return !!r && tookIt(r.status, r.status === 404 ? await r.text().catch(() => '') : '')
+  }
 }
 // On pagehide: the request must outlive the page.
 export function release (client) {

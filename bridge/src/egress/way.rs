@@ -476,6 +476,7 @@ mod tests {
             login: login_ok("Ww-user-3", "Ww-pass-3"),
             by,
             tampered,
+            suspect: None,
         })
     }
 
