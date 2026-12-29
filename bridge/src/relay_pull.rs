@@ -2475,6 +2475,7 @@ mod tests {
             alt: alt.map(|a| a.parse().unwrap()),
             name: "DESK-PC".into(),
             added: 0,
+            pair: None,
         }
     }
 
