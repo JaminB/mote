@@ -52,6 +52,8 @@ pub struct Shares {
     pub on: bool,
     pub port: Option<u16>,
     pub links: Vec<Link>,
+    /// The owner turned sharing on without a link: none is made by itself, also not at a later start.
+    pub no_link: bool,
     /// Links that may also play (`playlink.rs`): a list of their own, which a bridge before 0.10 does not
     /// read and drops on its next save.
     pub plays: Vec<Play>,
@@ -70,6 +72,26 @@ impl Usage {
     pub fn of(&self, id: &str) -> Option<(u64, IpAddr)> {
         self.0.get(id).copied()
     }
+}
+
+/// What `PUT /share` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub on: bool,
+    /// 0.10; absent is false: a page that does not know of it.
+    pub wait: bool,
+    /// May a first link be made? 0.11; absent is true, as before.
+    pub link: bool,
+}
+
+pub fn parse_ask(body: &[u8]) -> Option<Ask> {
+    let v = serde_json::from_slice::<Value>(body).ok()?;
+    let flag = |k: &str, absent: bool| v.get(k).map_or(Some(absent), Value::as_bool);
+    Some(Ask {
+        on: v.get("on")?.as_bool()?,
+        wait: flag("wait", false)?,
+        link: flag("link", true)?,
+    })
 }
 
 /// 32 lowercase hex characters (a share key).
@@ -97,6 +119,32 @@ impl Shares {
             .iter()
             .find(|l| l.key == key)
             .map(|l| l.id.as_str())
+    }
+
+    /// What a request to share says about the first link, before `on` is set. Only one that turns sharing on from off
+    /// takes the owner's "none" back: while it is on or waits, a request without the field is an older page's.
+    pub fn ask_link(&mut self, link: bool) {
+        self.no_link = !link || (self.on && self.no_link);
+    }
+
+    /// Sharing is open at `port`: on from now on. The first link is made here (`make`: its id and key) if there is
+    /// none, unless the owner wanted none. `link`: what a request says about it now (`ask_link`), `None` at a start.
+    pub fn opened(
+        &mut self,
+        port: u16,
+        link: Option<bool>,
+        now: u64,
+        make: impl FnOnce() -> Result<(String, String), String>,
+    ) -> Result<(), String> {
+        if let Some(l) = link {
+            self.ask_link(l);
+        }
+        (self.on, self.port) = (true, Some(port));
+        if self.links.is_empty() && !self.no_link {
+            let (id, key) = make()?;
+            let _ = self.add_link(id, key, now);
+        }
+        Ok(())
     }
 
     /// A new link; `Err` at `MAX_LINKS`.
@@ -174,7 +222,7 @@ impl Shares {
         let plays: Vec<Value> = self.plays.iter().map(Play::file_json).collect();
         serde_json::to_vec_pretty(
             &json!({ "v": VERSION, "on": self.on, "port": self.port, "links": links,
-                     "plays": plays }),
+                     "noLink": self.no_link, "plays": plays }),
         )
         .unwrap_or_default()
     }
@@ -197,10 +245,16 @@ impl Shares {
                     .ok_or("bad port")? as u16,
             ),
         };
+        // not in a file from before 0.11
+        let no_link = match v.get("noLink") {
+            None => false,
+            Some(n) => n.as_bool().ok_or("noLink must be true or false")?,
+        };
         let mut s = Shares {
             on,
             port,
             links: vec![],
+            no_link,
             plays: vec![],
             unsaved: false,
         };
@@ -931,6 +985,74 @@ pub(crate) mod tests {
         );
         s.on = false;
         assert_eq!(s.check(&key(2)), None, "any key while sharing is off");
+    }
+
+    #[test]
+    fn the_first_link_is_made_unless_the_owner_wanted_none() {
+        let made = || Ok(("k0000001".to_string(), key(1)));
+        // (links before, noLink before, what the request says, links after, noLink after)
+        for (had, was, link, count, no_link) in [
+            (0, false, Some(true), 1, false),
+            (0, false, None, 1, false),
+            (0, false, Some(false), 0, true),
+            (0, true, None, 0, true),
+            (0, true, Some(true), 1, false),
+            (1, false, Some(false), 1, true),
+            (1, true, Some(true), 1, false),
+        ] {
+            let mut s = if had == 1 {
+                shares_with(1)
+            } else {
+                Shares::default()
+            };
+            (s.on, s.no_link) = (false, was);
+            s.opened(6683, link, 5, made).unwrap();
+            assert!(s.on && s.port == Some(6683));
+            let got = (s.links.len(), s.no_link);
+            assert_eq!(got, (count, no_link), "{had} {was} {link:?}");
+            assert_eq!(Shares::parse_file(&s.file_bytes()).unwrap(), s);
+        }
+        // on already (it waits): only a request from off takes "none" back
+        let mut s = Shares {
+            on: true,
+            no_link: true,
+            ..Shares::default()
+        };
+        s.opened(6683, Some(true), 5, made).unwrap();
+        assert!(s.no_link && s.links.is_empty());
+        s.on = false;
+        s.opened(6683, Some(true), 5, made).unwrap();
+        assert!(!s.no_link && s.links.len() == 1);
+        let mut s = Shares::default();
+        assert!(s.opened(6683, None, 5, || Err("no random".into())).is_err());
+    }
+
+    #[test]
+    fn a_request_to_share_is_parsed_strictly() {
+        let ask = |on, wait, link| Some(Ask { on, wait, link });
+        for (body, want) in [
+            (r#"{"on":true}"#, ask(true, false, true)),
+            (r#"{"on":false}"#, ask(false, false, true)),
+            (r#"{"on":true,"wait":true}"#, ask(true, true, true)),
+            (r#"{"on":true,"link":false}"#, ask(true, false, false)),
+            (r#"{"on":true,"link":true}"#, ask(true, false, true)),
+            (
+                r#"{"on":true,"wait":true,"link":false}"#,
+                ask(true, true, false),
+            ),
+            (r#"{"on":true,"link":0}"#, None),
+            (r#"{"on":true,"link":null}"#, None),
+            (r#"{"on":true,"wait":1}"#, None),
+            (r#"{"on":true,"wait":null}"#, None),
+            (r#"{"wait":true}"#, None),
+            (r#"{"on":"true"}"#, None),
+            (r#"{"on":1}"#, None),
+            (r#"{"link":false}"#, None),
+            ("[]", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_ask(body.as_bytes()), want, "{body}");
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ use std::{
 /// An unclaimed play link ends this long after it was made (seconds).
 pub const LIFE_S: u64 = 600;
 /// A clock set back by more than this ends it too: its age is not known any more.
-const SKEW_S: u64 = 60;
+pub const SKEW_S: u64 = 60;
 pub const MAX_PLAYS: usize = 8;
 /// A reveal whose answer was lost is sent again this often in all.
 const REVEALS: usize = 3;

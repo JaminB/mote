@@ -21,6 +21,7 @@
 
 use crate::{
     netguard::v4_private,
+    playlink::{Now, SKEW_S},
     remotes::{etag_ok, ipv4_strict, Scope, MAX_REMOTES},
     share::clean_name,
 };
@@ -946,6 +947,31 @@ impl Host {
     }
 }
 
+/// Visible on one network until a time, by the owner's press (`PUT /nearby` with `for`). Apart from
+/// `visible` and `nets`, so its end changes nothing the owner chose without an end, and a bridge that
+/// does not know of it is not visible by it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Brief {
+    pub net: String,
+    /// Unix seconds: the press, and the end.
+    pub from: u64,
+    pub until: u64,
+    /// The end in this run's milliseconds. Never saved: 0, over, until `Data::settle` counts it from
+    /// the times above.
+    pub end: u64,
+}
+
+/// How long `for` may be, in seconds.
+pub const BRIEF_S: std::ops::RangeInclusive<u64> = 60..=600;
+
+impl Brief {
+    /// Over by either clock is over, as for a play link: this run's cannot be set back, but on some
+    /// systems stands still while the computer sleeps.
+    fn over_at(&self, secs: u64) -> bool {
+        secs >= self.until || secs + SKEW_S < self.from
+    }
+}
+
 /// What `nearby.json` holds. The secrets are why it is written owner-only, and why nothing that
 /// carries one derives `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -954,6 +980,7 @@ pub struct Data {
     pub visible: bool,
     pub asks: bool,
     pub nets: Vec<String>,
+    pub brief: Option<Brief>,
     pub pairs: Vec<Pair>,
     pub blocked: Vec<Blocked>,
     pub hosts: Vec<Host>,
@@ -966,6 +993,7 @@ impl Default for Data {
             visible: false,
             asks: true,
             nets: vec![],
+            brief: None,
             pairs: vec![],
             blocked: vec![],
             hosts: vec![],
@@ -1018,8 +1046,12 @@ impl Data {
                         "alt": h.alt.map(|a| a.to_string()), "name": h.name, "added": h.added })
             })
             .collect();
+        let brief = self
+            .brief
+            .as_ref()
+            .map(|b| json!({ "net": b.net, "from": b.from, "until": b.until }));
         let v = json!({ "v": VERSION, "bid": self.bid, "visible": self.visible, "asks": self.asks,
-                        "nets": self.nets, "pairs": pairs, "blocked": blocked, "hosts": hosts });
+                        "nets": self.nets, "brief": brief, "pairs": pairs, "blocked": blocked, "hosts": hosts });
         serde_json::to_vec_pretty(&v).unwrap_or_default()
     }
 
@@ -1047,6 +1079,8 @@ impl Data {
                 .map(|n| n.as_str().filter(|n| cidr_ok(n)).map(str::to_string))
                 .collect::<Option<_>>()
                 .ok_or("bad network")?,
+            // none in a file from before 0.11; one that cannot be read is none: hidden, and no reason to lose the pairs
+            brief: m.get("brief").and_then(parse_brief),
             pairs: list("pairs")?
                 .iter()
                 .map(parse_pair)
@@ -1075,9 +1109,10 @@ impl Data {
         Ok(d)
     }
 
-    /// Findable on `net` from now on (the 4 networks chosen last are remembered).
+    /// Findable on `net` from now on, without an end (the 4 networks chosen last are remembered).
     pub fn show_on(&mut self, net: &str) {
         self.visible = true;
+        self.brief = None;
         self.nets.retain(|n| n != net);
         self.nets.push(net.to_string());
         if self.nets.len() > MAX_NETS {
@@ -1085,10 +1120,43 @@ impl Data {
         }
     }
 
+    /// Findable on `net` for `secs` from now, and nowhere it was not findable before. Where it is findable
+    /// without an end already, that stays: this never takes the owner's own choice away.
+    pub fn show_for(&mut self, net: &str, secs: u64, (mono, now): Now) {
+        if self.visible && self.nets.iter().any(|n| n == net) {
+            return;
+        }
+        self.brief = Some(Brief {
+            net: net.to_string(),
+            from: now,
+            until: now + secs,
+            end: mono + secs * 1000,
+        });
+    }
+
+    /// Drops the time to be visible for once it is over by either clock, for good. After a restart (`fresh`)
+    /// what is left of it is counted from the file. -> whether it was dropped: then the file is to be written
+    pub fn settle(&mut self, (mono, secs): Now, fresh: bool) -> bool {
+        let Some(b) = &mut self.brief else {
+            return false;
+        };
+        if !b.over_at(secs) {
+            // at most 660 s: what lies further ahead was over by the line above
+            let left = mono + (b.until - secs) * 1000;
+            b.end = if fresh { left } else { b.end.min(left) };
+            if mono < b.end {
+                return false;
+            }
+        }
+        self.brief = None;
+        true
+    }
+
     /// Not findable any more, and not on `now`, the networks this machine is on, when it is made findable
     /// again elsewhere: a VPN's, saved by 0.10.0, would otherwise come back with the home network.
     pub fn hide(&mut self, now: &[String]) {
         self.visible = false;
+        self.brief = None;
         self.nets.retain(|n| !now.contains(n));
     }
 
@@ -1121,6 +1189,19 @@ fn stored_bid(e: &Value) -> Option<String> {
 fn stored_pid(e: &Value) -> Option<String> {
     let p = e.get("pid")?.as_str()?;
     pid_ok(p).then(|| p.to_string())
+}
+
+fn parse_brief(e: &Value) -> Option<Brief> {
+    let m = e.as_object()?;
+    let (from, until) = (m.get("from")?.as_u64()?, m.get("until")?.as_u64()?);
+    BRIEF_S
+        .contains(&until.checked_sub(from)?)
+        .then_some(Brief {
+            net: text(m, "net").filter(|n| cidr_ok(n))?.to_string(),
+            from,
+            until,
+            end: 0,
+        })
 }
 
 fn parse_pair(e: &Value) -> Option<Pair> {
@@ -1265,11 +1346,22 @@ pub enum Change {
     Asks(bool),
     /// Visible on the network this machine is on now.
     Here,
+    /// The same, for so many seconds.
+    HereFor(u64),
 }
 
-/// Exactly one of `{"visible": bool}`, `{"asks": bool}`, `{"here": true}`.
+/// Exactly one of `{"visible": bool}`, `{"asks": bool}`, `{"here": true}`, or `{"here": true, "for": 60..600}`.
+/// A bridge before 0.11 refuses the last one, so it is never taken for "without an end".
 pub fn parse_change(b: &[u8]) -> Option<Change> {
-    let m = object(b).filter(|m| m.len() == 1)?;
+    let m = object(b)?;
+    if let Some(secs) = m.get("for") {
+        let here = m.len() == 2 && m.get("here") == Some(&Value::Bool(true));
+        let secs = secs.as_u64().filter(|s| BRIEF_S.contains(s))?;
+        return here.then_some(Change::HereFor(secs));
+    }
+    if m.len() != 1 {
+        return None;
+    }
     let (k, v) = m.iter().next()?;
     match (k.as_str(), v.as_bool()?) {
         ("visible", on) => Some(Change::Visible(on)),
@@ -1709,6 +1801,8 @@ pub struct Nearby {
     used: HashMap<String, (u64, IpAddr)>,
     seen: Vec<Found>,
     pub out: Vec<Out>,
+    /// A time to be visible for is over, and the file does not say so yet.
+    pub unsaved: bool,
 }
 
 impl Nearby {
@@ -1733,6 +1827,7 @@ impl Nearby {
             used: HashMap::new(),
             seen: vec![],
             out: vec![],
+            unsaved: false,
         };
         Ok((n, fresh))
     }
@@ -1764,6 +1859,27 @@ impl Nearby {
         links_of(nets, src).any(|n| self.data.nets.contains(&n.cidr()))
     }
 
+    /// `Data::settle`, before each look at who can find this bridge.
+    pub fn settle(&mut self, now: Now) {
+        self.unsaved |= self.data.settle(now, false);
+    }
+
+    /// The network this bridge is visible on for a time, while that time runs.
+    fn brief_net(&self, now: u64) -> Option<&Brief> {
+        self.data.brief.as_ref().filter(|b| now < b.end)
+    }
+
+    /// Is `src` on the network this bridge is visible on for a time?
+    fn shown_briefly(&self, now: u64, nets: &[Net], src: Ipv4Addr) -> bool {
+        self.brief_net(now)
+            .is_some_and(|b| links_of(nets, src).any(|n| n.cidr() == b.net))
+    }
+
+    /// May a bridge at `src` find this one now, and start to ask?
+    fn findable(&self, now: u64, nets: &[Net], src: Ipv4Addr) -> bool {
+        (self.data.visible && self.shown_on(nets, src)) || self.shown_briefly(now, nets, src)
+    }
+
     /// The answer to a search, or silence. `nets`: this machine's home networks.
     pub fn discovery(
         &mut self,
@@ -1775,7 +1891,7 @@ impl Nearby {
         port: u16,
     ) -> Option<Vec<u8>> {
         let nonce = parse_query(b)?;
-        if !self.data.visible || !self.shown_on(nets, src) || !self.replies.take(now, src) {
+        if !self.findable(now, nets, src) || !self.replies.take(now, src) {
             return None;
         }
         Some(reply_for(&nonce, &self.data.bid, name, port, &self.key.pk))
@@ -1788,7 +1904,9 @@ impl Nearby {
         let allowed = self.asks.iter().any(|a| a.pk == k.pk && !a.open());
         // hidden since: a request already here goes on, for the address it came from
         let known = self.asks.iter().any(|a| a.pk == k.pk && a.ip == src);
-        let reached = self.shown_on(nets, src) || (known && on_link(nets, src).is_some());
+        let findable = self.findable(now, nets, src);
+        let reached =
+            findable || self.shown_on(nets, src) || (known && on_link(nets, src).is_some());
         if !(self.data.asks || allowed) || !reached {
             return nothing();
         }
@@ -1805,7 +1923,7 @@ impl Nearby {
         }
         // a value without its commitment is an ask that ended here; and while hidden, whoever
         // found this bridge earlier starts nothing new
-        if k.gn.is_some() || !self.data.visible {
+        if k.gn.is_some() || !findable {
             return nothing();
         }
         // one request per address: a new one takes the place of the last
@@ -2366,13 +2484,18 @@ impl Nearby {
             .map(|b| json!({ "bid": b.bid, "name": b.name, "at": b.at }))
             .collect();
         let out: Vec<Value> = self.out.iter().map(|o| o.to_json(now)).collect();
-        let allowed = f.here.as_ref().is_some_and(|h| d.nets.contains(h));
+        // for a time, on a network this machine is on now
+        let brief = self.brief_net(now).filter(|b| f.nets.contains(&b.net));
+        let visible = d.visible || brief.is_some();
+        // networks remembered while hidden count only for a bridge that is not visible at all
+        let on = |n: &String| {
+            brief.is_some_and(|b| b.net == *n) || ((d.visible || !visible) && d.nets.contains(n))
+        };
+        let left = brief.map(|b| (b.end - now).div_ceil(1000));
+        let allowed = f.here.as_ref().is_some_and(on);
         // whom `shown_on` answers beside: those on a VPN, for one
-        let elsewhere = f
-            .nets
-            .iter()
-            .any(|n| Some(n) != f.here.as_ref() && d.nets.contains(n));
-        json!({ "available": true, "name": f.name, "visible": d.visible, "asks": d.asks,
+        let elsewhere = f.nets.iter().any(|n| Some(n) != f.here.as_ref() && on(n));
+        json!({ "available": true, "name": f.name, "visible": visible, "left": left, "asks": d.asks,
                 "net": { "here": f.here, "allowed": allowed, "elsewhere": elsewhere }, "port": f.port, "pairs": pairs,
                 "blocked": blocked, "asking": asking, "out": out, "held": self.held.len(),
                 "lends": true })
@@ -3382,6 +3505,222 @@ mod tests {
         assert_ne!(b, seal(&s, "p3f9c0a6", n, b"{\"v\":1}".to_vec()).unwrap());
     }
 
+    const HOME: &str = "192.168.1.0/24";
+    const NOW: u64 = 1_800_000_000;
+
+    /// Is it found from there, `ms` into the run and `secs` after `NOW`? As `api::answer_to` asks.
+    fn found_at(n: &mut Nearby, src: &str, ms: u64, secs: u64) -> bool {
+        n.settle((ms, NOW + secs));
+        n.replies = Window::new(1, 1000, 20, 1000);
+        n.discovery(ms, &query(NONCE), ip(src), &home(), "x", 6683)
+            .is_some()
+    }
+
+    fn hidden() -> Nearby {
+        let mut n = host();
+        n.data.hide(&[HOME.into()]);
+        n
+    }
+
+    #[test]
+    fn visible_for_a_time_ends_by_itself_and_only_there() {
+        let mut n = hidden();
+        let src = "192.168.1.33";
+        assert!(!found_at(&mut n, src, 0, 0));
+        n.data.show_for(HOME, 600, (5_000, NOW));
+        assert!(!n.data.visible && n.data.nets.is_empty(), "nothing else");
+        assert!(found_at(&mut n, src, 5_000, 0));
+        assert!(!found_at(&mut n, "192.168.2.33", 5_000, 0));
+        assert!(!found_at(&mut n, "100.101.102.103", 5_000, 0));
+        assert!(found_at(&mut n, src, 604_999, 599));
+        // the end counts by itself, before anything was settled
+        assert!(n.findable(604_999, &home(), ip(src)));
+        assert!(!n.findable(605_000, &home(), ip(src)));
+        assert!(!n.unsaved);
+        assert!(!found_at(&mut n, src, 605_000, 600));
+        assert!(n.unsaved && n.data.brief.is_none(), "the file is to say so");
+        assert!(!found_at(&mut n, src, 605_000, 0), "over for good");
+    }
+
+    /// The run's clock may stand still while the computer sleeps, and the other one can be set.
+    #[test]
+    fn over_by_either_clock_is_over() {
+        let src = "192.168.1.33";
+        for (ms, secs, found) in [
+            (0, 0, true),
+            (1_000, 600, false),
+            (600_000, 1, false),
+            (1_000, 86_400, false),
+        ] {
+            let mut n = hidden();
+            n.data.show_for(HOME, 600, (0, NOW));
+            assert_eq!(found_at(&mut n, src, ms, secs), found, "{ms} {secs}");
+        }
+        // slept for 500 s: only the rest is left, also when the clock is set back a little after it
+        let mut n = hidden();
+        n.data.show_for(HOME, 600, (0, NOW));
+        assert!(found_at(&mut n, src, 1_000, 500));
+        assert!(found_at(&mut n, src, 100_999, 0));
+        assert!(!found_at(&mut n, src, 101_000, 0));
+        let mut n = hidden();
+        n.data.show_for(HOME, 600, (0, NOW));
+        n.settle((1, NOW - SKEW_S - 1));
+        assert!(n.data.brief.is_none(), "set back far");
+    }
+
+    #[test]
+    fn a_restart_keeps_the_rest_of_the_time_and_no_more() {
+        let mut d = hidden().data;
+        d.show_for(HOME, 600, (77_000, NOW));
+        let file = d.file_bytes();
+        let start = |secs: u64| {
+            let mut d = Data::parse_file(&file).unwrap();
+            let over = d.settle((0, NOW + secs), true);
+            let mut n = Nearby::new(d).unwrap().0;
+            assert_eq!(n.data.brief.is_none(), over);
+            let left = n.view(0, &facts())["left"].clone();
+            (left, found_at(&mut n, "192.168.1.33", 0, secs))
+        };
+        assert_eq!(start(200), (json!(400), true));
+        assert_eq!(start(599), (json!(1), true));
+        assert_eq!(start(600), (Value::Null, false));
+        // read but not settled: over, never open
+        let n = Nearby::new(Data::parse_file(&file).unwrap()).unwrap().0;
+        assert!(!n.findable(0, &home(), ip("192.168.1.33")));
+        // the clock was set back while it was off: at most the whole time again, or nothing
+        let mut d = Data::parse_file(&file).unwrap();
+        assert!(d.settle((0, NOW - SKEW_S - 1), true) && d.brief.is_none());
+        d.show_for(HOME, 600, (0, u64::MAX - 600));
+        assert!(d.settle((0, NOW), true) && d.brief.is_none(), "far ahead");
+    }
+
+    #[test]
+    fn a_time_never_changes_what_the_owner_chose_without_an_end() {
+        // visible here already: it stays so, and has no end
+        let mut n = host();
+        n.data.show_for(HOME, 60, (0, NOW));
+        assert!(n.data.brief.is_none() && found_at(&mut n, "192.168.1.33", 9_000_000, 9_000));
+        // visible elsewhere: that is still so after it
+        let mut n = host();
+        n.data.nets = vec!["10.1.0.0/16".into()];
+        n.data.show_for(HOME, 60, (0, NOW));
+        assert!(found_at(&mut n, "192.168.1.33", 0, 0));
+        assert!(!found_at(&mut n, "192.168.1.33", 60_000, 60));
+        assert!(n.data.visible && n.data.nets == ["10.1.0.0/16"]);
+        // hidden, with another network remembered: the time does not bring that one back
+        let mut n = hidden();
+        n.data.nets = vec!["192.168.1.0/24".into()];
+        n.data.show_for("192.168.9.0/24", 60, (0, NOW));
+        assert!(!found_at(&mut n, "192.168.1.33", 0, 0));
+        // the last press counts, and hide or "without an end" takes the time away
+        n.data.show_for(HOME, 600, (0, NOW));
+        n.data.show_for(HOME, 60, (0, NOW));
+        assert!(!found_at(&mut n, "192.168.1.33", 60_000, 60));
+        n.data.show_for(HOME, 600, (0, NOW));
+        n.data.hide(&[]);
+        assert!(n.data.brief.is_none());
+        n.data.show_for(HOME, 600, (0, NOW));
+        n.data.show_on(HOME);
+        assert!(n.data.brief.is_none() && n.data.visible);
+    }
+
+    #[test]
+    fn the_page_is_told_the_seconds_left() {
+        let mut n = hidden();
+        let see = |n: &mut Nearby, now: u64, here: &str, nets: &[&str]| {
+            let f = Facts {
+                here: Some(here.into()),
+                nets: nets.iter().map(|n| n.to_string()).collect(),
+                ..facts()
+            };
+            let v = n.view(now, &f);
+            json!([
+                v["visible"],
+                v["left"],
+                v["net"]["allowed"],
+                v["net"]["elsewhere"]
+            ])
+        };
+        let other = "10.1.0.0/16";
+        assert_eq!(
+            see(&mut n, 0, HOME, &[HOME]),
+            json!([false, null, false, false])
+        );
+        n.data.nets = vec![other.into()];
+        n.data.show_for(HOME, 60, (0, NOW));
+        assert_eq!(
+            see(&mut n, 1, HOME, &[HOME]),
+            json!([true, 60, true, false])
+        );
+        let both = [HOME, other];
+        assert_eq!(
+            see(&mut n, 59_999, HOME, &both),
+            json!([true, 1, true, false])
+        );
+        assert_eq!(see(&mut n, 1, other, &both), json!([true, 60, false, true]));
+        // this computer is on another network now: not visible, whatever is left
+        assert_eq!(
+            see(&mut n, 1, other, &[other]),
+            json!([false, null, true, false])
+        );
+        assert_eq!(
+            see(&mut n, 60_000, HOME, &[HOME]),
+            json!([false, null, false, false])
+        );
+        let mut n = host();
+        assert_eq!(
+            see(&mut n, 0, HOME, &[HOME]),
+            json!([true, null, true, false])
+        );
+    }
+
+    #[test]
+    fn a_bridge_can_ask_only_while_the_time_runs() {
+        let src = "192.168.1.33";
+        let mut n = hidden();
+        n.data.show_for(HOME, 60, (0, NOW));
+        let mut a = asker(&n);
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.2.33"), Step::Off);
+        assert_eq!(turn(&mut n, &mut a, 0, src), Step::Reveal);
+        assert_eq!(turn(&mut n, &mut a, 1, src), Step::Wait);
+        for now in [25_000, 50_000] {
+            assert_eq!(turn(&mut n, &mut a, now, src), Step::Wait);
+        }
+        let r = rid(&mut n, 50_001);
+        // over: a request on the owner's screen goes on, a new one gets nothing
+        n.settle((60_000, NOW + 60));
+        let mut b = asker(&n);
+        assert_eq!(turn(&mut n, &mut b, 60_000, "192.168.1.34"), Step::Off);
+        n.answer(60_001, 1, &verdict(&r, true, false), saved)
+            .unwrap();
+        assert!(matches!(turn(&mut n, &mut a, 62_000, src), Step::Yes(_)));
+    }
+
+    #[test]
+    fn a_time_to_be_visible_for_is_1_to_10_minutes_and_for_here_only() {
+        for (body, want) in [
+            (r#"{"here":true,"for":60}"#, Some(Change::HereFor(60))),
+            (r#"{"for":600,"here":true}"#, Some(Change::HereFor(600))),
+            (r#"{"here":true}"#, Some(Change::Here)),
+            (r#"{"visible":true}"#, Some(Change::Visible(true))),
+            (r#"{"here":true,"for":59}"#, None),
+            (r#"{"here":true,"for":601}"#, None),
+            (r#"{"here":true,"for":-60}"#, None),
+            (r#"{"here":true,"for":60.5}"#, None),
+            (r#"{"here":true,"for":"60"}"#, None),
+            (r#"{"here":true,"for":null}"#, None),
+            (r#"{"here":false,"for":60}"#, None),
+            (r#"{"visible":true,"for":60}"#, None),
+            (r#"{"asks":true,"for":60}"#, None),
+            (r#"{"for":60}"#, None),
+            (r#"{"here":true,"for":60,"asks":true}"#, None),
+            (r#"{"here":true,"asks":true}"#, None),
+            ("{}", None),
+        ] {
+            assert_eq!(parse_change(body.as_bytes()), want, "{body}");
+        }
+    }
+
     // ---- the file ----
 
     fn full_data() -> Data {
@@ -3390,6 +3729,12 @@ mod tests {
             visible: true,
             asks: false,
             nets: vec!["192.168.1.0/24".into(), "10.1.0.0/16".into()],
+            brief: Some(Brief {
+                net: "10.2.0.0/16".into(),
+                from: 1_000,
+                until: 1_600,
+                end: 0,
+            }),
             ..Data::default()
         };
         d.pairs.push(Pair {
@@ -3463,6 +3808,25 @@ mod tests {
             );
         }
         assert!(Data::parse_file(b"garbage").is_err());
+        // a `brief` that cannot be read (a later version's, or damaged) is none, and costs nothing else
+        for (what, with) in [
+            ("10.2.0.0/16", "10.2.0.7/16"),
+            ("10.2.0.0/16", "203.0.113.0/24"),
+            ("\"until\": 1600", "\"until\": 1601"),
+            ("\"until\": 1600", "\"until\": 1059"),
+            ("\"until\": 1600", "\"until\": 999"),
+            ("\"until\": 1600", "\"until\": null"),
+            ("\"from\": 1000", "\"from\": -1"),
+        ] {
+            let bad = ok.replacen(what, with, 1);
+            assert_ne!(bad, ok, "{what}");
+            let kept = Data {
+                brief: None,
+                ..full_data()
+            };
+            let read = Data::parse_file(bad.as_bytes()).unwrap();
+            assert!(read == kept, "{what} -> {with}");
+        }
         // a file from before 0.9 has no `stream`: it loads, with streaming off
         let old = ok.replacen(",\n      \"stream\": true", "", 1);
         assert!(!old.contains("stream"), "{old}");
@@ -3479,6 +3843,16 @@ mod tests {
         let read = Data::parse_file(old.as_bytes()).unwrap();
         assert!(!read.pairs[0].new && read.pairs[0].via.is_none());
         assert!(read.pairs[0].pid == d.pairs[0].pid);
+        // nor one from before 0.11 `brief`: nothing is visible for a time after the update
+        let mut old: Value = serde_json::from_slice(ok.as_bytes()).unwrap();
+        old.as_object_mut().unwrap().remove("brief").unwrap();
+        let read = Data::parse_file(old.to_string().as_bytes()).unwrap();
+        assert!(
+            read == Data {
+                brief: None,
+                ..full_data()
+            }
+        );
         let mut many = full_data();
         many.nets = (0..5).map(|i| format!("192.168.{i}.0/24")).collect();
         assert!(Data::parse_file(&many.file_bytes()).is_err());
