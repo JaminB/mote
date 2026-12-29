@@ -243,7 +243,7 @@ fn resumed(r: Restart) -> Result<(), Fail> {
 }
 
 /// The hold ends only when the torrent it is on could be loaded; else it stays, to be tried again.
-fn end_holds(
+pub(super) fn end_holds(
     store: &Store,
     hx: &str,
     files: &[usize],
@@ -251,6 +251,7 @@ fn end_holds(
 ) -> Result<(), Fail> {
     loaded?;
     store.clear_holds(hx, files);
+    store.unwatch(hx, files); // fetched again
     Ok(())
 }
 
