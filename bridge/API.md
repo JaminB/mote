@@ -1769,7 +1769,7 @@ A bridge without a link has to **ask**, on the home network only, and the owner 
 it: [Bridges nearby](#bridges-nearby). From 0.10 a [play link](#play-links-010) makes one device a pair that may also play.
 
 Access is by **link**: a random 128-bit key (OS RNG, 32 lowercase hex) with an id (`k` + 7 hex).
-At most 8 links; turning sharing on makes the first one. A link stays valid until revoked; there
+At most 8 links; turning sharing on makes the first one, unless the request says `"link": false` (0.11). A link stays valid until revoked; there
 is no expiry. Revoking it, or stopping sharing, takes effect at the next request.
 
 #### `GET /{token}/share`
@@ -1826,8 +1826,8 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 
 #### `PUT /{token}/share`
 
-Body `{"on": true}` or `{"on": false}`, with an optional boolean `wait` (0.10; default `false`; another type is
-`400`, as is a body without a boolean `on`). Answers like `GET /share`. `on: true` while already on changes
+Body `{"on": true}` or `{"on": false}`, with the optional booleans `wait` (0.10; default `false`) and `link` (0.11; default `true`);
+another type is `400`, as is a body without a boolean `on`. Answers like `GET /share`. `on: true` while already on changes
 nothing. When it cannot start now:
 
 - without `"wait": true`: `409` when this machine has no address to share at, `500` when the share port is taken,
@@ -1836,6 +1836,11 @@ nothing. When it cannot start now:
   "wanted": true` and a `waiting` word. Send it only from a page that shows `wanted` and `waiting` and can then send
   `{"on": false}`, which takes the wish back (`wait` means nothing with it). A bridge before 0.10 ignores
   the field and answers as in the first case.
+
+`{"on": true, "link": false}` (0.11) makes no first link: a [play link](#play-links-010) or a bridge that asks needs none. It is
+kept in `share.json`, so none is made at a later start either, until sharing is turned on from off without it. Links that are there
+stay, and while sharing is already on it changes nothing. A bridge before 0.11 ignores the field and makes a link; one that has `left` in
+`GET /nearby` knows it.
 
 `500` when `share.json` cannot be written; nothing changed then.
 
@@ -2281,7 +2286,7 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 #### `GET /{token}/nearby`
 
 ```json
-{ "available": true, "name": "DESK-PC", "visible": true, "asks": true, "port": true,
+{ "available": true, "name": "DESK-PC", "visible": true, "left": null, "asks": true, "port": true,
   "net": { "here": "192.168.1.0/24", "allowed": true, "elsewhere": false },
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
   "held": 0,
@@ -2299,6 +2304,8 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 - `stream` is the pair's "can play from here". `via` (0.10): the [play link](#play-links-010) that made this pair (its `id` in
   `GET /share`), else `null`. `new` (0.10): a play link made it and the owner has not acknowledged it; kept over restarts. Show it
   until then, with **remove**: whoever got hold of the code first would appear here.
+- `left` (0.11): seconds this bridge stays visible on a network it is on now when that has an end (`for`, below); `null` when it
+  is not visible, or visible without an end. `visible` and `net` count such a time too.
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
   `elsewhere` (0.10.1): also, or only, visible on another network this machine is on now (a VPN's, made visible on by 0.10.0).
 - `asking`: requests for the owner, oldest first. `clash`: an allowed bridge or another request has the same name.
@@ -2310,10 +2317,18 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 
 #### `PUT /{token}/nearby`
 
-Exactly one of `{"visible": bool}`, `{"asks": bool}`, `{"here": true}`. `here` and `visible: true` make this bridge visible
+Exactly one of `{"visible": bool}`, `{"asks": bool}`, `{"here": true}`, `{"here": true, "for": 60 to 600}`. `here` and `visible: true` make this bridge visible
 on the network it is on now (`409` when on none). `visible: false` also forgets the networks it is on now
 (0.10.1), so that a later `here` brings back only the one it is on then. `asks: false` drops what waits; a bridge allowed a moment ago is still told.
 Answers like `GET`.
+
+`for` (0.11): visible on this network for that many seconds only, a whole number (else `400`). The bridge ends it by itself, with no page
+open, and by whichever of its two clocks (its own run's and the computer's) is there first. A restart inside the time keeps the rest;
+after it nothing is left. The last such request counts. It changes nothing else: networks made visible without an end stay so, and
+where this bridge is visible without an end already the request changes nothing (`left` stays `null`). Hiding, `here` without `for`, and
+stopping sharing end it. A request begun before the end goes on after it, as after hiding. Another
+network with the same addresses counts as the same one. If the computer's clock was set back while the bridge was off, at most 11 minutes
+are left. A bridge before 0.11 answers `400`.
 
 After an update from 0.6 a bridge is not visible until its owner says so.
 
@@ -2473,9 +2488,9 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/bridge.pid              the process id of the bridge holding the data directory
 <data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
-<data>/share.json              sharing: on/off, its port, the links (keys) (written to share.json.tmp then renamed)
+<data>/share.json              sharing: on/off, its port, the links (keys), whether a first link is made by itself (0.11) (written to share.json.tmp then renamed)
 <data>/remotes.json            other bridges: addresses, port, key, name (written to remotes.json.tmp then renamed)
-<data>/nearby.json             this install's id, where it is visible, allowed and blocked bridges (and whether each
+<data>/nearby.json             this install's id, where it is visible and until when (0.11), allowed and blocked bridges (and whether each
                                may stream from this one, 0.9), and those that allowed this one, with the pairs'
                                secrets (owner-only like pairing.json)
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",

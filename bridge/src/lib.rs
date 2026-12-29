@@ -1219,8 +1219,10 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
 
 /// `<data>/nearby.json`, with an install id made on the first start.
 fn load_nearby(data: &Path) -> Option<nearby::Nearby> {
-    let d = share::load_file(data, nearby::FILE, api::now(), nearby::Data::parse_file)?;
-    let (n, fresh) = nearby::Nearby::new(d)
+    let mut d = share::load_file(data, nearby::FILE, api::now(), nearby::Data::parse_file)?;
+    // the bridge's own clock starts right after this
+    let over = d.settle((0, api::now()), true);
+    let (mut n, fresh) = nearby::Nearby::new(d)
         .map_err(|e| elogln!("nearby: {e}"))
         .ok()?;
     if fresh {
@@ -1228,6 +1230,7 @@ fn load_nearby(data: &Path) -> Option<nearby::Nearby> {
             elogln!("nearby: could not save {} ({e})", nearby::FILE);
         }
     }
+    n.unsaved = over;
     Some(n)
 }
 
