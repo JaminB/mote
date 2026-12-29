@@ -792,6 +792,18 @@ async fn sharing_goes_by_the_sign_in_and_can_be_turned_off() {
     restart(&mut k);
     assert_eq!(on(&k), false);
 
+    // the disk refuses: it holds at once, and is written as soon as that goes
+    k.state("ready").await;
+    k.net.set_share(0, true).await.unwrap();
+    let block = k.dir.join("data/net-example.json.tmp/x");
+    std::fs::create_dir_all(&block).unwrap();
+    k.net.set_share(0, false).await.unwrap();
+    assert_eq!(on(&k), false);
+    assert_eq!(now(&k)["share"]["saved"], false);
+    std::fs::remove_dir_all(block.parent().unwrap()).unwrap();
+    k.later(10_000);
+    until("written", || file(&k)["account"]["share"] == false).await;
+
     // turned off while another login waits for its answer: it holds for that one, and for the one that comes back
     k.net.set_share(0, true).await.unwrap();
     k.fake.script(|s| s.never_answers = true);

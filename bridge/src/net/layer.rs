@@ -206,7 +206,7 @@ struct Now {
     who: Who,
     /// Its file could not be read (`settings::Loaded::unread`).
     unread: bool,
-    /// "Off" is not in the file yet, and is written at this time of this run.
+    /// "Off", of the network or of its sharing, is not in the file yet, and is written at this time of this run.
     owed: Option<u64>,
     /// The account is being written down: no sign-in begins before.
     hold: bool,
@@ -621,13 +621,16 @@ impl Net {
                 st.nets[n].who.signed_out();
             }
         }
-        let saved = on_disk(|| self.save_settings(n));
-        if self.places.data.is_some() {
-            // or the next start would sign in again
-            let again = self.ms() + OWED;
-            self.st().nets[n].owed = (!on && !saved).then_some(again);
-        }
+        self.save_or_owe(n, !on);
         self.poke.notify_one();
+    }
+
+    /// `less`: what is turned off here would be on again after the next start, so it is tried until it is written.
+    fn save_or_owe(&self, n: usize, less: bool) {
+        if !on_disk(|| self.save_settings(n)) && less && self.places.data.is_some() {
+            let again = self.ms() + OWED;
+            self.st().nets[n].owed = Some(again);
+        }
     }
 
     /// May the owner's music be seen there? Takes effect first and is saved after. No sign-in begins or is taken back meanwhile.
@@ -643,7 +646,7 @@ impl Net {
         if !self.st().nets[n].who.set_share(on) {
             return Err(No::new(409, "signed-out"));
         }
-        on_disk(|| self.save_settings(n));
+        self.save_or_owe(n, !on);
         self.poke.notify_one();
         Ok(())
     }
