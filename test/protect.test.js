@@ -1,0 +1,180 @@
+import { describe, it, expect } from 'vitest'
+import { gateOf, GATE_TEXT } from '../js/gate.js'
+import { WEEK, MONTH, WAIT_MS, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, reminderOf, remindWords, remindRow } from '../js/protect.js'
+
+const CAN = { stop: true, vpn: true, proxy: true, why: null }
+const ONE = { id: 'a1', name: 'Tunnel One', kind: 'tunnel' }
+const TWO = { id: 'a2', name: 'Tunnel Two', kind: 'tunnel' }
+const V6 = { id: 'a3', name: 'Six Only', kind: 'tunnel', usable: false }
+const raw = (more = {}) => ({ v: 1, can: CAN, editable: true, way: 'direct', why: null, n: 1, rev: 1, set: false, stop: false, hold: null, proxy: null, offer: [ONE], ...more })
+const gate = (more, after) => ({ ...gateOf({ gate: raw(more) }), ...after })
+// gate.js does not know the word `choose`, `remind` or `can.look` yet: laid over its object as it will hand them out
+const choose = (more, after) => gate({ way: 'closed', ...more }, { why: 'choose', ...after })
+const android = { ...CAN, vpn: false, why: 'android' }
+const remind = (more = {}) => ({ age: WEEK, n: 0, never: false, ...more })
+const direct = (more, after) => gate(more, { remind: remind(), ...after })
+const rowOf = (g, id) => choiceModel(g).rows.find(r => r.id === id)
+
+describe('the choice', () => {
+  it('three rows, in order, nothing preselected, one line', () => {
+    const m = choiceModel(choose())
+    expect(m.line).toBe('Peers and trackers can see this computer’s address.')
+    expect(m.rows.map(r => [r.id, r.label, r.state])).toEqual([['vpn', 'set up a VPN', 'ready'], ['proxy', 'use a proxy', 'form'], ['off', 'go on without', 'ready']])
+    expect(m.canClose).toBe(true)
+    expect(m.rows.some(r => 'on' in r || 'checked' in r || 'selected' in r)).toBe(false)
+    expect(m.head).toBeUndefined()
+    expect(rowOf(choose(), 'off').follows).toBe(GATE_TEXT.holdOff)
+    expect(rowOf(choose(), 'proxy').follows).toBe(GATE_TEXT.proxyNone)
+  })
+  it.each([
+    ['one tunnel is held to at once', { offer: [ONE] }, 'ready', /only through Tunnel One/],
+    ['one unusable beside it changes nothing', { offer: [ONE, V6] }, 'ready', /Tunnel One/],
+    ['one that looks like no tunnel is chosen', { offer: [{ ...ONE, kind: 'ethernet' }] }, 'choose', GATE_TEXT.choose],
+    ['two are chosen from', { offer: [ONE, TWO] }, 'choose', GATE_TEXT.choose],
+    ['none', { offer: [] }, 'waiting', 'No VPN is on. Turn it on, Mote looks again.'],
+    ['IPv6 only', { offer: [V6] }, 'waiting', GATE_TEXT.noV4],
+    ['not looked yet', { offer: undefined }, 'looking', '']
+  ])('VPN row: %s', (_, more, state, follows) => {
+    const r = rowOf(choose(more), 'vpn')
+    expect(r.state).toBe(state)
+    if (follows instanceof RegExp) expect(r.follows).toMatch(follows); else expect(r.follows).toBe(follows)
+    expect(r.press?.id).toBe(state === 'ready' ? 'a1' : undefined)
+  })
+  it('without can.vpn no VPN row; on Android a sentence in its place; without can.proxy no proxy row', () => {
+    const ids = g => choiceModel(g).rows.map(r => r.id)
+    expect(ids(choose({ can: { ...CAN, vpn: false } }))).toEqual(['proxy', 'off'])
+    expect(rowOf(choose({ can: android }), 'vpn')).toEqual({ id: 'vpn', label: PROTECT_TEXT.vpn, follows: GATE_TEXT.android, state: 'say' })
+    expect(ids(choose({ can: { ...CAN, proxy: false } }))).toEqual(['vpn', 'off'])
+  })
+  it('the first run has the block only while the choice is open', () => {
+    expect(choiceModel(choose(), { first: true })).toMatchObject({ head: 'How torrents connect' })
+    expect(choiceModel(gate(), { first: true })).toBeNull()
+  })
+  it.each([
+    ['beside an older bridge', null],
+    ['open gate', gate()],
+    ['stopped', gate({ way: 'closed', why: 'stopped', stop: true })],
+    ['another device', choose({ editable: false })],
+    ['the bridge is silent', choose({}, { silent: true })],
+    ['only the short form', choose({}, { brief: true })]
+  ])('no choice: %s', (_, g) => { expect(choiceModel(g)).toBeNull() })
+  it('a remote and another device are told where', () => {
+    const where = 'This has to be chosen on the computer Mote runs on.'
+    expect(notHere(choose({ editable: false }))).toBe(where)
+    expect(notHere(choose(), { remote: true })).toBe(where)
+    expect(notHere(choose())).toBe('')
+    for (const g of [null, gate({ editable: false }), choose({ editable: false }, { brief: true })]) expect(notHere(g)).toBe('')
+  })
+})
+
+describe('a press that meets the choice', () => {
+  it.each([
+    ['by hand', choose(), { byHand: true }, 'sheet'],
+    ['not by hand (a plugin, a restore)', choose(), {}, null],
+    ['no sheet while the first run is shown', choose(), { byHand: true, firstRun: true }, 'wait'],
+    ['another device', choose({ editable: false }), { byHand: true }, 'told'],
+    ['a remote', choose(), { remote: true }, 'told'],
+    ['chosen in the first run: no sheet ever', gate(), { byHand: true }, null],
+    ['beside an older bridge', null, { byHand: true }, null]
+  ])('%s', (_, g, how, want) => {
+    expect(atPress(g, how)).toBe(want)
+  })
+  it('closing sends nothing, and the next press asks again', () => {
+    expect(choiceModel(choose()).canClose).toBe(true)
+    const w = waitingPress(); w.keep('play', 0); w.drop()
+    expect(w.look(gate(), 1)).toEqual({ act: 'drop' })
+    expect(atPress(choose(), { byHand: true })).toBe('sheet')
+  })
+})
+
+describe('the press that waits', () => {
+  const vpn = gate({ way: 'vpn', hold: { kind: 'vpn', name: 'Tunnel One' } })
+  const proxy = gate({ way: 'proxy', proxy: { host: 'proxy.example.org', port: 1080 } })
+  const starting = gate({ way: 'closed', why: 'starting' })
+  it.each([['off', [gate()]], ['vpn', [vpn]], ['proxy, after a restart', [choose(), null, choose({}, { silent: true }), starting, proxy]]])('%s: done once', (_, reads) => {
+    const w = waitingPress(); w.keep('play', 0)
+    for (const g of reads.slice(0, -1)) expect(w.look(g, 1000)).toEqual({ act: 'wait' })
+    expect(w.look(reads.at(-1), 2000)).toEqual({ act: 'again', press: 'play' })
+    expect(w.look(reads.at(-1), 2001)).toEqual({ act: 'drop' })
+  })
+  it('closed for another reason says why, and drops it', () => {
+    const w = waitingPress(); w.keep('play', 0)
+    expect(w.look(gate({ way: 'closed', why: 'stopped', stop: true }), 1)).toEqual({ act: 'say', text: 'You stopped all torrent traffic and plugin requests.' })
+    expect(w.look(gate(), 2)).toEqual({ act: 'drop' })
+  })
+  it('after two minutes it is dropped, also with a clock set back', () => {
+    const kept = pendingPress.keep('play', 1000)
+    expect(pendingPress.due(kept, gate(), 1000 + WAIT_MS)).toBe('again')
+    expect(pendingPress.due(kept, gate(), 1001 + WAIT_MS)).toBe('drop')
+    expect(pendingPress.due(kept, choose(), 1001 + WAIT_MS)).toBe('drop')
+    expect(pendingPress.due(kept, gate(), 999)).toBe('drop')
+    expect(pendingPress.due(null, gate(), 0)).toBe('drop')
+    expect(WAIT_MS).toBe(2 * 60 * 1000)
+  })
+  it('only the newest press waits', () => {
+    const w = waitingPress(); w.keep('first', 0); w.keep('second', 1)
+    expect(w.look(gate(), 2)).toEqual({ act: 'again', press: 'second' })
+  })
+})
+
+describe('the reminder', () => {
+  const at = (g, more) => reminderOf({ gate: g, byHand: true, ...more })
+  const due = { kind: 'remind', android: false }
+  const aged = (age, n = 0, never = false) => direct({}, { remind: { age, n, never } })
+  it('the times', () => { expect([WEEK, MONTH]).toEqual([604800, 2592000]) })
+  it.each([
+    ['held', gate({ way: 'vpn', hold: { kind: 'vpn', name: 'Tunnel One' } }, { remind: remind() })],
+    ['proxy', gate({ way: 'proxy', proxy: { host: 'proxy.example.org', port: 1080 } }, { remind: remind() })],
+    ['a hold on an answer that says direct', direct({ hold: { kind: 'vpn', name: 'Tunnel One' } })],
+    ['a proxy on an answer that says direct', direct({ proxy: { host: 'proxy.example.org', port: 1080 } })],
+    ['closed', gate({ way: 'closed', why: 'stopped', stop: true }, { remind: remind() })],
+    ['the choice is open', choose({}, { remind: remind() })],
+    ['a VPN running', direct({ vpn: 'likely' })],
+    ['too early after a choice (6 days)', aged(6 * 86400)],
+    ['a second short of the week', aged(WEEK - 1)],
+    ['too early after a reminder (29 days)', aged(29 * 86400, 1)],
+    ['never', aged(MONTH, 0, true)],
+    ['never is not said', direct({}, { remind: { age: MONTH, n: 0 } })],
+    ['a clock set back: age 0', aged(0)],
+    ['an age that is no number', aged('9999999')],
+    ['NaN', aged(NaN)],
+    ['no remind (an older bridge)', gate()],
+    ['another device', direct({ editable: false })],
+    ['nothing to offer', direct({ can: { stop: true } })],
+    ['the bridge is silent', direct({}, { silent: true })],
+    ['only the short form', direct({}, { brief: true })],
+    ['no gate', null]
+  ])('none: %s', (_, g) => { expect(at(g)).toBeNull() })
+  it.each([
+    ['due (7 days)', aged(WEEK)],
+    ['due after a reminder (30 days)', aged(30 * 86400, 1)],
+    ['a VPN not seen', direct({ vpn: 'unknown' })],
+    ['only a proxy can be offered', direct({ can: { ...CAN, vpn: false } })],
+    ['only a VPN can be offered', direct({ can: { ...CAN, proxy: false } })]
+  ])('due: %s', (_, g) => { expect(at(g)).toEqual(due) })
+  it.each([
+    ['not by hand', { byHand: false }],
+    ['playing', { playing: true }],
+    ['a remote', { remote: true }]
+  ])('none: %s', (_, more) => {
+    expect(at(direct())).toEqual(due)
+    expect(at(direct(), more)).toBeNull()
+  })
+  it('a press that says nothing is not by hand', () => { expect(reminderOf({ gate: direct() })).toBeNull() })
+  it('Android: says that it cannot see, by either sign', () => {
+    expect(at(direct({ can: android }))).toEqual({ kind: 'remind', android: true })
+    expect(at(direct({}, { can: { vpn: false, proxy: true, look: false } }))).toEqual({ kind: 'remind', android: true })
+    expect(remindWords({ android: true }).text).toBe(`${GATE_TEXT.advice} Mote cannot see on Android whether a VPN is on.`)
+    expect(remindWords({ android: false }).text).toBe(GATE_TEXT.advice)
+    expect(remindWords(due).acts.map(a => [a.id, a.label])).toEqual([['more', 'what can be done'], ['hint', 'not now'], ['never', 'don’t remind me']])
+  })
+  it('the settings row undoes never, and only never', () => {
+    expect(remindRow(aged(0, 0, true))).toMatchObject({ label: 'remind me about a VPN or proxy', acts: [{ id: 'again' }] })
+    for (const g of [null, aged(0), gate(), direct({ editable: false }, { remind: remind({ never: true }) })]) expect(remindRow(g)).toBeNull()
+  })
+})
+
+it('no text promises anything', () => {
+  const all = [PROTECT_TEXT, ...[{ offer: [ONE] }, { offer: [] }, { offer: [V6] }, { offer: [ONE, TWO] }, { can: android }].map(m => choiceModel(choose(m), { first: true })), remindWords({ android: true })]
+  expect(JSON.stringify(all)).not.toMatch(/safe|anonym|protected/i)
+})
