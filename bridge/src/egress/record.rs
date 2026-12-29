@@ -12,7 +12,7 @@ use crate::pairing::private_tmp;
 use serde_json::{json, Map, Value};
 use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const FILE: &str = "gate.json";
@@ -459,7 +459,7 @@ fn over(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
     // `\\?\` paths, which may be of any length
     let dir = std::fs::canonicalize(dir)?;
     let wide = |name: &str| -> Vec<u16> {
-        let p: PathBuf = dir.join(name);
+        let p = dir.join(name);
         p.as_os_str().encode_wide().chain([0]).collect()
     };
     let (from, to) = (wide(from), wide(to));
