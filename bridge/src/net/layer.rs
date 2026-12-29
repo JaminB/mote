@@ -1963,7 +1963,7 @@ impl Net {
             }
         }
         // what somebody reads comes first
-        let mut all: Vec<(bool, String, usize)> = Vec::new();
+        let (mut all, mut rest): (Vec<(String, usize)>, Vec<_>) = Default::default();
         for (h, item) in &st.items {
             for (i, f) in item.files.iter().enumerate() {
                 let l = st.live.get(&(h.clone(), i));
@@ -1971,12 +1971,14 @@ impl Net {
                     || (f.full() && !f.whole())
                     || l.is_some_and(|l| !l.jobs.is_empty() || !l.reads.is_empty() || l.finish)
                 {
-                    all.push((l.is_none_or(|l| l.reads.is_empty()), h.clone(), i));
+                    let read = l.is_some_and(|l| !l.reads.is_empty());
+                    let to = if read { &mut all } else { &mut rest };
+                    to.push((h.clone(), i));
                 }
             }
         }
-        all.sort();
-        for (_, h, i) in all {
+        all.append(&mut rest);
+        for (h, i) in all {
             let State { items, live, .. } = &mut *st;
             let Some(item) = items.get_mut(&h) else {
                 continue;
