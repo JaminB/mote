@@ -203,6 +203,18 @@ Only a browser on the bridge's own computer can choose. Another device, or a rem
 
 While the choice is open, a browser that has heard of it starts no torrent and sends no plugin request itself when the bridge is away, as after a stop.
 
+### The reminder
+
+If torrents go out on the computer's normal connection and Mote sees no VPN running, it reminds you from time to time, with a line at the top of the page: first a week after your choice (or after the update, on an installation that was there before), then about once a month. No released bridge does this yet.
+
+It comes only when you start a torrent yourself, on the bridge's own computer, and after the start is under way. It does not come while something plays, at a remote's press, or for a torrent that a plugin or another page started. It stops nothing and delays nothing. It is not shown while a film is open: it comes when the player is closed. A line you do not answer comes at most once a day in the same browser.
+
+- **what can be done** opens the same three choices as before the first torrent. Opening them counts as an answer, whether you choose one or not.
+- **not now** puts it away until the next time.
+- **don't remind me** ends it. To undo that, press **remind me about a VPN or proxy** on the **network** tab.
+
+Mote can miss a VPN, for example one that runs in your router. On Android it cannot see whether one is on, and says so.
+
 ### Torrents only through a VPN
 
 On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it; no released bridge can yet.
@@ -301,7 +313,7 @@ Self-update has not been run from a real signed release yet.
 
 On Windows a running program cannot delete itself: run from the installed copy, `--uninstall` removes the start-at-login entry and names the folder to delete once it has quit (`%LOCALAPPDATA%\Programs\mote`). Uninstalling has not been run by hand yet.
 
-To go back to an older version, see [Troubleshooting](troubleshooting.md#going-back-to-an-older-bridge).
+To go back to an older version, see [Troubleshooting](troubleshooting.md#going-back-to-an-older-bridge). A bridge before 0.11 does not know the choice how torrents connect: it loads them directly, also where you have not chosen yet.
 
 ## Start flags
 

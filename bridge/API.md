@@ -1472,11 +1472,11 @@ time in one run on only the owner opens it, and `why` stays `vpn-turned` also wh
 of this computer has the same address, so nobody can say which of the two is used: it opens when one of them ends), `unsupported` (a VPN is set, and this system cannot hold to one), and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
 under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
 while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
-set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
+set anything here, `true` also when it is off again or cannot be read, and while a new installation has still to choose (`choose`). `editable`: this page may change it (below). `can.why`:
 why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7), and everywhere until
 this was tried with a real VPN (`HOLD` in `bound.rs`). `can.look`: whether this
 system lets the bridge see its connections; `false` on Android, where `vpn` is `unknown` whatever is on. `remind`: how many seconds ago the owner last chose or answered a reminder
-(or this bridge first knew of it), how many reminders he has answered since the last choice, and whether he wants none; `null` where this page may not change the gate. When to remind is the page's to
+(or this bridge first knew of it; a clock that was set back or was not set yet counts from when it is right), how many reminders he has answered since the last choice, and whether he wants none; `null` where this page may not change the gate. When to remind is the page's to
 say. `hint`, for a page from before that: `n` is 0 and `never` is `false`.
 
 Under a VPN hold `hold` is `{ "kind": "tunnel", "name": "...", "there": true, "v6": false }`: `kind` as in `offer`, `there` says whether the connection is up (its change
@@ -1521,13 +1521,14 @@ the empty `gate.held` could be written: then the stop ends with this run, as a V
 writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
 if `gate.held` could not be taken away, so that this run is open and the next start is not. With a full disk, free space first: until
 something can be written, a start that finds that file stays closed. Changes count in the order in which they arrived.
+An answer to a reminder (`hint`) that got `500` counts for this run too: `remind` says so, `saved` does not speak of it, and the next start does not know it.
 Errors are `{"error": "<word>"}`.
 
 **The choice of a new installation.** The first start in a data directory in which no bridge has run writes `"ask": true` into `gate.json`, before any other
 file. Until the owner has chosen, the gate is `closed` with `why` `choose`: torrents and networks of peers send nothing, whoever adds them; plugins'
 requests (and a `.torrent` by address) go on. `{"off": true}`, a VPN or a proxy is the choice, once it is saved; the stop, "go on" and `hint` are none. A page can close
 its question without an answer, and nothing is sent then. A directory with any file of an earlier run is never asked, nor is one whose `gate.json` was
-lost. If the mark cannot be written, nothing is asked. A second bridge and one with `--no-cache` wait with the bridge whose directory it is.
+lost, nor one beside a cache with the engine's list (`.session`) or a folder for kept files. A plugin's request that is under way goes on after `{"off": true}` and ends under a VPN. If the mark cannot be written, nothing is asked. A second bridge and one with `--no-cache` wait with the bridge whose directory it is.
 
 **Holding to a VPN** (`bound.rs`, `watch.rs`, `dns.rs`; Windows, macOS, Linux). Every socket for torrents and plugins is tied to that connection by the system and
 bound to its IPv4 address, so none can leave by another. Once a second, and whenever the system tells of a change, the bridge looks which
@@ -2605,7 +2606,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/gate.held               empty; there while gate.json holds something. gate.json gone with this still here is closed
 <data>/gate.hint               when the owner was last asked about a VPN or a proxy: {"v":2,"at","n","never"}; owner-only, says
                                nothing about the gate. There from the first start of 0.11.0 on. One that cannot be read
-                               counts as answered now; one of a newer bridge is left alone
+                               counts as answered now and is read again before it is written; one of a newer bridge is
+                               never written over (answers then count for that run: `500` `not-saved`)
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
                                dht.json.tmp.<pid> then renamed); none in a temporary run. One that is not JSON is
                                set aside as dht.json.unusable-<time> and the table starts empty; one that cannot be

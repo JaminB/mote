@@ -83,7 +83,7 @@ struct Inner {
     /// Held over the file and what follows from it: neither two changes nor one and a reading may cross.
     file: Mutex<()>,
     /// When the page may remind of a VPN or a proxy.
-    times: Mutex<Times>,
+    times: Mutex<ask::Kept>,
     /// The owner asked for a way that this session cannot take: the restart for it does not wait.
     pressed: AtomicBool,
     /// The record is being written: no restart now.
@@ -203,7 +203,7 @@ impl Gate {
         let now = crate::api::now();
         let times = match &place.dir {
             Some(d) if place.mine => ask::times(d, now),
-            _ => remind::answered_now(now),
+            _ => ask::Kept::none(now),
         };
         Gate(Arc::new(Inner {
             place,
@@ -475,18 +475,18 @@ impl Gate {
         dir: &std::path::Path,
         to: impl FnOnce(Times, u64) -> Times,
     ) -> io::Result<()> {
-        let new = {
-            let mut t = self.0.times.lock().unwrap();
-            *t = to(*t, crate::api::now());
-            *t
-        };
-        ask::keep_times(dir, &new)
+        // only under `file` does anything change it
+        let was = *self.0.times.lock().unwrap();
+        let (new, done) = ask::change_times(dir, was, crate::api::now(), to);
+        *self.0.times.lock().unwrap() = new;
+        done
     }
 
-    /// The clock was set back: the wait begins now, also for the next run.
+    /// The clock was set back, or was not set at the start: the wait begins now, also for the next run.
     async fn mend_times(&self) {
-        let later = self.0.times.lock().unwrap().at > crate::api::now();
-        if !later || self.own().is_none() {
+        let t = self.0.times.lock().unwrap().t;
+        let wrong = remind::mend(t, crate::api::now()).1;
+        if !wrong || self.own().is_none() {
             return;
         }
         let gate = self.clone();
@@ -614,7 +614,7 @@ impl Gate {
             true => "likely",
             false => "unknown",
         });
-        let t = *self.0.times.lock().unwrap();
+        let t = self.0.times.lock().unwrap().t;
         v["remind"] = match own && keeps {
             true => remind::to_json(&t, crate::api::now()),
             false => Value::Null,
@@ -887,20 +887,27 @@ impl Gate {
         leaves(who, &p.way).map(|on| (p.n, on))
     }
 
-    /// `work`, which ends at the next change of the way unless the gate does not hold such traffic.
+    /// `work`, which ends at the next change of the way unless the gate does not hold such traffic. Only a choice to go
+    /// on without a hold leaves a plugin's request alone.
     pub async fn run<T>(&self, who: Purpose, work: impl Future<Output = T>) -> Result<T, GateErr> {
         let mut state = self.state();
-        leaves(who, &state.borrow_and_update().way)?;
+        let mut was = state.borrow_and_update().clone();
+        leaves(who, &was.way)?;
         let free = way::policy(who, &Way::Closed(Why::Starting)) == Route::Plain;
         let ended = async {
             // the other end is in `self`
             while state.changed().await.is_ok() {
-                if !free {
+                let now = state.borrow_and_update().clone();
+                // "go on without": it was under way before the choice, and may go on just so. With nothing in between:
+                // what a stop ended stays ended
+                let went_on = was.way == Way::Closed(Why::Choose) && now.way == Way::Direct;
+                if !free && !(went_on && now.n == was.n + 1) {
                     return GateErr::Changed;
                 }
-                if let Err(e) = leaves(who, &state.borrow_and_update().way) {
+                if let Err(e) = leaves(who, &now.way) {
                     return e;
                 }
+                was = now;
             }
             std::future::pending().await
         };
@@ -1939,6 +1946,45 @@ mod tests {
         assert!(g.closed());
     }
 
+    #[tokio::test]
+    async fn a_plugins_request_goes_on_over_go_on_without_alone() {
+        let ends = async |asks: &[Ask], vpn_too: bool| {
+            let d = Tmp::new("choose-running");
+            let g = new_one(&d);
+            let (go, wait) = tokio::sync::oneshot::channel::<()>();
+            let gate = g.clone();
+            let (up, begun) = tokio::sync::oneshot::channel();
+            let run = tokio::spawn(async move {
+                let work = async {
+                    let _ = up.send(());
+                    let _ = wait.await;
+                };
+                gate.run(Purpose::Plugin, work).await
+            });
+            begun.await.unwrap();
+            for ask in asks {
+                g.change(ask).unwrap();
+                // each change is seen by itself, or two at once
+                if !vpn_too {
+                    tokio::task::yield_now().await;
+                }
+            }
+            if vpn_too {
+                take(&g, vpn()).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = go.send(());
+            run.await.unwrap()
+        };
+        assert_eq!(ends(&[Ask::Off], false).await, Ok(()));
+        assert!(ends(&[], true).await.is_err(), "a VPN");
+        assert!(ends(&[Ask::Off], true).await.is_err());
+        assert!(ends(&[Ask::Stop(true)], false).await.is_err());
+        assert!(ends(&[Ask::Off, Ask::Stop(true)], false).await.is_err());
+        let stopped = [Ask::Stop(true), Ask::Off, Ask::Stop(false)];
+        assert!(ends(&stopped, false).await.is_err());
+    }
+
     /// Off beside a stop: it is chosen, and stays stopped.
     #[test]
     fn a_choice_under_a_stop_is_kept() {
@@ -1994,8 +2040,8 @@ mod tests {
         let remind = |g: &Gate| g.full(true)["remind"].clone();
         let of = |g: &Gate| (remind(g)["n"].clone(), remind(g)["never"].clone());
         let old = |g: &Gate, by: i64| {
-            let mut t = g.0.times.lock().unwrap();
-            t.at = crate::api::now().saturating_add_signed(by);
+            let mut k = g.0.times.lock().unwrap();
+            k.t.at = crate::api::now().saturating_add_signed(by);
         };
         assert_eq!(of(&g), (json!(0), json!(false)));
         old(&g, -700_000);
@@ -2024,7 +2070,7 @@ mod tests {
         old(&g, 700_000);
         assert_eq!(remind(&g)["age"], 0);
         g.mend_times().await;
-        assert!(g.0.times.lock().unwrap().at <= crate::api::now());
+        assert!(g.0.times.lock().unwrap().t.at <= crate::api::now());
         let file = std::fs::read(d.0.join("gate.hint")).unwrap();
         let file: Value = serde_json::from_slice(&file).unwrap();
         assert!(file["at"].as_u64().unwrap() <= crate::api::now());

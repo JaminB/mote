@@ -1,7 +1,7 @@
 // What the owner's page may ask of the gate, and whether that page is on this computer.
 
 use super::record::{by_ok, host_ok, login_ok, By, Proxy};
-use super::remind::{self, Times};
+use super::remind::{self, File, Times};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::net::SocketAddr;
@@ -173,21 +173,83 @@ pub fn own_computer(
         && origin.is_some_and(allowed)
 }
 
-/// At the start, written anew where that is needed. What cannot be written counts for this run.
-pub fn times(dir: &Path, now: u64) -> Times {
+/// The reminder's times, and what is known of their file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub t: Times,
+    file: OnDisk,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnDisk {
+    /// Read, or not there: it may be written.
+    Known,
+    /// It could not be read. What stands in it may be "never", so it is read before it is written.
+    Unread,
+    Newer,
+}
+
+impl Kept {
+    /// For a run that keeps nothing.
+    pub fn none(now: u64) -> Kept {
+        Kept {
+            t: remind::answered_now(now),
+            file: OnDisk::Unread,
+        }
+    }
+}
+
+/// `true`: to be written anew.
+fn read_times(dir: &Path, now: u64) -> (Kept, bool) {
     let bytes = match std::fs::read(dir.join(HINT)) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return remind::answered_now(now),
+        Err(_) => return (Kept::none(now), false),
     };
-    let (t, write) = remind::read(bytes.as_deref(), now);
-    if write {
-        let _ = keep_times(dir, &t);
-    }
-    t
+    let (t, file) = remind::read(bytes.as_deref(), now);
+    let on_disk = match file {
+        File::Newer => OnDisk::Newer,
+        _ => OnDisk::Known,
+    };
+    (Kept { t, file: on_disk }, file == File::Write)
 }
 
-pub fn keep_times(dir: &Path, t: &Times) -> std::io::Result<()> {
+/// At the start, written anew where that is needed. What cannot be written counts for this run.
+pub fn times(dir: &Path, now: u64) -> Kept {
+    let (k, write) = read_times(dir, now);
+    if write {
+        let _ = put(dir, &k.t);
+    }
+    k
+}
+
+/// `was`, changed by `to`: that counts for this run also when it could not be written.
+pub fn change_times(
+    dir: &Path,
+    was: Kept,
+    now: u64,
+    to: impl FnOnce(Times, u64) -> Times,
+) -> (Kept, std::io::Result<()>) {
+    let mut k = was;
+    if k.file == OnDisk::Unread {
+        let again = read_times(dir, now).0;
+        if again.file != OnDisk::Unread {
+            let never = again.t.never || k.t.never;
+            k = Kept {
+                t: Times { never, ..again.t },
+                ..again
+            };
+        }
+    }
+    k.t = to(k.t, now);
+    let done = match k.file {
+        OnDisk::Known => put(dir, &k.t),
+        _ => Err(std::io::ErrorKind::PermissionDenied.into()),
+    };
+    (k, done)
+}
+
+fn put(dir: &Path, t: &Times) -> std::io::Result<()> {
     crate::pairing::save_private(dir, HINT, &remind::bytes(t))
 }
 
@@ -294,6 +356,8 @@ mod tests {
         assert!(!is("", "127.0.0.1:4000", Some(site)), "no address known");
         assert!(!is(here, "127.0.0.1:4000", None));
         assert!(!is(here, "127.0.0.1:4000", Some("https://other.example")));
+        // the frame and the worker a plugin runs in
+        assert!(!is(here, "127.0.0.1:4000", Some("null")));
         for host in [
             "192.0.2.1:4000",
             "mote.example:4000",
@@ -304,31 +368,80 @@ mod tests {
         }
     }
 
+    const NOW: u64 = 1_800_000_000;
+
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let d = std::env::temp_dir().join(format!("mote-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            Dir(d)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn the_times_are_kept_in_a_file_of_their_own() {
-        let d = std::env::temp_dir().join(format!("mote-gate-hint-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = Dir::new("gate-hint");
+        let d = &d.0;
         // no directory: it cannot be written, and counts all the same
-        let new = times(&d, 100);
-        assert_eq!((new.at, new.n, new.never), (100, 0, false));
-        std::fs::create_dir_all(&d).unwrap();
-        assert_eq!(times(&d, 100), new);
-        assert_eq!(times(&d, 200), new, "written at the first start");
-        // the clock was set back
-        assert_eq!(times(&d, 50).at, 50);
-        assert_eq!(times(&d, 200).at, 50);
-        keep_times(&d, &remind::never(new, 300)).unwrap();
-        assert!(times(&d, 400).never);
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temp file");
-        // a newer bridge's is left alone
+        let new = times(d, NOW);
+        assert_eq!((new.t.at, new.t.n, new.t.never), (NOW, 0, false));
+        std::fs::create_dir_all(d).unwrap();
+        // the clock is not set yet
+        times(d, 40);
+        assert_eq!(std::fs::read_dir(d).unwrap().count(), 0);
+        assert_eq!(times(d, NOW), new);
+        assert_eq!(times(d, NOW + 100), new, "written at the first start");
+        // it was set back
+        assert_eq!(times(d, NOW - 50).t.at, NOW - 50);
+        assert_eq!(times(d, NOW).t.at, NOW - 50);
+        let (k, done) = change_times(d, new, NOW, remind::never);
+        assert!(done.is_ok() && k.t.never && times(d, NOW) == k);
+        assert_eq!(std::fs::read_dir(d).unwrap().count(), 1, "no temp file");
+    }
+
+    #[test]
+    fn a_newer_bridges_times_are_never_written_over() {
+        let d = Dir::new("gate-hint-newer");
+        std::fs::create_dir_all(&d.0).unwrap();
         let newer = br#"{"v":3}"#;
-        std::fs::write(d.join(HINT), newer).unwrap();
-        assert_eq!(times(&d, 500), remind::answered_now(500));
-        assert_eq!(std::fs::read(d.join(HINT)).unwrap(), newer);
-        // one that is there and cannot be read
-        std::fs::remove_file(d.join(HINT)).unwrap();
-        std::fs::create_dir(d.join(HINT)).unwrap();
-        assert_eq!(times(&d, 500), remind::answered_now(500));
-        let _ = std::fs::remove_dir_all(&d);
+        std::fs::write(d.0.join(HINT), newer).unwrap();
+        let k = times(&d.0, NOW);
+        assert_eq!(k.t, remind::answered_now(NOW));
+        let (k, done) = change_times(&d.0, k, NOW, remind::never);
+        assert!(k.t.never && done.is_err(), "for this run");
+        assert!(!change_times(&d.0, k, NOW, remind::again).0.t.never);
+        assert_eq!(std::fs::read(d.0.join(HINT)).unwrap(), newer);
+    }
+
+    /// Another program has the file for a moment at the start.
+    #[test]
+    fn never_outlives_a_start_that_could_not_read_it() {
+        let d = Dir::new("gate-hint-busy");
+        let (file, away) = (d.0.join(HINT), d.0.join("away"));
+        std::fs::create_dir_all(&d.0).unwrap();
+        change_times(&d.0, times(&d.0, NOW), NOW, remind::never)
+            .1
+            .unwrap();
+        // what cannot be read as a file
+        std::fs::rename(&file, &away).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let k = times(&d.0, NOW);
+        assert_eq!(k.t, remind::answered_now(NOW));
+        // still not: the choice counts for this run
+        let (k, done) = change_times(&d.0, k, NOW, remind::chose);
+        assert!(done.is_err() && k.t.n == 0);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&away, &file).unwrap();
+        let (k, done) = change_times(&d.0, k, NOW + 1, remind::chose);
+        assert!(done.is_ok() && k.t.never && k.t.at == NOW + 1);
+        assert_eq!(times(&d.0, NOW + 1), k);
     }
 }
