@@ -360,6 +360,7 @@ function maybeAutoplay (t) {
   S.autoplay = null
   const idx = a.idx != null ? a.idx : defaultRef(lib.get(t.infoHash))
   if (idx == null) return
+  if (!chosenNet(t.infoHash, idx)) return toast(NET_TEXT.press) // a link or a plugin's row asked for it
   if (kindOf(t.files[idx]?.path || '') === 'audio') openFile(t.infoHash, idx)
   else location.hash = `#/t/${t.infoHash}/${idx}`
 }
@@ -8442,7 +8443,12 @@ async function pluginAction (r, a, values) {
   try {
     // the user pressed this, in the plugin's own tab: the page carries it out itself
     if (a.open != null) { if (await openFromPlugin(a.open, r.pid) === false) toast('That is not a magnet link or share link.', 'bad'); return }
-    if (a.play) { if (lib.get(a.play.h)?.files?.[a.play.i]) pluginDeps().player.play({ ...a.play, at: a.at ?? null }); return }
+    if (a.play) {
+      if (!lib.get(a.play.h)?.files?.[a.play.i]) return
+      // the plugin wrote what stands on its button: that press agrees to nothing Mote's sheet would ask
+      if (pluginDeps().asksFirst(a.play.h, a.play.i, 'play')) return toast(NET_TEXT.press)
+      return void pluginDeps().player.play({ ...a.play, at: a.at ?? null })
+    }
     if (a.net) return openNet(r.pid, a.net)
     PL.activation.grant(r.pid) // the press goes to the plugin: it may start one visible thing
     await PL.host.call(r.pid, 'event', [{ tab: r.tab, path: r.path, event: a.event, value: a.value ?? null, values: values ?? null }])
