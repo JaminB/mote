@@ -385,15 +385,18 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
 /// get it back otherwise). librqbit's `.session` keeps what a handle was given, so one
 /// restored from an earlier run may hold that run's fallback, which this run never gave; every
 /// fallback URL, of this run's list or an earlier one's (`is_fallback`), is left out then (a
-/// torrent whose own were spelt like them gets them as its fallback anyway).
+/// torrent whose own were spelt like them gets them as its fallback anyway). An `http` one is left
+/// out only of a handle from a run behind a proxy (`trackers::from_a_proxied_run`): in any other it
+/// is the torrent's own, and a direct run would not give it back.
 pub(super) fn own_trackers(given: Vec<String>, private: bool) -> Vec<String> {
     if private {
         return given;
     }
-    given
-        .into_iter()
-        .filter(|t| !crate::trackers::is_fallback(t))
-        .collect()
+    let proxied = crate::trackers::from_a_proxied_run(&given);
+    let own = |t: &String| {
+        !crate::trackers::is_fallback(t) || !(proxied || crate::netguard::tracker_is_udp(t))
+    };
+    given.into_iter().filter(own).collect()
 }
 
 /// The trackers a loaded torrent was given, as strings.
@@ -715,6 +718,25 @@ mod tests {
         assert_eq!(pick_reloads(&c, 2), vec![2, 0]);
         assert!(pick_reloads(&c, 0).is_empty());
         assert!(pick_reloads(&[(0, Keep, true)], 4).is_empty());
+    }
+
+    /// The `http` addresses that only a run behind a proxy gives were no public ones before it.
+    #[test]
+    fn an_http_tracker_of_ones_own_outlives_a_lost_index() {
+        let web = crate::trackers::PUBLIC_WEB.map(String::from).to_vec();
+        let udp = crate::trackers::FALLBACK[0].to_string();
+        let mine = "http://tracker.example.org:80/announce".to_string();
+        for own in [&web[..1], &web[1..]] {
+            let held = [own, std::slice::from_ref(&udp)].concat();
+            assert_eq!(own_trackers(held, false), own);
+        }
+        // all of them, as such a run gives them, with one that the fetched list added
+        let more = "https://w.example.org:443/announce".to_string();
+        let p = crate::trackers::Public::with_fetched(&[], std::slice::from_ref(&more));
+        crate::trackers::with_public(p, || {
+            let held = [vec![mine.clone()], web.clone(), vec![more.clone()]].concat();
+            assert_eq!(own_trackers(held, false), std::slice::from_ref(&mine));
+        });
     }
 
     #[test]
