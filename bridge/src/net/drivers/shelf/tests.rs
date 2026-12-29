@@ -257,7 +257,7 @@ fn a_row_is_whole_or_no_row() {
 #[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_whole_way_over_the_routes() {
-    use crate::testnet::bridge::Bridge;
+    use crate::testnet_bridge::Bridge;
     let (servers, dir) = (Shelves::start().await, folder());
     servers.fill(SIZE);
     *servers.most.lock().unwrap() = 1 << 20;

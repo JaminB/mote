@@ -3,42 +3,53 @@
 //
 //   node scripts/driver-alone.mjs <base commit>
 //
-// Beside the new directory only the two lists may change, by lines more: `registry.rs` by one, `drivers/mod.rs` by the module's own two.
-// Says nothing about files outside `bridge/src/net/`, and nothing when no driver is new. Exits 1 when something else changed.
+// Beside the new directory only the two lists may change, by exactly the driver's own lines (`own`). Says nothing about files outside
+// `bridge/src/net/`, and nothing when no driver is new. Exits 1 when something else changed.
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const NET = 'bridge/src/net/'
-const LISTS = { [NET + 'registry.rs']: 1, [NET + 'drivers/mod.rs']: 2 }
+export const LISTS = [NET + 'registry.rs', NET + 'drivers/mod.rs']
 const driverOf = path => path.match(/^bridge\/src\/net\/drivers\/([^/]+)\//)?.[1]
 
-// changes: [{ path, added, removed }] with numbers of lines, had: the drivers of the base -> [problem]
-export function problems (changes, had) {
-  const fresh = new Set(changes.map(c => driverOf(c.path)).filter(id => id && !had.includes(id)))
-  if (!fresh.size) return []
+// The lines that a driver may add to each list, once each: how it is made, and its module under the feature that builds it.
+const own = id => {
+  const features = `(test-drivers|driver-${id})`
+  return {
+    [LISTS[0]]: [RegExp(`^ {4}"${features}" => super::drivers::${id}::slot\\(\\)\\.await,$`)],
+    [LISTS[1]]: [RegExp(`^#\\[cfg\\((any\\(test, feature = "${features}"\\)|feature = "${features}")\\)\\]$`), RegExp(`^pub mod ${id};$`)]
+  }
+}
+
+// paths: all that changed, lists: { path: [line of the diff, with its + or -] } for LISTS, had: the drivers of the base -> [problem]
+export function problems (paths, lists, had) {
+  const fresh = [...new Set(paths.map(driverOf))].filter(id => id && !had.includes(id))
+  if (!fresh.length) return []
   const out = []
-  for (const { path, added, removed } of changes) {
-    if (!path.startsWith(NET) || fresh.has(driverOf(path))) continue
-    const most = LISTS[path] * fresh.size
-    if (!most) out.push(`${path}: changed beside the new driver ${[...fresh].join(', ')}`)
-    else if (removed || !(added <= most)) out.push(`${path}: ${added} lines more and ${removed} fewer; only ${most} more are a driver's own`)
+  for (const path of paths.filter(p => p.startsWith(NET) && !fresh.includes(driverOf(p)))) {
+    if (!LISTS.includes(path)) { out.push(`${path}: changed beside the new driver ${fresh.join(', ')}`); continue }
+    const may = fresh.flatMap(id => own(id)[path])
+    for (const l of lists[path] ?? []) {
+      const at = l[0] === '+' ? may.findIndex(r => r.test(l.slice(1))) : -1
+      if (at < 0) out.push(`${path}: not a new driver's own line: ${l}`)
+      else may.splice(at, 1)
+    }
   }
   return out
 }
 
-// `git diff --numstat -z --no-renames` -> changes; a file that is no text has no numbers, and is never within a limit
-export const parse = text => text.split('\0').filter(Boolean).map(l => {
-  const [added, removed, ...path] = l.split('\t')
-  return { path: path.join('\t'), added: added === '-' ? NaN : +added, removed: removed === '-' ? NaN : +removed }
-})
+// `git diff -U0` of one file -> its changed lines, with + or -
+export const changed = diff => diff.split(/\r?\n/).slice(diff.split(/\r?\n/).findIndex(l => l.startsWith('@@'))).filter(l => /^[+-]/.test(l))
 
 function main ([base, ...more]) {
   if (!base || base.startsWith('-') || more.length) { console.error('usage: node scripts/driver-alone.mjs <base commit>'); return 2 }
   const root = fileURLToPath(new URL('..', import.meta.url))
   const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
   const had = git('ls-tree', '-d', '--name-only', base, NET + 'drivers/').split('\n').filter(Boolean).map(p => p.split('/').pop())
-  const p = problems(parse(git('diff', '--numstat', '-z', '--no-renames', base, 'HEAD')), had)
+  const paths = git('diff', '--name-only', '-z', '--no-renames', base, 'HEAD').split('\0').filter(Boolean)
+  const lists = Object.fromEntries(LISTS.map(f => [f, changed(git('diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', base, 'HEAD', '--', f))]))
+  const p = problems(paths, lists, had)
   for (const m of p) console.log(`::error::${m}`)
   if (!p.length) console.log('no new driver touches the layer')
   return p.length ? 1 : 0
