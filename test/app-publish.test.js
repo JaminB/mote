@@ -1,10 +1,31 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { look, publish } from '../scripts/app-publish.mjs'
 import { note } from '../scripts/app-release.mjs'
+
+// With `on`, files are kept here instead of on the disk, for the script too: a virus scanner can hold each new file for seconds
+// (measured in the test that breaks off at every step: 16 of 17 s in writing SHA256SUMS). The first test keeps to the real disk.
+const memory = vi.hoisted(() => ({ on: false, files: new Map(), dirs: 0 }))
+vi.mock('node:fs', async original => {
+  const fs = await original()
+  const or = (name, fake) => (...a) => memory.on ? fake(...a) : fs[name](...a)
+  return {
+    ...fs,
+    mkdtempSync: or('mkdtempSync', prefix => prefix + ++memory.dirs),
+    mkdirSync: or('mkdirSync', () => {}),
+    existsSync: or('existsSync', f => memory.files.has(f)),
+    writeFileSync: or('writeFileSync', (f, data) => { memory.files.set(f, Buffer.from(data)) }),
+    readFileSync: or('readFileSync', (f, enc) => {
+      const b = memory.files.get(f)
+      if (!b) throw new Error('no such file: ' + f)
+      return enc ? b.toString(enc) : Buffer.from(b)
+    }),
+    rmSync: or('rmSync', dir => { for (const f of [...memory.files.keys()]) if (f.startsWith(dir)) memory.files.delete(f) })
+  }
+})
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const KEYS = [publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex')]
@@ -76,7 +97,10 @@ function whole (hub, version) {
 }
 
 describe('scripts/app-publish.mjs', () => {
+  beforeEach(() => { memory.on = true })
+  afterEach(() => { memory.on = false; memory.files.clear() })
   it('publishes the first version, and the next', () => {
+    memory.on = false
     const hub = new Hub()
     job(hub, '0.1.0')
     whole(hub, '0.1.0')
