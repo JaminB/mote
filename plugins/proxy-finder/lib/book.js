@@ -7,7 +7,7 @@ const DAY = 24 * HOUR
 const KEPT = 20 // tests of one proxy that count
 const RESTS = 5000 // addresses remembered as tried
 // after these nothing is known about the address
-const NOTHING = ['rests', 'held', 'not-now', 'busy']
+const NOTHING = ['rests', 'held', 'not-now', 'busy', 'greet-first']
 const MISS = ['no-answer', 'not-socks5', 'needs-login', 'no-route']
 
 const num = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0
@@ -45,7 +45,8 @@ function told (b, m, step, at, r, now) {
   }
   if (r.is === 'rests') b.rests[at.host] = Math.max(num(b.rests[at.host]), now + num(r.again) * 1000)
   // asked, and so not due again at once, whatever came of it
-  if (p && !['held', 'not-now'].includes(r.is)) p[step === 'rate' ? 'rated' : 'last'] = now
+  if (p && !['held', 'not-now', 'greet-first'].includes(r.is)) p[step === 'rate' ? 'rated' : 'last'] = now
+  if (r.is === 'greet-first') return 'greet'
   if (NOTHING.includes(r.is)) return null
   if (r.is === 'ok') {
     if (step === 'greet') return 'on'

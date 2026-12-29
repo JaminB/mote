@@ -99,6 +99,16 @@ test('a gate that is held ends the round, and what it cut short is no miss', asy
   w.close()
 })
 
+test('a bridge that was started again wants a greeting first, and gets it', async () => {
+  const w = await world({ says: one })
+  await w.press('find'); await pass(MIN); const before = w.calls.length
+  let greeted = false
+  w.says = (step, host) => { if (step === 'greet') greeted = true; return greeted ? one(step, host) : { is: 'greet-first' } }
+  await pass(11 * MIN)
+  expect(w.calls.slice(before).map(c => [c.step, c.list.length])).toEqual([['check', 1], ['greet', 1], ['check', 1]])
+  expect(await w.text()).toContain('answered 2 of 2 tests'); w.close()
+})
+
 test('without a bridge that can, no list is read', async () => {
   const w = await world({ gate: { can: {}, editable: true } })
   await w.press('find'); await pass(MIN)

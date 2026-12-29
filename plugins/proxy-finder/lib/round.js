@@ -53,13 +53,21 @@ async function round (ctx, list) {
     }
   }
 }
+/** One step for proxies that answered before. A bridge that knows of no greeting (it was started again, or it is a day ago) wants one first. */
+async function known (ctx, name, list) {
+  if (!list.length) return
+  const cold = await step(ctx, name, list, 'greet')
+  if (!cold.length) return
+  const on = await step(ctx, 'greet', cold, 'on')
+  if (on.length) await step(ctx, name, on, 'pass')
+}
 /** Those that passed and are due. */
 async function again (ctx) {
   const due = dueCheck(ctx.book, ctx.m, ctx.now())
-  if (due.length) await step(ctx, 'check', due, 'pass')
+  await known(ctx, 'check', due)
   if (!ctx.m.steps.includes('rate')) return
   const slow = dueRate(ctx.book, ctx.m, ctx.now())
-  if (slow.length) await step(ctx, 'rate', slow, 'pass')
+  await known(ctx, 'rate', slow)
 }
 
 module.exports = { round, again, Stop }

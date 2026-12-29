@@ -79,6 +79,7 @@ test('one site of the two is no pass, and no miss either', () => {
 test('two misses in a row drop a proxy; a gate that is held, or a rest, is no miss', () => {
   const b = book.open(null, M, T); const p = good(b)
   for (const is of ['held', 'not-now', 'busy', 'rests', 'unknown']) expect(book.told(b, M, 'check', at(1), { is, again: 60 }, T + HOUR), is).toBeNull()
+  const last = p.last; expect(book.told(b, M, 'check', at(1), { is: 'greet-first' }, T + 2 * HOUR)).toBe('greet'); expect(p.last).toBe(last) // still due
   expect(p.misses).toBe(0); expect(p.tests).toEqual([true, true])
   book.told(b, M, 'check', at(1), { is: 'no-answer' }, T + HOUR); expect(p.misses).toBe(1)
   book.told(b, M, 'check', at(1), OK, T + HOUR + 10 * MIN); expect(p.misses).toBe(0)
