@@ -8,6 +8,8 @@ mod gate;
 mod http;
 mod names;
 mod proxied;
+#[allow(dead_code)]
+// until the gate reads it (G8)
 mod record;
 #[allow(dead_code)]
 // each goes into use with the file that reads it; the line goes with the last one
@@ -24,5 +26,7 @@ mod socks;
 mod sources;
 mod tamper;
 mod tie;
+#[allow(dead_code)]
+// until the gate looks at the connections (G8)
 mod watch;
 mod way;

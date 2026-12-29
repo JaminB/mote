@@ -6,7 +6,7 @@
 //! is written readable by its owner only (0600 on Unix).
 
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "pairing.json";
 const VERSION: u64 = 1;
@@ -52,6 +52,11 @@ pub fn save(dir: &Path, port: u16, token: &str) -> std::io::Result<()> {
 
 /// Write a file that holds secrets: through a temp file, owner-only from the start.
 pub fn save_private(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::rename(private_tmp(dir, file, bytes)?, dir.join(file))
+}
+
+/// Its temp file, on the disk and still to be renamed.
+pub fn private_tmp(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
     let tmp = dir.join(format!("{file}.tmp"));
     let _ = std::fs::remove_file(&tmp);
@@ -65,8 +70,7 @@ pub fn save_private(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()>
     let mut f = o.open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, dir.join(file))
+    Ok(tmp)
 }
 
 /// Make and save the token the restarted bridge uses. The lock is held over the file and the memory
