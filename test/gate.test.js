@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
+import { GATE_TEXT, gateOf, gateModel, markOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
 import { PRESETS, shownPresets } from '../js/proxy-presets.js'
 
 const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'vpn-turned', 'vpn-twice', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
@@ -20,7 +20,7 @@ describe('what the bridge says of its gate', () => {
   it('no gate, no controls: a bridge from before it, and no bridge', () => {
     for (const info of [null, undefined, {}, { version: '0.10.2', settings: {} }]) {
       const g = gateOf(info)
-      expect(g).toBeNull(); expect(gateModel(g)).toBeNull(); expect(markOf(g)).toBeNull(); expect(adviceOf(g)).toBeNull(); expect(whyWords(g)).toBe('')
+      expect(g).toBeNull(); expect(gateModel(g)).toBeNull(); expect(markOf(g)).toBeNull(); expect(whyWords(g)).toBe('')
     }
   })
   it('anything that is not exactly one is none', () => {
@@ -102,7 +102,7 @@ describe('the words', () => {
     expect(whyWords(gate({ way: 'vpn', hold: VPN }))).toBe('')
   })
   it('never promise what Mote cannot know', () => {
-    const said = [...texts(GATE_TEXT), ...states.flatMap(g => texts(choiceOf(g))), ...states.flatMap(g => [...texts(gateModel(g)), ...texts(markOf(g)), ...texts(adviceOf(g))])]
+    const said = [...texts(GATE_TEXT), ...states.flatMap(g => texts(choiceOf(g))), ...states.flatMap(g => [...texts(gateModel(g)), ...texts(markOf(g))])]
     expect(said.length).toBeGreaterThan(100)
     for (const s of said) expect(s).not.toMatch(/\b(safe|safely|protect\w*|anonym\w*|secure\w*|private(ly)?|hidden|hides?|invisible)\b/i)
   })
@@ -125,10 +125,6 @@ describe('the words', () => {
     expect(markOf(gate())).toBeNull()
     expect(markOf(gate({ vpn: 'likely' }))).toMatchObject({ word: 'VPN, probably', acts: [{ id: 'vpn', label: 'hold to it' }] })
     expect(markOf(gate({ vpn: 'likely', can: { stop: true } })).acts).toEqual([])
-  })
-  it('the advice: only where something can be done, and nothing was seen', () => {
-    expect(ids(adviceOf(gate({ hint: true })).acts)).toEqual(['more', 'hint'])
-    for (const more of [{ hint: false }, { hint: true, vpn: 'likely' }, { hint: true, editable: false }, { hint: true, can: { stop: true } }, { hint: true, way: 'vpn', hold: VPN }]) expect(adviceOf(gate(more))).toBeNull()
   })
 })
 
@@ -296,7 +292,7 @@ describe('the stop by hand, as the page shows it', () => {
   it('while the bridge does not answer nothing is said to be so', () => {
     for (const g of states) {
       const m = markOf(shownGate(g, false)); if (g.can.stop && markOf(g)) expect(m).toEqual({ word: 'not known', stopped: false, text: GATE_TEXT.notKnown, acts: [] }); else expect(m).toBeNull()
-      expect(adviceOf(shownGate(g, false))).toBeFalsy(); const rows = gateModel(shownGate(g, false))?.rows ?? []; for (const r of rows) expect(r).toMatchObject({ k: 'stop', text: GATE_TEXT.notKnown, acts: [] })
+      const rows = gateModel(shownGate(g, false))?.rows ?? []; for (const r of rows) expect(r).toMatchObject({ k: 'stop', text: GATE_TEXT.notKnown, acts: [] })
     }
     expect(closedNow(shownGate(closed('stopped'), false))).toEqual({ word: 'not known', text: GATE_TEXT.notKnown, own: false, known: false }); expect(closedNow(shownGate(gate(), false))).toBeNull()
   })
