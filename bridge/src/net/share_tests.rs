@@ -640,6 +640,26 @@ fn an_artist_who_was_left_out_stays_out_under_a_corrected_name() {
 }
 
 #[test]
+fn a_corrected_name_is_not_written_before_what_is_left_out() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    s.set_artist("Example Artist", false).unwrap();
+    // the disk refuses the one file and would take the other
+    let block = d.join("data/net-left.json.tmp/x");
+    std::fs::create_dir_all(&block).unwrap();
+    let v = || json!({ A: album("The Example", json!({ "0": "01 One", "1": "02 Two" })) });
+    assert_eq!(name(&s, v()), Ok((1, false)));
+    let all = [torrent(&d, A, &["one.flac", "two.flac"])];
+    assert_eq!(states(&s, &all), ["left"; 2]);
+    assert_eq!(states(&load(&d), &all), ["left"; 2], "after a crash");
+    std::fs::remove_dir_all(block.parent().unwrap()).unwrap();
+    s.tend_now();
+    assert_eq!(name(&s, v()), Ok((1, true)));
+    assert_eq!(states(&load(&d), &all), ["left"; 2]);
+}
+
+#[test]
 fn a_new_name_waits_while_nobody_can_say_who_is_left_out() {
     let d = folder();
     both(&load(&d));

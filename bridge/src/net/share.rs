@@ -724,9 +724,9 @@ impl Sharing {
             let mut f = self.files.lock().unwrap();
             (take(&mut f.names), take(&mut f.left))
         };
-        // first what the owner does not want seen
+        // first what the owner does not want seen, and without it no name: a new one may be why an item was put on that list
         let left = left.map(|l| self.write(LEFT, &l.json()));
-        let names = names.map(|n| self.write(NAMES, &names_json(&n)));
+        let names = names.map(|n| left != Some(false) && self.write(NAMES, &names_json(&n)));
         let mut f = self.files.lock().unwrap();
         if let Some(well) = left {
             done(&mut f.left, well);
