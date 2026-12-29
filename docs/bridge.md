@@ -281,7 +281,7 @@ Never run:
 - the computer going to sleep and waking up;
 - macOS and Linux, except in tests with adapters made for them.
 
-Whether single packets left another way at the moment the VPN went off has not been checked yet.
+The computer's network card was recorded for that one hour, in which the VPN went off twice, once while a film was loading, and was off for about 45 minutes. No packet of the bridge was found on it but its fetch of the public tracker list, which goes over the normal connection on purpose, and no name of a tracker from that list. That is what one evening showed, not a proof that none can get out.
 
 ### Sending and incoming
 
