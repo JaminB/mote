@@ -5,6 +5,7 @@ import { decode, encode, MANIFEST } from '../js/db.js'
 import { build } from '../js/catalog.js'
 import { MemStorage } from './storage.js'
 import * as D from '../js/docs.js'
+import { PREF as USES_PREF, readWishes, writeWishes } from '../js/uses.js'
 import { cpuTime } from './cpu.js'
 
 const H = n => String(n).padStart(40, '0')
@@ -836,6 +837,17 @@ describe('library: prefs', () => {
     expect(lib.pref('noBridge')).toBeUndefined()
     lib.setPref('bad', { x: 1 }) // not a scalar: dropped
     expect(lib.pref('bad')).toBeUndefined()
+  })
+
+  it('keeps what the owner ticked under “what this Mote is for”, and a library from before has never been asked', async () => {
+    await put({ v: 2, items: [], cols: [], prefs: { noBridge: 1 } })
+    await reload()
+    expect(readWishes(lib.pref(USES_PREF))).toEqual({ asked: false, on: [] })
+    lib.setPref(USES_PREF, writeWishes(['motes', 'away', 'remote', 'address', 'fetch', 'tv']))
+    await lib.flush()
+    await reload()
+    expect(readWishes(lib.pref(USES_PREF)).on).toHaveLength(6)
+    expect(lib.pref('noBridge')).toBe(1)
   })
 
   it('carries prefs over from the old blob', async () => {
