@@ -555,7 +555,12 @@ mod tests {
     fn a_login_has_a_name_of_their_form_and_a_password_of_some_length() {
         let f = facts();
         let long = "a".repeat(PASS_BYTES);
-        for (u, p) in [("example name", "x"), ("a", &*long), ("a", "a \u{e9}")] {
+        // words of their own: while one lives it is in no line of the log, also not of the tests beside this one
+        for (u, p) in [
+            ("example name", "a-test-word"),
+            ("example-n", &*long),
+            ("example-n", "a-test-w\u{e9}rd"),
+        ] {
             assert!(login(f, u, p).is_ok(), "{u}");
         }
         let long = "a".repeat(PASS_BYTES + 1);
