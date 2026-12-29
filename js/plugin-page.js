@@ -2,7 +2,7 @@
 // section and the consent dialog, search provider results, the classification pass, the dock's
 // chapter order for claimed items. Pure; app.js draws it.
 import { consentLines, hostAllowed, compareVersions, retired, sameKeeper } from './plugin-manifest.js'
-import { networkBlocks, networkAccess } from './networks.js'
+import { networkBlocks, networkAccess, NET_STATES } from './networks.js'
 import { parseRepo, borrowed, BORROWED } from './plugin-repo.js'
 import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
@@ -160,12 +160,14 @@ export const imageType = ct => /^image\/(png|jpeg|webp|gif)(;|$)/i.test(String(c
  */
 export const IMAGE_FETCH = Object.freeze({ credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', mode: 'cors' })
 /**
- * What a search provider's section shows: 'searching', 'error', 'empty' (nothing, and no more pages) or
+ * What a search provider's section shows: 'searching', 'error', 'notice' (the state of a network, in Mote's words), 'empty' (nothing, and no more pages) or
  * 'list' (rows, or none yet on a page while the provider says there are more: "more" stays offered).
  */
 export function providerState (rec) {
   if (!rec || (rec.loading && !rec.pages.length)) return 'searching'
   if (rec.err && !rec.pages.length && !rec.more) return 'error'
+  if (rec.notice && !rec.pages.length) return 'notice'
+  if (rec.again && !rec.pages.length) return 'searching' // answers of a network still come
   if (!rec.pages.length && !rec.more) return 'empty'
   return 'list'
 }
@@ -180,6 +182,18 @@ export function providerPageDone (rec, res, page) {
   rec.more = !!res.more && rec.pages.length < PROVIDER_TOTAL
   rec.page = page
   rec.err = null
+  return rec
+}
+
+// `again`: a plugin whose answers come bit by bit has its search() called again, for as long as its section stands on the screen
+export const AGAIN = { min: 1000, max: 5000, rounds: 30 }
+/** A round after the first arrived: its rows take the place of the ones before. */
+export function providerRound (rec, res, round) {
+  if (round) rec.pages = []
+  providerPageDone(rec, res, 1)
+  rec.round = round
+  rec.again = round < AGAIN.rounds ? res.again || 0 : 0
+  rec.notice = res.notice || null
   return rec
 }
 
@@ -376,8 +390,10 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
  * A search provider's answer -> what the page lists. Every field checked: text is text, a link is
  * https, images only from the plugin's declared hosts (or base64 data), a torrent is an info-hash.
  * raw: { items: [{ title, subtitle?, meta?: [texts], magnet?, link?, image?, size?, year? }], more? }
+ * nets: for a plugin with networks, whether a row may carry this handle (plugin-networks.js rowOk). Its rows then may have `net`
+ * in place of a link, and its answer `again` and `notice`.
  */
-export function searchResults (raw, hosts, max = 30, rules) {
+export function searchResults (raw, hosts, max = 30, rules, nets = null) {
   const items = []
   for (let r of Array.isArray(raw?.items) ? raw.items.slice(0, max) : []) {
     if (!isObj(r)) continue
@@ -409,10 +425,14 @@ export function searchResults (raw, hosts, max = 30, rules) {
       // with standard fields: kept for the library, and a result without an info-hash yet can be
       // completed by its source's detail requests when the user opens or adds it
       fields,
-      resolvable: !!fields && !hash
+      resolvable: !!fields && !hash,
+      ...(nets && !hash && nets(r.net) && { net: r.net })
     })
   }
-  return { items, more: raw?.more === true }
+  if (!nets) return { items, more: raw?.more === true }
+  if (raw?.notice != null && !NET_STATES.includes(raw.notice)) throw new Error('its notice is not the state of a network')
+  const again = Number.isFinite(raw?.again) && raw.again >= AGAIN.min && raw.again <= AGAIN.max ? raw.again : 0
+  return { items, more: raw?.more === true, again, notice: raw?.notice && raw.notice !== 'ready' ? raw.notice : null }
 }
 function safeLink (v) {
   if (typeof v !== 'string' || v.length > 2048) return null

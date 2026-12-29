@@ -29,6 +29,7 @@ const libListeners = new Set()
 const dlListeners = new Set()
 const askListeners = new Set()
 const newListeners = new Set()
+const netListeners = new Set()
 let dl = null // the last "fetching now" list (`_dl`), unchecked: js/downloads.js checks it
 // The library revision the events stream carries as `_lib`, present only when the bridge keeps a library.
 export const onLibrary = fn => { libListeners.add(fn); return () => libListeners.delete(fn) }
@@ -38,6 +39,9 @@ export const onDownloads = fn => { dlListeners.add(fn); return () => dlListeners
 export const onAsk = fn => { askListeners.add(fn); return () => askListeners.delete(fn) }
 // How many devices came in with a play link and were not acknowledged (`_new`, bridge 0.10); an older bridge never says.
 export const onNew = fn => { newListeners.add(fn); return () => newListeners.delete(fn) }
+// The networks' states (`_net`), as GET /net answers them; null when the bridge stops answering and when it is back.
+export const onNet = fn => { netListeners.add(fn); return () => netListeners.delete(fn) }
+const tellNet = v => { for (const fn of netListeners) fn(v) }
 export const downloads = () => (cfg?.alive && dl) || null
 
 // The stream is open only while this page needs it. Resting is not losing the bridge: `alive` stays as it was, and the
@@ -208,6 +212,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
         resting = false
         reopen = () => open(false)
         cfg = { base, alive: true }
+        tellNet(null)
         resolve(true)
       }
       es.onerror = () => {
@@ -216,6 +221,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
         if (events !== es) { es.close(); return } // replaced, or never took over
         cfg.alive = false
         for (const fn of askListeners) fn(0)
+        tellNet(null)
         for (const t of torrents.values()) t.emit('bridge-lost')
         // The browser retries a dropped stream by itself, but not one that answered with an error (a
         // bridge starting again can): then nothing would update a torrent until the page is reloaded.
@@ -225,7 +231,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
       }
       es.onmessage = ev => {
         if (events !== es) return
-        if (cfg) cfg.alive = true
+        if (cfg && !cfg.alive) { cfg.alive = true; tellNet(null) }
         let all; try { all = JSON.parse(ev.data) } catch { return }
         latest.clear()
         for (const [hash, s] of Object.entries(all)) {
@@ -233,6 +239,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
           if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
           if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
           if (hash === '_new') { for (const fn of newListeners) fn(Number(s) || 0); continue }
+          if (hash === '_net') { tellNet(s); continue }
           if (hash === '_gate' || hash === 'gate') { hearGate(s); continue }
           latest.set(hash, s)
           const t = torrents.get(hash); if (!t) continue
@@ -348,6 +355,14 @@ export async function add (source, { bg = false } = {}) {
   if (torrents.has(info.infoHash)) throw new Error('Cannot add duplicate torrent')
   const t = new BTorrent(info.infoHash); torrents.set(info.infoHash, t)
   t.fill(info)
+  return t
+}
+/** An item that is no torrent, which the bridge holds: from its own answer (/state), never by a magnet. */
+export function holdItem (info) {
+  const t = torrents.get(info.infoHash) || new BTorrent(info.infoHash)
+  if (t.ready) return t
+  torrents.set(info.infoHash, t)
+  t.fill({ ...info, length: info.length ?? info.files.reduce((n, f) => n + f.length, 0), announce: [] })
   return t
 }
 // The bridge gets a magnet's file details (again) while the page goes on with the object it has.
@@ -468,7 +483,7 @@ async function pcall (path, init, bytes = false) {
       const text = await r.text().catch(() => '')
       let why = ''; let doorShut = false
       try { const j = JSON.parse(text); if (typeof j?.why === 'string') why = j.why.slice(0, 32); doorShut = j?.door === false } catch { /* not JSON: no reason word */ }
-      throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why, doorShut })
+      throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why, doorShut, retry: Number(r.headers.get('retry-after')) || 0 })
     }
     if (r.status === 204) return null
     const b = await whole(r, beat)
@@ -523,7 +538,13 @@ export const networks = {
   drivers: () => pcall('/net/drivers'),
   get: () => pcall('/net'),
   off: id => pcall(`/net/${id}`, jbody('PUT', { on: false })),
-  forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' })
+  forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' }),
+  // for: the key of the plugin whose handles they are (js/plugin-networks.js); left out for the owner's own screens
+  search: (id, body) => pcall(`/net/${id}/search`, jbody('POST', body)),
+  results: (sid, { after, limit, wait }) => pcall(`/net/search/${sid}?after=${after}&limit=${limit}&wait=${wait}`),
+  close: sid => pcall(`/net/search/${sid}`, { method: 'DELETE' }),
+  browse: body => pcall('/net/browse', jbody('POST', body)),
+  items: body => pcall('/net/items', jbody('POST', body))
 }
 export const nearby = {
   get: () => pcall('/nearby'),

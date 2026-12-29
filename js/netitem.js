@@ -25,6 +25,7 @@ export const networksOf = info => Array.isArray(info?.networks) ? info.networks.
 
 export const NET_TEXT = {
   state: 'cannot be fetched now',
+  held: 'your bridge has this',
   share: 'This cannot be shared with a link.',
   unread: 'This needs a newer version of Mote.',
   noBridge: 'This needs the bridge.',
@@ -43,4 +44,21 @@ export function netNeeds (net, { bridge = false, networks, app = false } = {}) {
   if (networks === undefined) return NET_TEXT.asking
   if (networks?.includes(net)) return NET_TEXT.plugin(net)
   return app && networks ? NET_TEXT.app : NET_TEXT.bridge
+}
+
+/**
+ * "add it back" on a playlist's song whose item is gone: the bare id is enough for a torrent. An item that was none would come back as a bare
+ * entry that every browser then takes for a torrent, so it is refused unless this visit still knows what it was (lib.netOf, whose
+ * `nw` upsert puts back). refused(h) says why. -> whether it is back.
+ */
+export function bringBack (h, { lib, refused, trackers = [] }) {
+  if (!lib.netOf(h) && refused(h)) return false
+  lib.upsert(h, { n: '', tr: trackers })
+  lib.touch(h)
+  return true
+}
+/** Opening a plugin's link came to ok: true, false (it is no link) or null (refused, for what is no torrent). Each has its own words. */
+export function openedOr (ok, none) {
+  if (ok) return true
+  throw new Error(ok === null ? NET_TEXT.state : none)
 }

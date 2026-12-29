@@ -2,7 +2,7 @@
 // also through a page that knows nothing of it (old-page.js).
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { networkOf, sourceOf, nwFits, networksOf, netNeeds, NET_TEXT, UNREAD, NW_MAX } from '../js/netitem.js'
+import { networkOf, sourceOf, nwFits, networksOf, netNeeds, bringBack, openedOr, NET_TEXT, UNREAD, NW_MAX } from '../js/netitem.js'
 import { memoryBackend } from '../js/detail.js'
 import { canon, tomb } from '../js/docs.js'
 import { pack, unpack, clean } from '../js/libfile.js'
@@ -81,17 +81,24 @@ describe('nothing asks about it as a torrent', () => {
   it('app.js adds nothing new under an id the bridge calls no torrent: an address, library.add, a plugin\'s link', () => {
     const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
     const body = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)))
-    expect(body('function refusedNew', '\n}')).toMatch(/!lib\.has\(hash\) && notFetched\(hash\)[^]*toast\(why\)/)
+    expect(body('function refusedNew', '\n}')).toMatch(/!lib\.has\(hash\) && netOf\(hash\) && [^]*toast\(why\)/)
     for (const [from, to] of [['function showTorrent', '\n}'], ['add: (magnet, name, pid', 'annotate:'], ['async function openFromPlugin', '\n}']]) {
       const b = body(from, to)
       expect(b.indexOf('refusedNew('), from).toBeGreaterThan(0); expect(b.indexOf('refusedNew('), from).toBeLessThan(b.indexOf('lib.upsert('))
     }
   })
-  it('app.js: a song\'s "add it back" makes no torrent of such an id, and a refused one says so once and rightly', () => {
-    const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
-    const b = app.slice(app.indexOf('function addBack'), app.indexOf('\n}', app.indexOf('function addBack')))
-    expect(b).toMatch(/\{\n {2}if \(!lib\.netOf\(hh\) && refusedNew\(hh\)\) return[^\n]*\n {2}lib\.upsert\(/)
-    expect(/\n {2}open: async \(fields, pid\)[^\n]*/.exec(app)[0]).toContain('ok === null && link ? NET_TEXT.state')
+  it('a song\'s "add it back" makes no torrent of such an id: refused once this visit no longer knows the item, whole when it does', () => {
+    const all = new Map(); const known = new Map([[NET, NW]]); const said = []
+    const lib = { netOf: h => known.has(h) ? 'example' : null, upsert: (h, e) => all.set(h, { ...e, ...(known.has(h) && { nw: known.get(h) }) }), touch: vi.fn() }
+    const refused = h => { if (h !== TOR) said.push(h); return h !== TOR }
+    expect(bringBack(NET, { lib, refused })).toBe(true); expect(all.get(NET)).toEqual({ n: '', tr: [], nw: NW }); expect(said).toEqual([])
+    known.clear(); all.clear()
+    expect(bringBack(NET, { lib, refused })).toBe(false); expect(all.size).toBe(0); expect(said).toEqual([NET])
+    expect(bringBack(TOR, { lib, refused, trackers: ['wss://t.example.org'] })).toBe(true); expect(all.get(TOR)).toEqual({ n: '', tr: ['wss://t.example.org'] }); expect(lib.touch).toHaveBeenLastCalledWith(TOR)
+  })
+  it('a plugin\'s link that is refused says why, one that is none says that', () => {
+    expect(openedOr(true, 'none')).toBe(true)
+    expect(() => openedOr(null, 'none')).toThrow(NET_TEXT.state); expect(() => openedOr(false, 'none')).toThrow('none')
   })
   // app.js is not run by a test: its one way to an engine is read
   it('app.js makes a magnet of an item only through sourceOf, and connects only through magnetOf', () => {
@@ -100,7 +107,7 @@ describe('nothing asks about it as a torrent', () => {
     expect(app.match(/engine\.add\([^)]*\)/g)).toEqual(['engine.add(magnetOf(hash)', 'engine.add(bytes)'])
     expect(app.match(/engine\.fetchDetails\([^)]*\)/g)).toEqual(['engine.fetchDetails(magnetOf(hash)'])
     expect(app.match(/connectTorrent\b.*/g)).toEqual(['connectTorrent = createConnector({', 'connectTorrent(hash, how) }'])
-    expect(app).toContain('const connect = async (hash, how) => { magnetOf(hash); return connectTorrent(hash, how) }')
+    expect(app).toContain('const connect = async (hash, how) => { if (!heldNet(hash)) magnetOf(hash); return connectTorrent(hash, how) }')
   })
 })
 

@@ -27,7 +27,14 @@ export const BUDGETS = {
   add: [[20, 60 * 1000], [200, 24 * 60 * 60 * 1000]], // library.add: 20 a minute, 200 a day
   cache: [[10, 60 * 1000], [100, 60 * 60 * 1000]], // cache.warm / cache.keep
   subtitles: [[10, 60 * 1000]], // player.subtitles.set: each one is parsed on the main thread
-  health: [[6, 60 * 1000], [200, 24 * 60 * 60 * 1000]] // health.check: each may ask public trackers (cached answers count too)
+  health: [[6, 60 * 1000], [200, 24 * 60 * 60 * 1000]], // health.check: each may ask public trackers (cached answers count too)
+  // mote.networks (plugin-networks.js); search, browse and fetch count for each network
+  netList: [[30, 60 * 1000]],
+  netSearch: [[6, 60 * 1000], [60, 60 * 60 * 1000], [300, 24 * 60 * 60 * 1000]], // others there see it, under the owner's name
+  netResults: [[60, 60 * 1000]],
+  netBrowse: [[10, 60 * 1000], [100, 24 * 60 * 60 * 1000]],
+  netFetch: [[10, 60 * 1000], [100, 60 * 60 * 1000]],
+  netTransfers: [[30, 60 * 1000]]
 }
 
 /**
@@ -103,6 +110,7 @@ export function createActivation ({ now = Date.now, ms = ACTIVATION_MS } = {}) {
   const grants = new Map() // plugin id -> expires
   return {
     grant (pid) { grants.set(pid, now() + ms) },
+    held: pid => { const until = grants.get(pid); return until != null && now() <= until },
     take (pid) {
       const until = grants.get(pid)
       grants.delete(pid)
@@ -122,11 +130,19 @@ export function createBudget (rules, now = Date.now) {
       if (rules.some(([n, w]) => times.filter(x => x > t - w).length >= n)) return false
       times.push(t)
       return true
+    },
+    /** Seconds until one more is allowed, 0 when it is now. */
+    wait () {
+      const t = now()
+      return Math.max(0, ...rules.map(([n, w]) => {
+        const inside = times.filter(x => x > t - w)
+        return inside.length < n ? 0 : Math.ceil((inside[inside.length - n] + w - t) / 1000)
+      }))
     }
   }
 }
 // Events a plugin can subscribe to, and the permission each needs.
-export const EVENTS = { library: 'library.read', player: 'player.read', route: 'ui', settings: null }
+export const EVENTS = { library: 'library.read', player: 'player.read', route: 'ui', networks: 'networks', settings: null }
 
 const bad = msg => new PluginError('bad-args', msg)
 const HEX40 = /^[0-9a-f]{40}$/
@@ -493,6 +509,8 @@ export function buildApi (plugin, deps) {
         return deps.ui.navigate(id, route)
       }
     },
-    info: { perm: null, fn: () => ({ id, name: plugin.name, version: manifest.version, api: API_LEVEL }) }
+    // networks beside torrents: every rule of theirs is in plugin-networks.js
+    ...(deps.networks?.entries(plugin) || {}),
+    info: { perm: null, fn: () => ({ id, name: plugin.name, version: manifest.version, api: deps.level ?? API_LEVEL }) }
   }
 }

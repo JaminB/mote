@@ -1049,6 +1049,13 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
 .pitem summary { cursor: pointer; color: var(--dim); text-transform: lowercase; }
 .paccess { margin: var(--s2) 0; padding-left: var(--s5); line-height: 1.5; }
 .paccess .chip { margin-left: var(--s2); color: var(--accent); }
+.netfiles { list-style: none; margin: var(--s3) 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+.netfiles li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s1) 0; overflow-wrap: anywhere; }
+.netfiles li > .small { flex: none; }
+.netsheet h3, .netsheet p { overflow-wrap: anywhere; }
+.netsheet h3 { text-transform: none; }
+.netline { background: var(--raised); border: 1px solid var(--ctl); border-radius: var(--r); padding: var(--s2) var(--s4); font-size: var(--t-small); overflow-wrap: anywhere; }
+.netline p { margin: var(--s1) 0; }
 .pnet { margin: var(--s3) 0; padding-left: var(--s3); border-left: 1px solid var(--line); overflow-wrap: anywhere; }
 .pnet h4 { margin: 0 0 var(--s1); font-size: inherit; font-weight: 600; }
 .pnet h4 .chip { margin-left: var(--s2); color: var(--accent); font-weight: 400; }
