@@ -2553,7 +2553,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   is there (`store/watched.rs`, `FileEntry::watched`), but nothing reads it yet: `CacheItem::watched` is false until the runner asks `watched_now`. The page tells it
   (`js/watchtell.js`, `PUT /t/{hash}/watched`): that a file is watched only when this page played at least half of it (what another day or browser played it does not know)
   or the owner marked it by hand, so the library's tick says more than the bridge hears. That one is not watched is kept in localStorage (`mote:unwatched`) until the bridge
-  has taken it, and said again with each connection, or a stale mark would stand; a lost `true` only keeps a file. The bridge takes it back by itself too, also at a piece lent
+  it was meant for has taken it, and said again with each connection to that one, or a stale mark would stand. `/bridge` names the marks (`watched`, `marks_id` in the index);
+  while the name is not known, the word waits for the next bridge of the same pairing. A new pairing token before that loses it. Played is what went no further than the clock and
+  the speed allow; a lost `true` only keeps a file. The bridge takes it back by itself too, also at a piece lent
   to another Mote, and does not take it for a file that a reader no page answers for (a TV) has open. In doubt a file is not watched: a tab from before 0.11, a mark that came by
   a sync, an older bridge in between. A torrent counts only when every file with bytes of its own
   is watched, so the first minute of another episode or a sample keeps all of it; subtitles go along, and pictures and notes while together they are under a tenth of what was watched. Not tried with real films.

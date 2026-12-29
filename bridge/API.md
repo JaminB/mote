@@ -609,7 +609,8 @@ bitfield copy); polling every 2-5 s while the player is open is fine.
 
 ### `PUT /{token}/t/{hash}/watched`
 
-Added in 0.11, where `/bridge` says `"watched": true` (never with `--no-cache`). Body: `{"files":[0,3],"watched":true}`, 1 to 5000
+Added in 0.11, where `/bridge` has `watched`: an id (32 hex digits) that names this bridge's marks, `null` with `--no-cache`. It is lost with
+the marks (a new index, an older bridge in between), so a page that keeps a "not watched" for later knows whom it is for. Body: `{"files":[0,3],"watched":true}`, 1 to 5000
 file indexes, exactly these two fields. The page's word that these files were watched to their end, or that they are not
 watched after all. `204`; `404` for a torrent or file that is not here (then nothing of the request is taken); `400` for any other body.
 
@@ -2549,8 +2550,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 
 ```
 <data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.11 a file may hold "watched" (when it
-                               was watched to its end, unix seconds), and the index "marks" (since when the bridge keeps that);
-                               an older bridge drops both on its next save. From 0.8.0 it may hold
+                               was watched to its end, unix seconds), and the index "marks" (since when the bridge keeps that)
+                               and "marks_id" (what names them); an older bridge drops all three on its next save. From 0.8.0 it may hold
                                "parts": the keep directory's part files the bridge is copying (below), recorded
                                before each copy starts, so a start can remove one a quit or crash left. Since
                                stream health it may hold "line" ({"peak","at"}: the highest download rate the

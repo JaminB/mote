@@ -1354,7 +1354,7 @@ fn info_json(app: &App, own: bool) -> Value {
         "incoming": incoming,
         "health": health_json(app),
         "fromMotes": app.pull.bridge_json(),
-        "watched": app.store.persistent, // it takes `PUT /t/{hash}/watched`
+        "watched": app.store.marks_id(), // it takes `PUT /t/{hash}/watched`
         "meet": meet_json(app),
         "door": app.door.as_ref().map(|d| d.lock().unwrap().json()),
         "gate": app.gate.full(own),

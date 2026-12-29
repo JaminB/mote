@@ -122,6 +122,14 @@ pub struct Index {
         deserialize_with = "lenient"
     )]
     pub marks: Option<u64>,
+    /// Names those marks (`/bridge` `watched`), so that a page's "not watched" goes to the bridge it was meant for.
+    /// It is lost with them: with this file, and at a save by a bridge before 0.11.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub marks_id: Option<String>,
 }
 
 /// An optional field of numbers the bridge measured (`seen`, `line`): one it cannot read (of a
@@ -143,6 +151,7 @@ impl Default for Index {
             parts: Vec::new(),
             line: None,
             marks: None,
+            marks_id: None,
         }
     }
 }

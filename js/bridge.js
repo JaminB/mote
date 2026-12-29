@@ -10,6 +10,7 @@ import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
 import { HOST, HOST_TEXT } from './host.js'
 import { refuses as refusesPage } from './oldbridge.js'
 import { isPairing } from './pairlink.js'
+import { sumOf } from './watchtell.js'
 import { gateMemory, gateWatch, gateOf, holdSeen, askBody, askFailed, wasDone, triedWords, codeWords, GATE_KEY } from './gate.js'
 import { holdsStream, toldLately, bounded, FIRST_MS, READ_MS, WRITE_MS, FIND_MS } from './bridge-wait.js'
 
@@ -106,7 +107,7 @@ let connection = 0
 const connectedListeners = new Set()
 /** fn(): the stream to a bridge has opened, for the first time or again: perhaps another bridge by now. */
 export const onConnected = fn => { connectedListeners.add(fn); return () => connectedListeners.delete(fn) }
-function connected () { if (cfg) cfg.takesWatched = null; for (const fn of connectedListeners) fn() }
+function connected () { if (cfg) cfg.marks = undefined; for (const fn of connectedListeners) fn() }
 // The whole gate of the connected bridge, for what the page shows of it: asked for only when the stream says it is another one.
 const watch = gateWatch({ ask: () => call('/gate'), moved: gateMoved })
 export const gateNow = watch.now
@@ -488,23 +489,36 @@ export async function viewing (client, lease) {
   if (r?.ok && seq === c.seq) c.heldEmpty = bodyEmpty(body)
   return r?.ok ? 'ok' : 'failed'
 }
-// Files watched to the end, or not after all (js/watchtell.js decides). Only to a bridge whose /bridge says `watched`,
-// asked once per connection: an older one is sent nothing.
-// -> true: taken, or it has no such file; null: no bridge here that takes it; false: it did not arrive, or failed
-export async function tellWatched (hash, files, watched) {
-  const c = cfg
-  if (!c) return null
-  if (c.takesWatched == null) {
+// Files watched to the end, or not after all (js/watchtell.js decides). A bridge that keeps marks names them: `watched` in its
+// /bridge is an id, asked for once per connection. An older one is sent nothing.
+export const marks = {
+  /** A short sum of the pairing in use, or null: which bridge is meant while none has answered. Never the token. */
+  of () {
+    if (HOST) return 'app'
+    const token = liveToken() ?? savedNow()?.token
+    return token ? sumOf(token) : null
+  },
+  /** The id of the marks of the bridge of this page; null: it keeps none; undefined: not known. */
+  now: () => cfg?.marks,
+  /** The same, asked for when it is not known. false: it did not answer. */
+  async ask () {
+    const c = cfg
+    if (!c || c.marks !== undefined) return c?.marks
     const mine = connection
     const r = await fetch(c.base + '/bridge', { signal: AbortSignal.timeout(10000) }).catch(() => null)
-    const v = r?.ok ? await r.json().then(i => i?.watched === true, () => undefined) : undefined
-    if (v === undefined || mine !== connection) return false
-    c.takesWatched = v
+    const v = r?.ok ? await r.json().then(i => typeof i?.watched === 'string' && /^[0-9a-f]{32}$/.test(i.watched) ? i.watched : null, () => false) : false
+    if (mine !== connection || c !== cfg) return false
+    if (v !== false) c.marks = v
+    return v
+  },
+  /** To the bridge whose marks are `id`, and to no other. -> has it taken them, or no such file? */
+  async tell (id, hash, files, watched) {
+    const c = cfg
+    if (!id || c?.marks !== id) return false
+    // "not watched" must outlive the page
+    const r = await fetch(`${c.base}/t/${hash}/watched`, { ...json({ files, watched }), keepalive: !watched, signal: AbortSignal.timeout(10000) }).catch(() => null)
+    return !!r && (r.ok || r.status === 404)
   }
-  if (!c.takesWatched) return null
-  // "not watched" must outlive the page
-  const r = await fetch(`${c.base}/t/${hash}/watched`, { ...json({ files, watched }), keepalive: !watched, signal: AbortSignal.timeout(10000) }).catch(() => null)
-  return !!r && (r.ok || r.status === 404)
 }
 // On pagehide: the request must outlive the page.
 export function release (client) {

@@ -49,7 +49,7 @@ import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, 
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
-import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary, tellWatched, onConnected } from './bridge.js'
+import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary, marks as bridgeMarks, onConnected } from './bridge.js'
 import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
 import { handedText, handedTorrent } from './handed.js'
@@ -11216,7 +11216,8 @@ hearTabs()
 // documents; js/sync.js decides what to send and adopt.
 lib.onStamp((id, kind) => sync.changed(id, kind))
 {
-  const tell = watchTeller({ send: tellWatched, storage: localStorage, paired: engine.paired })
+  const rate = (h, i) => (tv?.hash === h && tv.idx === i ? tv.video : audio)?.playbackRate
+  const tell = watchTeller({ bridge: bridgeMarks, storage: localStorage, rate })
   lib.onWatched((h, i, what) => typeof what === 'boolean' ? tell.marked(h, i, what) : tell.playing(h, i, what))
   onConnected(tell.again); tell.again() // it may be connected already
 }

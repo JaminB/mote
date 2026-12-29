@@ -160,6 +160,12 @@ impl Store {
         }
     }
 
+    /// The id of this bridge's marks; `None` where none are kept.
+    pub fn marks_id(&self) -> Option<String> {
+        let idx = self.index.lock().unwrap();
+        idx.marks_id.clone().filter(|_| self.persistent)
+    }
+
     /// Plays that were at their end and are over: the next read of such a file is a new play.
     pub(super) fn sweep_ending(&self, open: impl Fn(Id20, usize) -> bool) {
         self.ending.lock().unwrap().retain(|(id, i)| open(*id, *i));
@@ -170,6 +176,10 @@ impl Store {
     pub fn take_old_marks(&self, now: u64, doc: impl Fn(&str) -> Option<String>) {
         let all: Vec<(String, TorrentEntry)> = {
             let mut idx = self.index.lock().unwrap();
+            if idx.marks_id.is_none() {
+                idx.marks_id = crate::tickets::new_id().ok();
+                self.mark_dirty();
+            }
             if idx.marks.is_some() {
                 return;
             }
@@ -554,6 +564,22 @@ mod tests {
         put(t - 500);
         take();
         assert_eq!(got(), [None; 4], "once");
+        // the marks have a name, for as long as their file: an older bridge drops it with them
+        let name = || s.index.lock().unwrap().marks_id.clone();
+        let named = name().unwrap();
+        assert!(
+            s.marks_id().is_none() || s.persistent,
+            "none without a data directory"
+        );
+        assert!(named.len() == 32 && named.bytes().all(|b| b.is_ascii_hexdigit()));
+        take();
+        assert_eq!(name().as_ref(), Some(&named));
+        let text = serde_json::to_string(&*s.index.lock().unwrap()).unwrap();
+        let read: Index = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.marks_id, Some(named.clone()));
+        s.index.lock().unwrap().marks_id = None;
+        take();
+        assert!(name().is_some_and(|n| n != named));
         s.index.lock().unwrap().marks = None;
         put(t + CLOCKS_APART_S);
         take();
