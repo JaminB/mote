@@ -1136,11 +1136,13 @@ impl Gate {
         let dir = self.own().ok_or(No::NotHere)?;
         // It may be readable again by now, and says of a stop or a proxy what this run does not know yet. Only looked
         // at: taken in, a record without a hold would open the direct way until the VPN is held to.
-        let failed = self.0.now.lock().unwrap().record == Loaded::Unreadable(Bad::ReadFailed);
-        let there = failed.then(|| record::read(dir));
+        let bad = matches!(self.0.now.lock().unwrap().record, Loaded::Unreadable(_));
+        let there = bad.then(|| record::read(dir));
         if there.as_ref().and_then(proxy_of).is_some() {
             return Err(No::HoldAndProxy);
         }
+        // only "off" gives up a stop, also one of which nothing but `gate.stop` or `gate.held` is left
+        let left = there.is_some_and(|l| record::may_be_stopped(dir, &l));
         let stop = {
             let mut now = self.0.now.lock().unwrap();
             if now.chosen_after(n) {
@@ -1152,8 +1154,7 @@ impl Gate {
             bound::add(&mut now.looks, &id, got, clock::now());
             // one that is still to be written too
             let owed = std::mem::take(&mut now.owed);
-            let stops = |l: &Loaded| matches!(l, Loaded::Set(r) if r.stop);
-            owed || stops(&now.counts()) || there.as_ref().is_some_and(stops)
+            owed || left || matches!(now.counts(), Loaded::Set(r) if r.stop)
         };
         let hold = Hold::Vpn(id);
         // it opens nothing, so a later stop does not call it off: both stand then
@@ -2731,6 +2732,67 @@ mod tests {
             g.look_again();
             assert!(why(&g) == Some(Why::Stopped));
         }
+    }
+
+    /// Only the way out, "off", gives it up.
+    #[test]
+    fn a_vpn_chosen_over_what_is_left_of_a_stop_stays_stopped() {
+        let of = |stop, hold, ask| Record { stop, hold, ask };
+        let lost = |name: &str, r: Option<Record>, files: &[&str]| {
+            let d = Tmp::new(name);
+            if let Some(r) = r {
+                record::save(&d.0, &r).unwrap();
+            }
+            for f in files {
+                std::fs::write(d.0.join(f), b"").unwrap();
+            }
+            (own(&d, true), d)
+        };
+        let off = || Some(of(false, Hold::Off, false));
+        for (n, (r, files)) in [
+            (None, &["gate.stop"][..]),
+            (None, &["gate.held"][..]),
+            (off(), &["gate.stop"][..]),
+            (off(), &["gate.held"][..]),
+            (None, &["gate.stop", "gate.held"][..]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (g, d) = lost(&format!("left-{n}"), r, files);
+            assert!(why(&g) == Some(Why::Unreadable), "{n}");
+            take(&g, vpn()).unwrap();
+            assert!(why(&g) == Some(Why::Stopped), "{n}");
+            assert!(record::read(&d.0) == set(true, Hold::Vpn(vpn())), "{n}");
+            assert!(why(&own(&d, true)) == Some(Why::Stopped), "{n}");
+            // "go on" lifts it, for the next start too
+            g.change(&Ask::Stop(false)).unwrap();
+            assert!(g.closed() && why(&g) != Some(Why::Stopped), "{n}");
+            assert!(record::read(&d.0) == set(false, Hold::Vpn(vpn())), "{n}");
+        }
+        // a record that is none, with a stop beside it and without
+        for (files, stop) in [(&["gate.stop"][..], true), (&[][..], false)] {
+            let d = Tmp::new(&format!("left-broken-{stop}"));
+            std::fs::write(d.0.join("gate.json"), b"no record").unwrap();
+            for f in files {
+                std::fs::write(d.0.join(f), b"").unwrap();
+            }
+            let g = own(&d, true);
+            assert!(why(&g) == Some(Why::Unreadable));
+            take(&g, vpn()).unwrap();
+            assert!(record::read(&d.0) == set(stop, Hold::Vpn(vpn())));
+        }
+        // "off" gives it up
+        let (g, d) = lost("left-off", None, &["gate.stop"]);
+        g.change(&Ask::Off).unwrap();
+        // the engine was made shut, and only a start makes it anew
+        assert!(why(&g) == Some(Why::Retie));
+        assert!(record::read(&d.0) == set(false, Hold::Off) && !own(&d, true).closed());
+        // a first start that waits for the choice leaves neither file: a VPN chosen there is not stopped
+        let (g, d) = lost("left-ask", Some(of(false, Hold::Off, true)), &[]);
+        assert!(g.closed() && why(&g) != Some(Why::Unreadable));
+        take(&g, vpn()).unwrap();
+        assert!(record::read(&d.0) == set(false, Hold::Vpn(vpn())));
     }
 
     #[test]

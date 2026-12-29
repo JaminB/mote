@@ -1601,7 +1601,7 @@ tracker list, lists from other Motes, lending to them, taking pieces from them a
 | `{"stop": true}` | stop. It closes at once, also while an earlier change is still being written, and is saved then |
 | `{"stop": false}` | go on. It lifts the stop and no other hold |
 | `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable`: what could not be read is given up with it, a stop too, so torrents start again |
-| `{"vpn": {"id": "a1"}}` | only through this connection, of `offer`; the stop stays. It is looked at first (at most 3 s), then it closes and is saved. What could not be read is read once more before it, and given up only if it still cannot be. Last a name is looked up through it (at most 10 s): the answer's `names` is `none` if no server answers there, and it is held to all the same |
+| `{"vpn": {"id": "a1"}}` | only through this connection, of `offer`; the stop stays. It is looked at first (at most 3 s), then it closes and is saved. What could not be read is read once more before it, and given up only if it still cannot be; if only `gate.stop` or `gate.held` is left of it, it counts as a stop. Last a name is looked up through it (at most 10 s): the answer's `names` is `none` if no server answers there, and it is held to all the same |
 | `{"hint": false}` | a reminder was answered: `n` goes up, the time begins anew |
 | `{"hint": "never"}` | the same, and none is wanted any more. A later choice does not change that |
 | `{"hint": "again"}` | they are wanted again, from now on |

@@ -424,6 +424,17 @@ pub fn read(dir: &Path) -> Loaded {
     answer(&look(dir))
 }
 
+/// Is there a stop, or may there have been one? `l` is what was read in `dir`. Of a hold or a stop whose record is
+/// lost only `HELD` may be left, which does not say which of the two it was: then it is taken for a stop.
+pub fn may_be_stopped(dir: &Path, l: &Loaded) -> bool {
+    match l {
+        Loaded::None => false,
+        Loaded::Set(r) => r.stop,
+        Loaded::Unreadable(Bad::Lost) => true,
+        Loaded::Unreadable(_) => there(&dir.join(STOP)) == Ok(true),
+    }
+}
+
 /// One at a time: a second save would take the first one's witness away, or a good record would be set aside that
 /// was written after the look.
 fn alone() -> MutexGuard<'static, ()> {
