@@ -441,3 +441,12 @@ describe('chapter marks', () => {
     expect(learnedFrom(null, {}, 'a.mp3')).toEqual({ tg: 2 })
   })
 })
+
+describe('an item from a network', () => {
+  it('M2: only its whole files are read, pictures beside them included', () => {
+    const f = (p, kind) => ({ p, l: 10, m: { kind } })
+    const e = { files: [f('A/1.mp3', 'audio'), f('A/2.mp3', 'audio'), f('A/3.mp3', 'audio'), f('A/cover.jpg', 'image')] }
+    expect(planTorrent(e)).toMatchObject({ files: [0, 1, 2], art: [{ i: 3 }] })
+    expect(planTorrent(e, { may: i => i === 1 })).toEqual({ files: [1], art: [] }); expect(planTorrent(e, { may: i => i > 1 })).toMatchObject({ files: [2], art: [{ i: 3 }] })
+  })
+})
