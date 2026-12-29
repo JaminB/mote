@@ -3426,13 +3426,38 @@ async fn nearby_answer(State(app): S, body: Bytes) -> Response {
     }
 }
 
-async fn nearby_unpair(State(app): S, Path((_t, pid)): Path<(String, String)>) -> Response {
+async fn nearby_unpair(
+    State(app): S,
+    Path((_t, pid)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let cell = match nearby(&app) {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let done = cell.lock().unwrap().unpair(&pid, |d| save_nearby(&app, d));
-    pair_changed(&app, cell, &pid);
+    unpair_now(&app, cell, &pid, both_ways(&q))
+}
+
+/// `?both=1`: the device goes in both directions.
+fn both_ways(q: &HashMap<String, String>) -> bool {
+    q.get("both").is_some_and(|b| b == "1")
+}
+
+/// The pair `pid` goes, and with `both`, in the same write, the bridge the same claim made.
+fn unpair_now(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str, both: bool) -> Response {
+    let mut n = cell.lock().unwrap();
+    let hosts = n.data.hosts.iter();
+    let same = hosts.filter(|h| both && h.pair.as_deref() == Some(pid));
+    let same: Vec<String> = same.map(|h| h.id.clone()).collect();
+    let done = n.unpair(pid, both, |d| save_nearby(app, d));
+    drop(n);
+    pair_changed(app, cell, pid);
+    for id in &same {
+        app.pull.forget_host(id); // no piece is asked of it again, from now on
+        if done.is_ok() {
+            app.reached.lock().unwrap().remove(id);
+        }
+    }
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
@@ -3850,12 +3875,19 @@ async fn remotes_rename(
     Json(c.get(&id).map(|r| r.to_json(at)).unwrap_or(Value::Null)).into_response()
 }
 
-async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+async fn remotes_remove(
+    State(app): S,
+    Path((_t, id)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let cell = match remotes(&app) {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if paired_host(&app, &id).is_some() {
+    if let Some(h) = paired_host(&app, &id) {
+        if let (true, Some(pid), Ok(cell)) = (both_ways(&q), &h.pair, nearby(&app)) {
+            return unpair_now(&app, cell, pid, true);
+        }
         let done = change_nearby(&app, |d| {
             d.hosts.retain(|h| h.id != id);
             Ok(())
@@ -4271,7 +4303,7 @@ mod tests {
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));",
             "letconns=crate::share::Conns::new(listener,crate::relay_host::CONN_DEADLINE,crate::share::CONNS_PER_PEER,);",
             "axum::serve(conns.tap_io(|_|{}),",
-            "unpair(&pid,|d|save_nearby(&app,d));pair_changed(&app,cell,&pid);",
+            "unpair(pid,both,|d|save_nearby(app,d));drop(n);pair_changed(app,cell,pid);",
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));pair_changed(&app,cell,&pid);",
             // the code is used up over there: the page is told what to do about it
             "ifstored.is_err(){elogln!(\"nearby.jsoncouldnotbesaved:abridgethatletthisoneplayisnotkept\");returnclaim_failed(StatusCode::INTERNAL_SERVER_ERROR,&Fail::Lost);}",
@@ -5777,6 +5809,30 @@ mod tests {
         assert!(saved.hosts == hosts());
         // nothing to offer without a listener
         assert_eq!(offer_back(&app, cell).err(), Some("sharing"));
+        // one press ends both directions, from either row; without the word only the one it names
+        let id = hosts()[0].id.clone();
+        let both = |b: &str| Query(HashMap::from([("both".to_string(), b.to_string())]));
+        let was = cell.lock().unwrap().data.clone();
+        let counts = || {
+            let n = cell.lock().unwrap();
+            (n.data.pairs.len(), n.data.hosts.len())
+        };
+        let begin = counts();
+        assert_eq!(begin.1, 1);
+        for (word, left) in [("1", (begin.0 - 1, 0)), ("0", (begin.0, 0))] {
+            let at = Path((String::new(), id.clone()));
+            let r = remotes_remove(State(app.clone()), at, both(word)).await;
+            assert_eq!((r.status(), counts()), (StatusCode::NO_CONTENT, left));
+            cell.lock().unwrap().data = was.clone();
+        }
+        for (word, left) in [("0", (begin.0 - 1, 1)), ("1", (begin.0 - 1, 0))] {
+            let at = Path((String::new(), got.pid.clone()));
+            let r = nearby_unpair(State(app.clone()), at, both(word)).await;
+            assert_eq!((r.status(), counts()), (StatusCode::NO_CONTENT, left));
+            let file = std::fs::read(d.join("index").join(crate::nearby::FILE)).unwrap();
+            assert!(crate::nearby::Data::parse_file(&file).unwrap().hosts.len() == left.1);
+            cell.lock().unwrap().data = was.clone();
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -5804,7 +5860,9 @@ mod tests {
         let failed = StatusCode::INTERNAL_SERVER_ERROR;
         assert_eq!(put(r#"{"stream":false}"#).await.status(), failed);
         assert_eq!(
-            nearby_unpair(State(app.clone()), at()).await.status(),
+            nearby_unpair(State(app.clone()), at(), Query(HashMap::new()))
+                .await
+                .status(),
             failed
         );
         assert!(plays() && !cut.is_cancelled(), "not saved: nothing changed");
@@ -5827,7 +5885,9 @@ mod tests {
         assert_eq!(put(r#"{"stream":true}"#).await.status(), StatusCode::OK);
         let cut = app.lender.cut_of(pid);
         assert!(!cut.is_cancelled());
-        let done = nearby_unpair(State(app.clone()), at()).await.status();
+        let done = nearby_unpair(State(app.clone()), at(), Query(HashMap::new()))
+            .await
+            .status();
         assert_eq!(done, StatusCode::NO_CONTENT);
         assert!(!plays() && cut.is_cancelled());
         let _ = std::fs::remove_dir_all(&d);

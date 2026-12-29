@@ -126,8 +126,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    from the four-digit knocks'), the reveal's MAC covers both public keys, both ids and both nonces, and nothing is kept before it is right. The
    first right reveal uses the link up for good within its 10 minutes; it never replaces a pair, whatever `bid` it claims, and the owner is shown the new pair
    until they acknowledge it. A claim may offer **both directions** (0.11, `Back` in `playlink.rs`): only when the claiming page asked with the token, and only
-   to the bridge whose key the code names (`pin_of`), so nobody who read the code is let in; the offer is under every MAC, and the other direction has a secret of its own.
-   The link's bridge keeps it in the pair, never among `hosts`, and asks that bridge nothing before the owner's "it is mine" (`Nearby::mine`). Write order: used, then the pair, then the answer; to revoke, the pair, then the link: a crash between two writes leaves less access, never
+   to the bridge whose key the code names (`pin_of`), so nobody who read the code is let in; the offer is only in the reveal and part of the pair's secret, since who read the code has every MAC's key, and the other direction has a secret of its own.
+   The link's bridge keeps it in the pair, never among `hosts`, and asks that bridge nothing before the owner's "it is mine" (`Nearby::mine`). That protects the link's owner; the claiming side is open to that bridge from the `yes` on, and its pair is `new` until its page has shown it. Write order: used, then the pair, then the answer; to revoke, the pair, then the link: a crash between two writes leaves less access, never
    more. Turning `stream` off, removing a pair or stopping sharing also cuts answers under way (`Lender::forget` / `only`), once it is saved: a change that failed or took nothing away cuts nothing (`pair_changed`).
    The same port answers one other message, the **meeting point** (`meet.rs`, setting `meet`, off by default, applied at
    once; sharing never turns it on, and it never makes a search answered): a STUN Binding request of exactly 20 bytes (no

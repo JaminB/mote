@@ -1915,6 +1915,7 @@ answers `used`.
 `both` in the answer (0.11): `null` when it was not asked for, `"yes"`, or why the claim went one way only: `"sharing"` (sharing is not on
 here, or stopped meanwhile), `"allowed"` (16 bridges are allowed here already) or `"full"` (the other bridge has no place left
 among the 8 it can ask). The code is used up all the same.
+After `sharing` or `allowed` the other computer may still offer it; what it then adds does not answer. Remove it there.
 
 Errors have a `why` beside `error` when the other side was asked:
 
@@ -1937,7 +1938,8 @@ bridges, `500` when the claim could not be started.
 
 #### `PUT /{token}/remotes/{id}` and `DELETE /{token}/remotes/{id}`
 
-`PUT` body `{"name": "…"}` renames (`404` unknown id). `DELETE` forgets it (`204`).
+`PUT` body `{"name": "…"}` renames (`404` unknown id). `DELETE` forgets it (`204`). The device's own access, the pair in `pair`, stays; with
+`?both=1` (0.11) it goes in the same write. A bridge before 0.11 ignores the word: there a page deletes the pair first, then this.
 
 #### `GET /{token}/remotes/{id}/list?etag=<etag>`
 
@@ -2130,21 +2132,26 @@ terminator. `L = SHA-256("mote-play-key-1" ‖ K)`; `c = SHA-256("mote-nearby-co
 
 #### Both directions (0.11)
 
-A claim may offer that its own bridge lends to the link's bridge as well. Then knock and reveal have one more field,
-`"both": {"pid": "p0000abc", "port": 6683}`: the id of the pair the claiming bridge will make, and its share port. With
-`B = pid ‖ port` (8 ASCII characters, 2 bytes big-endian) the labels are `mote-play-knock-2`, `mote-play-open-2` and
-`mote-play-reveal-2`, each followed by `B`; the rest is as above. So nobody without the key can add, change or take off the offer. `yes` has
+A claim may offer that its own bridge lends to the link's bridge as well. Knock and `open` are as above; the reveal has one
+more field, `"both": {"pid": "p0000abc", "port": 6683}`: the id of the pair the claiming bridge will make, and its share port. With
+`B = pid ‖ port` (8 ASCII characters, 2 bytes big-endian) its label is `mote-play-reveal-2`, followed by `B`, and `S` is derived with
+the link's raw key ‖ `B` ‖ the claimer's name in place of the raw key. So nobody without the key can add, change or take off the offer. Who has
+read the code can alter it on the way, but then no `yes` fits: the claim ends as `lost`, and the pair it left at the link's bridge opens nothing. `yes` has
 `"both": bool` and `tag = HMAC(S, "ok-both\n" + pid + "\n" + ("1" | "0"))`: whether the link's bridge noted it (`false`: its 8 places are
 taken, or the claim's address is none it may ask). A claim without the field is byte for byte as in 0.10.
 
 - **The claiming side.** Its page asked for it, with the token. It offers only to the bridge the code's `pin` names, checked before the
   reveal: whoever merely read the code can use it up, but cannot answer it and be let in. With the `yes` it writes the other
-  bridge and its own pair for it (with `stream`) in one write of `nearby.json`; without one it stores neither.
+  bridge and its own pair for it (with `stream`) in one write of `nearby.json`; without one it stores neither. That pair is `new` and has
+  no `via` until the page sends `{"seen": true}`, which it does by itself once it has shown the result.
 - **The link's side** keeps the offer in the new pair (`back` in `nearby.json`: `pid` and `port`) and asks that bridge nothing. Only
   `{"seen": true, "back": true}` from the page, the owner's "it is mine", makes it one of the bridges in `GET /remotes`. Removing the pair
-  or revoking the link before that takes the offer away too.
+  or revoking the link before that takes the offer away too. This protects the link's owner. The claiming side is open to that bridge from the
+  moment of the `yes`.
 - The other direction's secret is `HMAC(S, "mote-play-back-1")`, so no request or answer of one direction fits the other.
 - Nothing is replaced on either side: a device that connects again is a second entry.
+- Sharing has to be on at the claiming side. A page that turns it on for this lets in again whoever could read before: every link and pair of
+  `GET /share` and `GET /nearby`. It says so beforehand, and turns sharing off again when the claim fails, or `both` is not `yes`, and it was off before.
 - A bridge from before 0.11 that reads such a `nearby.json` drops the offer and keeps what was made.
 
 A device that plays from here can see which parts of which films this computer has.
@@ -2358,6 +2365,7 @@ as well (`GET /remotes`, `pair` there). `409` when 8 are remembered already: not
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 
 Takes access away at the next request (a bridge allowed a moment ago and not told yet is not told any more), or unblocks. `204`, also for an unknown id.
+`?both=1` for a pair (0.11): the bridges of `GET /remotes` that name it in `pair` are forgotten in the same write.
 
 ## Meeting point (UDP 6683)
 

@@ -909,7 +909,8 @@ pub struct Pair {
     pub stream: bool,
     /// The play link that made it (`playlink.rs`): revoking that link takes the pair away.
     pub via: Option<String>,
-    /// Made by a play link, and the owner has not said yet that they saw it.
+    /// Made by a play link, or by opening another bridge's (0.11, no `via`), and the owner has not said yet
+    /// that they saw it.
     pub new: bool,
     /// Its claim offered the other direction (0.11): this bridge may play from it too, once the owner says it
     /// is theirs (`Nearby::mine`). Kept here and not among `hosts`, so nothing can ask it before, and a bridge
@@ -2082,14 +2083,21 @@ impl Nearby {
         if k.gn.is_none() {
             return (200, Some(opened(&key, &who, k, &hn)));
         }
-        let Some(secret) = key.secret(&self.key, &k.pk, &who) else {
+        let Some(secret) = key.secret(
+            &self.key,
+            &k.pk,
+            &who,
+            k.back.as_ref().map(|b| (b, k.name.as_str())),
+        ) else {
             return (400, None);
         };
         let Some(pid) = self.new_pid() else {
             return (500, None);
         };
         // the other direction, if it was offered and there is a place for it among the 8 bridges to ask
-        let waiting = self.data.pairs.iter().filter(|p| p.back.is_some()).count();
+        // (an offer the owner saw and did not take up holds none: `mine` counts again)
+        let waits = |p: &&Pair| p.new && p.back.is_some();
+        let waiting = self.data.pairs.iter().filter(waits).count();
         let room = self.data.hosts.len() + linked + waiting < MAX_REMOTES;
         let back = k.back.clone();
         let back = back.filter(|b| room && crate::remotes::remote_dest_ok(src, b.port, None));
@@ -2313,13 +2321,16 @@ impl Nearby {
     }
 
     /// Take a bridge's access away, and any yes still on its way to it. Not saved: nothing changes.
+    /// `both`: in the same write what this bridge has of that one, by the same claim.
     pub fn unpair<E>(
         &mut self,
         pid: &str,
+        both: bool,
         save: impl FnOnce(&Data) -> Result<(), E>,
     ) -> Result<(), E> {
         let without = |d: &mut Data| {
             d.pairs.retain(|p| p.pid != pid);
+            d.hosts.retain(|h| !both || h.pair.as_deref() != Some(pid));
             Ok(())
         };
         crate::share::commit(&mut self.data, without, save)?;
@@ -4341,12 +4352,12 @@ mod tests {
         let r = rid(&mut n, 2);
         n.answer(2, 1, &verdict(&r, true, false), saved).unwrap();
         let pid = n.data.pairs[0].pid.clone();
-        assert_eq!(n.unpair(&pid, |_| Err("disk full")), Err("disk full"));
+        assert_eq!(n.unpair(&pid, true, |_| Err("disk full")), Err("disk full"));
         assert_eq!(n.data.pairs.len(), 1);
         assert_eq!(turn(&mut n, &mut a, 2000, src), Step::Yes(pid.clone()));
-        assert_eq!(n.unpair("p0000000", saved), Ok(()));
+        assert_eq!(n.unpair("p0000000", true, saved), Ok(()));
         assert_eq!(turn(&mut n, &mut a, 4000, src), Step::Yes(pid.clone()));
-        assert_eq!(n.unpair(&pid, saved), Ok(()));
+        assert_eq!(n.unpair(&pid, false, saved), Ok(()));
         assert!(n.data.pairs.is_empty() && n.asks.is_empty());
         assert_eq!(turn(&mut n, &mut a, 6000, src), Step::Silent);
     }
