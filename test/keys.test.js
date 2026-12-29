@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, afterAskFocus, trapMove, rowToRefocus } from '../js/keys.js'
 import { keyAction, closes, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut, SHORTCUT_KEYS } from '../js/keys.js'
-import { backdropCloses, BACKDROP, onBackdrop, pressHeld, pressStarts } from '../js/keys.js'
+import { backdropCloses, BACKDROP, onBackdrop, pressHeld, pressStarts, backdropSlip } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
 
@@ -377,5 +377,15 @@ describe('the remote open over the page', () => {
   it('beside it the page keeps its keys', () => {
     expect(keyAction({ key: ' ' }, { remote: 'out', book: true })).toBe('book-toggle')
     expect(keyAction({ key: '/' }, { remote: 'out' })).toBe('focus-search')
+  })
+})
+
+describe('the backdrop of a dialog that must not go unseen', () => {
+  it('ignores the second click of a double click, and every click in its first 500 ms', () => {
+    expect(backdropSlip(1, 500)).toBe(false)
+    expect(backdropSlip(1, 499)).toBe(true)
+    expect(backdropSlip(2, 5000)).toBe(true)
+    expect(backdropSlip(1, undefined)).toBe(true)
+    expect(backdropSlip(0, 10)).toBe(false) // Escape
   })
 })
