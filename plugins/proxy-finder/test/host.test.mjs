@@ -124,5 +124,6 @@ test('stop ends it, and "too many" is waited out', async () => {
 })
 
 test('the other screen', async () => {
-  const w = await world(); expect(await w.text('method')).toContain('how these are chosen'); w.close()
+  const w = await world(); expect(await w.text('method')).toContain('how these are chosen')
+  await w.press('find'); await pass(MIN); expect(await w.text('method')).toContain('On the lists read last: 2.'); w.close()
 })

@@ -43,6 +43,7 @@ function row (p, m, now) {
       : p.kbit != null && p.kbit < m.offer.kbit ? 'too slow to be of use' : null
   return {
     type: 'item',
+    icon: 'link',
     title: `${p.host}:${p.port}`,
     subtitle: [`answered ${good} of ${plural(p.tests.length, 'test')}`, speed(p.kbit), `${p.ms} ms`].join(' · '),
     meta: [can ? (steady(p, m) ? 'steady' : 'slow') : why].filter(Boolean),
@@ -79,10 +80,11 @@ function main (s, m, now) {
   return { type: 'stack', children: kids }
 }
 
-function method (m) {
+/** low: how many listed addresses were left out for their port, or null before the lists were read. */
+function method (m, low = null) {
   const w = m.score.weights
   const sum = Object.values(w).reduce((a, b) => a + b, 0)
-  const items = (title, all) => ({ type: 'list', title, children: all.map(t => ({ type: 'item', title: t })) })
+  const items = (title, all) => ({ type: 'stack', children: [{ type: 'heading', level: 2, text: title }, ...all.map(t => text('· ' + t, { size: 'small' }))] })
   const from = gives => m.sources.filter(x => x.gives === gives).map(x => x.name).join(', ')
   return { type: 'stack', children: [
     { type: 'back', label: 'free proxies', action: { route: '' } },
@@ -97,6 +99,7 @@ function method (m) {
     ]),
     items('the bar', Object.keys(w).map(k => `${Math.round(100 * w[k] / sum)} %: ${BY[k] || k}`)),
     items('left out', [
+      `every address with a port below ${m.ports.from}: Mote tries none there, because other services use those ports. ${low === null ? 'How many that are shows here once the lists were read.' : `On the lists read last: ${low}.`}`,
       `after ${plural(m.drop.misses, 'miss', 'misses')} in a row`,
       `for ${m.drop.restHours} hours: an address where no proxy answered`,
       `for ${m.drop.caughtDays} days: one that was caught tampering`,

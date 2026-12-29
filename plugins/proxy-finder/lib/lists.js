@@ -4,12 +4,14 @@
 const LINE = /^(?:socks5:\/\/)?((?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|(?=:))){4}):(\d{1,5})$/i
 const MOST = 20000 // lines of one list
 
-function parse (text) {
-  const out = []
+/** from: the lowest port that is tried. -> { list, low: "host:port" of those left out for their port } */
+function parse (text, from) {
+  const out = { list: [], low: [] }
   for (const line of String(text).split('\n', MOST)) {
     const m = LINE.exec(line.trim())
     const port = m ? +m[2] : 0
-    if (port >= 1024 && port <= 65535) out.push({ host: m[1], port }) // Mote tries no port below 1024
+    if (port < 1 || port > 65535) continue
+    if (port >= from) out.list.push({ host: m[1], port }); else out.low.push(m[1] + ':' + port)
   }
   return out
 }

@@ -11,7 +11,7 @@ const MIN = 60000; const HOUR = 60 * MIN; const DAY = 24 * HOUR
 const T = 1e12
 const at = (n, port = 1080) => ({ host: '203.0.113.' + n, port })
 const fixture = id => readFileSync(new URL(`../fixtures/${id}.txt`, import.meta.url), 'utf8')
-const all = () => merge(Object.fromEntries(M.sources.map(s => [s.id, parse(fixture(s.id))])), M.sources)
+const all = () => merge(Object.fromEntries(M.sources.map(s => [s.id, parse(fixture(s.id), 1024).list])), M.sources)
 const OK = { is: 'ok', ms: 300, sites: 2 }
 const less = (over, m = M) => ({ ...m, ...over })
 /** A proxy that passed `n` times, 10 minutes apart, with that speed. */
@@ -22,9 +22,10 @@ function good (b, n = 2, kbit = 1000, a = at(1), m = M) {
 }
 
 test('a list is read line by line, and what is no address is left out', () => {
-  expect(parse('203.0.113.1:1080\r\nsocks5://203.0.113.2:4145\n\n# note\nhttp://203.0.113.3:1080\n203.0.113.4:80\n203.0.113.256:1080\n203.0.113:1080\n203.0.113.5:99999\nproxy.example.org:1080\n[::1]:1080\n203.0.113.6:1080 fast\nuser:pw@203.0.113.7:1080\n01.0.113.7:1080'))
-    .toEqual([{ host: '203.0.113.1', port: 1080 }, { host: '203.0.113.2', port: 4145 }])
-  for (const s of M.sources) expect(parse(fixture(s.id)).length, s.id).toBeGreaterThan(4)
+  expect(parse('203.0.113.1:1080\r\nsocks5://203.0.113.2:4145\n\n# note\nhttp://203.0.113.3:1080\n203.0.113.4:80\n203.0.113.256:1080\n203.0.113:1080\n203.0.113.5:99999\nproxy.example.org:1080\n[::1]:1080\n203.0.113.6:1080 fast\nuser:pw@203.0.113.7:1080\n01.0.113.7:1080', 1024))
+    .toEqual({ list: [{ host: '203.0.113.1', port: 1080 }, { host: '203.0.113.2', port: 4145 }], low: ['203.0.113.4:80'] })
+  expect(parse('203.0.113.4:80', 80).list).toHaveLength(1)
+  for (const s of M.sources) expect(parse(fixture(s.id), 1024).list.length, s.id).toBeGreaterThan(4)
 })
 
 test('the lists together: one port for each address, how many name it, and only two of them give any', () => {
@@ -124,13 +125,14 @@ test('score and order go by the weights; steady needs enough tests', () => {
 test('the page about the method says the numbers of method.json, whatever they are', () => {
   const was = JSON.stringify(page.method(M))
   const other = less({
-    sources: M.sources.map(s => ({ ...s, name: 'list ' + s.id })), lists: { everyMinutes: 61 }, round: { size: 201, onLists: 3 }, check: { sites: 1 }, offer: { passes: 5, minutesApart: 11, kbit: 1500 },
+    sources: M.sources.map(s => ({ ...s, name: 'list ' + s.id })), lists: { everyMinutes: 61 }, ports: { from: 1025 }, round: { size: 201, onLists: 3 }, check: { sites: 1 }, offer: { passes: 5, minutesApart: 11, kbit: 1500 },
     again: { minutes: 13, rateMinutes: 62 }, score: { ...M.score, weights: { answered: 1, speed: 1, delay: 1, age: 2 } }, steady: { share: 0.7, tests: 6, kbit: 3500 }, drop: { misses: 3, restHours: 25, caughtDays: 31, forgetDays: 8 }
   })
   const now = JSON.stringify(page.method(other))
-  for (const s of ['list monosans, list proxyscrape', 'list iplocate, list proxifly', 'every 61 minutes', '201 addresses', '3 lists or more', '5 times, at least 11 minutes apart', '1 site of 2', '1.5 Mbit/s', 'every 13 minutes', 'every 62', '70 % of 6 tests', '3.5 Mbit/s', '20 %: how often', '40 %: how long', '3 misses', '25 hours', '31 days', '8 days']) {
+  for (const s of ['list monosans, list proxyscrape', 'list iplocate, list proxifly', 'every 61 minutes', 'a port below 1025', '201 addresses', '3 lists or more', '5 times, at least 11 minutes apart', '1 site of 2', '1.5 Mbit/s', 'every 13 minutes', 'every 62', '70 % of 6 tests', '3.5 Mbit/s', '20 %: how often', '40 %: how long', '3 misses', '25 hours', '31 days', '8 days']) {
     expect(now).toContain(s); expect(was).not.toContain(s)
   }
+  expect(was).toContain('once the lists were read'); expect(JSON.stringify(page.method(M, 12))).toContain('On the lists read last: 12.')
   expect(JSON.stringify(page.method(less({ steps: ['greet', 'check'] })))).not.toContain('256 KiB')
 })
 

@@ -9,7 +9,7 @@ const { round, again, Stop } = require('./lib/round.js')
 const page = require('./lib/page.js')
 
 const none = () => ({ tried: 0, answered: 0, caught: 0, passed: 0, today: 0 })
-const s = { book: null, run: null, word: '', counts: none(), lists: [] }
+const s = { book: null, run: null, word: '', counts: none(), lists: [], low: null }
 const read = {} // id -> { at, list }
 let loading = null
 let work = Promise.resolve() // one thing at a time
@@ -28,11 +28,12 @@ async function lists () {
     if (was && Date.now() - was.at < m.lists.everyMinutes * MIN) continue
     try {
       const r = await mote.net.fetch({ url: src.url, as: 'text' })
-      const list = r.status === 200 ? parse(r.body) : []
-      if (!list.length) throw new Error('nothing in it')
-      read[src.id] = { at: Date.now(), list }
+      const got = r.status === 200 ? parse(r.body, m.ports.from) : { list: [] }
+      if (!got.list.length) throw new Error('nothing in it')
+      read[src.id] = { at: Date.now(), gives: src.gives, ...got }
     } catch { s.lists.push(src.name) }
   }
+  s.low = new Set(Object.values(read).filter(x => x.gives === 'candidates').flatMap(x => x.low)).size
   return merge(Object.fromEntries(Object.entries(read).map(([id, x]) => [id, x.list])), m.sources)
 }
 
@@ -105,7 +106,7 @@ function use (host) {
 }
 
 exports.view = async function view ({ path }) {
-  if (path === 'method') return page.method(m)
+  if (path === 'method') return page.method(m, s.low)
   await load()
   return page.main(s, m, Date.now())
 }
