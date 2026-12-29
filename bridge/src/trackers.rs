@@ -360,6 +360,15 @@ pub fn is_fallback(t: &str) -> bool {
     current().knows(t)
 }
 
+/// Was this handle loaded by a run behind a proxy? Such a load gives all of `PUBLIC_WEB`: they are usable by their form,
+/// come first in that run's list, and fit into `PUBLIC_PER_TORRENT`. A torrent's own trackers are hardly these five.
+pub fn from_a_proxied_run(handle: &[String]) -> bool {
+    let has: HashSet<String> = handle.iter().map(|t| norm(t)).collect();
+    PUBLIC_WEB.iter().all(|t| has.contains(&norm(t)))
+}
+
+const _: () = assert!(PUBLIC_WEB.len() <= PUBLIC_PER_TORRENT);
+
 /// A tracker URL in the form librqbit reports it (a parsed URL), or as given if it does not parse.
 fn norm(s: &str) -> String {
     reqwest::Url::parse(s)
@@ -3074,6 +3083,7 @@ mod tests {
                 let load = seen.plan(&own, false, &public, Instant::now());
                 assert_eq!(load.own, 1);
                 assert_eq!(load.given.len(), 1 + PUBLIC_WEB.len());
+                assert!(from_a_proxied_run(&load.given));
                 assert!(!load.given.iter().any(|t| tracker_is_udp(t)));
                 assert!(!seen.recheck_due(), "its form will not change");
                 assert_eq!(reload_need(&seen, &load.given, &own), Reload::Keep);
