@@ -171,6 +171,18 @@ From bridge 0.11 (not released yet) one stop holds everything the bridge would s
 
 If the bridge cannot read what was set, it stops too. It has been run only in tests so far.
 
+### Torrents through a proxy
+
+Bridge 0.11 (not released yet) can send torrents and plugin requests through a SOCKS5 proxy. The page has no form for it yet. What to know:
+
+- **While a proxy is set, nothing for torrents goes out beside it.** When it is off or refuses your login, torrents stop until it is back, or until you turn it off.
+- Mote tries a proxy out before it keeps it, and asks two sites through it, at the start and every 15 to 30 minutes, whether secure connections still reach them. If one or both fail, Mote stops using the proxy until a new check passes. That catches a careless proxy, not every one: "not caught tampering" is all it can say.
+- **Fewer torrents start.** A proxy like this carries no UDP, so there is no DHT, no `udp:` tracker, no local discovery, no incoming connection and no stream health.
+- SOCKS5 does not encrypt. The proxy's owner can see what passes, your login goes to it unprotected, and it can change what `http` trackers answer.
+- Updates, the public tracker list, your other Motes and devices at home do not use it.
+
+It has been run only in tests so far, never with a real proxy.
+
 ### Sending and incoming
 
 - **send to peers**: uploads while a torrent is fetching, never after it is done. Off: fetch only; some peers then send more slowly. Applies at restart.
