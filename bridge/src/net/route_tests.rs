@@ -1028,7 +1028,7 @@ async fn signed_in() -> Bridge {
     let f = b.app.store.dirs.data.join("net-example.json");
     until("written", || {
         std::fs::read_to_string(&f)
-            .is_ok_and(|t| t.contains("\"next\":null") && t.contains("a-typed-word"))
+            .is_ok_and(|t| t.contains("\"next\":[]") && t.contains("a-typed-word"))
     })
     .await;
     b

@@ -15,6 +15,8 @@ const HOUR: (usize, u64) = (3, 3600);
 const DAY: (usize, u64) = (12, 86_400);
 /// Until the next made name when the network did not take one.
 const NAME_WAITS: [u64; 2] = [15, 120];
+/// Logins with a password made here that may wait for an answer at once.
+const WAITING: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -104,29 +106,39 @@ pub fn login(f: &Facts, user: &str, pass: &str) -> Result<Login, &'static str> {
 pub enum After {
     /// Once more by itself at this time.
     Again(u64),
-    /// Not before the owner presses something; when a name could be made, if that is known.
-    Stop(&'static str, Option<u64>),
+    /// Not before the owner presses something.
+    Stop(&'static str),
+}
+
+/// A login that the network has not taken yet.
+#[derive(Clone)]
+pub struct Try {
+    account: Account,
+    /// Its password was made here. It is written down before it is sent, and stays until this login or a newer one is taken: the
+    /// network may have made the account and only the answer is missing, and nobody else knows the password.
+    made: bool,
 }
 
 /// One network's account over the restarts of the bridge, and what this run knows of it.
 #[derive(Default)]
 pub struct Who {
     account: Option<Account>,
-    /// Tried now, and not accepted yet. The account before it stays until then.
-    next: Option<Account>,
-    /// The password of `next` was made here. Then it is written down before it is sent, or a crash could lose the name for ever.
-    made_pass: bool,
+    /// Not accepted yet, the newest last: that one is tried. The account before them stays until then.
+    next: Vec<Try>,
     /// When a name was made, in Unix seconds, the oldest first. Never the name.
     made: Vec<u64>,
     refusals: usize,
     /// Somebody else signed in with a made name once in this run.
     thrown: bool,
+    /// The name that was refused last, when nothing follows by itself.
+    denied: Option<String>,
 }
 
 impl Who {
     /// What the next sign-in goes by.
     pub fn current(&self) -> Option<&Account> {
-        self.next.as_ref().or(self.account.as_ref())
+        let last = self.next.last().map(|t| &t.account);
+        last.or(self.account.as_ref())
     }
 
     /// The login to use now. `None`: a name has to be made (`make`).
@@ -135,30 +147,64 @@ impl Who {
     }
 
     fn current_mut(&mut self) -> Option<&mut Account> {
-        self.next.as_mut().or(self.account.as_mut())
+        let last = self.next.last_mut().map(|t| &mut t.account);
+        last.or(self.account.as_mut())
     }
 
-    /// The owner chose this one.
-    pub fn choose(&mut self, a: Account, made_pass: bool) {
-        (self.next, self.made_pass) = (Some(a), made_pass);
+    /// The owner chose this one. `made`: its password was made here, and is not used when this name has one already. -> what was
+    /// tried before, for `unchoose`; `None`: too many wait for an answer.
+    pub fn choose(&mut self, mut a: Account, made: bool) -> Option<Vec<Try>> {
+        let before = self.next.clone();
+        self.next.retain(|t| t.made);
+        if made {
+            let name = a.login.as_ref().map(|l| l.user().to_string());
+            let same = |a: &Account| a.login.as_ref().map(|l| l.user()) == name.as_deref();
+            if let Some(i) = self.next.iter().rposition(|t| same(&t.account)) {
+                a.login = self.next.remove(i).account.login;
+            } else if let Some(b) = &self.account {
+                if b.kind == Kind::Kept && same(b) {
+                    a.login = b.login.clone();
+                }
+            }
+        }
+        if self.next.len() >= WAITING {
+            self.next = before;
+            return None;
+        }
+        self.next.push(Try { account: a, made });
         self.pressed();
+        Some(before)
     }
 
     /// The owner wants it tried again.
     pub fn pressed(&mut self) {
-        (self.refusals, self.thrown) = (0, false);
+        (self.refusals, self.thrown, self.denied) = (0, false, None);
     }
 
     /// Takes back what was chosen and never used.
-    pub fn unchoose(&mut self) {
-        (self.next, self.made_pass) = (None, false);
+    pub fn unchoose(&mut self, before: Vec<Try>) {
+        self.next = before;
     }
 
     /// Signed out by the owner: a password typed for a sign-in that never came leaves the memory.
     pub fn signed_out(&mut self) {
-        if !self.made_pass {
-            self.next = None;
-        }
+        self.next.retain(|t| t.made);
+        self.denied = None;
+    }
+
+    /// What stood in the file, which could not be read before: this run knows only what came since.
+    pub fn join(&mut self, was: Who) {
+        self.account = self.account.take().or(was.account);
+        self.next.splice(0..0, was.next);
+        self.made.extend(was.made);
+        self.made.sort_unstable();
+        let old = self.made.len().saturating_sub(DAY.0);
+        self.made.drain(..old);
+    }
+
+    /// The name that `why` speaks of.
+    pub fn denied(&self) -> Option<&str> {
+        self.denied.as_deref()
     }
 
     /// All but the times, which hold the limit.
@@ -172,11 +218,11 @@ impl Who {
 
     /// The network took it. -> is there something new to write down?
     pub fn accepted(&mut self) -> bool {
-        self.refusals = 0;
-        self.made_pass = false;
-        match self.next.take() {
-            Some(a) => {
-                self.account = Some(a);
+        (self.refusals, self.denied) = (0, None);
+        match self.next.pop() {
+            Some(t) => {
+                self.next.clear();
+                self.account = Some(t.account);
                 true
             }
             None => false,
@@ -191,11 +237,14 @@ impl Who {
             NetErr::Silent => "silent",
             _ => "wrong-password",
         };
-        if e == NetErr::Silent {
-            // says nothing about the account, so that stays: a password made here may be good there
-            return (After::Stop(why, None), false);
+        let user = self.login().map(|l| l.user().to_string());
+        let fresh = self.current().is_some_and(|a| a.kind == Kind::Fresh);
+        if e == NetErr::Silent || (e == NetErr::Elsewhere && !fresh) {
+            // says nothing against the login, so that stays: a password made here may be good there
+            self.denied = user;
+            return (After::Stop(why), false);
         }
-        if let Some(a) = self.current_mut().filter(|a| a.kind == Kind::Fresh) {
+        if let Some(a) = self.current_mut().filter(|_| fresh) {
             // somebody has that name: another one, and all of them count
             a.login = None;
             if e == NetErr::Elsewhere {
@@ -207,14 +256,14 @@ impl Who {
                 if let Some(wait) = NAME_WAITS.get(self.refusals - 1) {
                     return (After::Again(now + wait), false);
                 }
-                let at = Some(self.next_name(now));
-                self.next = None;
-                return (After::Stop("no-name", at), false);
+                self.next.pop();
+                self.denied = user;
+                return (After::Stop("no-name"), false);
             }
         }
-        let written = std::mem::take(&mut self.made_pass);
-        self.next = None;
-        (After::Stop(why, None), written)
+        self.denied = user;
+        let written = self.next.pop().is_some_and(|t| t.made);
+        (After::Stop(why), written)
     }
 
     /// When a name may be made: now, or later.
@@ -248,7 +297,7 @@ impl Who {
             return Value::Null;
         };
         let user = self.login().map(|l| l.user().to_string());
-        json!({ "kind": a.kind.word(), "user": user, "accepted": self.next.is_none() })
+        json!({ "kind": a.kind.word(), "user": user, "accepted": self.next.is_empty() })
     }
 
     /// The password that Mote may have made, for the owner who asks for it.
@@ -259,8 +308,9 @@ impl Who {
 
     /// With the passwords: only for the file.
     pub fn file(&self, on: bool) -> Value {
-        let next = self.next.as_ref().filter(|_| self.made_pass);
-        json!({ "v": 1, "on": on, "account": self.account.as_ref().map(Account::file), "next": next.map(Account::file), "made": self.made })
+        let next = self.next.iter().filter(|t| t.made);
+        let next: Vec<Value> = next.map(|t| t.account.file()).collect();
+        json!({ "v": 1, "on": on, "account": self.account.as_ref().map(Account::file), "next": next, "made": self.made })
     }
 
     /// Exactly what `file` writes.
@@ -269,21 +319,25 @@ impl Who {
         if o.get("v") != Some(&json!(1)) {
             return None;
         }
-        let one = |k: &str| match o.get(k)? {
-            Value::Null => Some(None),
-            v => Account::parse(v, f).map(Some),
+        let account = match o.get("account")? {
+            Value::Null => None,
+            v => Some(Account::parse(v, f)?),
         };
-        let (account, next) = (one("account")?, one("next")?);
+        let next = o.get("next")?.as_array().filter(|n| n.len() <= WAITING)?;
         // only a password that was made here is written before it is accepted
-        if next.as_ref().is_some_and(|a| a.kind != Kind::Kept) {
-            return None;
-        }
+        let one = |v| Account::parse(v, f).filter(|a| a.kind == Kind::Kept);
+        let one = |v| {
+            one(v).map(|account| Try {
+                account,
+                made: true,
+            })
+        };
+        let next: Option<Vec<Try>> = next.iter().map(one).collect();
         let made = o.get("made")?.as_array().filter(|m| m.len() <= DAY.0)?;
         let made: Option<Vec<u64>> = made.iter().map(Value::as_u64).collect();
         let who = Who {
-            made_pass: next.is_some(),
             account,
-            next,
+            next: next?,
             made: made?,
             ..Who::default()
         };
@@ -656,7 +710,7 @@ mod tests {
         }
         w.count_name(NOW);
         let (after, _) = w.refused(NetErr::BadName, NOW);
-        assert_eq!(after, After::Stop("no-name", Some(NOW + 3600)));
+        assert_eq!(after, After::Stop("no-name"));
         assert!(w.current().is_none());
     }
 
@@ -672,13 +726,13 @@ mod tests {
         w.use_name(&Login::new("example-made-2", "a-test-word"));
         w.accepted();
         let (after, _) = w.refused(NetErr::Elsewhere, NOW);
-        assert_eq!(after, After::Stop("elsewhere", None));
+        assert_eq!(after, After::Stop("elsewhere"));
 
         let mut w = Who::default();
         w.choose(one(Kind::Own, "example-name"), false);
         w.accepted();
         let (after, _) = w.refused(NetErr::Elsewhere, NOW);
-        assert_eq!(after, After::Stop("elsewhere", None));
+        assert_eq!(after, After::Stop("elsewhere"));
         assert_eq!(w.json()["user"], "example-name", "it stays");
     }
 
@@ -686,25 +740,25 @@ mod tests {
     fn the_account_before_stays_until_the_next_is_taken() {
         let mut w = Who::default();
         w.choose(one(Kind::Own, "example-first"), false);
-        assert_eq!(w.file(true)["next"], Value::Null, "typed: not written yet");
+        assert_eq!(w.file(true)["next"], json!([]), "typed: not written yet");
         assert_eq!(w.json()["accepted"], false);
         assert!(w.accepted());
         w.choose(one(Kind::Kept, "example-second"), true);
         let v = w.file(true);
         assert_eq!(v["account"]["user"], "example-first");
-        assert_eq!(v["next"]["user"], "example-second");
+        assert_eq!(v["next"][0]["user"], "example-second");
         // a crash here: the next start tries that very login
         let (on, mut again) = Who::parse(&v, facts()).unwrap();
         assert!(on && again.login().unwrap().user() == "example-second");
         assert_eq!(again.file(true), v);
         // silence is no refusal
         let r = again.refused(NetErr::Silent, NOW);
-        assert_eq!(r, (After::Stop("silent", None), false));
+        assert_eq!(r, (After::Stop("silent"), false));
         assert_eq!(again.file(true), v);
         let r = again.refused(NetErr::Refused, NOW);
-        assert_eq!(r, (After::Stop("wrong-password", None), true));
+        assert_eq!(r, (After::Stop("wrong-password"), true));
         assert_eq!(again.login().unwrap().user(), "example-first");
-        assert_eq!(again.file(true)["next"], Value::Null);
+        assert_eq!(again.file(true)["next"], json!([]));
         assert!(w.accepted());
         assert_eq!(w.file(true)["account"]["user"], "example-second");
     }
@@ -716,14 +770,83 @@ mod tests {
             w.choose(one(Kind::Fresh, ""), false);
             w.use_name(&Login::new("example-made", "a-test-word"));
             w.accepted();
-            w.choose(one(Kind::Own, "example-other"), false);
+            let before = w.choose(one(Kind::Own, "example-other"), false);
             assert_eq!(w.login().unwrap().user(), "example-other");
             match take_back {
-                true => w.unchoose(),
+                true => w.unchoose(before.unwrap()),
                 false => drop(w.refused(NetErr::Refused, NOW)),
             }
             assert_eq!(w.login().unwrap().user(), "example-made");
         }
+    }
+
+    #[test]
+    fn a_made_password_that_waits_for_its_answer_outlives_what_is_tried_after_it() {
+        let kept = |user: &str, pass: &str| Account {
+            login: Some(Login::new(user, pass)),
+            ..one(Kind::Kept, user)
+        };
+        let pass = |w: &Who| w.login().unwrap().pass().to_string();
+        let mut w = Who::default();
+        w.choose(kept("example-first", "a-first-word"), true);
+        w.refused(NetErr::Silent, NOW);
+        assert_eq!(w.denied(), Some("example-first"));
+        // another one, refused: the first is there again, in the file as well
+        w.choose(one(Kind::Own, "example-other"), false);
+        assert_eq!(w.file(true)["next"][0]["pass"], "a-first-word");
+        let r = w.refused(NetErr::Refused, NOW);
+        assert_eq!(r, (After::Stop("wrong-password"), false));
+        assert_eq!(
+            (w.denied(), &*pass(&w)),
+            (Some("example-other"), "a-first-word")
+        );
+        // another made one, taken back
+        let before = w.choose(kept("example-second", "a-second-word"), true);
+        assert_eq!(w.file(true)["next"].as_array().unwrap().len(), 2);
+        w.unchoose(before.unwrap());
+        assert_eq!(pass(&w), "a-first-word");
+        // the same name again: the network may know it by the password that is there
+        w.choose(kept("example-first", "a-third-word"), true);
+        assert_eq!(pass(&w), "a-first-word");
+        assert_eq!(w.next.len(), 1);
+        assert_eq!(w.shown().as_deref(), Some("a-first-word"));
+        assert!(w.accepted());
+        w.choose(kept("example-first", "a-third-word"), true);
+        assert_eq!(pass(&w), "a-first-word", "also of the account itself");
+        // a newer one is taken: nothing waits any more
+        w.choose(kept("example-second", "a-second-word"), true);
+        w.accepted();
+        assert_eq!(w.file(true)["next"], json!([]));
+        assert_eq!(w.file(true)["account"]["pass"], "a-second-word");
+        // and a full row takes no more, rather than let one go
+        for i in 0..WAITING {
+            assert!(w
+                .choose(kept(&format!("example-{i}"), "a-word"), true)
+                .is_some());
+        }
+        assert!(w.choose(kept("example-more", "a-word"), true).is_none());
+        assert!(w.choose(kept("example-0", "a-word"), true).is_some());
+        assert_eq!(w.next.len(), WAITING);
+    }
+
+    #[test]
+    fn a_file_read_late_is_put_under_what_came_since() {
+        let mut was = Who::default();
+        was.choose(one(Kind::Own, "example-first"), false);
+        was.accepted();
+        was.choose(one(Kind::Kept, "example-second"), true);
+        (0..11).for_each(|i| was.count_name(NOW + i));
+        let mut w = Who::default();
+        (0..3).for_each(|i| w.count_name(NOW + 100 + i));
+        w.join(was);
+        assert_eq!(w.login().unwrap().user(), "example-second");
+        let v = w.file(true);
+        assert_eq!(v["account"]["user"], "example-first");
+        let made = v["made"].as_array().unwrap();
+        assert_eq!(
+            (made.len(), &made[0], &made[11]),
+            (12, &json!(NOW + 2), &json!(NOW + 102))
+        );
     }
 
     #[test]
@@ -770,7 +893,7 @@ mod tests {
         w.forget();
         assert_eq!(
             w.file(false),
-            json!({ "v": 1, "on": false, "account": null, "next": null, "made": [NOW] })
+            json!({ "v": 1, "on": false, "account": null, "next": [], "made": [NOW] })
         );
     }
 
@@ -780,9 +903,9 @@ mod tests {
             json!({ "kind": "own", "share": false, "user": "example-name", "pass": "a-test-word" });
         let k =
             json!({ "kind": "kept", "share": true, "user": "example-name", "pass": "a-test-word" });
-        let good = json!({ "v": 1, "on": true, "account": a, "next": k, "made": [1, 2] });
+        let good = json!({ "v": 1, "on": true, "account": a, "next": [k], "made": [1, 2] });
         assert_eq!(Who::parse(&good, facts()).unwrap().1.file(true), good);
-        let off = json!({ "v": 1, "on": true, "account": null, "next": null, "made": [] });
+        let off = json!({ "v": 1, "on": true, "account": null, "next": [], "made": [] });
         assert!(Who::parse(&off, facts()).is_some());
         assert!(Who::parse(&good, plain()).is_none(), "no account there");
         assert!(Who::parse(&off, plain()).is_some());
@@ -797,7 +920,9 @@ mod tests {
             ("/account/user", json!("a\nb")),
             ("/account/pass", json!("")),
             ("/account/pass", json!(7)),
-            ("/next/kind", json!("own")),
+            ("/next", json!(null)),
+            ("/next/0/kind", json!("own")),
+            ("/next", json!(vec![good["next"][0].clone(); 9])),
             ("/made", json!({})),
             ("/made/0", json!(-1)),
             ("/made/0", json!("example")),

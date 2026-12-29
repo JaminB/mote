@@ -3,51 +3,129 @@
 
 use super::account::Who;
 use super::facts::Facts;
-use std::path::Path;
+use std::io::ErrorKind::NotFound;
+use std::path::{Path, PathBuf};
 
 fn file(id: &str) -> String {
     format!("net-{id}.json")
 }
 
-/// One that cannot be read is set aside, and the network is off: never on without the account that was there.
-pub fn load(data: &Path, f: &Facts) -> (bool, Who, Option<String>) {
-    let p = data.join(file(f.id));
+/// It stands beside a file whose login the owner forgot and that could neither be written nor deleted: the next start does not sign
+/// in with it, and takes it away then.
+fn mark(data: &Path, id: &str) -> PathBuf {
+    data.join(format!("net-{id}.forget"))
+}
+
+#[derive(Default)]
+pub struct Loaded {
+    pub on: bool,
+    pub who: Who,
+    /// The file is there and could not be read, as while another program holds it. What stands in it is not known, so it is read
+    /// before anything is written.
+    pub unread: bool,
+    pub note: Option<String>,
+}
+
+fn unread(why: std::io::ErrorKind) -> Loaded {
+    Loaded {
+        unread: true,
+        note: Some(format!("networks: settings: {why}")),
+        ..Loaded::default()
+    }
+}
+
+/// At a start.
+pub fn load(data: &Path, f: &Facts) -> Loaded {
     // one that a crash left: it may hold a password, and nothing reads it
     let _ = std::fs::remove_file(data.join(file(f.id) + ".tmp"));
-    let none = |note| (false, Who::default(), note);
+    match mark(data, f.id).symlink_metadata() {
+        Err(e) if e.kind() == NotFound => return read(data, f),
+        Err(e) => return unread(e.kind()),
+        Ok(_) => {}
+    }
+    let mut who = read(data, f).who;
+    who.forget();
+    let gone = forget(data, f.id, &who.file(false));
+    let note = "networks: a login that was forgotten is still in its file; it is not used";
+    Loaded {
+        who,
+        note: (!gone).then(|| note.into()),
+        ..Loaded::default()
+    }
+}
+
+/// One that makes no sense is set aside, and the network is off: never on without the account that was there.
+pub fn read(data: &Path, f: &Facts) -> Loaded {
+    let p = data.join(file(f.id));
     let bytes = match std::fs::read(&p) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return none(None),
-        Err(e) => return none(Some(format!("networks: settings: {}", e.kind()))),
+        Err(e) if e.kind() == NotFound => return Loaded::default(),
+        Err(e) => return unread(e.kind()),
     };
     let v = serde_json::from_slice(&bytes).ok();
     if let Some((on, who)) = v.and_then(|v| Who::parse(&v, f)) {
-        return (on, who, None);
+        return Loaded {
+            on,
+            who,
+            ..Loaded::default()
+        };
     }
     let aside = p.with_extension(format!("json.unusable-{}", crate::api::now()));
-    let _ = std::fs::rename(&p, &aside);
+    if let Err(e) = std::fs::rename(&p, &aside) {
+        return unread(e.kind());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o600));
     }
-    none(Some(
-        "networks: settings that cannot be read are set aside; it is off".into(),
-    ))
+    Loaded {
+        note: Some("networks: settings that cannot be read are set aside; it is off".into()),
+        ..Loaded::default()
+    }
 }
 
-/// `what`: `Who::file`.
+/// `what`: `Who::file`. `Err` also when an old mark stays: the next start would take this one for the forgotten one.
 pub fn save(data: &Path, id: &str, what: &serde_json::Value) -> std::io::Result<()> {
+    put(data, id, what)?;
+    gone(data, &mark(data, id))
+}
+
+fn put(data: &Path, id: &str, what: &serde_json::Value) -> std::io::Result<()> {
     crate::pairing::save_private(data, &file(id), what.to_string().as_bytes())
 }
 
+fn gone(data: &Path, p: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() == NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(()) => {
+            crate::pairing::settle(data);
+            Ok(())
+        }
+    }
+}
+
+/// Writes `what`, which has no login, and takes away whatever else may hold one; a file that cannot be written is deleted. `false`:
+/// a login is still there, and the mark, where that can be written, keeps the next start from using it.
+pub fn forget(data: &Path, id: &str, what: &serde_json::Value) -> bool {
+    let away = put(data, id, what).or_else(|_| gone(data, &data.join(file(id))));
+    if away.and_then(|_| clean(data, id)).is_ok() {
+        let _ = gone(data, &mark(data, id));
+        return true;
+    }
+    let _ = crate::pairing::save_private(data, &format!("net-{id}.forget"), b"");
+    false
+}
+
 /// Takes away what may still hold a login beside the file itself. `Err`: something of it is still there.
-pub fn clean(data: &Path, id: &str) -> std::io::Result<()> {
+fn clean(data: &Path, id: &str) -> std::io::Result<()> {
     let ours = file(id) + ".";
     for e in std::fs::read_dir(data)? {
         let e = e?;
-        if e.file_name().to_string_lossy().starts_with(&ours) {
-            std::fs::remove_file(e.path())?;
+        let its = e.file_name().to_string_lossy().starts_with(&ours);
+        if its && !e.file_type()?.is_dir() {
+            gone(data, &e.path())?;
         }
     }
     Ok(())
@@ -73,22 +151,22 @@ mod tests {
     #[test]
     fn on_only_when_the_file_says_so_and_a_bad_one_is_set_aside() {
         let d = folder().join("data");
-        let (on, who, note) = load(&d, facts());
-        assert!(!on && who.current().is_none() && note.is_none());
+        let l = load(&d, facts());
+        assert!(!l.on && !l.unread && l.who.current().is_none() && l.note.is_none());
         let a =
             json!({ "kind": "own", "share": false, "user": "example-name", "pass": "a-test-word" });
-        let good = json!({ "v": 1, "on": true, "account": a, "next": null, "made": [] });
+        let good = json!({ "v": 1, "on": true, "account": a, "next": [], "made": [] });
         save(&d, "example", &good).unwrap();
         // what a crash left before the rename
         std::fs::write(d.join("net-example.json.tmp"), "half").unwrap();
-        let (on, who, note) = load(&d, facts());
-        assert!(on && note.is_none() && who.file(true) == good);
+        let l = load(&d, facts());
+        assert!(l.on && l.note.is_none() && l.who.file(true) == good);
         assert_eq!(names(&d), ["net-example.json"]);
         for bad in ["", "{}", r#"{"v":1,"on":true}"#, &good.to_string()[1..]] {
             std::fs::write(d.join("net-example.json"), bad).unwrap();
-            let (on, who, note) = load(&d, facts());
-            assert!(!on && who.current().is_none(), "{bad}");
-            assert!(!note.unwrap().contains("a-test-word"));
+            let l = load(&d, facts());
+            assert!(!l.on && !l.unread && l.who.current().is_none(), "{bad}");
+            assert!(!l.note.unwrap().contains("a-test-word"));
             assert!(!d.join("net-example.json").exists());
         }
         assert!(names(&d)[0].starts_with("net-example.json.unusable-"));
@@ -96,6 +174,59 @@ mod tests {
         save(&d, "example", &good).unwrap();
         clean(&d, "example").unwrap();
         assert_eq!(names(&d), ["net-example.json", "net-examples.json"]);
+    }
+
+    #[test]
+    fn a_marked_login_is_not_used_and_goes_at_the_next_start() {
+        let d = folder().join("data");
+        let a =
+            json!({ "kind": "own", "share": false, "user": "example-name", "pass": "a-test-word" });
+        let was = json!({ "v": 1, "on": true, "account": a, "next": [], "made": [7] });
+        let marked = || {
+            put(&d, "example", &was).unwrap();
+            std::fs::write(d.join("net-example.json.unusable-7"), "a-test-word").unwrap();
+            std::fs::write(mark(&d, "example"), "").unwrap();
+        };
+        std::fs::create_dir_all(&d).unwrap();
+        marked();
+        let l = load(&d, facts());
+        assert!(!l.on && !l.unread && l.who.current().is_none() && l.note.is_none());
+        assert_eq!(names(&d), ["net-example.json"]);
+        let left = std::fs::read_to_string(d.join("net-example.json")).unwrap();
+        assert!(!left.contains("a-test-word") && left.contains("\"made\":[7]"));
+        // a newer account beside an old mark is the owner's: the mark goes with the save
+        marked();
+        save(&d, "example", &was).unwrap();
+        assert!(load(&d, facts()).on);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_can_be_neither_written_nor_deleted_is_marked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = folder().join("data");
+        let a =
+            json!({ "kind": "own", "share": false, "user": "example-name", "pass": "a-test-word" });
+        let was = json!({ "v": 1, "on": true, "account": a, "next": [], "made": [] });
+        save(&d, "example", &was).unwrap();
+        let mut o = std::fs::OpenOptions::new();
+        let held = o
+            .read(true)
+            .share_mode(1)
+            .open(d.join("net-example.json"))
+            .unwrap();
+        let none = Who::default().file(false);
+        assert!(!forget(&d, "example", &none));
+        // still held at the next start
+        let l = load(&d, facts());
+        assert!(!l.on && l.who.current().is_none() && l.note.is_some());
+        drop(held);
+        let l = load(&d, facts());
+        assert!(!l.on && l.who.current().is_none() && l.note.is_none());
+        assert_eq!(names(&d), ["net-example.json"]);
+        assert!(!std::fs::read_to_string(d.join("net-example.json"))
+            .unwrap()
+            .contains("a-test-word"));
     }
 
     #[cfg(unix)]

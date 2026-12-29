@@ -180,7 +180,7 @@ async fn a_play_that_cannot_be_fetched_says_why() {
         driver: super::drivers::example::Example::new(addr),
         login: None,
     };
-    let none = json!({ "v": 1, "on": true, "account": null, "next": null, "made": [] });
+    let none = json!({ "v": 1, "on": true, "account": null, "next": [], "made": [] });
     super::settings::save(&k.dir.join("data"), "example", &none).unwrap();
     let net = Net::new(vec![slot(k.fake.addr)], k.gate.clone(), places());
     assert_eq!(can(&net, &h, 0, 500_000), r#"Not("signed-out")"#);

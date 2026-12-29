@@ -41,8 +41,12 @@ fn restart(k: &mut Kit) {
 }
 
 fn known(kind: Kind, user: &str) -> Account {
+    with(kind, user, PASS)
+}
+
+fn with(kind: Kind, user: &str, pass: &str) -> Account {
     let facts = super::drivers::example::Example::new(([127, 0, 0, 1], 9).into());
-    let login = login(super::driver::Driver::facts(&*facts), user, PASS).ok();
+    let login = login(super::driver::Driver::facts(&*facts), user, pass).ok();
     let share = false;
     Account { kind, share, login }
 }
@@ -100,10 +104,13 @@ fn on_disk(k: &Kit) -> String {
 async fn an_account_of_the_owner_is_stored_once_it_is_taken() {
     let mut k = kit().await;
     assert_eq!(now(&k)["state"], "off");
-    assert_eq!(k.net.sign_in_again(0).await, Err(No(409, "off", None)));
+    assert_eq!(
+        k.net.sign_in_again(0, true).await,
+        Err(No(409, "off", None))
+    );
     k.net.turn(0, true);
     assert_eq!(now(&k)["state"], "signed-out");
-    let no = k.net.sign_in_again(0).await;
+    let no = k.net.sign_in_again(0, true).await;
     assert_eq!(no, Err(No(409, "signed-out", None)));
 
     k.fake.script(|s| s.pass = Some("another".into()));
@@ -115,6 +122,7 @@ async fn an_account_of_the_owner_is_stored_once_it_is_taken() {
         (&now(&k)["why"], &now(&k)["account"]),
         (&json!("wrong-password"), &Value::Null)
     );
+    assert_eq!(now(&k)["whyUser"], "example-name");
     some().await;
     assert!(!on_disk(&k).contains(PASS), "nothing of it was written");
 
@@ -149,7 +157,7 @@ async fn a_made_password_is_written_before_it_is_sent_and_tried_again_after_a_cr
     until("sent", || hellos(&k).len() == 1).await;
     let v = file(&k);
     assert_eq!(
-        (&v["account"], &v["next"]["pass"], &v["on"]),
+        (&v["account"], &v["next"][0]["pass"], &v["on"]),
         (&Value::Null, &json!(PASS), &json!(true))
     );
     assert_eq!(now(&k)["account"]["accepted"], false);
@@ -163,7 +171,7 @@ async fn a_made_password_is_written_before_it_is_sent_and_tried_again_after_a_cr
         (2, &all[1]),
         "the very same, no second name"
     );
-    until("written", || file(&k)["next"].is_null()).await;
+    until("written", || file(&k)["next"] == json!([])).await;
     assert_eq!(file(&k)["account"]["kind"], "kept");
     assert_eq!(k.net.show_password(0).as_deref(), Ok(PASS));
 
@@ -173,9 +181,15 @@ async fn a_made_password_is_written_before_it_is_sent_and_tried_again_after_a_cr
         .await
         .unwrap();
     k.state("refused").await;
-    until("taken out", || file(&k)["next"].is_null()).await;
+    until("taken out", || file(&k)["next"] == json!([])).await;
     assert_eq!(file(&k)["account"]["user"], "example-name");
-    k.net.sign_in_again(0).await.unwrap();
+    // the account is the old one, and `why` speaks of the other
+    let v = now(&k);
+    assert_eq!(
+        (&v["whyUser"], &v["account"]["user"]),
+        (&json!("example-taken"), &json!("example-name"))
+    );
+    k.net.sign_in_again(0, true).await.unwrap();
     k.state("ready").await;
     assert_eq!(hellos(&k).last().unwrap().0, "example-name");
 }
@@ -229,7 +243,7 @@ async fn with_the_gate_closed_nothing_goes_out_and_nothing_stays() {
         let asked = tokio::spawn(async move { net.sign_in_as(0, a, made, Never::default).await });
         until("chosen", || now(&k)["account"]["user"] == "example-name").await;
         if made {
-            until("written", || file(&k)["next"]["pass"] == PASS).await;
+            until("written", || file(&k)["next"][0]["pass"] == PASS).await;
         }
         k.gate.stop(true);
         some().await;
@@ -276,7 +290,7 @@ async fn a_password_that_cannot_be_taken_out_of_the_file_again_is_said() {
     let net = k.net.clone();
     let a = known(Kind::Kept, "example-name");
     let asked = tokio::spawn(async move { net.sign_in_as(0, a, true, Never::default).await });
-    until("written", || file(&k)["next"]["pass"] == PASS).await;
+    until("written", || file(&k)["next"][0]["pass"] == PASS).await;
     std::fs::create_dir_all(k.dir.join("data/net-example.json.tmp/x")).unwrap();
     k.gate.stop(true);
     drop(held);
@@ -343,7 +357,7 @@ async fn a_bridge_that_starts_again_and_again_makes_three_names_and_waits() {
     some().await;
     assert_eq!(hellos(&k).len(), 3);
     // a press does not get round it
-    k.net.sign_in_again(0).await.unwrap();
+    k.net.sign_in_again(0, true).await.unwrap();
     some().await;
     assert_eq!(
         (hellos(&k).len(), &now(&k)["why"]),
@@ -387,7 +401,7 @@ async fn a_made_name_that_is_taken_is_made_anew_and_thrown_out_twice_it_stops() 
     sign_in(&k, fresh(), false).await.unwrap();
     until("waits", || now(&k)["retryAt"].is_u64()).await;
     assert_eq!(now(&k)["state"], "connecting");
-    k.net.sign_in_again(0).await.unwrap();
+    k.net.sign_in_again(0, true).await.unwrap();
     k.state("ready").await;
     let all = hellos(&k);
     assert!(all.len() == 2 && all[0].0 != all[1].0);
@@ -419,7 +433,7 @@ async fn one_that_signed_in_elsewhere_comes_back_only_when_somebody_presses() {
         (hellos(&k).len(), &now(&k)["why"]),
         (1, &json!("elsewhere"))
     );
-    k.net.sign_in_again(0).await.unwrap();
+    k.net.sign_in_again(0, true).await.unwrap();
     k.state("ready").await;
 }
 
@@ -452,7 +466,7 @@ async fn a_server_that_says_nothing_is_given_up() {
         (&json!("refused"), &json!("silent"))
     );
     // an answer between them, also "full", and they are not in a row
-    k.net.sign_in_again(0).await.unwrap();
+    k.net.sign_in_again(0, true).await.unwrap();
     until("asked", || hellos(&k).len() == 4).await;
     k.later(30_000);
     until("ended", || now(&k)["retryAt"].is_u64()).await;
@@ -471,7 +485,7 @@ async fn a_server_that_says_nothing_is_given_up() {
     // it says nothing about the account
     assert_eq!(now(&k)["account"]["user"], "example-name");
     k.fake.script(|s| s.never_answers = false);
-    k.net.sign_in_again(0).await.unwrap();
+    k.net.sign_in_again(0, true).await.unwrap();
     k.state("ready").await;
 }
 
@@ -532,16 +546,206 @@ async fn forgotten_is_gone_from_the_memory_and_every_file() {
     some().await;
     assert_eq!(hellos(&k).len(), 1);
 
-    // the disk refuses: it says so, and nobody signs in with it all the same
+    // it cannot be written: then the file goes
     sign_in(&k, known(Kind::Own, "example-name"), false)
         .await
         .unwrap();
     k.state("ready").await;
     until("written", || file(&k)["account"]["pass"] == PASS).await;
     std::fs::create_dir_all(k.dir.join("data/net-example.json.tmp/x")).unwrap();
+    k.net.forget_account(0).await.unwrap();
+    assert!(!on_disk(&k).contains(PASS));
+    assert_eq!(now(&k)["account"], Value::Null);
+}
+
+/// The disk refuses: it says so, and no later start signs in with it all the same.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_login_that_cannot_be_taken_from_the_disk_is_not_used_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut k = kit().await;
+    sign_in(&k, known(Kind::Own, "example-name"), false)
+        .await
+        .unwrap();
+    k.state("ready").await;
+    until("written", || file(&k)["account"]["pass"] == PASS).await;
+    let mut o = std::fs::OpenOptions::new();
+    let o = o.read(true).share_mode(1);
+    let held = o.open(k.dir.join("data/net-example.json")).unwrap();
     let no = k.net.forget_account(0).await;
     assert_eq!(no, Err(No(500, "not-saved", None)));
     assert_eq!(now(&k)["account"], Value::Null);
+    assert_eq!(file(&k)["account"]["pass"], PASS);
+    for held in [Some(held), None] {
+        restart(&mut k);
+        some().await;
+        assert_eq!(
+            (&now(&k)["state"], &now(&k)["account"]),
+            (&json!("off"), &Value::Null)
+        );
+        drop(held);
+    }
+    assert_eq!(hellos(&k).len(), 1);
+    assert!(!on_disk(&k).contains(PASS));
+}
+
+/// While this lives the file can be replaced or deleted, but not read.
+#[cfg(windows)]
+fn unreadable(p: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).share_mode(6).open(p).unwrap()
+}
+
+#[cfg(unix)]
+struct Unreadable(std::path::PathBuf);
+
+#[cfg(unix)]
+fn unreadable(p: &std::path::Path) -> Unreadable {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0)).unwrap();
+    Unreadable(p.into())
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_could_not_be_read_is_read_before_anything_is_written() {
+    let mut k = kit().await;
+    let p = k.dir.join("data/net-example.json");
+    let account = json!({ "kind": "kept", "share": false, "user": "example-name", "pass": PASS });
+    let was = json!({ "v": 1, "on": true, "account": account, "next": [], "made": [7] });
+    super::settings::save(&k.dir.join("data"), "example", &was).unwrap();
+    let held = unreadable(&p);
+    restart(&mut k);
+    let v = now(&k);
+    assert_eq!(
+        (&v["state"], &v["share"]["saved"]),
+        (&json!("off"), &json!(false))
+    );
+    // nothing is written over it, whatever is asked
+    k.net.turn(0, true);
+    k.net.turn(0, false);
+    for (a, made) in [
+        (known(Kind::Own, "example-other"), false),
+        (known(Kind::Kept, "example-other"), true),
+        (fresh(), false),
+    ] {
+        assert_eq!(sign_in(&k, a, made).await, Err(No(500, "not-saved", None)));
+    }
+    assert!(hellos(&k).is_empty());
+    drop(held);
+    assert_eq!(file(&k), was);
+
+    // it can be read again: turned on, it signs in with what stands there
+    k.net.turn(0, true);
+    k.state("ready").await;
+    assert_eq!(hellos(&k), [("example-name".into(), PASS.into())]);
+    assert_eq!((file(&k), &now(&k)["share"]["saved"]), (was, &json!(true)));
+    assert_eq!(k.net.show_password(0).as_deref(), Ok(PASS));
+
+    // forgotten while it cannot be read: that is wanted, so it goes
+    let held = unreadable(&p);
+    restart(&mut k);
+    k.net.forget_account(0).await.unwrap();
+    drop(held);
+    assert!(!on_disk(&k).contains(PASS));
+}
+
+#[tokio::test]
+async fn a_made_login_without_an_answer_comes_back_after_another() {
+    let mut k = kit().await;
+    k.fake.script(|s| s.never_answers = true);
+    sign_in(&k, known(Kind::Kept, "example-name"), true)
+        .await
+        .unwrap();
+    until("sent", || hellos(&k).len() == 1).await;
+    // the gate closes while another waits to be sent
+    for made in [false, true] {
+        let held = k.net.no_sign_in(0).await;
+        let (net, kind) = (k.net.clone(), if made { Kind::Kept } else { Kind::Own });
+        let a = with(kind, "example-other", "another-Test-word");
+        let asked = tokio::spawn(async move { net.sign_in_as(0, a, made, Never::default).await });
+        until("chosen", || now(&k)["account"]["user"] == "example-other").await;
+        if made {
+            until("written", || file(&k)["next"][1].is_object()).await;
+        }
+        assert_eq!(file(&k)["next"][0]["pass"], PASS);
+        k.gate.stop(true);
+        some().await;
+        drop(held);
+        assert_eq!(asked.await.unwrap(), Err(No(409, "stopped", None)));
+        assert_eq!(now(&k)["account"]["user"], "example-name");
+        assert_eq!(file(&k)["next"].as_array().unwrap().len(), 1);
+        assert_eq!(file(&k)["next"][0]["pass"], PASS);
+        k.gate.stop(false);
+    }
+    // another is refused
+    k.fake.script(|s| {
+        (s.never_answers, s.no_hello) = (false, Some(("refused", 1)));
+    });
+    let a = with(Kind::Own, "example-other", "another-Test-word");
+    sign_in(&k, a, false).await.unwrap();
+    k.state("refused").await;
+    assert_eq!(now(&k)["account"]["user"], "example-name");
+    assert_eq!(file(&k)["next"][0]["pass"], PASS);
+    restart(&mut k);
+    k.state("ready").await;
+    assert_eq!(hellos(&k).last().unwrap().1, PASS);
+    // the same name with a password made anew: the one that is there is used
+    let a = with(Kind::Kept, "example-name", "another-Test-word");
+    sign_in(&k, a, true).await.unwrap();
+    k.state("ready").await;
+    assert_eq!(hellos(&k).last().unwrap().1, PASS);
+}
+
+#[tokio::test]
+async fn a_clock_that_is_set_back_does_not_hold_up_the_next_try() {
+    let k = kit().await;
+    k.fake.script(|s| s.no_hello = Some(("full", 1)));
+    sign_in(&k, known(Kind::Own, "example-name"), false)
+        .await
+        .unwrap();
+    until("waits", || now(&k)["retryAt"].is_u64()).await;
+    let at = now(&k)["retryAt"].as_u64().unwrap();
+    SET_BACK.with(|s| s.set(864_000));
+    let then = now(&k)["retryAt"].as_u64().unwrap();
+    assert!((863_990..=864_010).contains(&(at - then)), "{at} {then}");
+    some().await;
+    assert_eq!(hellos(&k).len(), 1, "nor does it come sooner");
+    k.later(15_000);
+    k.state("ready").await;
+    assert_eq!(hellos(&k).len(), 2);
+}
+
+#[tokio::test]
+async fn sign_in_does_nothing_while_it_is_signed_in_and_others_have_their_own_count() {
+    let k = kit().await;
+    sign_in(&k, known(Kind::Own, "example-name"), false)
+        .await
+        .unwrap();
+    k.state("ready").await;
+    for own in [false, true] {
+        for _ in 0..30 {
+            assert_eq!(k.net.sign_in_again(0, own).await, Ok(()));
+        }
+    }
+    some().await;
+    assert_eq!((&now(&k)["state"], hellos(&k).len()), (&json!("ready"), 1));
+    k.fake.script(|s| s.out = Some(("elsewhere", 1)));
+    k.state("refused").await;
+    k.fake.script(|s| s.never_answers = true);
+    for _ in 0..5 {
+        assert_eq!(k.net.sign_in_again(0, false).await, Ok(()));
+    }
+    assert_eq!(k.net.sign_in_again(0, false).await.unwrap_err().0, 429);
+    assert_eq!(k.net.sign_in_again(0, true).await, Ok(()));
 }
 
 #[tokio::test]
@@ -554,7 +758,7 @@ async fn five_presses_in_ten_minutes() {
     }
     let no = sign_in(&k, known(Kind::Own, "example-name"), false).await;
     assert!(matches!(no, Err(No(429, "limit", Some(1..=600)))), "{no:?}");
-    let no = k.net.sign_in_again(0).await;
+    let no = k.net.sign_in_again(0, true).await;
     assert!(matches!(no, Err(No(429, ..))));
     k.state("ready").await;
     for _ in 0..10 {

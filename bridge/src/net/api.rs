@@ -304,11 +304,11 @@ async fn show_password(
     }
 }
 
-async fn sign_in(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+async fn sign_in(State(app): S, Own(own): Own, Path((_t, id)): Path<(String, String)>) -> Response {
     let Some(n) = app.net.slot_of(&id) else {
         return No(404, "no-driver", None).into_response();
     };
-    match app.net.sign_in_again(n).await {
+    match app.net.sign_in_again(n, own).await {
         Ok(()) => connecting(),
         Err(no) => no.into_response(),
     }

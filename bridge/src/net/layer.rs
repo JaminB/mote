@@ -9,8 +9,10 @@ use super::id::Listed;
 use super::item::{self, Bad, Item};
 use super::registry::ANY;
 use super::rules::{folder_ok, name_ok, query_ok, size_ok, source_ok, FOLDER_FILES, RAW_BYTES};
+use super::settings::Loaded;
 use super::Remote;
 use crate::cache::Mode;
+use crate::egress::clock;
 use crate::egress::{Gate, Never, Purpose};
 use crate::log;
 use serde_json::{json, Value};
@@ -96,6 +98,8 @@ pub struct Net {
     one: Vec<One>,
     poke: tokio::sync::Notify,
     clock: Instant,
+    /// The same moment on the clock that goes on in a sleep.
+    began: Option<clock::Moment>,
     /// Time that a test let pass.
     #[cfg(test)]
     pub ahead: AtomicU64,
@@ -189,20 +193,29 @@ struct Now {
     saved: bool,
     signed: Signed,
     since: u64,
-    retry_at: Option<u64>,
+    retry_at: Option<Due>,
     tries: u32,
     me: Option<String>,
     run: Option<JoinHandle<()>>,
     gate: Option<NetGate>,
     who: Who,
+    /// Its file could not be read (`settings::Loaded::unread`).
+    unread: bool,
     /// The account is being written down: no sign-in begins before.
     hold: bool,
     /// So many sign-ins in a row were not answered.
     silent: u32,
-    /// When the owner signed in, looked at the password, and asked for a name.
-    presses: [Presses; 3],
+    /// When the owner signed in, looked at the password, asked for a name, and another device pressed "sign in".
+    presses: [Presses; 4],
     /// When it searched.
     asked: VecDeque<u64>,
+}
+
+/// When something is tried again: in Unix seconds for the page, and in the time that no clock setting moves (`Net::past`).
+#[derive(Clone, Copy)]
+struct Due {
+    at: u64,
+    past: u64,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -366,17 +379,30 @@ pub enum Ask {
 }
 
 fn unix() -> u64 {
+    #[cfg(test)]
+    return crate::api::now() - SET_BACK.with(|s| s.get());
+    #[cfg(not(test))]
     crate::api::now()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The system's clock was set back by so many seconds.
+    pub static SET_BACK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl Net {
     pub fn new(slots: Vec<Slot>, gate: Gate, places: Places) -> Arc<Net> {
         let mut st = State::default();
         for s in slots.iter().filter(|_| ANY) {
-            let none = (false, Who::default(), None);
-            let (on, who, note) = match &places.data {
+            let Loaded {
+                on,
+                who,
+                unread,
+                note,
+            } = match &places.data {
                 Some(d) => super::settings::load(d, s.driver.facts()),
-                None => none,
+                None => Loaded::default(),
             };
             #[cfg(test)]
             let who = {
@@ -391,7 +417,8 @@ impl Net {
             }
             st.nets.push(Now {
                 on,
-                saved: true,
+                saved: !unread,
+                unread,
                 who,
                 since: unix(),
                 ..Now::default()
@@ -421,6 +448,7 @@ impl Net {
             forgets: Default::default(),
             poke: Default::default(),
             clock: Instant::now(),
+            began: clock::now(),
             #[cfg(test)]
             ahead: Default::default(),
             #[cfg(test)]
@@ -442,6 +470,25 @@ impl Net {
         #[cfg(test)]
         let ms = ms + self.ahead.load(Ordering::Relaxed);
         ms
+    }
+    /// Milliseconds of this run, those too in which the computer slept.
+    fn past(&self) -> u64 {
+        let ms = clock::gone(self.began).as_millis() as u64;
+        #[cfg(test)]
+        let ms = ms + self.ahead.load(Ordering::Relaxed);
+        ms.max(self.ms())
+    }
+    fn due(&self, at: u64) -> Due {
+        let past = self.past() + at.saturating_sub(unix()) * 1000;
+        Due { at, past }
+    }
+    /// For the page: another time than was said first only when the clock was set meanwhile.
+    fn due_at(&self, d: Due) -> u64 {
+        let at = unix() + d.past.saturating_sub(self.past()).div_ceil(1000);
+        match at.abs_diff(d.at) <= 5 {
+            true => d.at,
+            false => at,
+        }
     }
     /// How many networks. When none is built in, the compiler knows that and leaves out what only a network's work needs.
     pub fn count(&self) -> usize {
@@ -507,9 +554,10 @@ impl Net {
             .map(|n| {
                 let x = &st.nets[n];
                 let (state, why) = self.state_word(n, x, open);
+                let of = x.who.denied().filter(|_| state == "refused");
                 json!({
-                    "id": self.facts(n).id, "on": x.on, "state": state, "why": why, "since": x.since,
-                    "retryAt": x.retry_at, "account": x.who.json(), "via": via,
+                    "id": self.facts(n).id, "on": x.on, "state": state, "why": why, "whyUser": of, "since": x.since,
+                    "retryAt": x.retry_at.map(|d| self.due_at(d)), "account": x.who.json(), "via": via,
                     "share": { "on": false, "why": null, "saved": x.saved, "files": 0, "folders": 0, "bytes": 0, "left": 0 },
                     "uploads": { "now": 0, "waiting": 0, "slots": 2, "limit": 0 },
                     "listen": { "on": false, "port": null, "open": false },
@@ -570,6 +618,9 @@ impl Net {
     /// Writes down what holds now: of two changes at once the later one may be here first.
     fn save_settings(&self, n: usize) -> bool {
         let _one = self.one[n].settings.lock().unwrap();
+        if !self.have_read(n) {
+            return false;
+        }
         let what = {
             let st = self.st();
             st.nets[n].who.file(st.nets[n].on)
@@ -580,14 +631,35 @@ impl Net {
         saved
     }
 
+    /// Under `One::settings`. Reads the file again that could not be read before, and puts it under what came since. `false`: still
+    /// not, so nothing may be written over it.
+    fn have_read(&self, n: usize) -> bool {
+        let Some(d) = self
+            .places
+            .data
+            .as_ref()
+            .filter(|_| self.st().nets[n].unread)
+        else {
+            return true;
+        };
+        let was = super::settings::read(d, self.facts(n));
+        if !was.unread {
+            let x = &mut self.st().nets[n];
+            x.unread = false;
+            x.who.join(was.who);
+        }
+        !was.unread
+    }
+
     // ---- the account ----
 
     /// Counts a press of the owner of this kind, unless there were too many.
     fn press(&self, st: &mut State, n: usize, kind: usize) -> Result<(), No> {
-        const LIMITS: [&[(usize, u64)]; 3] = [
+        const LIMITS: [&[(usize, u64)]; 4] = [
             &[(5, 600_000), (20, 86_400_000)],
             &[(5, 60_000)],
             &[(10, 60_000)],
+            &[(5, 600_000), (20, 86_400_000)],
         ];
         let r = st.nets[n].presses[kind].press(LIMITS[kind], self.ms());
         r.map_err(|ms| No(429, "limit", Some(ms.div_ceil(1000))))
@@ -608,18 +680,30 @@ impl Net {
         if made && self.places.data.is_none() {
             return Err(No::new(409, "cache-off"));
         }
-        let was_on = {
+        // the login that is there counts here, and nothing is written over a file that was not read
+        if open() && self.st().nets[n].unread {
+            let me = self.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                let _one = me.one[n].settings.lock().unwrap();
+                me.have_read(n)
+            });
+            if !read.await.unwrap_or(false) {
+                return Err(No::new(500, "not-saved"));
+            }
+        }
+        let (was_on, before) = {
             let mut st = self.st();
             if !open() {
                 return Err(closed);
             }
             self.press(&mut st, n, 0)?;
+            let before = st.nets[n].who.choose(a, made);
+            let before = before.ok_or(No::new(409, "too-many-waiting"))?;
             self.end(&mut st, n);
             let x = &mut st.nets[n];
-            x.who.choose(a, made);
             (x.tries, x.retry_at, x.silent, x.since) = (0, None, 0, unix());
             x.hold = true;
-            std::mem::replace(&mut x.on, true)
+            (std::mem::replace(&mut x.on, true), before)
         };
         let me = self.clone();
         let back = |made: bool| async move {
@@ -627,8 +711,11 @@ impl Net {
                 let mut st = me.st();
                 me.end(&mut st, n);
                 let x = &mut st.nets[n];
-                x.who.unchoose();
+                x.who.unchoose(before);
                 (x.hold, x.on) = (false, x.on && was_on);
+                if !x.on {
+                    x.who.signed_out();
+                }
             }
             if !made {
                 return true;
@@ -696,16 +783,18 @@ impl Net {
         self.poke.notify_one();
     }
 
-    /// Tries the account again that is there.
-    pub async fn sign_in_again(&self, n: usize) -> Result<(), No> {
+    /// Tries the account again that is there; nothing to do while it is signed in. `own`: pressed on this computer. What other devices
+    /// press is counted apart, so that they cannot use up the owner's presses.
+    pub async fn sign_in_again(&self, n: usize, own: bool) -> Result<(), No> {
         let _one = self.one[n].account.lock().await;
         let mut st = self.st();
         match self.word(&st, n) {
             w @ ("off" | "stopped" | "signed-out") => return Err(No::new(409, w)),
+            "ready" => return Ok(()),
             _ if st.nets[n].who.current().is_none() => return Err(No::new(409, "signed-out")),
             _ => {}
         }
-        self.press(&mut st, n, 0)?;
+        self.press(&mut st, n, if own { 0 } else { 3 })?;
         self.end(&mut st, n);
         let x = &mut st.nets[n];
         x.who.pressed();
@@ -715,7 +804,7 @@ impl Net {
         Ok(())
     }
 
-    /// Signs out and forgets the account: at once in the memory, then on the disk. `Err`: it is still there.
+    /// Signs out and forgets the account: at once in the memory, then on the disk. `Err`: it is still there, and not used again.
     pub async fn forget_account(self: &Arc<Self>, n: usize) -> Result<(), No> {
         let _one = self.one[n].account.lock().await;
         {
@@ -731,9 +820,22 @@ impl Net {
             let Some(d) = &me.places.data else {
                 return true;
             };
-            let saved = me.save_settings(n);
             let _one = me.one[n].settings.lock().unwrap();
-            super::settings::clean(d, me.facts(n).id).is_ok() && saved
+            // of a file that could not be read only the times are wanted, and it goes in any case
+            let unread = std::mem::take(&mut me.st().nets[n].unread);
+            let mut was = match unread {
+                true => super::settings::read(d, me.facts(n)).who,
+                false => Who::default(),
+            };
+            was.forget();
+            let what = {
+                let mut st = me.st();
+                st.nets[n].who.join(was);
+                st.nets[n].who.file(false)
+            };
+            let gone = super::settings::forget(d, me.facts(n).id, &what);
+            me.st().nets[n].saved = gone;
+            gone
         });
         match gone.await.unwrap_or(false) {
             true => Ok(()),
@@ -920,7 +1022,7 @@ impl Net {
             };
             let refused = match e {
                 Err((why, at)) => {
-                    (x.signed, x.retry_at) = (Signed::Refused(why), at);
+                    (x.signed, x.retry_at) = (Signed::Refused(why), at.map(|at| me.due(at)));
                     return;
                 }
                 Ok(NetErr::Closed) => return,
@@ -930,14 +1032,14 @@ impl Net {
                     let wait = [15, 60, 300][(x.tries as usize).min(2)];
                     x.tries += 1;
                     let why = if e == NetErr::Full { "full" } else { "server" };
-                    (x.signed, x.retry_at) = (Signed::Server(why), Some(unix() + wait));
+                    (x.signed, x.retry_at) = (Signed::Server(why), Some(me.due(unix() + wait)));
                     return;
                 }
             };
             let (after, new) = x.who.refused(refused, unix());
             match after {
-                After::Again(at) => x.retry_at = Some(at),
-                After::Stop(why, at) => (x.signed, x.retry_at) = (Signed::Refused(why), at),
+                After::Again(at) => x.retry_at = Some(me.due(at)),
+                After::Stop(why) => (x.signed, x.retry_at) = (Signed::Refused(why), None),
             }
             drop(st);
             me.poke.notify_one();
@@ -964,7 +1066,7 @@ impl Net {
         let (open, _) = self.gate.streams(Purpose::Net);
         let mut st = self.st();
         // under the lock: nothing in there is younger than this
-        let (now, t) = (self.ms(), unix());
+        let (now, past, t) = (self.ms(), self.past(), unix());
         for n in 0..self.count() {
             let x = &st.nets[n];
             let (word, _) = self.state_word(n, x, open);
@@ -978,7 +1080,7 @@ impl Net {
             }
             // of what was refused only this ends by itself
             let names = x.signed == Signed::Refused("too-many-names");
-            let due = x.retry_at.is_none_or(|r| r <= t) && x.run.is_none() && !x.hold;
+            let due = x.retry_at.is_none_or(|r| r.past <= past) && x.run.is_none() && !x.hold;
             if due && open && (word == "connecting" || word == "refused" && names) {
                 self.sign_in(&mut st, n, (around.own)(), None);
             }
