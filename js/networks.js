@@ -157,19 +157,23 @@ export const NETWORK_TEXT = {
   noBridge: name => `${name} needs the bridge. Mote cannot say yet what it shows of you. Nothing of it works until then.`,
   noDriver: name => `This bridge cannot speak to ${name}.`,
   unread: name => `Your bridge can speak to ${name}, but this page cannot read what it says of it. Reload the page before you agree.`,
-  silent: name => `The bridge did not say what it knows of ${name}, so Mote cannot say yet what it shows of you.`
+  silent: name => `The bridge did not say what it knows of ${name}, so Mote cannot say yet what it shows of you.`,
+  signedIn: name => `You are signed in to ${name} now: this plugin can use it at once.`,
+  isOn: name => `${name} is on now: this plugin can use it at once.`,
+  unsure: name => `The bridge did not say whether ${name} is on now. If it is, this plugin can use it at once.`
 }
 /**
  * A block for each network of a manifest. bridge: 'none', 'silent' (it did not answer) or 'ok'; drivers: driversOf() its
- * answer; speaks: the ids /bridge names; diff: grantDiff().networks of an update, or null for a new install.
- * -> [{ id, title, about, added, changed, uses: [{ text, added }], facts: [sentence], end: sentence | null }]
- * Either `facts` or `end` is there: without a driver nothing is claimed about the network.
+ * answer; speaks: the ids /bridge names; states: statesOf() what is on there now, null when it did not say; diff: grantDiff().networks of an update, or null for a new install.
+ * -> [{ id, title, about, added, changed, uses: [{ text, added }], now: sentence | null, facts: [sentence], end: sentence | null }]
+ * Either `facts` or `end` is there: without a driver nothing is claimed about the network. now: the plugin can start at once.
  */
-export function networkBlocks (manifest, { bridge = 'none', drivers = [], speaks = [] } = {}, diff = null) {
+export function networkBlocks (manifest, { bridge = 'none', drivers = [], speaks = [], states } = {}, diff = null) {
   return (manifest.networks || []).map(n => {
     const f = bridge === 'ok' ? drivers.find(d => d.id === n.id) : null
     const d = diff?.find(x => x.id === n.id)
     const name = f ? f.name : quoted(n.name)
+    const on = bridge === 'ok' && states?.find(x => x.id === n.id && x.on)
     const source = !f ? 'person or server' : f.sources === 'persons' ? 'person' : 'server'
     return {
       id: n.id,
@@ -178,6 +182,7 @@ export function networkBlocks (manifest, { bridge = 'none', drivers = [], speaks
       added: !!d?.added,
       changed: !!d?.changed.length,
       uses: n.use.map(u => ({ text: useLine[u](name, source), added: !!d?.use.includes(u) })),
+      now: on ? NETWORK_TEXT[on.account ? 'signedIn' : 'isOn'](name) : f && states === null ? NETWORK_TEXT.unsure(name) : null,
       facts: f ? sentencesAt('install', f) : [],
       end: f ? null : NETWORK_TEXT[bridge === 'ok' ? speaks.includes(n.id) ? 'unread' : 'noDriver' : bridge === 'silent' ? 'silent' : 'noBridge'](name)
     }
@@ -193,10 +198,10 @@ const declaring = plugins => plugins.filter(p => p.rec.enabled && p.state !== 'r
   .sort((a, b) => a.rec.id < b.rec.id ? -1 : 1)
 /**
  * The networks that appear: each one a plugin that is on declares, once, however many plugins do. Before a driver answered
- * it has the words of the plugin whose id sorts first. One that is on at the bridge without a plugin here has no
+ * it has the words of the plugin whose id sorts first, and `said` says that they are a plugin's: drawn in quotation marks (quoted). One that is on at the bridge without a plugin here has no
  * row and no search, but while it shares it stands in the header and in "what I share" (`only: 'share'`): what leaves
  * this computer is never hidden.
- * -> [{ id, name, about, plugins: [ids], facts, state, only }]
+ * -> [{ id, name, said, about, plugins: [ids], facts, state, only }]
  */
 export function appearing (plugins, { drivers = [], states = [] } = {}) {
   const out = new Map()
@@ -205,10 +210,10 @@ export function appearing (plugins, { drivers = [], states = [] } = {}) {
   for (const p of declaring(plugins)) {
     for (const n of p.rec.manifest.networks) {
       if (out.has(n.id)) out.get(n.id).plugins.push(p.rec.id)
-      else out.set(n.id, { id: n.id, name: facts(n.id)?.name || n.name, about: n.about, plugins: [p.rec.id], facts: facts(n.id), state: state(n.id), only: null })
+      else out.set(n.id, { id: n.id, name: facts(n.id)?.name || n.name, said: !facts(n.id), about: n.about, plugins: [p.rec.id], facts: facts(n.id), state: state(n.id), only: null })
     }
   }
-  for (const s of states) if (s.shares && !out.has(s.id)) out.set(s.id, { id: s.id, name: facts(s.id)?.name || s.id, about: null, plugins: [], facts: facts(s.id), state: s.state, only: 'share' })
+  for (const s of states) if (s.shares && !out.has(s.id)) out.set(s.id, { id: s.id, name: facts(s.id)?.name || s.id, said: false, about: null, plugins: [], facts: facts(s.id), state: s.state, only: 'share' })
   return [...out.values()]
 }
 
@@ -220,6 +225,47 @@ export function lastOf (id, plugins, next = []) {
   const all = declaring(plugins)
   const rest = new Set([...next, ...all.filter(p => p.rec.id !== id).flatMap(p => p.rec.manifest.networks)].map(n => n.id))
   return (all.find(p => p.rec.id === id)?.rec.manifest.networks || []).filter(n => !rest.has(n.id)).map(n => ({ id: n.id, name: n.name }))
+}
+/**
+ * The plugins as they are stored: another tab may have removed or replaced one that this tab still lists. list(): the stored
+ * records; here(): this tab's rows, host.list().
+ */
+export async function storedNow (list, here) {
+  try {
+    const recs = await list()
+    return recs.map(rec => ({ id: rec.id, rec, state: here().find(p => p.id === rec.id)?.state === 'removing' ? 'removing' : 'idle' }))
+  } catch { return here().filter(p => p.state !== 'changed') }
+}
+/**
+ * Which of these networks a plugin of another browser names: a package on the bridge's disk that this browser has not got. One it has
+ * tells nothing (the copy there may be its own). list(): the bridge's packages; here: ids installed here; read(id): that package's
+ * manifest, or null when this page cannot read the package.
+ * -> { named: Set, unread: how many this page cannot read, failed: how many did not come }. With any of the last two nothing may be turned off.
+ */
+export async function namedElsewhere (ids, { list, here, read }) {
+  const out = { named: new Set(), unread: 0, failed: 0 }
+  if (!ids.length) return out
+  for (const { id } of (await list()).filter(p => !here.includes(p.id))) {
+    let m
+    try { m = await read(id) } catch { out.failed++; continue }
+    if (!m) { out.unread++; continue }
+    for (const n of m.networks || []) if (ids.includes(n.id)) out.named.add(n.id)
+  }
+  return out
+}
+/**
+ * Networks left on, now that the bridge answers. ids: those nobody here names; elsewhere: namedElsewhere(); off(id): turns one off at the bridge;
+ * same(): is it still that bridge. -> { still: ids to try again, unsure: ids left on because a package there cannot be read } or null: another bridge
+ */
+export async function endLeft (ids, elsewhere, { off, same }) {
+  const go = ids.filter(id => !elsewhere.named.has(id))
+  if (elsewhere.failed || elsewhere.unread) return { still: go, unsure: elsewhere.failed ? [] : go }
+  const still = []
+  for (const id of go) {
+    if (!await same()) return null
+    try { await off(id) } catch (err) { if (err.status !== 404) still.push(id) }
+  }
+  return { still, unsure: [] }
 }
 /** Whether a plugin that is on names the network. */
 export const isNamed = (id, plugins) => declaring(plugins).some(p => p.rec.manifest.networks.some(n => n.id === id))
@@ -247,7 +293,7 @@ export function partingOf (last, { drivers = [], states = null, speaks = [] } = 
   }
 }
 // later: this browser can turn it off once the bridge answers again (leftWith)
-const after = (them, later) => later ? `Mote turns ${them} off when this bridge answers this browser again, unless a plugin that is on names ${them} by then.` : `Mote does not turn ${them} off later.`
+const after = (them, later) => later ? `Mote turns ${them} off when this bridge answers this browser again, for your other browsers too, unless a plugin that is on here, or one on the bridge’s disk that this browser does not have, names ${them} by then.` : `Mote does not turn ${them} off later.`
 /** What was not done at the bridge. names: as they stand in a sentence. The owner's plugin goes all the same when he says so. */
 export const PARTING_TEXT = {
   silent: (names, later) => names.length === 1
@@ -303,3 +349,97 @@ export function leftWith (all, bridge, ids) {
 }
 /** The ids left on at that bridge. */
 export const leftAt = (all, bridge) => (isObj(all) && Object.hasOwn(all, bridge) && Array.isArray(all[bridge]) ? all[bridge] : []).filter(id => typeof id === 'string' && NET_ID.test(id))
+
+/* ---- what a plugin gets of the bridge's answers ---- */
+
+const HANDLE = /^n([sfdp])_[A-Za-z0-9_-]{22}$/
+/** What a handle stands for: 's' a search, 'f' a file, 'd' a folder, 'p' a person or server. null when it is none. */
+export const handleKind = v => (typeof v === 'string' && HANDLE.exec(v)?.[1]) || null
+const isKind = (v, k) => handleKind(v) === k
+const NAME_MAX = 255
+const cut = (v, max = NAME_MAX) => [...v].slice(0, max).join('')
+const names = v => Array.isArray(v) ? v.filter(x => typeof x === 'string') : []
+const numOr = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null
+const boolOr = v => typeof v === 'boolean' ? v : null
+export const PATH_SHOWN = 3
+/**
+ * A row of the bridge as a plugin gets it (spec A4, File): only these keys. The bridge's row also has the name of whose file it is
+ * and the whole path, which can hold a real name: both stay here. null when it is no row.
+ */
+export function forPlugin (row) {
+  if (!isObj(row) || !isKind(row.file, 'f') || !isKind(row.from, 'p') || !isKind(row.folder, 'd') || typeof row.name !== 'string' || !row.name || !count(row.size)) return null
+  const a = isObj(row.audio) ? row.audio : {}
+  const v = isObj(row.video) ? row.video : null
+  const who = row.fromName
+  return {
+    file: row.file,
+    from: row.from,
+    folder: row.folder,
+    name: cut(row.name),
+    path: names(row.path).slice(-PATH_SHOWN).filter(x => x !== who).map(x => cut(x)),
+    size: row.size,
+    ext: typeof row.ext === 'string' && /^[a-z0-9]{1,8}$/.test(row.ext) ? row.ext : '',
+    audio: { bitrate: numOr(a.bitrate), vbr: boolOr(a.vbr), duration: numOr(a.duration), rate: numOr(a.rate), depth: numOr(a.depth) },
+    ...(v && { video: { duration: numOr(v.duration), width: numOr(v.width), height: numOr(v.height) } }),
+    free: boolOr(row.free),
+    speed: numOr(row.speed),
+    queue: numOr(row.queue),
+    checked: row.checked === true,
+    have: null
+  }
+}
+/**
+ * The same for one page of a folder (A4, Listing): its own name is the last of the three. top: it is all that a person shares, whose name there may be
+ * the person's: none is given. `next` is the bridge's cursor, which the page keeps to itself (plugin-networks.js).
+ */
+export function listingForPlugin (list, { top = false } = {}) {
+  if (!isObj(list) || !isKind(list.folder, 'd') || !isKind(list.from, 'p') || !Array.isArray(list.files) || !Array.isArray(list.folders)) return null
+  const who = list.fromName
+  const named = v => typeof v === 'string' && v !== who ? cut(v) : ''
+  return {
+    folder: list.folder,
+    from: list.from,
+    name: top ? '' : named(list.name),
+    path: names(list.path).slice(1 - PATH_SHOWN).filter(x => x !== who).map(x => cut(x)),
+    files: list.files.map(x => forPlugin(isObj(x) ? { ...x, fromName: x.fromName ?? who } : x)).filter(Boolean),
+    folders: list.folders.filter(d => isObj(d) && isKind(d.folder, 'd') && typeof d.name === 'string').map(d => ({ folder: d.folder, name: named(d.name), files: count(d.files) ? d.files : null })),
+    next: typeof list.next === 'string' && list.next.length <= 200 ? list.next : null
+  }
+}
+
+/* ---- Mote's own words where a plugin uses a network ---- */
+
+export const NET_STATES = ['unavailable', ...STATES]
+const files = n => n === 1 ? '1 file' : `${n.toLocaleString('en-US')} files`
+export const USE_TEXT = {
+  line: (plugin, name, query) => `${plugin} searches ${name} for: ${quoted(query)}`,
+  untyped: names => `These words came with a link or an address, so they were not sent to ${names}.`,
+  agree: name => `search ${name} for these words`,
+  unsure: names => names.length === 1
+    ? `${names[0]} is still on at the bridge: a plugin on its disk, which this page cannot read, may use it.`
+    : `${and(names)} are still on at the bridge: a plugin on its disk, which this page cannot read, may use them.`,
+  asked: n => n === 1 ? 'one search it made for you' : `${n} searches it made for you`,
+  notice: {
+    unavailable: name => `${name} needs a bridge that speaks it.`,
+    off: name => `${name} is off.`,
+    'signed-out': name => `You are not signed in to ${name}.`,
+    connecting: name => `${name} is connecting…`,
+    refused: name => `${name} refused the sign-in.`,
+    stopped: name => `Mote sends nothing right now, so ${name} waits.`
+  },
+  gone: 'That is no longer known. Search again.',
+  reading: 'Reading the folder…',
+  noList: 'The other side did not say what is in this folder.',
+  more: 'more from this folder',
+  open: 'from other people',
+  of: (who, name) => who ? `From ${quoted(who)} on ${name}` : `From ${name}`,
+  asks: (plugin, n, { keep, play }) => `${plugin} asks to ${keep ? 'fetch and keep' : 'fetch'} ${files(n)}${play ? ' and play' : ''}.`,
+  sum: (n, size) => `${files(n)}, ${size}`,
+  folder: (n, size) => `This folder has ${files(n)}, ${size}. Only the ticked ones are fetched.`,
+  whole: (n, size) => `This folder has ${files(n)}, ${size}. All of them are fetched.`,
+  over: n => `This folder has more than ${files(n)}. Only the ticked ones are fetched.`,
+  rest: n => `and ${files(n)} more`,
+  restOut: n => `and ${files(n)} more, which are not fetched`,
+  restOver: 'and more files, which are not fetched',
+  tooMany: n => `this folder has more than ${n.toLocaleString('en-US')} files; choose some of them`
+}

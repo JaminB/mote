@@ -124,6 +124,16 @@ export function pluginRuntime (g, modules, info) {
     health: Object.freeze({
       check: function (list) { return call('health.check', list) }
     }),
+    networks: Object.freeze({
+      list: function () { return call('networks.list') },
+      search: function (id, query, opts) { return call('networks.search', id, query, opts) },
+      results: function (search, opts) { return call('networks.results', search, opts) },
+      close: function (search) { return call('networks.close', search) },
+      browse: function (at, opts) { return call('networks.browse', at, opts) },
+      fetch: function (what, opts) { return call('networks.fetch', what, opts) },
+      transfers: function () { return call('networks.transfers') },
+      cancel: function (h, i) { return call('networks.cancel', h, i) }
+    }),
     storage: Object.freeze({
       get: function (k) { return call('storage.get', k) },
       set: function (k, v) { return call('storage.set', k, v) },

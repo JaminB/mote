@@ -37,6 +37,20 @@ describe('plugin-view: check', () => {
     expect(COMPONENTS).toContain('form')
   })
 
+  it('a net action: only for a plugin that may fetch from a network, on a tile, an item or a button, with the handle of a file or folder', () => {
+    const nets = { ...ctx, nets: true }; const F = 'nf_' + 'x'.repeat(22); const D = 'nd_' + 'x'.repeat(22)
+    const no = (tree, c, why) => expect(() => check(tree, c), JSON.stringify(tree)).toThrow(why)
+    expect(check({ type: 'button', label: 'x', action: { net: F } }, nets).action).toEqual({ net: F })
+    expect(check({ type: 'shelf', title: 's', children: [{ type: 'tile', title: 't', action: { net: D } }] }, nets).children[0].action).toEqual({ net: D })
+    expect(check({ type: 'list', children: [{ type: 'item', title: 't', action: { net: F } }] }, nets).children[0].action).toEqual({ net: F })
+    no({ type: 'button', label: 'x', action: { net: F } }, ctx, 'needs a network')
+    no({ type: 'link', label: 'x', action: { net: F } }, nets, 'on a tile, an item or a button')
+    no({ type: 'input', name: 'n', label: 'x', action: { net: F } }, nets, 'on a tile, an item or a button')
+    for (const net of ['np_' + 'x'.repeat(22), 'ns_' + 'x'.repeat(22), 'nf_x', '', 5, { file: F }]) no({ type: 'button', label: 'x', action: { net } }, nets, 'the handle of a file or folder')
+    for (const more of [{ open: 'magnet:?xt=urn:btih:' + H }, { at: 1 }]) no({ type: 'button', label: 'x', action: { net: F, ...more } }, nets, 'the handle of a file or folder')
+    no({ type: 'button', label: 'x', action: { net: F, event: 'x' } }, nets, 'only event and value')
+  })
+
   it('refuses scripts, handlers, styles, foreign images and odd shapes', () => {
     const bad = [
       [{ type: 'script', text: 'x' }, 'unknown component'],
