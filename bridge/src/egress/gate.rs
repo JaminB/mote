@@ -120,6 +120,17 @@ fn watched(l: &Loaded) -> Option<&Proxy> {
     proxy_of(l).filter(|_| !stopped)
 }
 
+/// `p` with what was found of it, if it is the one in the record: a try that got no answer from the sites lets a proxy be
+/// stored, and one that was caught could be silent to that. Another login makes no other proxy of it.
+fn with_marks_of(p: &Proxy, l: &Loaded) -> Proxy {
+    let old = proxy_of(l).filter(|o| (&o.host, o.port) == (&p.host, p.port));
+    Proxy {
+        tampered: old.and_then(|o| o.tampered),
+        suspect: old.and_then(|o| o.suspect),
+        ..p.clone()
+    }
+}
+
 /// The record with what was found of its proxy, when it says something else or is not on the disk. "Not caught" is
 /// said only by an open watch, and one that was caught opens only by the good word that this needs.
 fn marked(now: &Now) -> Option<Record> {
@@ -400,14 +411,17 @@ impl Gate {
             // whoever sets it has tried it out (`prove`)
             (Ask::Proxy(p), l) => Record {
                 stop: matches!(l, Loaded::Set(r) if r.stop),
-                hold: Hold::Proxy(p.clone()),
+                hold: Hold::Proxy(with_marks_of(p, l)),
             },
         };
         self.keep(dir, new, *ask == Ask::Stop(true))?;
         if matches!(ask, Ask::Proxy(_)) {
-            // it was tried out just now, so what was known of it before counts no more, if it is the one it was
+            // it proves itself from the start; one that was caught before is asked again without a press
             let mut now = self.0.now.lock().unwrap();
             self.show(&mut now, |now| self.anew(now));
+            if proxy_of(&now.record).is_some_and(|p| p.tampered.is_some() || p.suspect.is_some()) {
+                self.0.again.notify_one();
+            }
         }
         Ok(())
     }
@@ -1715,6 +1729,51 @@ mod tests {
         std::fs::create_dir(d.0.join("gate.json.tmp")).unwrap();
         assert_eq!(g.change(&Ask::Proxy(p)), Err(No::NotSaved));
         assert!(!g.closed() && !g.proxied());
+    }
+
+    /// A proxy that was caught, and is silent to the try, would else be opened by being set once more.
+    #[test]
+    fn one_that_was_caught_keeps_its_mark_when_it_is_set_again() {
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        let other_login = Proxy {
+            login: None,
+            ..p.clone()
+        };
+        let other = Proxy {
+            port: p.port + 1,
+            ..p.clone()
+        };
+        for (n, (tampered, suspect)) in [(Some(7), None), (None, Some(1))].into_iter().enumerate() {
+            let d = Tmp::new(&format!("marked-again-{n}"));
+            let caught = Proxy {
+                tampered,
+                suspect,
+                ..p.clone()
+            };
+            let Loaded::Set(r) = set(false, Hold::Proxy(caught)) else {
+                panic!()
+            };
+            record::save(&d.0, &r).unwrap();
+            let g = at(&d);
+            let marks = || match record::read(&d.0) {
+                Loaded::Set(Record {
+                    hold: Hold::Proxy(p),
+                    ..
+                }) => (p.tampered, p.suspect),
+                _ => panic!(),
+            };
+            for same in [&p, &other_login] {
+                g.change(&Ask::Proxy(same.clone())).unwrap();
+                assert!(marks() == (tampered, suspect) && g.closed());
+                // and the watch is told to ask it again
+                let again = g.again();
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                let told = std::pin::pin!(again.notified());
+                assert!(std::future::Future::poll(told, &mut cx).is_ready());
+            }
+            g.change(&Ask::Proxy(other.clone())).unwrap();
+            assert_eq!(marks(), (None, None));
+        }
     }
 
     #[test]

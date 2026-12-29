@@ -1527,7 +1527,8 @@ while another try runs or after six in a minute.
 Trackers are the torrent's own `http` and `https` ones and, unless it is private, five built-in ones and up to eight of the maintained list. `POST /health` answers
 `503`. When the proxy is gone, everything stops; nothing ever goes direct until `{"off": true}`. It is greeted every 30 s while something runs (three misses close, one
 answer opens) and checked at the start and every 15 to 30 minutes. One failed check closes; two sites that fail are written into the record, and so is one,
-and after a restart too only a check that passes opens again. The proxy's own name, updates, the tracker list, other Motes and devices at home do not go through it.
+and after a restart too only a check that passes opens again. Setting the same host and port once more keeps that mark
+(also with another login) and has it checked at once; `off` forgets it with the proxy. The proxy's own name, updates, the tracker list, other Motes and devices at home do not go through it.
 The first direct run after one behind a proxy loads running torrents again so that they get their own `udp:` trackers back. If the index is lost during
 a run behind a proxy, a torrent's own `udp:` trackers are lost with it, since the engine never had them.
 
