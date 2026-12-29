@@ -6143,6 +6143,76 @@ mod tests {
         (d, app)
     }
 
+    /// Who may ask, and what is done with a request, is changed on this computer only; the pair removed ends all of it.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_other_motes_ask_is_changed_on_this_computer_only() {
+        let key = format!("p{}", "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, mut app) = lending_app("wants", &key).await;
+        let pid = "p0000001";
+        let put = |app: &Arc<App>, own, body: &'static str| {
+            nearby_pair_put(
+                State(app.clone()),
+                Own(own),
+                Path((String::new(), pid.into())),
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+        let on = r#"{"fetch":true}"#;
+        assert_eq!(put(&app, true, on).await.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            wants_get(State(app.clone())).await.status(),
+            StatusCode::CONFLICT
+        );
+        let host = crate::want_host::Host::load(&d.join("index"), now()).unwrap();
+        Arc::get_mut(&mut app).unwrap().wants = Some(Arc::new(host));
+        let asks = || app.nearby.as_ref().unwrap().lock().unwrap().asks(pid);
+        for body in [on, r#"{"fetchAsk":true}"#, r#"{"fetchRoom":null}"#] {
+            assert_eq!(put(&app, false, body).await.status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(asks(), None);
+        assert_eq!(put(&app, true, on).await.status(), StatusCode::OK);
+        let ask = put(&app, true, r#"{"fetchAsk":true}"#).await;
+        assert_eq!((ask.status(), asks()), (StatusCode::OK, Some((true, None))));
+
+        let host = app.wants.clone().unwrap();
+        let want = crate::wants::Want {
+            hash: Id20::new([7; 20]),
+            name: "a".into(),
+            len: None,
+            files: None,
+        };
+        let taken = host.must(&app.store, |w| {
+            w.ask(pid, want, &Default::default(), true, now())
+        });
+        let crate::wants::Taken::Listed(rid) = taken else {
+            panic!("{taken:?}")
+        };
+        let at = || Path((String::new(), crate::nearby::hex(&rid)));
+        let yes = || Bytes::from_static(br#"{"allow":true}"#);
+        let answer = |own, b| want_answer(State(app.clone()), Own(own), at(), b);
+        let remove = |own| {
+            let none = Query(HashMap::new());
+            want_remove(State(app.clone()), Own(own), at(), none)
+        };
+        assert_eq!(answer(false, yes()).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(remove(false).await.status(), StatusCode::FORBIDDEN);
+        let seen = wants_seen(State(app.clone()), Own(false)).await;
+        assert_eq!(seen.status(), StatusCode::FORBIDDEN);
+        assert_eq!(host.read(|w| w.counts()), (1, 0), "nothing changed");
+        let bad = Bytes::from_static(br#"{"allow":true,"x":1}"#);
+        assert_eq!(answer(true, bad).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(answer(true, yes()).await.status(), StatusCode::OK);
+        assert_eq!(host.read(|w| w.counts()), (0, 0));
+        assert_eq!(answer(true, yes()).await.status(), StatusCode::NOT_FOUND);
+
+        let cell = app.nearby.as_ref().unwrap();
+        let gone = unpair_now(&app, cell, pid, false);
+        assert_eq!(gone.status(), StatusCode::NO_CONTENT);
+        assert!(host.read(|w| w.is_empty()), "with the pair");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Sharing stopped between a claim's knock and its reveal, as when the reveal's body came slowly.
     #[cfg(not(windows))]
     #[tokio::test(flavor = "multi_thread")]

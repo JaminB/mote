@@ -429,3 +429,86 @@ pub fn names(app: &App) -> HashMap<String, String> {
     let pairs = n.iter().flat_map(|n| &n.data.pairs);
     pairs.map(|p| (p.pid.clone(), p.name.clone())).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_and_no_data_directory_cannot_be_asked() {
+        assert_eq!(cannot(false, true), None);
+        assert_eq!(cannot(false, false), Some("no-data-dir"));
+        assert_eq!(cannot(true, false), Some("android"));
+        assert_eq!(cannot(true, true), Some("android"));
+    }
+
+    #[test]
+    fn only_a_sealed_post_to_that_path_is_a_request() {
+        for p in ["/pair/p0000001/want", "/pair/x/want"] {
+            assert!(is_want(p), "{p}");
+        }
+        for p in [
+            "/pair/p0000001/want/",
+            "/pair/p0000001/want/x",
+            "/pair//want",
+            "/pair/want",
+            "/pair/p0000001/list",
+            "/want",
+            "",
+        ] {
+            assert!(!is_want(p), "{p}");
+        }
+        let sealed: Option<&[u8]> = Some(b"application/octet-stream");
+        let ask = |m: Method, p: &str, host: &str, peer: [u8; 4], origin, kind| {
+            request_ok(&m, p, (host, 9), (peer, 1).into(), origin, kind).map_err(|c| c.as_u16())
+        };
+        let (p, h, near) = ("/pair/p0000001/want", "192.168.1.2:9", [192, 168, 1, 3]);
+        assert_eq!(ask(Method::POST, p, h, near, None, sealed), Ok(()));
+        let web: Option<&[u8]> = Some(b"https://a.example");
+        for (got, code) in [
+            (ask(Method::GET, p, h, near, None, sealed), 405),
+            (ask(Method::HEAD, p, h, near, None, sealed), 405),
+            (
+                ask(Method::POST, "/pair/x/want", h, near, None, sealed),
+                404,
+            ),
+            (ask(Method::POST, p, "a.example:9", near, None, sealed), 403),
+            (ask(Method::POST, p, h, [203, 0, 113, 7], None, sealed), 403),
+            (ask(Method::POST, p, h, near, web, sealed), 403),
+            (
+                ask(Method::POST, p, h, near, None, Some(b"text/plain")),
+                415,
+            ),
+            (ask(Method::POST, p, h, near, None, None), 415),
+        ] {
+            assert_eq!(got, Err(code));
+        }
+    }
+
+    #[test]
+    fn a_counter_once_and_two_places_for_each_pair() {
+        let h = Host::with(Path::new("nowhere"), Wants::default());
+        let r = |pid: &str, epoch, counter| Request {
+            pid: crate::relay::Pid::parse(pid).unwrap(),
+            epoch,
+            counter,
+            nonce: [0; 12],
+            body_sha: [0; 32],
+        };
+        let (a, b, c) = ("p0000001", "p0000002", "p0000003");
+        let shut = |x: Result<Places, Shut>| x.map(|_| ()).unwrap_err();
+        assert_eq!(shut(h.admit(&r(a, [0; 8], 0))), Shut::Epoch);
+        let one = h.admit(&r(a, h.epoch, 0)).unwrap();
+        assert_eq!(shut(h.admit(&r(a, h.epoch, 0))), Shut::Epoch);
+        assert_eq!(h.next(a)["next"], 1);
+        assert_eq!(h.next(b)["next"], 0);
+        let _two = h.admit(&r(a, h.epoch, 1)).unwrap();
+        assert_eq!(shut(h.admit(&r(a, h.epoch, 2))), Shut::Slow);
+        let _b = [0, 1].map(|n| h.admit(&r(b, h.epoch, n)).unwrap());
+        assert_eq!(shut(h.admit(&r(c, h.epoch, 0))), Shut::Slow, "4 in all");
+        drop(one);
+        assert!(h.admit(&r(c, h.epoch, 1)).is_ok());
+        assert!(h.may_look(a, 5) && !h.may_look(a, 5 + LOOK_EVERY_MS - 1));
+        assert!(h.may_look(b, 5) && h.may_look(a, 5 + LOOK_EVERY_MS));
+    }
+}

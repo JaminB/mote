@@ -361,7 +361,8 @@ pub fn pick_evictions(items: &[CacheItem], limit: u64) -> Vec<Go> {
 }
 
 /// The disk of the cache is under `DISK_MARGIN` by `short` bytes: what was asked for goes, in the order of
-/// `pick_evictions`, until that is made up. Nothing of the owner's.
+/// `pick_evictions`, until that is made up; if all of it does not make it up, nothing goes on being fetched either.
+/// Nothing of the owner's.
 pub fn pick_for_disk(items: &[CacheItem], short: u64) -> Vec<Go> {
     let own = |i: &&CacheItem| i.asked != Asked::No;
     let asked: Vec<CacheItem> = items.iter().filter(own).copied().collect();
@@ -369,7 +370,22 @@ pub fn pick_for_disk(items: &[CacheItem], short: u64) -> Vec<Go> {
     let all: u128 = asked.iter().map(|i| u128::from(i.bytes)).sum();
     let his: u128 = asked.iter().map(|i| u128::from(i.own())).sum();
     let limit = all.saturating_sub(u128::from(short)).max(his);
-    pick_evictions(&asked, u64::try_from(limit).unwrap_or(u64::MAX))
+    let mut out = pick_evictions(&asked, u64::try_from(limit).unwrap_or(u64::MAX));
+    let gone = |i: &&CacheItem, out: &[Go]| out.iter().any(|g| g.hash == i.hash);
+    let freed: u128 = asked
+        .iter()
+        .filter(|i| gone(i, &out))
+        .map(|i| u128::from(i.frees()))
+        .sum();
+    if freed < u128::from(short) {
+        let runs = asked
+            .iter()
+            .filter(|i| i.runs().is_some() && !i.pinned && !i.saving && !gone(i, &out))
+            .map(|i| i.go())
+            .collect::<Vec<_>>();
+        out.extend(runs);
+    }
+    out
 }
 
 /// The files of a torrent as they would be without the requests of other Motes: what those made warm
@@ -1433,6 +1449,33 @@ mod tests {
         ];
         assert_eq!(names(&items, 20), ["third"]);
         assert_eq!(names(&items, 0), ["third", "second", "first"]);
+    }
+
+    #[test]
+    fn a_nearly_full_disk_takes_only_what_was_asked_for_and_stops_the_rest() {
+        let items = [
+            item("own", 90, 1, Asked::No),
+            item("done", 10, 5, Asked::Done),
+            item("run", 10, 9, Asked::Running { at: 1 }),
+            item("begun", 0, 9, Asked::Running { at: 2 }),
+        ];
+        let pick = |short| {
+            let all = pick_for_disk(&items, short).into_iter();
+            all.map(|g| g.hash).collect::<Vec<_>>()
+        };
+        assert!(pick(0).is_empty());
+        assert_eq!(pick(1), ["done"]);
+        assert_eq!(pick(20), ["done", "run"]);
+        assert_eq!(pick(21), ["done", "run", "begun"], "it would only grow");
+        assert_eq!(pick(u64::MAX).len(), 3);
+        // his own part of a torrent stays
+        let part = Asked::Part {
+            bytes: 40,
+            alone: 30,
+            run: None,
+        };
+        let mixed = [item("mixed", 100, 1, part)];
+        assert_eq!(pick_for_disk(&mixed, 60), [go("mixed", true)]);
     }
 
     #[test]

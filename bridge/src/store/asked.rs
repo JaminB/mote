@@ -804,6 +804,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The engine gets the hash, and the only mode a request sets is `warm`.
+    #[test]
+    fn nothing_but_the_hash_of_a_request_reaches_the_engine() {
+        let code = include_str!("asked.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let n = |s: &str| code.matches(s).count();
+        assert_eq!(
+            n("list_magnet(app,build_magnet(&hx,\"\",&given))"),
+            n("list_magnet(")
+        );
+        assert_eq!(
+            n("lethx=hex(l.hash);letgiven=public_trackers(app).await;"),
+            1
+        );
+        assert_eq!((n("list_magnet("), n("register(")), (1, 1));
+        assert_eq!(n("register(app,f.info.clone(),vec![],f.peers.clone())"), 1);
+        assert_eq!(n(".mode=Mode::"), 2);
+        assert_eq!((n(".mode=Mode::Warm;"), n(".mode=Mode::Stream)")), (1, 1));
+        assert!(!code.contains(".kept=") && !code.contains(".held="));
+        // what is the owner's is asked about again right before it goes
+        assert!(code.contains("!(brought||his_watched(app,id)){returnfalse;}"));
+    }
+
     #[cfg(not(windows))]
     mod with_a_session {
         use super::{test_support::*, *};
@@ -974,7 +998,8 @@ mod tests {
         async fn arrives(app: &App, id: Id20, files: &[(&str, &[u8])]) {
             {
                 let _g = app.store.ops.lock().await;
-                drop_from_session(app, id).await;
+                // with its data on the disk, and no word of what is there
+                take_out(&app.session, &app.store, id, Resume::Discard).await;
                 remove_resume_files(&app.store.dirs.engine, &hex(id));
                 let to = app.store.torrent_dir(&hex(id));
                 std::fs::create_dir_all(&to).unwrap();
@@ -1184,6 +1209,8 @@ mod tests {
                     .set_fetch(A, PairChange::Fetch(false), |_| Ok::<_, ()>(()));
             done.unwrap();
             crate::want_host::pairs_changed(&app);
+            step(&app, &host(&app)).await;
+            // its files first, then the torrent
             step(&app, &host(&app)).await;
             assert_eq!(state(&app, A, id), "no off");
             assert!(
