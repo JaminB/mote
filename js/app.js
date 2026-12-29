@@ -1,6 +1,6 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
+import { parseMagnet, trackersTold, copyOf, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
@@ -335,8 +335,11 @@ function magnetOf (hash) {
   const why = netOf(hash) && (notFetched(hash) || NET_TEXT.state)
   if (why) throw Object.assign(new Error(why), { held: true })
   const e = lib.get(hash)
-  return sourceOf({ h: hash, n: e?.n, tr: e?.tr }).magnet
+  return sourceOf({ h: hash, n: e?.n, tr: e?.tr, told: TOLD.get(hash) }).magnet
 }
+// What the links opened in this visit said about their trackers (codec.js trackersTold). The bridge remembers it; not told, it shares nothing.
+const TOLD = new Map()
+const noteTold = (hash, told) => { if (told && TOLD.get(hash) !== 'part') TOLD.set(hash, told) }
 
 // bg: the background peek queue (the bridge then makes it wait while a stream plays). handles.js decides
 // who gets which object: a background add the user now wants becomes theirs (a stream elsewhere no longer
@@ -3072,6 +3075,7 @@ async function openMagnet (uri) {
   if (!m) return toast('Not a magnet link.', 'bad')
   const cur = lib.get(m.hash)
   if (!netOf(m.hash)) lib.upsert(m.hash, { n: cur?.n || m.name, tr: libraryTrackers(cur?.tr, m.trackers) })
+  noteTold(m.hash, trackersTold(m))
   lib.touch(m.hash)
   const target = '#/t/' + m.hash
   if (location.hash === target) { PT.arrived = true; return route() }
@@ -8248,7 +8252,7 @@ async function openShare (hash, idx, time = 0) {
     time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
     e.n && opt('Include the name', 'longer link; the name loads from peers anyway', 'name'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
-      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, tr: shareTrackers(e.tr) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
+      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, ...copyOf(e.tr, cacheTorrent(hash)?.magnet) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
   await refresh()
   url.focus(); url.select()
@@ -8350,6 +8354,7 @@ function pluginDeps () {
         if (lib.has(m.hash)) return { h: m.hash, added: false } // never touched: no trackers merged in
         if (refusedNew(m.hash)) throw new Error(NET_TEXT.state)
         lib.upsert(m.hash, { n: name || m.name, tr: libraryTrackers([], m.trackers), by: pid })
+        noteTold(m.hash, trackersTold(m))
         keepSupplied(m.hash, pid, fields)
         return { h: m.hash, added: true }
       },
@@ -8422,7 +8427,7 @@ async function openFromPlugin (link, pid, fields = null) {
   const r = await reduceLink(link, rulesOf(pid))
   if (!r) return false
   if (refusedNew(r.hash)) return null // said already
-  if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); keepSupplied(r.hash, pid, fields) }
+  if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); noteTold(r.hash, trackersTold(r)); keepSupplied(r.hash, pid, fields) }
   // opened from a shelf: the torrent's page, which says when nobody is there, leads back to it
   const at = pageRoute()
   S.shelf = at.view === 'plugin' ? { hash: r.hash, from: pageHash(), label: PL.contrib.tabs.find(t => t.pid === at.pid && t.id === at.tab)?.label || 'back' } : null
@@ -12401,6 +12406,7 @@ function remoteTile (e, held, shape) {
 // (until the torrent's own metadata replaces it) the file list. Nothing else crosses over.
 function openFromRemote (e) {
   const cur = lib.get(e.h)
+  noteTold(e.h, e.told)
   if (cur?.net) return // no torrent here, whatever the other bridge took it for
   // a list cut short (cut) is never stored as the file list: the torrent's own metadata brings it
   lib.upsert(e.h, { n: cur?.n || e.n, tr: libraryTrackers(cur?.tr, e.tr), ...(cur?.files || e.cut ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })

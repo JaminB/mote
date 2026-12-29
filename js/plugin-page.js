@@ -89,7 +89,8 @@ export function createSharing ({ known, check, sleep = ms => new Promise(resolve
 /** A reduced link that kept some of the plugin's own trackers (the `trackers` permission): it may be a private torrent. */
 export const carriesOwn = link => !!link && link.trackers.some(t => !KNOWN.has(t.replace(/\/+$/, '')))
 export const plainName = s => cutText(String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim(), LINK_NAME_MAX)
-const reduced = (hash, name, trackers, rules) => {
+// part: some trackers may be missing already
+const reduced = (hash, name, trackers, rules, part = false) => {
   const own = rules?.trackers === true && Array.isArray(rules.hosts) && rules.hosts.length ? rules.hosts : null
   const tr = []
   let mine = 0
@@ -97,9 +98,10 @@ const reduced = (hash, name, trackers, rules) => {
     const k = KNOWN.get(String(t).replace(/\/+$/, ''))
     if (k) { if (!tr.includes(k)) tr.push(k); continue }
     if (own && mine < OWN_TRACKERS_MAX && ownTracker(t, own) && !tr.includes(String(t))) { tr.push(String(t)); mine++ }
+    if (!tr.includes(String(t))) part = true
   }
   const n = plainName(name)
-  return { hash, name: n, trackers: tr, magnet: buildMagnet({ hash, name: n, trackers: tr }) }
+  return { hash, name: n, trackers: tr, magnet: buildMagnet({ hash, name: n, trackers: tr, told: part ? 'part' : '' }), ...(part && { part }) }
 }
 
 /**
@@ -111,7 +113,7 @@ export function reduceMagnet (text, rules) {
   const s = text.trim()
   if (/^[0-9a-f]{40}$/i.test(s)) return reduced(s.toLowerCase(), '', [])
   const m = /^magnet:\?/i.test(s) ? parseMagnet(s) : null
-  return m ? reduced(m.hash, m.name, m.trackers, rules) : null
+  return m ? reduced(m.hash, m.name, m.trackers, rules, m.part) : null
 }
 
 /** What a plugin's links may keep, from its grant: { hosts, trackers } for reduceMagnet / reduceLink. */
@@ -137,9 +139,9 @@ export async function reduceLink (text, rules) {
   if (typeof text !== 'string' || text.length > 8192) return null
   const s = text.trim()
   try {
-    if (/#m=/.test(s)) { const d = await decodeShare(s.slice(s.indexOf('#m=') + 3)); return reduced(d.hash, d.name, d.trackers, rules) }
+    if (/#m=/.test(s)) { const d = await decodeShare(s.slice(s.indexOf('#m=') + 3)); return reduced(d.hash, d.name, d.trackers, rules, true) }
     const link = /^(?:https?:\/\/\S*)?#([A-Za-z0-9_-]{27,})$/.exec(s)
-    if (link) { const d = decodeLink(link[1]); return reduced(d.hash, d.name, d.trackers, rules) }
+    if (link) { const d = decodeLink(link[1]); return reduced(d.hash, d.name, d.trackers, rules, true) }
   } catch { return null }
   return null
 }

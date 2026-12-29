@@ -14,7 +14,7 @@ export const networkOf = e => e?.nw == null ? null : isObj(e.nw) && typeof e.nw.
 /** What an item is fetched as. -> { magnet } for a torrent, { net } for anything else. */
 export function sourceOf (e) {
   const net = networkOf(e) ?? e.net ?? null
-  return net ? { net } : { magnet: buildMagnet({ hash: e.h, name: e.n, trackers: e.tr || [] }) }
+  return net ? { net } : { magnet: buildMagnet({ hash: e.h, name: e.n, trackers: e.tr || [], told: e.told }) }
 }
 
 /** May a library file bring this `nw`? One this page cannot read whole may still be a newer page's. */

@@ -95,13 +95,35 @@ export function parseMagnet (uri) {
   else if (/^[a-z2-7]{32}$/i.test(h)) h = base32ToHex(h)
   else return null
   if (!h) return null
-  return { hash: h, name: q.get('dn') || '', trackers: q.getAll('tr'), webseeds: q.getAll('ws') }
+  // some of its trackers may be missing: the Mote it is from said so, or it numbers them (tr.1=), which nobody here reads
+  const part = q.getAll('x.mote').includes('part') || [...q.keys()].some(k => k !== 'tr' && /^tr(\.\d+)?$/i.test(k))
+  return { hash: h, name: q.get('dn') || '', trackers: q.getAll('tr'), webseeds: q.getAll('ws'), ...(part ? { part } : q.getAll('x.mote').includes('all') && { all: true }) }
 }
 
-export function buildMagnet ({ hash, name, trackers = [] }) {
+/**
+ * What a link of the user's own (or a plugin's) says about its trackers, for the bridge, which shares no music of a torrent that may
+ * have had others: 'all' of them are there, 'none' (a Mote knows that it has none), 'part', or '' when nobody can tell, as with an
+ * info-hash alone.
+ */
+export const trackersTold = m => m.part ? 'part' : m.trackers.length ? 'all' : m.all ? 'none' : ''
+
+/**
+ * What a copied link holds. magnet: the bridge's own link for others. Where it says that nothing is held back, and nothing would be here,
+ * its trackers are taken and that is said on; otherwise those of the library (tr), and that some may be missing.
+ */
+export function copyOf (tr, magnet) {
+  const m = parseMagnet(magnet || '')
+  const all = !!m?.all && shareTrackers(m.trackers).length === m.trackers.length
+  return all ? { tr: m.trackers, told: trackersTold(m) } : { tr: shareTrackers(tr), told: 'part' }
+}
+
+// told: a word of trackersTold. 'all' without a tracker says nothing: the library lost them.
+export function buildMagnet ({ hash, name, trackers = [], told = '' }) {
   let m = 'magnet:?xt=urn:btih:' + hash
   if (name) m += '&dn=' + encodeURIComponent(name)
   for (const t of trackers) m += '&tr=' + encodeURIComponent(t)
+  if (told === 'none' || (told === 'all' && trackers.length)) m += '&x.mote=all'
+  else if (told === 'part') m += '&x.mote=part'
   return m
 }
 
