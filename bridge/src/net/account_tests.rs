@@ -249,6 +249,42 @@ async fn with_the_gate_closed_nothing_goes_out_and_nothing_stays() {
     assert!(hellos(&k).is_empty());
 }
 
+/// The time of a made name is written before the name is used: the gate may close in that moment.
+#[tokio::test]
+async fn the_gate_that_closes_while_a_name_is_made_stops_it() {
+    let k = kit().await;
+    let go = k.net.hold_saves(0);
+    let net = k.net.clone();
+    let asked =
+        tokio::spawn(async move { net.sign_in_as(0, fresh(), false, Never::default).await });
+    until("chosen", || now(&k)["account"]["kind"] == "fresh").await;
+    some().await;
+    assert!(!asked.is_finished());
+    k.gate.stop(true);
+    go.send(()).unwrap();
+    assert_eq!(asked.await.unwrap(), Err(No(409, "stopped", None)));
+    assert_eq!(now(&k)["account"], Value::Null);
+    k.gate.stop(false);
+    some().await;
+    assert!(hellos(&k).is_empty());
+}
+
+#[tokio::test]
+async fn a_password_that_cannot_be_taken_out_of_the_file_again_is_said() {
+    let k = kit().await;
+    let held = k.net.no_sign_in(0).await;
+    let net = k.net.clone();
+    let a = known(Kind::Kept, "example-name");
+    let asked = tokio::spawn(async move { net.sign_in_as(0, a, true, Never::default).await });
+    until("written", || file(&k)["next"]["pass"] == PASS).await;
+    std::fs::create_dir_all(k.dir.join("data/net-example.json.tmp/x")).unwrap();
+    k.gate.stop(true);
+    drop(held);
+    assert_eq!(asked.await.unwrap(), Err(No(500, "not-saved", None)));
+    assert_eq!(now(&k)["account"], Value::Null);
+    assert!(hellos(&k).is_empty());
+}
+
 #[tokio::test]
 async fn a_name_for_this_run_is_kept_in_the_memory_alone() {
     let mut k = kit().await;
@@ -398,6 +434,23 @@ async fn a_server_that_says_nothing_is_given_up() {
         (&now(&k)["state"], &now(&k)["why"]),
         (&json!("refused"), &json!("silent"))
     );
+    // an answer between them, also "full", and they are not in a row
+    k.net.sign_in_again(0).await.unwrap();
+    until("asked", || hellos(&k).len() == 4).await;
+    k.later(30_000);
+    until("ended", || now(&k)["retryAt"].is_u64()).await;
+    k.fake
+        .script(|s| (s.never_answers, s.no_hello) = (false, Some(("full", 1))));
+    k.net.at_once(0);
+    until("full", || now(&k)["why"] == "full").await;
+    k.fake.script(|s| s.never_answers = true);
+    for n in 6..=7 {
+        k.net.at_once(0);
+        until("asked again", || hellos(&k).len() == n).await;
+        k.later(30_000);
+        until("ended", || now(&k)["retryAt"].is_u64()).await;
+        assert_eq!(now(&k)["why"], "server");
+    }
     // it says nothing about the account
     assert_eq!(now(&k)["account"]["user"], "example-name");
     k.fake.script(|s| s.never_answers = false);

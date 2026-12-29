@@ -803,7 +803,7 @@ async fn an_account_is_set_shown_and_forgotten_on_this_computer_alone() {
         let req = Request::builder()
             .method(m)
             .uri(format!("/{}{path}", b.app.token))
-            .header(header::HOST, "127.0.0.1:1")
+            .header(header::HOST, format!("127.0.0.1:{}", b.app.port))
             .header(header::ORIGIN, b.app.origins[0].as_str())
             .extension(ConnectInfo::<SocketAddr>(
                 "192.0.2.7:50000".parse().unwrap(),
@@ -812,7 +812,11 @@ async fn an_account_is_set_shown_and_forgotten_on_this_computer_alone() {
             .unwrap();
         let router = crate::api::router(b.app.clone());
         let r = router.oneshot(req).await.unwrap();
-        assert!(r.status().is_client_error(), "{m} {path}");
+        let code = r.status().as_u16();
+        let body = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        let body = String::from_utf8_lossy(&body).into_owned();
+        assert_eq!(code, 403, "{m} {path}");
+        assert!(body.contains("not-this-computer"), "{m} {path} {body}");
     }
     assert!(b.net()["account"].is_null() || b.net()["account"]["user"] == "example-owner");
     some().await;
@@ -958,10 +962,12 @@ async fn no_answer_that_an_export_is_made_of_has_a_login() {
 #[tokio::test(flavor = "multi_thread")]
 async fn no_copy_of_the_library_and_no_other_file_has_a_login() {
     let b = signed_in().await;
-    b.app.library.as_ref().unwrap();
-    let doc = json!({ "kind": "mote-library", "version": 1, "items": {} });
-    let _ = b.ask("POST", "/library", &doc.to_string()).await;
-    some().await;
+    let doc = json!({ "full": true, "items": [{ "h": OTHER, "u": 1 }] });
+    let r = b.ask("POST", "/library", &doc.to_string()).await;
+    assert_eq!((r.code, &r.json()["accepted"]), (200, &json!(1)));
+    b.app.library.as_ref().unwrap().save();
+    let copy = std::fs::read_to_string(b.app.store.dirs.data.join("library.json"));
+    assert!(copy.unwrap().contains(OTHER));
     let mut seen = 0;
     let mut dirs = vec![b.dir.clone()];
     while let Some(d) = dirs.pop() {

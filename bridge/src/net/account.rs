@@ -57,7 +57,7 @@ pub struct Account {
     pub kind: Kind,
     /// Chosen at the sign-in, for when there is sharing.
     pub share: bool,
-    /// `None` for `Fresh`, whose name is in no record.
+    /// Of `Fresh` the name of this run, once it is made: in the memory only.
     pub login: Option<Login>,
 }
 
@@ -65,10 +65,10 @@ impl Account {
     /// With the password: only for the file.
     fn file(&self) -> Value {
         match &self.login {
-            Some(l) => {
+            Some(l) if self.kind != Kind::Fresh => {
                 json!({ "kind": self.kind.word(), "share": self.share, "user": l.user(), "pass": l.pass() })
             }
-            None => json!({ "kind": self.kind.word(), "share": self.share }),
+            _ => json!({ "kind": self.kind.word(), "share": self.share }),
         }
     }
 
@@ -116,8 +116,6 @@ pub struct Who {
     next: Option<Account>,
     /// The password of `next` was made here. Then it is written down before it is sent, or a crash could lose the name for ever.
     made_pass: bool,
-    /// The name of this run, for `Fresh`.
-    run: Option<Login>,
     /// When a name was made, in Unix seconds, the oldest first. Never the name.
     made: Vec<u64>,
     refusals: usize,
@@ -133,17 +131,16 @@ impl Who {
 
     /// The login to use now. `None`: a name has to be made (`make`).
     pub fn login(&self) -> Option<Login> {
-        let a = self.current()?;
-        match a.kind {
-            Kind::Fresh => self.run.clone(),
-            _ => a.login.clone(),
-        }
+        self.current()?.login.clone()
+    }
+
+    fn current_mut(&mut self) -> Option<&mut Account> {
+        self.next.as_mut().or(self.account.as_mut())
     }
 
     /// The owner chose this one.
     pub fn choose(&mut self, a: Account, made_pass: bool) {
         (self.next, self.made_pass) = (Some(a), made_pass);
-        self.run = None;
         self.pressed();
     }
 
@@ -154,13 +151,13 @@ impl Who {
 
     /// Takes back what was chosen and never used.
     pub fn unchoose(&mut self) {
-        (self.next, self.made_pass, self.run) = (None, false, None);
+        (self.next, self.made_pass) = (None, false);
     }
 
     /// Signed out by the owner: a password typed for a sign-in that never came leaves the memory.
     pub fn signed_out(&mut self) {
-        if !self.made_pass && self.next.take().is_some() {
-            self.run = None;
+        if !self.made_pass {
+            self.next = None;
         }
     }
 
@@ -194,14 +191,13 @@ impl Who {
             NetErr::Silent => "silent",
             _ => "wrong-password",
         };
-        let fresh = self.current().is_some_and(|a| a.kind == Kind::Fresh);
         if e == NetErr::Silent {
             // says nothing about the account, so that stays: a password made here may be good there
             return (After::Stop(why, None), false);
         }
-        if fresh {
+        if let Some(a) = self.current_mut().filter(|a| a.kind == Kind::Fresh) {
             // somebody has that name: another one, and all of them count
-            self.run = None;
+            a.login = None;
             if e == NetErr::Elsewhere {
                 if !std::mem::replace(&mut self.thrown, true) {
                     return (After::Again(now), false);
@@ -222,11 +218,12 @@ impl Who {
     }
 
     /// When a name may be made: now, or later.
-    pub fn next_name(&self, now: u64) -> u64 {
+    pub fn next_name(&mut self, now: u64) -> u64 {
+        // the clock was set back: a time to come counts as now, once, or the wait would begin again at each look
+        self.made.iter_mut().for_each(|t| *t = now.min(*t));
         let after = |(most, time): (usize, u64)| {
-            // a time to come, from a clock that was set back, counts as now
             let nth = self.made.len().checked_sub(most).map(|i| self.made[i]);
-            nth.map_or(now, |t| t.min(now) + time)
+            nth.map_or(now, |t| t + time)
         };
         now.max(after(HOUR)).max(after(DAY))
     }
@@ -240,8 +237,8 @@ impl Who {
 
     /// The next sign-in goes with this one: a made one is kept for the run.
     pub fn use_name(&mut self, l: &Login) {
-        if self.current().is_some_and(|a| a.kind == Kind::Fresh) {
-            self.run = Some(l.clone());
+        if let Some(a) = self.current_mut().filter(|a| a.kind == Kind::Fresh) {
+            a.login = Some(l.clone());
         }
     }
 
@@ -618,6 +615,12 @@ mod tests {
         let mut w = Who::default();
         (0..3).for_each(|_| w.count_name(NOW * 2));
         assert_eq!(w.next_name(NOW), NOW + 3600);
+        assert_eq!(
+            w.next_name(NOW + 10),
+            NOW + 3600,
+            "and no later at each look"
+        );
+        assert_eq!(w.next_name(NOW + 3600), NOW + 3600);
     }
 
     #[test]
@@ -685,6 +688,23 @@ mod tests {
         assert_eq!(again.file(true)["next"], Value::Null);
         assert!(w.accepted());
         assert_eq!(w.file(true)["account"]["user"], "example-second");
+    }
+
+    #[test]
+    fn a_name_of_this_run_is_there_again_when_the_next_account_is_refused() {
+        for take_back in [false, true] {
+            let mut w = Who::default();
+            w.choose(one(Kind::Fresh, ""), false);
+            w.use_name(&Login::new("example-made", "a-test-word"));
+            w.accepted();
+            w.choose(one(Kind::Own, "example-other"), false);
+            assert_eq!(w.login().unwrap().user(), "example-other");
+            match take_back {
+                true => w.unchoose(),
+                false => drop(w.refused(NetErr::Refused, NOW)),
+            }
+            assert_eq!(w.login().unwrap().user(), "example-made");
+        }
     }
 
     #[test]

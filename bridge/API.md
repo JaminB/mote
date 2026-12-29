@@ -1341,7 +1341,7 @@ State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed
 
 `400` `kind`, `share`, `user` (not of the form the network takes), `pass` (empty, over 128 bytes, or with a control character), `make`, `key`. `409` `stopped` while the gate is closed or everything goes through a VPN or a proxy,
 also when that comes between the request and the first use of the login: then nothing was sent, and the bridge holds nothing of it. `500` `not-saved`: a password that the bridge makes is
-written down before it is sent, and when that fails it is not used. `429` with `Retry-After` after 5 sign-ins in 10 minutes or 20 in a day.
+written down before it is sent, and when that fails it is not used. The same word when the gate closed in between and that password could not be taken out of the file again. `429` with `Retry-After` after 5 sign-ins in 10 minutes or 20 in a day.
 
 A typed login is written once the network took it. Until then the account before it stays in the file, and is there again when the new one is refused. A made password is written before, as not yet taken: a
 bridge that ended in between tries that same login again and makes no second name. A bridge makes at most 3 `fresh` names in an hour and 12 in a day for a network, also when it starts again and again.

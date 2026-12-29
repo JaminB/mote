@@ -628,10 +628,12 @@ impl Net {
                 x.who.unchoose();
                 (x.hold, x.on) = (false, x.on && was_on);
             }
-            if made {
-                let me = me.clone();
-                let _ = tokio::task::spawn_blocking(move || me.save_settings(n)).await;
+            if !made {
+                return true;
             }
+            let me = me.clone();
+            let gone = tokio::task::spawn_blocking(move || me.save_settings(n)).await;
+            gone.unwrap_or(false)
         };
         if made {
             let me = self.clone();
@@ -657,8 +659,26 @@ impl Net {
         if goes && begun.await == Ok(true) {
             return Ok(());
         }
-        back(made).await;
-        Err(closed)
+        match back(made).await {
+            true => Err(closed),
+            // the password that was made is still in the file
+            false => Err(No::new(500, "not-saved")),
+        }
+    }
+
+    /// Nothing is written until `go` has something.
+    #[cfg(test)]
+    pub fn hold_saves(self: &Arc<Self>, n: usize) -> std::sync::mpsc::Sender<()> {
+        let (go, wait) = std::sync::mpsc::channel();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let _one = me.one[n].settings.lock().unwrap();
+            let _ = held.send(());
+            let _ = wait.recv();
+        });
+        is_held.recv().unwrap();
+        go
     }
 
     /// While it is held no login is used.
@@ -846,14 +866,18 @@ impl Net {
             let slot = &me.slots[n];
             // whatever the one before still wrote while it was ended
             slot.driver.stop();
-            let open = me.gate.streams(Purpose::Net).0;
-            if let Some(b) = begun {
-                let _ = b.send(open);
-            }
-            let login = match open {
+            let open = || me.gate.streams(Purpose::Net).0;
+            let mut login = match open() {
                 true => Some(me.login(n).await),
                 false => None,
             };
+            // a name for this run was written down meanwhile, which takes a moment
+            if matches!(login, Some(Ok(_))) && !open() {
+                login = None;
+            }
+            if let Some(b) = begun {
+                let _ = b.send(login.is_some());
+            }
             let e = match login {
                 None => Ok(NetErr::Closed),
                 Some(Ok(l)) => {
@@ -882,9 +906,12 @@ impl Net {
             me.end(&mut st, n);
             let x = &mut st.nets[n];
             x.since = unix();
-            if e == Ok(NetErr::Silent) {
-                x.silent += 1;
-            }
+            // three times in a row: any other end came of an answer, or of no connection
+            x.silent = match e {
+                Ok(NetErr::Silent) => x.silent + 1,
+                Ok(NetErr::Closed) | Err(_) => x.silent,
+                Ok(_) => 0,
+            };
             let refused = match e {
                 Err((why, at)) => {
                     (x.signed, x.retry_at) = (Signed::Refused(why), at);
