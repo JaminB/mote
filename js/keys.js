@@ -119,6 +119,8 @@ export const backdropCloses = ({ down, up, pointer } = {}) => {
   if (down.type !== 'touch' && up.t - down.t > BACKDROP.holdMs) return false
   return Math.hypot(up.x - down.x, up.y - down.y) <= BACKDROP.slopPx
 }
+// A dialog that must not go unseen: the second click of a double click that opened it, and any in its first moment.
+export const backdropSlip = (detail, age) => detail > 1 || (detail === 1 && !(age >= 500)) // 0: Escape, no pointer
 // Where a pointer event was, for the backdrop: its target is the backdrop and the point is not over the dialog. A touch
 // is captured by the element it went down on, so a finger lifted over the dialog still targets the backdrop; the hit
 // test at the point (hitInDialog) is what tells.

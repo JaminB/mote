@@ -15,6 +15,8 @@ You can get the bridge later from the `webrtc` dot in the header.
 
 When a new bridge connects for the first time and nothing is set up yet, Mote asks **what is this mote for?** Leave ticked what you want and press **start**, or **not now** to leave everything off. Your list and files open to no other device until you connect it yourself. If you have used Mote before, one line on home leads to the same list instead, and nothing is changed for you. In the Android app it is always that line.
 
+On a new installation of a bridge that asks it (none released yet), the same page also has **How torrents connect**: **set up a VPN**, **use a proxy** or **go on without**. Nothing is picked for you, and **start** sends what you picked with the rest; see [Before the first torrent](bridge.md#before-the-first-torrent).
+
 Home shows your library as soon as you add something. Without the bridge, one line above it offers the bridge until you press **continue without the bridge**. To read the first page again, press **settings**, then **plugins**, then **about Mote**; in a browser, [`#/about`](https://mote.watch/#/about) opens it too.
 
 On iPhone and iPad there is no bridge (iOS does not let a page reach a program on the device), so the page says so and works with WebRTC peers only.
