@@ -43,6 +43,8 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     sum: { albums: 2, songs: 21, bytes: 600000000, left: 0, why: null }, // GET /net/{id}/shared/summary
     shared: [], // GET /net/{id}/shared: { h, i, as, length, state }; what a test puts here is what is there
     leftArtists: new Set(),
+    /** What nobody can tell of; `all` stands for exactly these songs. */
+    untold () { const r = b.shared.filter(x => x.state === 'untold'); const hs = new Set(r.map(x => x.h)); return { items: hs.size, albums: hs.size, songs: r.length, bytes: r.reduce((n, x) => n + x.length, 0), all: r.map(x => x.h.slice(0, 4) + x.i).join('-') } },
     names: {}, // what the page told, by item
     own: true, // the page is on the bridge's own computer
     accept: 'ready', // or 'connecting', or [state, more]
@@ -129,6 +131,12 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
       if (one === 'shared') {
         const three = url.pathname.split('/')[4]
         if (two === 'names') { Object.assign(b.names, body); return { status: 200, json: { taken: Object.keys(body).length, saved: true } } }
+        if (two === 'vouch') {
+          if (!b.own) return no(403, 'not-this-computer')
+          if (body.all !== b.untold().all) return no(409, 'changed')
+          const n = b.untold().items; for (const r of b.shared) if (r.state === 'untold') r.state = 'shared'
+          return { status: 200, json: { items: n } }
+        }
         if (two === 'looked') { b.sum.why = null; return { status: 204, json: null } }
         if (body.share === true && !b.own) return no(403, 'not-this-computer')
         const by = r => b.names[r.h]?.artist
@@ -163,7 +171,7 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         const from = +(url.searchParams.get('after') || 0); const to = from + +url.searchParams.get('limit')
         return { status: 200, json: { items: b.shared.slice(from, to).map(({ h, i, as, length, state }) => ({ h, i, as, length, state })), next: to < b.shared.length ? String(to) : null } }
       }
-      if (two === 'shared') return net.shares.length ? { status: 200, json: b.sum } : no(400, 'share')
+      if (two === 'shared') return net.shares.length ? { status: 200, json: { ...b.sum, untold: b.untold() } } : no(400, 'share')
       if (two === 'signin') { if (['off', 'signed-out', 'stopped'].includes(states.get(one))) return no(409, states.get(one)); b.turn(one, 'ready'); return { status: 202, json: { state: 'connecting' } } }
       if (two === 'account') {
         const three = url.pathname.split('/')[4]
@@ -202,6 +210,7 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     shared: (id, after = '', limit = 500) => call('GET', `/net/${id}/shared?after=${after}&limit=${limit}`),
     leave: (at, share) => call('PUT', '/net/shared/' + at.join('/'), { share }),
     leaveArtist: (artist, share) => call('PUT', '/net/shared/artist', { artist, share }),
+    vouch: all => call('POST', '/net/shared/vouch', { all }),
     names: body => call('PUT', '/net/shared/names', body),
     again: id => call('POST', `/net/${id}/signin`),
     forget: id => call('DELETE', `/net/${id}/account`),

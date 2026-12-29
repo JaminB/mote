@@ -165,7 +165,7 @@ describe('the sign-in screen', () => {
   })
   it('sharing: said before the sign-in, on by itself, and as it was left after that', () => {
     const m = signInModel(net({ account: null })).share
-    expect(m).toMatchObject({ on: true, label: 'Share my music there' }); expect(m.lines).toEqual(['Anyone on Example can then see the list and fetch the files.', T.shareWhat]); expect(m.more.lines).toEqual([T.shareLater, T.shareNever, T.shareApart])
+    expect(m).toMatchObject({ on: true, label: 'Share my music there' }); expect(m.lines).toEqual(['Anyone on Example can then see the list and fetch the files.', T.shareWhat]); expect(m.more.lines).toEqual([T.shareLater, T.shareUntold, T.shareNever, T.shareApart])
     expect(T.shareWhat).toMatch(/only tried once/); expect(T.shareNever).toMatch(/private torrent/)
     expect(signInModel(net()).share.on).toBe(false); expect(signInModel(net({ share: { on: true } })).share.on).toBe(true)
     for (const k of ['kept', 'fresh', 'own']) { const typed = { user: 'example-name', pass: 'x' }; expect(loginBody(k, typed, EXAMPLE, true).body.share).toBe(true); expect(loginBody(k, typed, EXAMPLE).body.share).toBe(false); expect(loginBody(k, typed, { ...EXAMPLE, can: ['search'] }, true).body.share).toBe(false) }

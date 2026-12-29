@@ -40,7 +40,7 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
-import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, sharers, headOf, placesOf, shareError, whyLine } from './sharing.js'
+import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, sharers, headOf, placesOf, shareError, whyLine, vouchOf } from './sharing.js'
 import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, signInModel, sumWords, firstKind, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
 import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
@@ -9612,7 +9612,7 @@ async function netDo (id, what, ask, quiet = false) {
 /* ---- what I share: one list for all networks (sharing.js decides and words) ---- */
 // rows: the bridge's list; open: albums whose songs are shown; sent: what the bridge was told of names, told: since it answers; sig: what of the networks is drawn;
 // deaf: an older bridge that takes no names; full: it had no room for all of them
-const SH = { turn: 0, rows: null, made: null, loading: false, failed: false, open: new Set(), as: false, sent: new Map(), told: false, telling: false, timer: null, deaf: false, full: false, sig: '', files: null, busy: false }
+const SH = { turn: 0, rows: null, sum: null, made: null, loading: false, failed: false, open: new Set(), as: false, sent: new Map(), told: false, telling: false, timer: null, deaf: false, full: false, sig: '', files: null, busy: false }
 function resetShared () { clearTimeout(SH.timer); SH.sent.clear(); Object.assign(SH, { turn: SH.turn + 1, rows: null, made: null, loading: false, failed: false, told: false, telling: false, deaf: false, full: false, sig: '', files: null, busy: false }) }
 const onShared = () => { const r = pageRoute(); return r.view === 'music' && r.query?.f === 'share' }
 const drawShared = () => { if (onShared()) refreshSection(true) }
@@ -9649,8 +9649,9 @@ async function readShared () {
   const mine = SH.turn; SH.loading = true
   const rows = []
   try {
+    const sum = await engine.networks.sum(id); if (mine !== SH.turn) return
     for (let after = ''; after !== null && rows.length < 400000;) { const v = await engine.networks.shared(id, after); if (mine !== SH.turn) return; rows.push(...v.items); after = v.items.length ? v.next : null }
-    Object.assign(SH, { rows, failed: false })
+    Object.assign(SH, { rows, sum, failed: false })
   } catch { if (mine !== SH.turn) return; SH.failed = true }
   SH.loading = false; drawShared()
 }
@@ -9676,10 +9677,17 @@ async function shareSet (what, share, ev) {
   SH.busy = false
   await readShared(); readNetsNow()
 }
+async function shareVouch (all, ev) {
+  if (SH.busy || secondClick(ev)) return
+  SH.busy = true
+  try { await engine.networks.vouch(all) } catch (err) { toast(shareError(err), 'bad') }
+  SH.busy = false
+  await readShared(); readNetsNow()
+}
 function shareView () {
   const nets = netList(); const own = netAt().own === true; const at = { alive: engine.alive(), gate: gateHere(), own }
   if (!SH.rows && !SH.loading && !SH.failed) readShared()
-  const list = sharedList(); const head = headOf(nets, list, at); const places = placesOf(nets, own)
+  const list = sharedList(); const head = headOf(nets, list, at); const places = placesOf(nets, own); const vouch = list && vouchOf(SH.sum, own)
   const go = (a, ev) => { if (secondClick(ev)) return; for (const id of a.ids) netAct(id, a.id) }
   const press = (what, songs, k, name) => { const p = pressOf(songs, own); return p && h('button', { class: 'link', type: 'button', data: { k: 'sh:' + k }, 'aria-label': `${SHARING_TEXT[p]}: ${name}`, onclick: ev => shareSet(what, p === 'again', ev) }, SHARING_TEXT[p]) }
   const song = (a, all, b, s) => h('li', {}, h('span', { dir: 'auto' }, s.title), s.state !== 'shared' && b.songs.some(x => x.state !== s.state) && h('small', {}, whyLine([s])), press({ songs: [s], by: a.name, all }, { songs: [s], shared: +(s.state === 'shared'), left: +(s.state === 'left') }, `${s.h}:${s.i}`, s.title))
@@ -9699,7 +9707,8 @@ function shareView () {
       SH.full && h('p', { class: 'notice' }, SHARING_TEXT.namesFull),
       places.length > 1 && [h('h3', { class: 'bh' }, SHARING_TEXT.where), h('div', { class: 'uses' }, places.map(p => h('div', { class: 'use' }, h('div', {}, h('b', { dir: 'auto' }, netName(p)), h('p', { class: 'small' }, p.text), p.act && h('p', { class: 'uact' }, h('button', { class: 'link', type: 'button', 'aria-label': `${p.act.label}: ${netName(p)}`, data: { k: 'shp:' + p.id }, onclick: ev => netAct(p.id, p.act.id, ev) }, p.act.label))))))],
       !list ? SH.failed ? h('p', { class: 'small' }, SHARING_TEXT.failed, ' ', h('button', { class: 'link', type: 'button', data: { k: 'sh-retry' }, onclick: () => { SH.failed = false; drawShared() } }, SHARING_TEXT.retry)) : h('p', { class: 'small', role: 'status' }, SHARING_TEXT.loading)
-        : [!own && list.artists.some(a => a.left) && h('p', { class: 'small' }, SHARING_TEXT.elsewhere),
+        : [vouch && h('div', { class: 'notice' }, h('p', {}, vouch.text), h('p', { class: 'small' }, SHARING_TEXT.vouchWhy), h('p', { class: 'uact' }, h('button', { class: 'btn sm sec', type: 'button', data: { k: 'sh-vouch' }, onclick: ev => shareVouch(vouch.all, ev) }, SHARING_TEXT.vouch))),
+            !own && list.artists.some(a => a.left) && h('p', { class: 'small' }, SHARING_TEXT.elsewhere),
             list.artists.map(a => { const all = a.albums.flatMap(b => b.songs); return h('section', { class: 'sh-artist' }, h('div', { class: 'sh-row' }, h('h3', { dir: 'auto' }, a.name), h('p', { class: 'uact' }, a.albums.length > 1 && press({ songs: all, artist: a.name }, { ...a, songs: all }, a.key, a.name))), a.albums.map(b => album(a, all, b))) }),
             list.list.length > 0 && h('details', { class: 'sh-as', open: SH.as || null, ontoggle: ev => { SH.as = ev.currentTarget.open } }, h('summary', { data: { k: 'sh-as' } }, SHARING_TEXT.asRead), h('p', { class: 'small' }, SHARING_TEXT.never), h('pre', { dir: 'ltr' }, list.list.join('\n')))]])]
 }

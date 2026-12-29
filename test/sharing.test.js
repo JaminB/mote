@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
-import { SHARING_TEXT as T, namesOf, nameCalls, shareList, whyLine, pressOf, thingsOf, callsFor, sharers, headOf, placesOf, shareError } from '../js/sharing.js'
+import { SHARING_TEXT as T, namesOf, nameCalls, shareList, whyLine, pressOf, thingsOf, callsFor, sharers, headOf, placesOf, shareError, vouchOf } from '../js/sharing.js'
 import { NETSET_TEXT } from '../js/netsettings.js'
 import { entry } from './fixtures.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
@@ -19,8 +19,10 @@ describe('the names the bridge is told', () => {
   it('an album with its artist and year, its songs with their numbers, nothing that is not sound', () => {
     expect(names.get(A)).toEqual({ kind: 'music', artist: 'Example Artist', album: 'First Example', year: 2001, files: { 0: '01 Opening', 1: '02 Closing' } })
   })
-  it('several albums in one torrent: only what is true of all of them', () => {
-    expect(names.get(B)).toMatchObject({ kind: 'music', artist: null, album: null, year: null })
+  it('several albums in one torrent: each song says its own, and what is true of all is said once', () => {
+    expect(names.get(B)).toEqual({ kind: 'music', artist: null, album: null, year: null, files: { 0: { title: '01 Again', artist: 'Example Artist', album: 'Second Example', year: 2004 }, 1: { title: '01 Else', artist: 'Other Artist', album: 'Third Example', year: 2009 } } })
+    const all = namesOf(build([entry(['Example Artist/One Example (2001)/01 - A.mp3', 'Example Artist/Two Example (2002)/01 - B.mp3'], { h: A })])).get(A)
+    expect(all).toEqual({ kind: 'music', artist: 'Example Artist', album: null, year: null, files: { 0: { title: '01 A', album: 'One Example', year: 2001 }, 1: { title: '01 B', album: 'Two Example', year: 2002 } } })
   })
   it('an audiobook is said to be no music, a film is not spoken of', () => {
     expect(names.get(C)).toEqual({ kind: null })
@@ -122,6 +124,14 @@ describe('how it stands', () => {
     const two = [net(), net({ shares: false }, EXAMPLE, 'other', 'Other'), net({}, SHELF, 'shelf')]
     expect(placesOf(two, true).map(p => p.act?.id)).toEqual(['unshare', 'share']); expect(placesOf(two, false).map(p => p.act?.id)).toEqual(['unshare', undefined])
     expect(sharers([{ ...net(), only: true }, { ...net(), now: null }])).toEqual([])
+  })
+  it('what nobody can tell of is shared on a press, and only what was shown', async () => {
+    const b = createNetworkBridge(); b.shared = [row(A, 0, 'untold'), row(A, 1, 'untold'), row(B, 0)]
+    const v = vouchOf(await b.networks.sum('example'), true); expect(v.text).toBe('1 album, 2 songs from before: share them too?')
+    b.shared.push(row(C, 0, 'untold')); await expect(b.networks.vouch(v.all)).rejects.toMatchObject({ message: 'changed' }); expect(shareError({ message: 'changed' })).toBe(T.changed)
+    await b.networks.vouch(vouchOf(await b.networks.sum('example'), true).all); expect(b.shared.every(r => r.state === 'shared')).toBe(true)
+    expect(vouchOf(await b.networks.sum('example'), true)).toBe(null); expect(vouchOf({ untold: { albums: 1, songs: 2, all: 'x' } }, false)).toBe(null)
+    for (const s of [null, {}, { untold: { songs: 1, albums: 1 } }, { untold: { songs: '9', albums: 1, all: 'x' } }]) expect(vouchOf(s, true)).toBe(null)
   })
   it('what the bridge would not do', () => {
     expect(shareError({ message: 'left-full' })).toMatch(/full/); expect(shareError({ message: 'not-this-computer' })).toBe(T.elsewhere)

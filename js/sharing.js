@@ -32,6 +32,9 @@ export const SHARING_TEXT = {
   leave: 'leave out',
   again: 'share again',
   songs: 'songs',
+  vouch: 'share them too',
+  vouchWhy: 'Mote cannot tell where this came from, or whether another Mote asked for it. If you know that others may have it, you can share it too.',
+  changed: 'Something came or went meanwhile. Look at the list and press again.',
   elsewhere: 'To share something again, go to the computer the bridge runs on.',
   loading: 'Reading the list…',
   failed: 'The bridge did not send the list.',
@@ -55,7 +58,7 @@ const two = n => String(n).padStart(2, '0')
 export function namesOf (cat) {
   const out = new Map()
   for (const [h, e] of cat.entries) {
-    const files = {}; const albums = new Set(); const artists = new Set(); let sound = false
+    const songs = {}; let sound = false
     const own = new Set([e.n, ...e.files.flatMap(f => [f.p, f.p.split('/').pop()])].filter(Boolean).map(same))
     const ok = s => typeof s === 'string' && s.trim() && !own.has(same(s)) ? s.trim() : null
     e.files.forEach((f, i) => {
@@ -64,17 +67,24 @@ export function namesOf (cat) {
       const hit = cat.byRef.get(h + ':' + i)
       if (hit?.kind !== 'album') return
       const al = hit.item; const m = f.m
-      albums.add(al); artists.add(al.artist)
       const no = m.track ? (al.discs.length > 1 ? `${m.disc || 1}-` : '') + two(m.track) : ''
       const who = al.compilation && ok(m.artist)
       const title = ok(m.title)
-      files[i] = [no, [who, title].filter(Boolean).join(' - ')].filter(Boolean).join(' ') || `Song ${i + 1}`
+      songs[i] = {
+        title: [no, [who, title].filter(Boolean).join(' - ')].filter(Boolean).join(' ') || `Song ${i + 1}`,
+        album: ok(al.title),
+        year: al.year >= 1000 && al.year <= 9999 ? +al.year : null,
+        artist: al.artist === UNKNOWN_ARTIST ? null : ok(al.artist)
+      }
     })
     if (!sound) continue
-    if (!albums.size) { out.set(h, { kind: null }); continue }
-    const [al] = albums; const one = albums.size === 1
-    const [artist] = artists
-    out.set(h, { kind: 'music', artist: artists.size === 1 && artist !== UNKNOWN_ARTIST ? ok(artist) : null, album: one ? ok(al.title) : null, year: one && al.year >= 1000 && al.year <= 9999 ? +al.year : null, files })
+    const all = Object.values(songs)
+    if (!all.length) { out.set(h, { kind: null }); continue }
+    // what is true of every song is said once; where they differ, as in a discography, each says its own
+    const one = k => all.every(s => s[k] === all[0][k]); const item = { kind: 'music' }; const apart = []
+    for (const k of ['artist', 'album', 'year']) { item[k] = one(k) ? all[0][k] : null; if (!one(k)) apart.push(k) }
+    item.files = Object.fromEntries(Object.entries(songs).map(([i, s]) => [i, apart.length ? Object.fromEntries(['title', ...apart].filter(k => s[k] !== null).map(k => [k, s[k]])) : s.title]))
+    out.set(h, item)
   }
   return out
 }
@@ -101,7 +111,7 @@ const WHY = {
   part: ['Not shared yet: it is not whole.', n => `${n} not whole yet`],
   private: ['Never shared: from a private torrent.', n => `${n} from a private torrent`],
   tracker: ['Never shared: its torrent uses a tracker that is not on a public list.', n => `${n} from a torrent with a tracker of its own`],
-  untold: ['Not shared: Mote cannot tell where it came from.', n => `${n} from where Mote cannot tell`],
+  untold: ['Not shared yet: Mote cannot tell where it came from.', n => `${n} from where Mote cannot tell`],
   asked: ['Not shared until you play or keep it: another Mote asked for it.', n => `${n} that another Mote asked for`],
   unsure: ['Not shared: the bridge cannot read what you left out.', n => `${n} not shared for now`],
   other: ['Not shared: the bridge does not take it for music.', n => `${n} that the bridge does not take for music`]
@@ -211,8 +221,14 @@ export function placesOf (nets, own) {
     act: can.length < 2 ? null : n.now.shares ? { id: 'unshare', label: T.stopHere } : own && n.now.on && n.now.state === 'ready' ? { id: 'share', label: T.share } : null
   }))
 }
+/** What would be shared too if the owner said so; `all` stands for exactly these songs, so that nothing goes along that was not shown. -> { text, all } | null */
+export function vouchOf (sum, own) {
+  const u = sum?.untold
+  if (!own || typeof u?.all !== 'string' || ![u.songs, u.albums].every(Number.isSafeInteger) || u.songs < 1 || u.albums < 0) return null
+  return { text: `${u.albums ? many(u.albums, 'album') + ', ' : ''}${many(u.songs, 'song')} from before: share them too?`, all: u.all }
+}
 /** Why the bridge did not do it. */
 export function shareError (err) {
-  const no = { 'left-full': 'The list of what you left out is full. You can stop sharing as a whole.', 'left-unreadable': NETSET_TEXT.leftLost, 'not-this-computer': T.elsewhere, 'not-saved': 'The bridge could not read or write its list, so nothing was changed. Look whether the disk is full.' }
+  const no = { 'left-full': 'The list of what you left out is full. Leave out whole artists or albums, or stop sharing.', changed: T.changed, 'left-unreadable': NETSET_TEXT.leftLost, 'not-this-computer': T.elsewhere, 'not-saved': 'The bridge could not read or write its list, so nothing was changed. Look whether the disk is full.' }
   return Object.hasOwn(no, err?.message) ? no[err.message] : 'The bridge did not do it. Try again.'
 }

@@ -672,6 +672,8 @@ export const networks = {
   shared: (id, after = '', limit = 500) => pcall(`/net/${id}/shared?after=${encodeURIComponent(after)}&limit=${limit}`),
   leave: (at, share) => pcall('/net/shared/' + at.join('/'), jbody('PUT', { share })),
   leaveArtist: (artist, share) => pcall('/net/shared/artist', jbody('PUT', { artist, share })),
+  // all: exactly the songs that the sum said nobody can tell of
+  vouch: all => pcall('/net/shared/vouch', jbody('POST', { all })),
   names: body => pcall('/net/shared/names', jbody('PUT', body)),
   forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' }),
   // for: the key of the plugin whose handles they are (js/plugin-networks.js); left out for the owner's own screens

@@ -93,6 +93,7 @@ export const NETSET_TEXT = {
   shareWhat: 'It is what you kept and what is in the cache, also songs you only tried once.',
   shareLater: 'What you keep or play later joins the list by itself.',
   shareMore: 'more about sharing',
+  shareUntold: 'Music from before, of which Mote cannot tell where it came from, waits until you say so under “what i share”.',
   shareNever: 'Only whole files, and never anything from a private torrent.',
   shareApart: 'The setting for sending torrents changes nothing here.',
   shareRight: 'You are responsible for having the right to share what you share.',
@@ -262,7 +263,7 @@ export function signInModel (n) {
     near: near ? [near[0].toUpperCase() + near.slice(1) + '.'] : [],
     nothing: gives ? null : T.nothingShared,
     // on when nothing was chosen before; else as the owner left it
-    share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : true, lines: [...pick(['shareNow']), T.shareWhat], right: T.shareRight, more: { label: T.shareMore, lines: [T.shareLater, T.shareNever, T.shareApart] } } : null,
+    share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : true, lines: [...pick(['shareNow']), T.shareWhat], right: T.shareRight, more: { label: T.shareMore, lines: [T.shareLater, T.shareUntold, T.shareNever, T.shareApart] } } : null,
     more: { label: T.more, lines: pick(['addressSeen', 'wayReads', ...SEEN]) },
     press: gives ? T.signInShare : T.signIn,
     pressNot: T.signInNot
