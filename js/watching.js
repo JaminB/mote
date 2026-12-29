@@ -51,6 +51,9 @@ export function upNext (cat, ref) {
   return null
 }
 
+/** May the count to it run? on: the autonext preference; may(h, i): is it a file that may play without a press (netitem.js chosenFile)? */
+export const playsAlone = (next, on, may) => on && may(next.ref.h, next.ref.i)
+
 /** The card's line: "next · S01 E03 · Fog", "next · part 2 of 8", "next in Trilogy · Second Light (1932)". */
 export function upNextLine (x) {
   if (!x) return ''

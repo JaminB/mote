@@ -721,6 +721,7 @@ body.dock-full .dmenu { z-index: var(--z-menu); }
 .meter.off + .dacts { margin-bottom: calc(var(--s2) + 2px); }
 .dacts { grid-column: 1 / -1; display: flex; align-items: baseline; gap: var(--s4); width: min(var(--disk-w), 100%); min-height: 20px; }
 .dacts .link { font-size: var(--t-small); text-transform: lowercase; }
+.dacts .link.named { text-transform: none; }
 /* under the bar's far end: away from what started it, and from what goes on with it */
 .dacts .stop { margin-left: auto; }
 .dsec .diskline { margin: 0 0 var(--s4); }
@@ -902,7 +903,27 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .askcard .notice { margin: 0 0 var(--s4); }
 .askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
 .askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
-.ract .pstream { margin-right: var(--s3); font-size: var(--t-small); color: var(--dim); white-space: nowrap; }
+/* what a connected device may do here, and what it asked for */
+/* asking another Mote: under an item's line, and in its choice */
+.there { grid-column: 1 / -1; }
+.there p { display: flex; flex-wrap: wrap; gap: 0 var(--s4); align-items: baseline; margin: var(--s2) 0 0; color: var(--dim); font-size: var(--t-small); }
+.di.first { border-top: 1px solid var(--line); }
+.dnote { margin: 0; padding: var(--s2) var(--s4) var(--s3); max-width: 36ch; color: var(--dim); font-size: var(--t-small); line-height: 1.4; }
+.dmenu.sheet .dnote { max-width: none; padding: var(--s2) var(--gutter) var(--s4); }
+p.small.mayintro { margin-bottom: var(--s3); }
+.pfetch { margin: var(--s2) 0 0; }
+.pfetch .opt { padding: var(--s1) 0; }
+.pmore { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s5); padding-left: calc(16px + var(--s2)); }
+.pmore .small { flex-basis: 100%; margin: 0; }
+.proom { display: flex; align-items: center; gap: var(--s2); margin: 0; }
+.proom select { width: auto; }
+#asked { scroll-margin-top: 160px; outline: none; }
+.row:has(.pfetch) { align-items: start; }
+.askt + .askacts { margin-top: var(--s3); justify-content: space-between; }
+.row.want { grid-template-columns: minmax(0, 1fr) auto; }
+.row.want .rt { white-space: normal; overflow-wrap: anywhere; }
+.askcard p { overflow-wrap: anywhere; }
+.row.want .ract { align-items: center; gap: var(--s2); }
 .playbox { display: flex; align-items: flex-start; gap: var(--s2); line-height: 1.4; }
 .playbox small, .codelist small { display: block; color: var(--dim); font-size: var(--t-small); }
 .codelist { list-style: none; margin: var(--s3) 0 0; padding: 0; }
@@ -972,6 +993,7 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
   @keyframes sheet { from { transform: translateY(24px); opacity: 0; } }
   .dock.book .ctl .wide, .dock.book .who, .dock.book .chleft { display: none; } .dock.book .who + .chap::before { content: none; } .dock .nextbook { max-width: 78vw; }
   .row { grid-template-columns: 40px 1fr; } .ract { grid-column: 2; }
+  #asked { scroll-margin-top: 200px; } .row.want { grid-template-columns: minmax(0, 1fr); } .row.want .ract { grid-column: 1; }
   .row.eprow { grid-template-columns: 72px 1fr; } .row.eprow .ficon { width: 72px; height: 40px; }
   /* an episode's watched mark and edit stay beside its title, not on a line of their own (44 px each on touch) */
   .row.eprow:has(> .ract) { grid-template-columns: 72px minmax(0, 1fr) auto; column-gap: var(--s2); }
@@ -1069,6 +1091,13 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
 .pitem summary { cursor: pointer; color: var(--dim); text-transform: lowercase; }
 .paccess { margin: var(--s2) 0; padding-left: var(--s5); line-height: 1.5; }
 .paccess .chip { margin-left: var(--s2); color: var(--accent); }
+.netfiles { list-style: none; margin: var(--s3) 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+.netfiles li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s1) 0; overflow-wrap: anywhere; }
+.netfiles li > .small { flex: none; }
+.netsheet h3, .netsheet p { overflow-wrap: anywhere; }
+.netsheet h3 { text-transform: none; }
+.netline { background: var(--raised); border: 1px solid var(--ctl); border-radius: var(--r); padding: var(--s2) var(--s4); font-size: var(--t-small); overflow-wrap: anywhere; }
+.netline p { margin: var(--s1) 0; }
 .pnet { margin: var(--s3) 0; padding-left: var(--s3); border-left: 1px solid var(--line); overflow-wrap: anywhere; }
 .pnet h4 { margin: 0 0 var(--s1); font-size: inherit; font-weight: 600; }
 .pnet h4 .chip { margin-left: var(--s2); color: var(--accent); font-weight: 400; }

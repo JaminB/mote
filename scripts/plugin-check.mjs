@@ -197,7 +197,7 @@ await sleep(1000)
 
 // 2. its views, drawn by the page
 await b.ev("window.__alerted = 0; window.alert = () => { window.__alerted++ }")
-for (let n = 0; n < 12; n++) {
+for (let n = 0; n < 13; n++) {
   await b.ev(`location.hash = '#/x/${hostile}/probe/evil/${n}'`)
   await b.until(`location.hash.endsWith('/evil/${n}') && document.querySelector('#view .pfrom')`, 'view ' + n); await sleep(500)
   const bad = await b.ev("return [...document.querySelectorAll('#view :is(script, iframe, object, embed, [onclick], [onerror], .dock, a[href^=\"javascript:\" i], img[src^=\"javascript:\" i], [style*=\"fixed\"])')].map(e => e.outerHTML.slice(0, 80)).concat(window.__alerted ? ['alert'] : [])")

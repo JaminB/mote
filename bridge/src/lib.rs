@@ -65,6 +65,7 @@ mod update;
 mod update;
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod viewers;
+mod want_ask;
 mod want_host;
 #[allow(dead_code)] // the asking side comes next (#280)
 mod wants;
@@ -196,6 +197,8 @@ pub(crate) struct App {
     pub nearby: Option<Mutex<nearby::Nearby>>,
     /// What other Motes asked this one to download (`want_host.rs`); `None` without a data directory and on Android.
     pub wants: Option<Arc<want_host::Host>>,
+    /// Asking other Motes to download (`want_ask.rs`): what each said in this run.
+    pub asker: want_ask::Asker,
     /// Lending to pairs that may stream (`relay_host.rs`): this run's epoch, replay windows, places.
     pub lender: Arc<relay_host::Lender>,
     /// Streaming from other Motes (`relay_pull.rs`): the setting `fromMotes`, what paired bridges
@@ -1055,6 +1058,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         reached: Mutex::default(),
         nearby: nearby.map(Mutex::new),
         wants,
+        asker: Default::default(),
         lender: Arc::default(),
         pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
         meet: Mutex::new(meet::Meet::new(s.meet)),

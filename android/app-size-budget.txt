@@ -6,6 +6,7 @@
 # Both raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; the first run of each that was over, plus 1 %.
 # The one from the Play Store raised with torrents and plugin requests through a proxy (#371): 37,384 bytes over in that pull request's run; its size + 1 %.
 # Both raised for the same as in size-budget.txt, what other Motes ask a bridge to download: 137,800 and 187,586 bytes over in that pull request's run; its size + 1 %.
+# Both raised with the networks page (#377): the page itself grew by what came into main since then, most of it js; its run was the first that was over, plus 1 %.
 # Raised with holding to a VPN (#376), as part of the bridge library: that run, plus 1 %.
 mote-github.apk 20698009
 mote-play.apk 20730043

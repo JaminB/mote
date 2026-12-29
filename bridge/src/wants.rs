@@ -234,7 +234,7 @@ fn name_ok(n: &str) -> bool {
     !n.is_empty() && clean_text(n, NAME_MAX) == n
 }
 
-fn files_ok(f: &[u32]) -> bool {
+pub fn files_ok(f: &[u32]) -> bool {
     !f.is_empty() && f.len() <= FILES_MAX && f.windows(2).all(|w| w[0] < w[1])
 }
 
@@ -302,6 +302,20 @@ pub enum Why {
     /// The asker took it back. Only the owner sees such a line (`Wants::withdrawn`).
     Withdrawn,
 }
+
+/// Every reason its asker can read beside `no`.
+pub const NOS: [&str; 10] = [
+    "refused",
+    "private",
+    "room",
+    "full",
+    "nofiles",
+    "nodetails",
+    "expired",
+    "removed",
+    "cleared",
+    "off",
+];
 
 impl Why {
     pub fn word(self) -> &'static str {
@@ -642,15 +656,8 @@ impl Wants {
     }
 
     /// One `ask` of a pair that may ask. `wait`: the owner wants to be asked each time (the pair's `fetch_ask`).
-    /// The same request again gives the line it has.
+    /// The same request again gives the line it has, and is not counted among its 30 a minute.
     pub fn ask(&mut self, pid: &str, w: Want, known: &Known, wait: bool, now: u64) -> Taken {
-        let asks = self.asks.entry(pid.to_string()).or_default();
-        // a clock that was set back must not lock a device out
-        asks.retain(|at| *at <= now && now - *at < BURST_S);
-        if asks.len() >= BURST {
-            return Taken::Busy(Busy::Burst);
-        }
-        asks.push_back(now);
         let visible = !self.undoing(&w.hash) && !self.hidden_from(Some(pid)).contains(&w.hash);
         // what the pair does not see in its list, the missing question must not tell it either
         let here = known.whole && !known.private && visible;
@@ -664,6 +671,13 @@ impl Wants {
                 return Taken::There(l.rid);
             }
         }
+        let asks = self.asks.entry(pid.to_string()).or_default();
+        // a clock that was set back must not lock a device out
+        asks.retain(|at| *at <= now && now - *at < BURST_S);
+        if asks.len() >= BURST {
+            return Taken::Busy(Busy::Burst);
+        }
+        asks.push_back(now);
         let open = |l: &&Line| l.open();
         let mine = |l: &&Line| l.open() && l.pid == pid;
         let full = self.lines.iter().filter(open).count() >= ALL_OPEN
@@ -1619,7 +1633,7 @@ impl Wants {
         let wants: Vec<Value> = mine
             .map(|l| {
                 let (state, why) = words(l.state);
-                json!({ "rid": hex(&l.rid), "h": hex(&l.hash.0), "n": shown(l), "at": l.at,
+                json!({ "rid": hex(&l.rid), "h": hex(&l.hash.0), "n": shown(l), "f": l.files, "at": l.at,
                         "state": state, "why": why, "done": l.done, "total": l.total })
             })
             .collect();
@@ -1643,7 +1657,7 @@ impl Wants {
                 json!({ "rid": hex(&l.rid), "pid": l.pid, "who": names(&l.pid), "h": hex(&l.hash.0),
                         "said": l.said, "real": l.real, "len": l.len, "at": l.at, "state": state,
                         "why": why, "done": l.done, "total": l.total, "taken": run && !here,
-                        "here": here })
+                        "here": here, "new": l.fresh })
             })
             .collect();
         let left = |(h, m): (&[u8; 20], &Mark)| {
@@ -2313,18 +2327,22 @@ mod tests {
     #[test]
     fn the_31st_ask_in_a_minute_is_busy_and_says_burst() {
         let mut w = Wants::default();
-        let mut go = |pid, now| w.ask(pid, want(1), &Known::default(), false, now);
-        for _ in 0..30 {
-            listed(go(A, 100));
+        let mut go = |pid, n, now| w.ask(pid, want(n), &Known::default(), false, now);
+        for n in 0..30 {
+            listed(go(A, n, 100));
         }
-        assert_eq!(go(A, 159), Taken::Busy(Busy::Burst));
-        listed(go(B, 159));
-        listed(go(A, 160));
-        for _ in 0..29 {
-            listed(go(A, 160));
+        assert_eq!(go(A, 30, 159), Taken::Busy(Busy::Burst));
+        // what is listed already is no new one, at the limit and before it
+        for n in 0..30 {
+            listed(go(A, n, 159));
         }
-        assert_eq!(go(A, 160), Taken::Busy(Busy::Burst));
-        listed(go(A, 50)); // the clock was set back
+        listed(go(B, 30, 159));
+        for n in 30..60 {
+            listed(go(A, n, 160));
+            listed(go(A, 30, 160));
+        }
+        assert_eq!(go(A, 60, 160), Taken::Busy(Busy::Burst));
+        listed(go(A, 60, 50)); // the clock was set back
     }
 
     #[test]
@@ -3285,7 +3303,10 @@ mod tests {
         w.details(&r, &files(&[(9, 0)]), &room(99));
         w = again(&w);
         assert_eq!(w.counts(), (0, 1));
+        let new = |w: &Wants| w.owners_view(&|_| None)["wants"][0]["new"].clone();
+        assert_eq!(new(&w), true);
         w.seen();
+        assert_eq!(new(&w), false);
         assert_eq!(w.counts(), (0, 0));
     }
 
@@ -3909,7 +3930,7 @@ mod tests {
             .cloned()
             .collect();
         keys.sort();
-        let all = ["at", "done", "h", "n", "rid", "state", "total", "why"];
+        let all = ["at", "done", "f", "h", "n", "rid", "state", "total", "why"];
         assert_eq!(keys, all);
         assert_eq!(w.book("p0000000", false, None)["wants"], json!([]));
         let own = w.owners_view(&|p| (p == A).then(|| "Den".into()));
@@ -3925,9 +3946,10 @@ mod tests {
             let i = w.at(&r).unwrap();
             // four bytes each, or two for one that JSON escapes
             w.lines[i].real = Some("\u{10348}".repeat(NAME_MAX));
+            w.lines[i].files = Some((u32::MAX - FILES_MAX as u32..u32::MAX).collect());
         }
         let b = serde_json::to_vec(&w.book(A, true, Some(u64::MAX))).unwrap();
-        assert!(b.len() < ANSWER_MAX / 2, "{}", b.len());
+        assert!(b.len() < ANSWER_MAX * 3 / 4, "{}", b.len());
     }
 
     // ---- the file ----

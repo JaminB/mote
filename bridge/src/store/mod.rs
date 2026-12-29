@@ -1788,6 +1788,7 @@ pub fn state_json(app: &App) -> Value {
         },
         "remotes": {
             "available": app.remotes.is_some(),
+            "asks": true,
             "count": app.remotes.as_ref().map_or(0, |r| r.lock().unwrap().list.len())
                 + app.nearby.as_ref().map_or(0, |n| n.lock().unwrap().data.hosts.len()),
         },
