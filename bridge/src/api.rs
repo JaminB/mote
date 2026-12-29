@@ -3835,10 +3835,6 @@ async fn remotes_rename(
     Path((_t, id)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
-    let cell = match remotes(&app) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
     let name = match crate::remotes::parse_rename(&body) {
         Ok(n) => n,
         Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
@@ -3858,6 +3854,10 @@ async fn remotes_rename(
         let v = paired_host(&app, &id).map_or(Value::Null, |h| h.to_json(at));
         return done.map_or_else(|r| r, |()| Json(v).into_response());
     }
+    let cell = match remotes(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     let mut c = cell.lock().unwrap();
     let renamed = crate::share::commit(
         &mut *c,
@@ -5819,6 +5819,14 @@ mod tests {
         };
         let begin = counts();
         assert_eq!(begin.1, 1);
+        // renaming one needs no list of linked bridges either
+        let at = Path((String::new(), id.clone()));
+        let r = remotes_rename(State(app.clone()), at, Bytes::from(r#"{"name":"Attic"}"#)).await;
+        assert_eq!(
+            (r.status(), hosts()[0].name.as_str()),
+            (StatusCode::OK, "Attic")
+        );
+        cell.lock().unwrap().data = was.clone();
         for (word, left) in [("1", (begin.0 - 1, 0)), ("0", (begin.0, 0))] {
             let at = Path((String::new(), id.clone()));
             let r = remotes_remove(State(app.clone()), at, both(word)).await;
