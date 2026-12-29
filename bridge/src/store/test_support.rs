@@ -208,6 +208,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         level: tokio::sync::watch::Sender::new(downloads::Level::default()),
         pressure: Default::default(),
         gate,
+        finder: Default::default(),
         quiet: AtomicBool::new(false),
         stops: Default::default(),
         stop_resolves: Default::default(),
