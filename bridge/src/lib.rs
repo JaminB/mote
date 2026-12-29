@@ -66,6 +66,8 @@ mod update;
 mod update;
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod viewers;
+#[allow(dead_code)] // nothing asks yet (#280): its route comes next
+mod wants;
 
 use librqbit::{
     dht::DhtPersistenceConfig, limits::LimitsConfig, ConnectionOptions, DhtSessionConfig,

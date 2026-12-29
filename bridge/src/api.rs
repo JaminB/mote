@@ -5443,6 +5443,9 @@ mod tests {
             stream: false,
             via: None,
             new: false,
+            fetch: false,
+            fetch_ask: false,
+            fetch_room: None,
         };
         let data = Data {
             pairs: (0..3).map(pair).collect(),
@@ -5511,6 +5514,9 @@ mod tests {
             stream: true,
             via: Some(link),
             new: false,
+            fetch: false,
+            fetch_ask: false,
+            fetch_room: None,
         };
         for i in 0..crate::playlink::MAX_PLAYS {
             let (link, key) = (format!("k000000{i}"), crate::playlink::new_key().unwrap());
@@ -5588,6 +5594,9 @@ mod tests {
                 stream: true,
                 via: None,
                 new: false,
+                fetch: false,
+                fetch_ask: false,
+                fetch_room: None,
             }],
             ..Data::default()
         };
@@ -5758,6 +5767,8 @@ mod tests {
                 last_used: 0,
                 pinned,
                 saving: false,
+                asked: crate::cache::Asked::No,
+                watched: false,
             };
             let mut items: Vec<_> = old.iter().map(|h| item(h, 1_000, false)).collect();
             items.push(item("new", new, true));

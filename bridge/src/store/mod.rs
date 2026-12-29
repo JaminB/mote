@@ -1897,6 +1897,8 @@ pub async fn tick(app: &App) {
                 last_used: *l,
                 pinned: *p,
                 saving: *s,
+                asked: crate::cache::Asked::No, // no route asks yet
+                watched: false,                 // nothing tells the bridge so yet
             })
             .collect();
         let evict: Vec<String> = pick_evictions(&items, app.store.limit())
