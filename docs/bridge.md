@@ -195,7 +195,7 @@ A new installation of a bridge that asks this loads nothing from peers until you
 
 The choice comes when you start a torrent (play, open, warm, keep or add), or in the [first run](getting-started.md#open-mote) under **How torrents connect**, where nothing is picked for you:
 
-- **set up a VPN**: hold torrents to the VPN that is running, as under [Torrents only through a VPN](#torrents-only-through-a-vpn). If none is running, Mote says so and looks again every few seconds. On Android, Mote cannot hold to one and says how Android does it itself.
+- **set up a VPN**: hold torrents to the VPN that is running, as under [Torrents only through a VPN](#torrents-only-through-a-vpn). If Mote sees none, it says so and looks again every few seconds. Wi-Fi or a cable is not taken for a VPN; if your VPN looks like one of those, or runs in your router, **choose a connection yourself** lists them. On Android, Mote cannot hold to one and says how Android does it itself.
 - **use a proxy**: the form of [Torrents through a proxy](#torrents-through-a-proxy).
 - **go on without**: torrents use this computer's normal connection.
 

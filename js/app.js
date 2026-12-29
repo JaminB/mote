@@ -116,7 +116,7 @@ import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins 
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
 import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
-import { choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, shownLately, atMost, HINT_MS, WAIT_MS } from './protect.js'
+import { PROTECT_TEXT, choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, shownLately, atMost, HINT_MS, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
@@ -2847,7 +2847,8 @@ function openHow (remind = false) {
     return [h('div', { class: 'choice-sheet choice-at' }, sheetHead(GATE_TEXT.howHead), h('p', {}, m.line),
       h('ul', { class: 'choice-list' }, m.rows.map(r => h('li', {},
         r.state !== 'say' && h('button', { class: 'btn sec', type: 'button', 'aria-disabled': GT.busy ? 'true' : null, 'aria-describedby': 'choice-' + r.id, data: { k: 'choice-' + r.id, pad: 'no' }, onclick: ev => press(r, ev) }, r.label),
-        h('p', { class: 'small', id: 'choice-' + r.id, role: r.id === 'vpn' ? 'status' : null }, r.follows))))),
+        h('p', { class: 'small', id: 'choice-' + r.id, role: r.id === 'vpn' ? 'status' : null }, r.follows),
+        r.also && ownConnection(ev => { if (!(GT.busy || backdropSlip(ev.detail, ev.timeStamp - born))) chooseVpn() }))))),
     h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, sheetClose(close)))]
   })
   if (!document.querySelector('.choice-sheet')) return
@@ -2855,6 +2856,8 @@ function openHow (remind = false) {
   dropWithDialog(shut)
   lookWhileWaiting()
 }
+// The quiet second way of a VPN row that sees none: the list of connections, each said for what it looks like.
+const ownConnection = onclick => h('button', { class: 'link', type: 'button', data: { k: 'choice-own', pad: 'no' }, onclick }, PROTECT_TEXT.own)
 // Under the first run's rows, nothing preselected: "start" sends what was picked.
 function howBlock (off) {
   const m = choiceModel(gateHere(), { first: true }); if (!m) return null
@@ -2862,7 +2865,8 @@ function howBlock (off) {
   return h('fieldset', { class: 'howconnect choice-at' }, h('legend', {}, m.head), h('p', {}, m.line),
     m.rows.map(r => r.state === 'say' ? h('p', { class: 'small' }, r.follows) : h('div', { class: 'how' },
       h('input', { type: 'radio', name: 'how', id: 'how-' + r.id, checked: PT.pick === r.id || null, disabled: off, 'aria-describedby': 'how-' + r.id + '-d', data: { k: 'how-' + r.id }, onchange: () => { PT.pick = r.id } }),
-      h('div', {}, h('label', { for: 'how-' + r.id }, r.label), h('p', { class: 'small', id: 'how-' + r.id + '-d' }, r.follows)))))
+      h('div', {}, h('label', { for: 'how-' + r.id }, r.label), h('p', { class: 'small', id: 'how-' + r.id + '-d' }, r.follows),
+        r.also && ownConnection(ev => { if (!(off || GT.busy || secondClick(ev))) chooseVpn() })))))
 }
 /** Under "fetching now". */
 function gateLine () {
