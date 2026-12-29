@@ -46,7 +46,8 @@ const NETWORK: &[&str] = &[
     "from_url",
     "from_cli_argument",
     "names::lookup",
-    "fetch::client",
+    "egress::own_client",
+    "http::client",
     "fetch::run",
     "fetch::get_capped",
     "fetch::get_capped_if",
@@ -85,6 +86,24 @@ const MAY_NETWORK: &[Row] = &[
         "the share listener and UDP 6683; `POST /fetch`, a plugin's",
     ),
     (
+        "egress/gate.rs",
+        &["Client", "UdpSocket", "http::client", "names::lookup"],
+        "T, P, U",
+        "what torrents and plugins use in place of sockets of their own",
+    ),
+    (
+        "egress/http.rs",
+        &["Client"],
+        "T, P, U",
+        "the client of every fetch, pinned; for a device at home too",
+    ),
+    (
+        "egress/names.rs",
+        &["to_socket\x5faddrs", "ToSocket\x41ddrs"],
+        "T, P, U",
+        "the one place that asks the system for a name; the gate calls it, and the watch over the proxy",
+    ),
+    (
         "egress/proxied.rs",
         &["TcpStream", "names::lookup"],
         "-",
@@ -109,16 +128,10 @@ const MAY_NETWORK: &[Row] = &[
         "tied to loopback to learn whether this system lets it",
     ),
     (
-        "fetch.rs",
-        &["Client", "names::lookup"],
-        "P, U",
-        "the client of every fetch, pinned; behind the gate later",
-    ),
-    (
         "healthnet.rs",
-        &["UdpSocket", "names::lookup"],
+        &["UdpSocket"],
         "T",
-        "stream health's one socket; behind the gate later",
+        "stream health's one socket, from the gate",
     ),
     (
         "hello.rs",
@@ -131,12 +144,6 @@ const MAY_NETWORK: &[Row] = &[
         &["TcpListener", "TcpSocket", "new_with_opts"],
         "T, L",
         "the engine's one session; the page's listener; is the incoming port free",
-    ),
-    (
-        "names.rs",
-        &["to_socket\x5faddrs", "ToSocket\x41ddrs"],
-        "T, P, U",
-        "the one place that asks the system for a name; its callers have rows",
     ),
     (
         "nearby.rs",
@@ -164,7 +171,7 @@ const MAY_NETWORK: &[Row] = &[
     ),
     (
         "ssdp.rs",
-        &["UdpSocket", "fetch::client"],
+        &["UdpSocket", "egress::own_client"],
         "M",
         "the search for renderers, and their descriptions",
     ),
@@ -179,12 +186,6 @@ const MAY_NETWORK: &[Row] = &[
         &["UdpSocket"],
         "-",
         "connected to learn this computer's own address",
-    ),
-    (
-        "trackers.rs",
-        &["names::lookup"],
-        "T",
-        "tracker names, before the engine gets them; behind the gate later",
     ),
     (
         "tracklist.rs",

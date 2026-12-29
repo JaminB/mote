@@ -65,7 +65,7 @@ libc = "0.2"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "test-util"] }
 
-# librqbit 9.1.0 with our patch, from our public fork (branch `mote-helpers`, tag `mote-helpers-6`: upstream's
+# librqbit 9.1.0 with our patch, from our public fork (branch `mote-helpers`, tag `mote-helpers-7`: upstream's
 # 9.1.0 commit 4309d38 plus the patch's commits, Apache-2.0). The stock crate gives a piece to one peer, so a slow
 # peer holding the piece a player waits on stalls playback; the patch lets other peers, at most
 # 6 at a time, help with that piece, asks again for requests a choke dropped, never hands out a piece being hashed, and
@@ -73,9 +73,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 # pieces from the owner's other Motes come in (`relay_peer.rs`). On Android its HTTP client brings Mozilla's roots
 # (`webpki-roots`): the platform verifier panics there without Java, at an https tracker. The full 40-digit
 # commit, never a branch. librqbit's own sibling crates (librqbit-core, librqbit-dht, ...) come from the
-# same commit, their code as published. Drop this when a published librqbit has it.
+# same commit. So does librqbit-dualstack-sockets, which makes every socket of the engine: the patch gives it a way out
+# that can be shut (`WayOut`), and lets the engine send nothing while it is. Both lines name one commit. Drop this when a published librqbit has it.
 [patch.crates-io]
-librqbit = { git = "https://github.com/JaminB/rqbit", rev = "a13446951354d63c7b618b5cb8d12cb9e41b810f" }
+librqbit = { git = "https://github.com/JaminB/rqbit", rev = "b1f73a8085b6411e622297fc03350e4a02bc4d15" }
+librqbit-dualstack-sockets = { git = "https://github.com/JaminB/rqbit", rev = "b1f73a8085b6411e622297fc03350e4a02bc4d15" }
 
 # The library in Mote's Android app: the same lock file and the same librqbit. A plain `cargo build` here leaves it out.
 [workspace]

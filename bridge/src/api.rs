@@ -20,6 +20,7 @@
 //!   GET    /{token}/plugins               stored plugin packages
 //!   PUT|GET|DELETE /{token}/plugins/{id}  one package (validated zip, opaque to the bridge)
 //!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
+//!   GET|PUT /{token}/gate                 may torrents and plugins send anything (egress/); changed on this computer only
 //!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
 //!   PUT    /{token}/door                  may browsers here find this bridge by themselves (door.rs)
 //!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
@@ -180,6 +181,12 @@ pub fn router(app: Arc<App>) -> Router {
                 .layer(DefaultBodyLimit::max(crate::plugins::MAX_ZIP + 1)),
         )
         .route("/{token}/bridge", get(bridge_info))
+        .route(
+            "/{token}/gate",
+            get(gate_get)
+                .put(gate_put)
+                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT)),
+        )
         .route(
             "/{token}/health",
             post(health).layer(DefaultBodyLimit::max(crate::health::BODY_LIMIT)),
@@ -1139,6 +1146,7 @@ async fn events(
         if let Some(n) = &app.nearby {
             out.insert("_new".into(), n.lock().unwrap().new_pairs().into());
         }
+        out.insert("_gate".into(), app.gate.short());
         // "fetching now", as built on the last tick, spliced in without parsing it again.
         let mut s = Value::Object(out).to_string();
         s.pop();
@@ -1158,8 +1166,57 @@ async fn events(
 const SETTINGS_BODY_LIMIT: usize = 4096;
 const TURNED_OFF: &str = "turned off in the bridge settings";
 
-async fn bridge_info(State(app): S) -> Response {
-    Json(info_json(&app)).into_response()
+async fn bridge_info(State(app): S, Own(own): Own) -> Response {
+    Json(info_json(&app, own)).into_response()
+}
+
+/// Is the page that asks on this computer (`egress::own_computer`)?
+struct Own(bool);
+
+impl axum::extract::FromRequestParts<Arc<App>> for Own {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        app: &Arc<App>,
+    ) -> Result<Own, Self::Rejection> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        let text = |k| parts.headers.get(k).and_then(|v| v.to_str().ok());
+        Ok(Own(crate::egress::own_computer(
+            peer.map(|p| p.0),
+            text(header::HOST).unwrap_or(""),
+            text(header::ORIGIN),
+            |o| origin_allowed(o, &app.origins, app.lan, app.site_port),
+        )))
+    }
+}
+
+async fn gate_get(State(app): S, Own(own): Own) -> Response {
+    Json(app.gate.full(own)).into_response()
+}
+
+async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
+    use crate::egress::{parse_ask, Ask, No};
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, "not-this-computer");
+    }
+    let Some(ask) = parse_ask(&body) else {
+        return jerr(StatusCode::BAD_REQUEST, "bad-body");
+    };
+    // the pages a new pairing shuts out still have the old token for a moment; they may stop, and open nothing
+    if ask != Ask::Stop(true) && app.next_token.lock().unwrap().is_some() {
+        return jerr(StatusCode::CONFLICT, "pairing");
+    }
+    let gate = app.gate.clone();
+    // numbered here: the threads below may start and end in another order
+    let n = gate.press(&ask);
+    // on a thread of its own: a page that closes does not end it halfway
+    let done = tokio::task::spawn_blocking(move || gate.carry_out(&ask, n)).await;
+    match done.unwrap_or(Err(No::NotSaved)) {
+        Ok(()) => Json(app.gate.full(own)).into_response(),
+        Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
+        Err(no) => jerr(StatusCode::CONFLICT, no.word()),
+    }
 }
 
 /// `/bridge`'s `running`: the settings in effect, and the peers per torrent librqbit was given
@@ -1198,7 +1255,7 @@ fn traffic_json(snap: &Value, peers: &crate::peers::PeersSample) -> Value {
     })
 }
 
-fn info_json(app: &App) -> Value {
+fn info_json(app: &App, own: bool) -> Value {
     let snap = serde_json::to_value(app.session.stats_snapshot()).unwrap_or(Value::Null);
     let states: Vec<store::Run> = app
         .session
@@ -1267,6 +1324,7 @@ fn info_json(app: &App) -> Value {
         "fromMotes": app.pull.bridge_json(),
         "meet": meet_json(app),
         "door": app.door.as_ref().map(|d| d.lock().unwrap().json()),
+        "gate": app.gate.full(own),
     })
 }
 
@@ -1303,6 +1361,10 @@ fn health_refusal(r: crate::healthnet::Refusal) -> (StatusCode, String) {
                 "at most {} health checks a minute",
                 crate::health::CALLS_PER_MIN
             ),
+        ),
+        Refusal::Stopped => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable: torrent traffic is stopped".into(),
         ),
         Refusal::Bad(m) => (StatusCode::BAD_REQUEST, m),
     }
@@ -1447,7 +1509,7 @@ fn install_json(app: &App) -> Value {
 }
 
 /// Change settings: checked as a whole (settings.rs), saved, and the live ones applied at once.
-async fn settings_put(State(app): S, body: Bytes) -> Response {
+async fn settings_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     let Some(cell) = &app.settings else {
         return jerr(
             StatusCode::CONFLICT,
@@ -1484,13 +1546,13 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
         let _g = app.share_op.lock().await;
         answer_udp(&app).await;
     }
-    Json(info_json(&app)).into_response()
+    Json(info_json(&app, own)).into_response()
 }
 
 const NO_DOOR: &str = "browsers cannot find this bridge by themselves";
 
 /// The owner's choice in `door.rs`, saved and in effect at once.
-async fn door_put(State(app): S, body: Bytes) -> Response {
+async fn door_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     let Some(door) = &app.door else {
         return jerr(StatusCode::CONFLICT, NO_DOOR);
     };
@@ -1507,7 +1569,7 @@ async fn door_put(State(app): S, body: Bytes) -> Response {
         Ok(()) => {
             #[cfg(any(windows, target_os = "linux"))]
             crate::hello::follow(&app, false).await;
-            Json(info_json(&app)).into_response()
+            Json(info_json(&app, own)).into_response()
         }
         Err(None) => jerr(
             StatusCode::BAD_REQUEST,
@@ -1856,7 +1918,7 @@ async fn fetch(State(app): S, body: Bytes) -> Response {
         Scope::Public
     };
     let dropped = dropped_header(&req.dropped);
-    match crate::fetch::run(req, scope).await {
+    match crate::fetch::run(req, scope, &app.gate).await {
         Ok(o) => {
             let mut res = Response::new(Body::from(o.body));
             let h = res.headers_mut();
@@ -5126,7 +5188,7 @@ mod tests {
             "letsharing=share_port(app).is_some()&&app.nearby.is_some();",
             "app.meet.lock().unwrap().set_on(s.meet);",
             "r.meet=s.meet;",
-            "let_g=app.share_op.lock().await;answer_udp(&app).await;}Json(info_json(&app))",
+            "let_g=app.share_op.lock().await;answer_udp(&app).await;}Json(info_json(&app,own))",
             "port:share_port(app).is_some()&&udp_open(app),",
             "\"meet\":meet_json(app),",
             // a failed try never turns it off: only PUT /share does
@@ -5240,10 +5302,10 @@ mod tests {
         assert_eq!(ask(&app, "").await, first);
         assert_eq!(ask(&app, OFF).await, first);
         assert_eq!(app.next_token.lock().unwrap().as_ref(), Some(&token));
-        assert!(!info_json(&app).to_string().contains(&proof));
+        assert!(!info_json(&app, true).to_string().contains(&proof));
 
         // who is being shut out still has the old token, and may not open the door to the new one
-        let put = |body: &'static str| door_put(State(app.clone()), Bytes::from(body));
+        let put = |body: &'static str| door_put(State(app.clone()), Own(true), Bytes::from(body));
         for on in [r#"{"on":true}"#, r#"{"told":true,"on":true}"#] {
             assert_eq!(put(on).await.status(), 409, "{on}");
             assert_eq!(state(&app), (false, false, true));
@@ -5255,6 +5317,125 @@ mod tests {
         );
         assert_eq!(state(&app), (false, false, true));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Through the real router, as a page asks it.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_gate_is_read_by_any_page_and_changed_on_this_computer() {
+        use tower::ServiceExt;
+        let d = std::env::temp_dir().join(format!("mote-gate-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let site = "https://mote.example";
+        {
+            let a = Arc::get_mut(&mut app).unwrap();
+            a.origins = vec![site.into()];
+            let place = crate::egress::Place {
+                dir: Some(d.join("index")),
+                mine: true,
+            };
+            let can = crate::egress::CAN;
+            a.gate =
+                crate::egress::Gate::start(place.load(1), place, can, None, &Default::default());
+        }
+        let path = format!("/{}/gate", app.token);
+        let ask = async |method: &str, peer: &str, origin: Option<&str>, body: &str| {
+            let peer: SocketAddr = peer.parse().unwrap();
+            let mut req = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header(header::HOST, format!("127.0.0.1:{}", app.port))
+                .extension(ConnectInfo(peer));
+            if let Some(o) = origin {
+                req = req.header(header::ORIGIN, o);
+            }
+            let req = req.body(Body::from(body.to_string())).unwrap();
+            let res = router(app.clone()).oneshot(req).await.unwrap();
+            let status = res.status().as_u16();
+            let b = axum::body::to_bytes(res.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null),
+            )
+        };
+        let (here, lan) = ("127.0.0.1:50000", "192.0.2.7:50000");
+        let stop = r#"{"stop":true}"#;
+        // a device on the network that holds the token and writes the right `Host` and `Origin`
+        let (code, v) = ask("GET", lan, Some(site), "").await;
+        assert_eq!((code, &v["editable"]), (200, &json!(false)));
+        assert!(v.get("offer").is_none());
+        for body in [
+            stop,
+            r#"{"stop":false}"#,
+            r#"{"off":true}"#,
+            r#"{"hint":false}"#,
+        ] {
+            for (peer, origin) in [(lan, Some(site)), (here, None)] {
+                let (code, v) = ask("PUT", peer, origin, body).await;
+                assert_eq!((code, &v["error"]), (403, &json!("not-this-computer")));
+            }
+            assert_eq!(
+                ask("PUT", here, Some("https://other.example"), body)
+                    .await
+                    .0,
+                403
+            );
+        }
+        assert!(!app.gate.closed());
+
+        let (code, v) = ask("PUT", here, Some(site), stop).await;
+        assert_eq!(
+            (code, &v["why"], &v["editable"]),
+            (200, &json!("stopped"), &json!(true))
+        );
+        assert!(app.stopped());
+        assert_eq!(info_json(&app, true)["gate"], app.gate.full(true));
+        let (code, v) = ask("PUT", here, Some(site), r#"{"vpn":{"id":"a1"}}"#).await;
+        assert_eq!((code, &v["error"]), (409, &json!("not-yet")));
+        let (code, v) = ask("PUT", here, Some(site), r#"{"stop":0}"#).await;
+        assert_eq!((code, &v["error"]), (400, &json!("bad-body")));
+        // a page that a new pairing shuts out may stop, and open nothing
+        *app.next_token.lock().unwrap() = Some("new".into());
+        let (code, v) = ask("PUT", here, Some(site), r#"{"stop":false}"#).await;
+        assert_eq!((code, &v["error"]), (409, &json!("pairing")));
+        assert_eq!(ask("PUT", here, Some(site), stop).await.0, 200);
+        *app.next_token.lock().unwrap() = None;
+        assert_eq!(
+            ask("PUT", here, Some(site), r#"{"stop":false}"#).await.0,
+            200
+        );
+        assert!(!app.stopped());
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// One route, one method of the gate, and no flag: nothing else sets or lifts anything of it.
+    #[test]
+    fn only_the_gates_route_changes_it() {
+        let code: String = include_str!("api.rs").split_whitespace().collect();
+        let code = code.split("modtests{").next().unwrap();
+        assert_eq!(code.matches("gate.carry_out(").count(), 1);
+        let at = code.find("asyncfngate_put(").unwrap();
+        let body = &code[at..code.find("gate.press(").unwrap()];
+        assert!(body.contains("if!own{returnjerr(StatusCode::FORBIDDEN"));
+        for other in [
+            include_str!("lib.rs"),
+            include_str!("host.rs"),
+            include_str!("hello.rs"),
+        ] {
+            let other: String = other.split_whitespace().collect();
+            assert!(
+                !other.contains(".change(&crate::egress") && !other.contains("gate.carry_out(")
+            );
+        }
+        // each message of the stream has it, the first too
+        assert!(code.contains(r#"out.insert("_gate".into(),app.gate.short());"#));
+        let store: String = include_str!("store/mod.rs").split_whitespace().collect();
+        assert!(store.contains(r#""gate":app.gate.short(),"#));
     }
 
     /// The share port is held on 127.0.0.1 by the test, so sharing never opens. Linux only: elsewhere

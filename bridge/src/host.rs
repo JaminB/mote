@@ -1285,7 +1285,7 @@ mod tests {
             let (d, config) = bed("names");
             let two = Duration::from_secs(2);
             let h = with(Duration::from_secs(20), two, two);
-            let stuck = crate::names::tests::Stuck::new(THREAD);
+            let stuck = crate::egress::names::tests::Stuck::new(THREAD);
             let asked = |more_than: usize| {
                 let t = Instant::now();
                 while stuck.count() <= more_than {

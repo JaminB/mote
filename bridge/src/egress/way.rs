@@ -38,6 +38,24 @@ pub enum Why {
     ProxyTampered,
 }
 
+impl Why {
+    /// For the page (`js/gate.js`).
+    pub fn word(&self) -> &'static str {
+        match self {
+            Why::Stopped => "stopped",
+            Why::Unreadable => "unreadable",
+            Why::Starting => "starting",
+            Why::VpnGone => "vpn-gone",
+            Why::VpnAside => "vpn-aside",
+            Why::Retie => "retie",
+            Why::Unsupported => "unsupported",
+            Why::ProxyDown => "proxy-down",
+            Why::ProxyRefused => "proxy-refused",
+            Why::ProxyTampered => "proxy-tampered",
+        }
+    }
+}
+
 /// A way and its number, which goes up at every change.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pass {
