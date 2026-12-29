@@ -2967,6 +2967,39 @@ mod tests {
         );
     }
 
+    /// As in an app's restart, step by step. What still waited in the old listener is cut: a reset, not a
+    /// free port.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_next_run_gets_the_port_without_a_free_moment() {
+        use std::net::{TcpListener, TcpStream};
+        let old = listen_on("127.0.0.1:0".parse().unwrap(), true)
+            .await
+            .unwrap();
+        let a = old.local_addr().unwrap();
+        let free = || TcpListener::bind(a).is_ok();
+        let mut held = Held::default();
+        held.keep_port(&old);
+        drop(old);
+        assert!(!free(), "between the two runs");
+        let mut waits = TcpStream::connect(a).unwrap();
+        waits
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let new = listen_on(a, true).await.unwrap();
+        assert!(!free(), "both listen");
+        held.keep_port(&new);
+        assert!(!free(), "the old one is gone");
+        let cut = std::io::Read::read(&mut waits, &mut [0; 1]).unwrap_err();
+        assert_eq!(cut.kind(), std::io::ErrorKind::ConnectionReset);
+        let _next = TcpStream::connect(a).unwrap();
+        new.accept().await.unwrap();
+        drop(new);
+        assert!(!free(), "kept for the run after");
+        held.free_port();
+        assert!(free());
+    }
+
     #[test]
     fn a_held_port_is_not_free() {
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
