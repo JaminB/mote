@@ -14,6 +14,7 @@ import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX, carriesOwn } from '
 import { K as HEALTH_K, needOfEntry, pluginView } from './health.js'
 import { SUB_LIMITS, parseSubtitles, langTag } from './subtitles.js'
 import { cutText } from './source-fields.js'
+import { NET_TEXT } from './netitem.js'
 
 export const PARSE_BUDGET = { ms: 1000, window: 5000 } // a fifth of the main thread at most, per plugin
 const perfNow = () => globalThis.performance?.now?.() ?? Date.now()
@@ -27,7 +28,14 @@ export const BUDGETS = {
   add: [[20, 60 * 1000], [200, 24 * 60 * 60 * 1000]], // library.add: 20 a minute, 200 a day
   cache: [[10, 60 * 1000], [100, 60 * 60 * 1000]], // cache.warm / cache.keep
   subtitles: [[10, 60 * 1000]], // player.subtitles.set: each one is parsed on the main thread
-  health: [[6, 60 * 1000], [200, 24 * 60 * 60 * 1000]] // health.check: each may ask public trackers (cached answers count too)
+  health: [[6, 60 * 1000], [200, 24 * 60 * 60 * 1000]], // health.check: each may ask public trackers (cached answers count too)
+  // mote.networks (plugin-networks.js); search, browse and fetch count for each network
+  netList: [[30, 60 * 1000]],
+  netSearch: [[6, 60 * 1000], [60, 60 * 60 * 1000], [300, 24 * 60 * 60 * 1000]], // others there see it, under the owner's name
+  netResults: [[60, 60 * 1000]],
+  netBrowse: [[10, 60 * 1000], [100, 24 * 60 * 60 * 1000]],
+  netFetch: [[10, 60 * 1000], [100, 60 * 60 * 1000]],
+  netTransfers: [[30, 60 * 1000]]
 }
 
 /**
@@ -103,6 +111,7 @@ export function createActivation ({ now = Date.now, ms = ACTIVATION_MS } = {}) {
   const grants = new Map() // plugin id -> expires
   return {
     grant (pid) { grants.set(pid, now() + ms) },
+    held: pid => { const until = grants.get(pid); return until != null && now() <= until },
     take (pid) {
       const until = grants.get(pid)
       grants.delete(pid)
@@ -122,11 +131,19 @@ export function createBudget (rules, now = Date.now) {
       if (rules.some(([n, w]) => times.filter(x => x > t - w).length >= n)) return false
       times.push(t)
       return true
+    },
+    /** Seconds until one more is allowed, 0 when it is now. */
+    wait () {
+      const t = now()
+      return Math.max(0, ...rules.map(([n, w]) => {
+        const inside = times.filter(x => x > t - w)
+        return inside.length < n ? 0 : Math.ceil((inside[inside.length - n] + w - t) / 1000)
+      }))
     }
   }
 }
 // Events a plugin can subscribe to, and the permission each needs.
-export const EVENTS = { library: 'library.read', player: 'player.read', route: 'ui', settings: null }
+export const EVENTS = { library: 'library.read', player: 'player.read', route: 'ui', networks: 'networks', settings: null }
 
 const bad = msg => new PluginError('bad-args', msg)
 const HEX40 = /^[0-9a-f]{40}$/
@@ -233,9 +250,13 @@ export function buildApi (plugin, deps) {
 
   const readSubtitles = parsing(parseSubtitles)
 
+  // a file of an item from a network: a plugin gets more of it only through networks.fetch, where Mote's own sheet asks
+  const allowed = (h, i, use) => { if (deps.asksFirst?.(h, i, use)) throw new PluginError('permission', NET_TEXT.sheet) }
+
   async function cacheMode (h, i, mode) {
     entry(h)
     index(i)
+    allowed(h, i, mode)
     pressed(mode + ' works')
     if (!caches.spend()) throw new PluginError('limit', 'too many cache requests; at most 10 a minute and 100 an hour')
     try { return await deps.cache.mode(h, i, mode) } catch (err) { throw new PluginError('failed', String(err?.message || err).slice(0, 200)) }
@@ -348,6 +369,7 @@ export function buildApi (plugin, deps) {
         if (ref.rate != null && !(ref.rate >= 0.5 && ref.rate <= 3)) throw bad('rate must be between 0.5 and 3')
         if (!e.files) throw new PluginError('not-found', 'the file list of that torrent is not known yet')
         if (!e.files[ref.i]) throw new PluginError('not-found', 'no such file in that torrent')
+        allowed(ref.h, ref.i, 'play')
         pressed('play works')
         return deps.player.play({ h: ref.h, i: ref.i, at: ref.at ?? null, rate: ref.rate ?? null })
       }
@@ -493,6 +515,8 @@ export function buildApi (plugin, deps) {
         return deps.ui.navigate(id, route)
       }
     },
-    info: { perm: null, fn: () => ({ id, name: plugin.name, version: manifest.version, api: API_LEVEL }) }
+    // networks beside torrents: every rule of theirs is in plugin-networks.js
+    ...(deps.networks?.entries(plugin) || {}),
+    info: { perm: null, fn: () => ({ id, name: plugin.name, version: manifest.version, api: deps.level ?? API_LEVEL }) }
   }
 }

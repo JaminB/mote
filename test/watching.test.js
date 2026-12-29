@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
-import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt, COUNTDOWN } from '../js/watching.js'
+import { upNext, upNextLine, playsAlone, startCountdown, cancelCountdown, countdown, resumeAt, COUNTDOWN } from '../js/watching.js'
 import { entry, GB } from './fixtures.js'
 
 const MB = 1024 ** 2
@@ -15,6 +15,16 @@ describe('upNext', () => {
     // E03 only in the other torrent: there, at the resolution of the one playing when it has it
     expect(upNext(c, { h: a.h, i: 1 })).toMatchObject({ kind: 'episode', ref: { h: b.h, i: 2 } })
     expect(upNext(c, { h: b.h, i: 2 })).toBeNull() // the pack's end
+  })
+  it('the count runs only to a file that may play without a press: asked about the very file that would play', () => {
+    const e = entry(['Night.Harbor.S01E01.720p.mkv', 'Night.Harbor.S01E02.720p.mkv'])
+    const next = upNext(build([e]), { h: e.h, i: 0 })
+    const asked = []
+    const may = ok => (h, i) => { asked.push([h, i]); return ok }
+    expect(playsAlone(next, true, may(false))).toBe(false); expect(playsAlone(next, true, may(true))).toBe(true); expect(playsAlone(next, false, may(true))).toBe(false)
+    expect(asked).toEqual([[e.h, 1], [e.h, 1]])
+    const s = startCountdown(next, 0, { auto: playsAlone(next, true, may(false)) })
+    expect(countdown(s, COUNTDOWN * 1000)).toEqual({ show: true, left: null, fire: false })
   })
   it('keeps the resolution when the torrent has no next episode', () => {
     const a = entry(['Night.Harbor.S01E01.720p.mkv'])
