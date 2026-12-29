@@ -1,19 +1,19 @@
 // The watch's eyes on Windows: the adapters, and being told of a change. Sends nothing.
 
 use super::watch::{IfaceNow, Kind};
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     CancelMibChangeNotify2, GetAdaptersAddresses, GetBestInterfaceEx, MibDeleteInstance,
     NotifyIpInterfaceChange, NotifyRouteChange2, NotifyUnicastIpAddressChange,
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-    IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL,
-    IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
-    MIB_UNICASTIPADDRESS_ROW,
+    GAA_FLAG_SKIP_UNICAST, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_PPP,
+    IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2,
+    MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{
@@ -23,7 +23,17 @@ use windows_sys::Win32::Networking::WinSock::{
 
 /// `None` when Windows refuses.
 pub fn ifaces() -> Option<Vec<IfaceNow>> {
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    adapters(GAA_FLAG_SKIP_DNS_SERVER, read)
+}
+
+/// The name servers of each adapter, by its number.
+pub fn name_servers() -> Vec<(u32, Ipv4Addr)> {
+    adapters(GAA_FLAG_SKIP_UNICAST, servers).unwrap_or_default()
+}
+
+/// `read` gets what Windows filled in, which stands until it returns.
+fn adapters<T>(skip: u32, read: unsafe fn(*const IP_ADAPTER_ADDRESSES_LH) -> T) -> Option<T> {
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | skip;
     let mut len = 16 * 1024;
     // more may come between two calls, so once or twice is not always enough
     for _ in 0..4 {
@@ -42,6 +52,23 @@ pub fn ifaces() -> Option<Vec<IfaceNow>> {
         }
     }
     None
+}
+
+/// SAFETY: `at` is what `GetAdaptersAddresses` filled, or null.
+unsafe fn servers(mut at: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<(u32, Ipv4Addr)> {
+    let mut out = vec![];
+    while !at.is_null() {
+        let a = &*at;
+        let mut next = a.FirstDnsServerAddress;
+        while !next.is_null() {
+            if let Some(IpAddr::V4(ip)) = address(&(*next).Address) {
+                out.push((a.Anonymous1.Anonymous.IfIndex, ip));
+            }
+            next = (*next).Next;
+        }
+        at = a.Next;
+    }
+    out
 }
 
 /// SAFETY: `at` is what `GetAdaptersAddresses` filled, or null.
@@ -166,11 +193,11 @@ pub fn route_index(to: SocketAddr) -> u32 {
 /// meanwhile, and nothing has to be handed to Windows.
 static TOLD: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
 
-/// Of these, the adapters that were taken away.
-static TAKEN: AtomicU64 = AtomicU64::new(0);
+/// How often each adapter was taken away, by its number.
+static TAKEN: Mutex<BTreeMap<u32, u64>> = Mutex::new(BTreeMap::new());
 
-pub fn taken_away() -> u64 {
-    TAKEN.load(Ordering::SeqCst)
+pub fn taken_away() -> BTreeMap<u32, u64> {
+    TAKEN.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn told() {
@@ -179,12 +206,14 @@ fn told() {
 
 unsafe extern "system" fn adapter(
     _: *const c_void,
-    _: *const MIB_IPINTERFACE_ROW,
+    row: *const MIB_IPINTERFACE_ROW,
     what: MIB_NOTIFICATION_TYPE,
 ) {
     // before the waking, so that whoever is woken sees it
-    if what == MibDeleteInstance {
-        TAKEN.fetch_add(1, Ordering::SeqCst);
+    if what == MibDeleteInstance && !row.is_null() {
+        let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: Windows' own row, which stands during the call
+        *taken.entry(unsafe { (*row).InterfaceIndex }).or_default() += 1;
     }
     told();
 }
@@ -207,6 +236,7 @@ unsafe extern "system" fn route(
 
 pub struct Changes {
     told: watch::Receiver<u64>,
+    #[allow(dead_code)] // kept for its end, which tells Windows to stop
     asked: Vec<Asked>,
 }
 
@@ -321,10 +351,26 @@ mod tests {
 
     #[test]
     fn an_adapter_taken_away_is_counted() {
-        let before = taken_away();
-        // SAFETY: it uses nothing it is given but the number
+        // SAFETY: a row of numbers and flags, all of which may be 0
+        let mut row: MIB_IPINTERFACE_ROW = unsafe { std::mem::zeroed() };
+        // a number no adapter has: this computer's own may go meanwhile too
+        row.InterfaceIndex = u32::MAX;
+        assert_eq!(taken_away().get(&u32::MAX), None);
+        for n in 1..3 {
+            // SAFETY: the row stands during the call
+            unsafe { adapter(std::ptr::null(), &row, MibDeleteInstance) };
+            assert_eq!(taken_away().get(&u32::MAX), Some(&n));
+        }
+        // SAFETY: no row at all
         unsafe { adapter(std::ptr::null(), std::ptr::null(), MibDeleteInstance) };
-        // this computer's own adapters may go meanwhile too
-        assert!(taken_away() > before);
+    }
+
+    #[test]
+    fn a_name_server_has_the_number_of_an_adapter() {
+        let all = ifaces().unwrap();
+        for (index, _) in name_servers() {
+            // a VPN may go between the two
+            assert!(all.iter().any(|i| i.index == index) || ifaces().unwrap() != all);
+        }
     }
 }

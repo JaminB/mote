@@ -931,16 +931,22 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         dir: record,
         mine: persistent,
     };
-    let gate = egress::Gate::start(place.load(api::now()), place, egress::CAN, None, &s);
+    let set = place.load(api::now());
+    let first = egress::first(&set).await;
+    let gate = egress::Gate::start(set, place, first, &s);
     if gate.closed() {
         log::line(log::Level::Warn, egress::said(&gate.now().way));
     }
+    let made = gate.engine();
+    let dht_file = dht_file
+        .filter(|_| made.opts.dht)
+        .and_then(|f| dht_as_held(&dirs.data, f, made.opts.ipv4_only));
     let (session, fallback) = start_session(
         (&dirs.engine, &dirs.cache),
         persistent,
         dht_file,
         &s,
-        gate.engine(),
+        made,
         peers,
         listen,
     )
@@ -1068,6 +1074,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         health: Arc::new(healthnet::Health::public(s.health, gate)),
     });
     tokio::spawn(egress::follow(app.clone(), resume.is_some()));
+    egress::watch(&app.gate);
     tokio::spawn(store::follow_lenders(app.clone()));
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)
@@ -1495,6 +1502,61 @@ fn dht_state(data: &Path, persistent: bool, now: u64) -> Option<PathBuf> {
     }
 }
 
+/// Beside a DHT table that was last used under a VPN hold (`dht_as_held`).
+const DHT_HELD: &str = "dht.held";
+
+/// The node id and the port in a kept table are this computer's for every node it talks to. When a VPN hold was turned
+/// on or off since the table was last used, both are made anew, so that nobody can tell by them that the computer behind
+/// the VPN is the one from before. The nodes it knows stay. What cannot be done costs the table, not this.
+fn dht_as_held(data: &Path, table: PathBuf, held: bool) -> Option<PathBuf> {
+    let mark = data.join(DHT_HELD);
+    if mark.exists() == held {
+        return Some(table);
+    }
+    let renew = || -> std::io::Result<()> {
+        match std::fs::read(&table) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            r => {
+                let name = table
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(DHT_FILE);
+                pairing::save_private(data, name, &other_node(&r?)?)?;
+            }
+        }
+        // last: broken off before it, the next start does all of it again
+        match held {
+            true => pairing::save_private(data, DHT_HELD, b""),
+            false => std::fs::remove_file(&mark),
+        }
+    };
+    match renew() {
+        Ok(()) => Some(table),
+        Err(e) => {
+            elogln!(
+                "DHT: its identity could not be renewed ({e}); the table is not used in this run"
+            );
+            None
+        }
+    }
+}
+
+/// The table with another id and no port.
+fn other_node(table: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut v: serde_json::Value = serde_json::from_slice(table)?;
+    let id: [u8; 20] = rand::random();
+    let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    for t in ["table", "table_v6"] {
+        if let Some(old) = v.get_mut(t).and_then(|t| t.get_mut("id")) {
+            *old = serde_json::Value::from(id.clone());
+        }
+    }
+    if let Some(a) = v.get_mut("addr") {
+        *a = serde_json::Value::from("0.0.0.0:0");
+    }
+    Ok(serde_json::to_vec(&v)?)
+}
+
 /// What one start of librqbit's session is given: the kept DHT table, the incoming listener.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Try {
@@ -1918,6 +1980,7 @@ fn session_options(
     let listen = listen.filter(|_| opts.listen);
     SessionOptions {
         way_out: Some(made.way_out.clone()),
+        resolver: made.resolver.clone(),
         ipv4_only: opts.ipv4_only,
         // The DHT state only in our own data directory (`dht_state`): nothing outside our
         // directories, and two bridges with their own data directories can run side by side.
@@ -2017,6 +2080,51 @@ async fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The id and the port in the file are all that the engine takes up as its own (`PersistentDht::create`).
+    #[test]
+    fn a_hold_turned_on_or_off_makes_another_dht_node_of_us() {
+        let d = std::env::temp_dir().join(format!("mote-dht-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join(DHT_FILE);
+        let start = |held| dht_as_held(&d, f.clone(), held);
+        let read = || -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap()
+        };
+        // no table yet, and no hold: nothing is written
+        assert_eq!(start(false), Some(f.clone()));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+
+        let node = serde_json::json!({ "nodes": [{ "id": "bb", "addr": "192.0.2.1:6881" }] });
+        let table = serde_json::json!({ "id": "aa", "size": 1, "buckets": node });
+        let was = serde_json::json!({
+            "addr": "0.0.0.0:40001", "table": table, "table_v6": table, "peer_store": null,
+        });
+        std::fs::write(&f, was.to_string()).unwrap();
+        assert_eq!(start(false), Some(f.clone()));
+        assert_eq!(read(), was, "as it was");
+        let mut ids = vec![serde_json::json!("aa")];
+        for held in [true, false] {
+            assert_eq!(start(held), Some(f.clone()));
+            let v = read();
+            assert_eq!(
+                (&v["addr"], &v["table"]["buckets"]),
+                (&serde_json::json!("0.0.0.0:0"), &node)
+            );
+            let id = v["table"]["id"].clone();
+            assert!(id.as_str().is_some_and(|s| s.len() == 40) && !ids.contains(&id));
+            assert_eq!(v["table_v6"]["id"], id);
+            ids.push(id);
+            assert_eq!(start(held), Some(f.clone()));
+            assert_eq!(read(), v, "a restart keeps it");
+        }
+        // it cannot be written: the table stays out
+        std::fs::create_dir(d.join("dht.held.tmp")).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(start(true), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn a_flag_without_its_value_stops_the_start() {
@@ -3229,7 +3337,7 @@ mod tests {
         let all: String = include_str!("lib.rs").split_whitespace().collect();
         let code = all.split("modtests{").next().unwrap();
         assert_eq!(code.matches("way_out:").count(), 1);
-        assert!(code.contains("way_out:Some(made.way_out.clone()),ipv4_only:opts.ipv4_only,"));
+        assert!(code.contains("way_out:Some(made.way_out.clone()),resolver:made.resolver.clone(),ipv4_only:opts.ipv4_only,"));
         assert_eq!(
             code.matches("SessionOptions{").count(),
             2,

@@ -171,6 +171,22 @@ From bridge 0.11 (not released yet) one stop holds everything the bridge would s
 
 If the bridge cannot read what was set, it stops too. It has been run only in tests so far.
 
+### Holding to a VPN
+
+From bridge 0.11 (not released yet; the page has no switch for it so far) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows, macOS and Linux. When that VPN is not there, or the computer sends past it, all of it stops, and goes on a few seconds after the VPN is back. It stays set after a restart and an update. Turning it on or off starts the bridge again by itself.
+
+What to know:
+
+- It reaches IPv4 peers only, and nobody can connect in. A VPN with IPv6 only cannot be chosen.
+- Names of trackers are asked through the VPN only. If no name server answers there, those trackers are not asked, and fewer torrents start.
+- A VPN that is connected but carries nothing looks like one that works. A VPN on your router cannot be seen, so it cannot be held to.
+- On Linux another VPN whose connection has the same name and kind counts as the same one. On macOS a single tunnel that carries everything counts as the chosen one, since the system gives it a new name each time.
+- A VPN program that sends some programs past its tunnel ("split tunnelling") is noticed, not prevented.
+- It is not on Android, where the system has its own setting ("block connections without VPN"), and not on a Linux older than 5.7.
+- Updates, the public tracker list, your other Motes and devices at home go on over your normal connection.
+
+It has been run only in tests, with adapters made for them: never with a real VPN program.
+
 ### Sending and incoming
 
 - **send to peers**: uploads while a torrent is fetching, never after it is done. Off: fetch only; some peers then send more slowly. Applies at restart.

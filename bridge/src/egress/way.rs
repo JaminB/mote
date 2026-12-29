@@ -73,7 +73,7 @@ pub struct ProxyUse {
 // ---- the decision ----
 
 /// What this system and this build can do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Can {
     /// Tie a socket to an adapter.
     pub tie: bool,
@@ -291,7 +291,7 @@ pub enum Tie {
 }
 
 impl Tie {
-    fn to(a: &Adapter) -> Tie {
+    pub fn to(a: &Adapter) -> Tie {
         Tie::Device {
             name: a.id.name.clone(),
             v4: a.v4,

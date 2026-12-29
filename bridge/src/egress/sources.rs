@@ -86,6 +86,12 @@ const MAY_NETWORK: &[Row] = &[
         "the share listener and UDP 6683; `POST /fetch`, a plugin's",
     ),
     (
+        "egress/bound.rs",
+        &["TcpSocket", "TcpStream", "UdpSocket"],
+        "T, P",
+        "tied to the connection the owner chose; the questions for names go by them",
+    ),
+    (
         "egress/gate.rs",
         &["Client", "UdpSocket", "http::client", "names::lookup"],
         "T, P, U",

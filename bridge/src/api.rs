@@ -1192,7 +1192,7 @@ impl axum::extract::FromRequestParts<Arc<App>> for Own {
 }
 
 async fn gate_get(State(app): S, Own(own): Own) -> Response {
-    Json(app.gate.full(own)).into_response()
+    Json(app.gate.full_now(own).await).into_response()
 }
 
 async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
@@ -1208,10 +1208,13 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         return jerr(StatusCode::CONFLICT, "pairing");
     }
     let gate = app.gate.clone();
-    // on a thread of its own: a page that closes does not end it halfway
-    let done = tokio::task::spawn_blocking(move || gate.change(&ask)).await;
+    // on its own: a page that closes does not end it halfway
+    let done = match ask {
+        Ask::Vpn(id) => tokio::spawn(async move { gate.hold(&id).await }).await,
+        ask => tokio::task::spawn_blocking(move || gate.change(&ask)).await,
+    };
     match done.unwrap_or(Err(No::NotSaved)) {
-        Ok(()) => Json(app.gate.full(own)).into_response(),
+        Ok(()) => Json(app.gate.full_now(own).await).into_response(),
         Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
         Err(no) => jerr(StatusCode::CONFLICT, no.word()),
     }
@@ -5334,9 +5337,7 @@ mod tests {
                 dir: Some(d.join("index")),
                 mine: true,
             };
-            let can = crate::egress::CAN;
-            a.gate =
-                crate::egress::Gate::start(place.load(1), place, can, None, &Default::default());
+            a.gate = crate::egress::Gate::at(place);
         }
         let path = format!("/{}/gate", app.token);
         let ask = async |method: &str, peer: &str, origin: Option<&str>, body: &str| {

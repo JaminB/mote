@@ -1449,24 +1449,34 @@ can be saved beside it, and the door leaves that port alone.
 
 ### The gate
 
-From 0.11.0 (`egress/`): whether anything goes out for torrents and plugins. Today it knows one hold, the owner's stop; a VPN
-to hold to and a proxy come later (`can` says what there is).
+From 0.11.0 (`egress/`): whether anything goes out for torrents and plugins. It knows the owner's stop and a
+VPN to hold to; a proxy comes later (`can` says what there is).
 
 `GET /{token}/gate`, and `gate` in `GET /bridge` (and in the answers of `PUT /settings` and `PUT /door`):
 
 ```json
-{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": false, "ask": false, "why": null }, "editable": true,
+{ "v": 1, "can": { "stop": true, "vpn": true, "proxy": false, "ask": false, "why": null }, "editable": true,
   "way": "direct", "why": null, "n": 1, "rev": 1, "set": false,
   "saved": true, "stop": false, "hold": null, "proxy": null, "names": "system", "vpn": "unknown", "hint": true }
 ```
 
-`way`: `direct` or `closed` (later also `vpn` and `proxy`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
+`way`: `direct`, `vpn` or `closed` (later also `proxy`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
 owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge must start again first, and does by itself),
-`unsupported`, `starting`, and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
+`starting` (nothing certain yet; it opens by itself), `vpn-gone` (the chosen connection is not there), `vpn-aside` (it is, but the
+system sends another way), `unsupported` (a VPN is set, and this system cannot hold to one), and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
 under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
 while what stands in this run could not be written, so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
-`"android"` there. `hint`: the advice has not been answered.
+why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7). `hint`: the advice has not been answered.
+
+Under a VPN hold `hold` is `{ "kind": "vpn", "name": "...", "there": true, "v6": false }`: `there` says whether the connection is up (its change
+raises `rev`), `v6` that no IPv6 goes out. `names`, who answers for names: `system` without a hold; under one `adapter` (the servers the system has
+for that connection), `system-through-it` (others it knows, asked through it), `none` (no server answers there, so trackers with names are not
+asked), or `null` before the first question. `vpn`: `likely` when a VPN seems to carry this computer's traffic, else `unknown`, never "no".
+
+`GET /gate`, and the answer to a `PUT`, look at the connections at that moment, and have `offer` for a page that may change it, where `can.vpn` is true: what carries
+everything now, `[{ "id": "a1", "name": "...", "kind": "tunnel", "usable": true, "reason": null }]`. `kind`: `tunnel`, `mesh` (such as Tailscale),
+`wired`, `wifi` or `other`; `reason`: `ipv6-only` when it cannot be held to. The ids are of this run. No answer has an address.
 
 The short form `{ "way", "why", "n", "rev", "set" }` is `gate` in `GET /state` and `_gate` in every message of `GET /events`, the
 first too. "Fetching now" says `"quiet": true` while the gate is closed, and pausing or resuming files there never lifts it.
@@ -1482,14 +1492,22 @@ tracker list, lists from other Motes, lending to them and devices at home go on;
 | `{"stop": true}` | stop. It closes first and is saved then |
 | `{"stop": false}` | go on. It lifts the stop and no other hold |
 | `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable` |
+| `{"vpn": {"id": "a1"}}` | only through this connection, of `offer`. It is looked at first, and a name is looked up through it (up to about 15 s in all); then it closes and is saved |
 | `{"hint": false}` | the advice was answered |
 
 It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
 loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
-that cannot be read), `not-yet` (a VPN or a proxy), `pairing` (anything but the stop between a [new
-pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped for this run only (`saved` is `false`; the same body again tries to write it), after any other nothing was opened.
+that cannot be read), `not-yet` (a proxy, or a VPN where `can.vpn` is false), `not-offered` (no such id in this run),
+`vpn-off` (it does not carry everything now), `ipv6-only`, `hold-and-proxy` (one or the other), `pairing` (anything but the stop between a [new
+pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` and `{"vpn": ...}` it is so for this run only (`saved` is `false`; the same body again tries to write it), after any other nothing was opened.
 Errors are `{"error": "<word>"}`.
+
+**Holding to a VPN** (`bound.rs`, `watch.rs`, `dns.rs`; Windows, macOS, Linux). Every socket for torrents and plugins is tied to that connection by the system and
+bound to its IPv4 address, so none can leave by another. Once a second, and whenever the system tells of a change, the bridge looks which
+way its own sockets would leave, without sending; one bad sign closes at once, 3 s of good ones open again. Names are asked by the bridge itself through the
+connection, never of the system. Without IPv6, an incoming port or local discovery. Turning a hold on or off starts the bridge again by itself, with a
+new peer id and a new DHT node id, so that neither links the two addresses; a VPN that drops and comes back restarts nothing.
 
 ### The door: `POST /hello`
 
@@ -2514,7 +2532,9 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                fails with it (its remembered UDP port taken) starts again without it, on a random
                                port, and never touches <cache>/.session for that. It keeps the DHT node id and port
                                across restarts, so DHT nodes can tell it is the same install on another network
-                               (as libtorrent's saved state does)
+                               (as libtorrent's saved state does). A VPN hold turned on or off gives it a new id and port;
+                               the nodes it knows stay
+<data>/dht.held                empty; there while dht.json was last used under a VPN hold
 <data>/bridge.log              the bridge's log (0.8.0): every line it prints, librqbit's warnings and errors, its
                                data-check lines ("Doing initial checksum validation", "Initial check results"), the
                                start-up settings and a panic, each with a UTC time. Owner-only (as pairing.json).

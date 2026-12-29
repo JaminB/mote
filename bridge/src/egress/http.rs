@@ -1,7 +1,8 @@
 // The only maker of an HTTP client for torrents and plugins, and of the TLS every client of the bridge uses.
 
+use super::watch::Adapter;
 use reqwest::dns::{Name, Resolve, Resolving};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 /// reqwest's resolver for every name we did not pin: refuse.
@@ -35,7 +36,12 @@ pub fn tls() -> rustls::ClientConfig {
 }
 
 /// For one exchange: pinned to `addrs` when the host is a name, no proxy, no redirects of its own, nothing kept open.
-pub fn client(name: Option<&str>, addrs: &[SocketAddr]) -> Result<reqwest::Client, String> {
+/// `on`: only through this adapter.
+pub fn client(
+    name: Option<&str>,
+    addrs: &[SocketAddr],
+    on: Option<&Adapter>,
+) -> Result<reqwest::Client, String> {
     let mut b = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -47,11 +53,19 @@ pub fn client(name: Option<&str>, addrs: &[SocketAddr]) -> Result<reqwest::Clien
     if let Some(n) = name {
         b = b.resolve_to_addrs(n, addrs);
     }
+    if let Some(a) = on {
+        // on Windows the address alone holds a TCP connection (tried); elsewhere it takes both
+        b = b.local_address(IpAddr::V4(a.v4));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            b = b.interface(&a.id.name);
+        }
+    }
     b.build()
         .map_err(|_| "could not set up the HTTP client".into())
 }
 
 /// For a device at home (`ssdp.rs`), whose address is written in the URL. The gate holds no traffic to one's own devices.
 pub fn own_client() -> Result<reqwest::Client, String> {
-    client(None, &[])
+    client(None, &[], None)
 }

@@ -225,6 +225,11 @@ impl Looks {
         });
     }
 
+    /// The chosen connection's, while it is up.
+    pub fn number(&self) -> Option<u32> {
+        self.last.as_ref().and(self.number)
+    }
+
     /// It was gone since the last look, though no look has shown it. Call it after the look that was under way has
     /// been added.
     pub fn went(&mut self) {

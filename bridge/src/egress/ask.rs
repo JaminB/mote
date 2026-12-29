@@ -19,7 +19,7 @@ pub enum Ask {
     Off,
     /// The advice was answered with "not now".
     Told,
-    /// A connection to hold to, by the id it was offered with: understood, and not to be had yet (G12).
+    /// A connection to hold to, by the id it was offered with.
     Vpn(String),
     /// The owner's proxy: not to be had yet (G16).
     Proxy(Proxy),
@@ -35,6 +35,14 @@ pub enum No {
     /// already, and `Off` is the way out.
     Unreadable,
     NotSaved,
+    /// This run has offered no connection of that id.
+    NotOffered,
+    /// It was offered, and does not carry everything now.
+    VpnOff,
+    /// Under a hold Mote sends IPv4 only.
+    Ipv6Only,
+    /// One or the other.
+    HoldAndProxy,
 }
 
 impl No {
@@ -44,6 +52,10 @@ impl No {
             No::NotYet => "not-yet",
             No::Unreadable => "unreadable",
             No::NotSaved => "not-saved",
+            No::NotOffered => "not-offered",
+            No::VpnOff => "vpn-off",
+            No::Ipv6Only => "ipv6-only",
+            No::HoldAndProxy => "hold-and-proxy",
         }
     }
 }

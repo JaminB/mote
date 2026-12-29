@@ -1,8 +1,11 @@
 // The gate: the one way that holds at a moment, its number, and what is given out under it.
 
 use super::ask::{self, Ask, No};
+use super::bound::{self, First, Said};
+use super::clock::{self, Moment};
+use super::dns::{Dns, Resolver};
 use super::record::{self, Bad, Hold, Loaded, Record};
-use super::watch::{Adapter, Look, Verdict};
+use super::watch::{self, Adapter, AdapterId, Looks, Sample, Verdict};
 use super::way::{
     self, Asked, Can, EngineOpts, Facts, Pass, ProxyNow, Purpose, Route, Tie, Way, Why,
 };
@@ -18,10 +21,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-
-/// No VPN hold before the connections are watched (G11): one opened by the first look alone would close again as soon
-/// as that look is old.
-pub const CAN: Can = Can { tie: false };
 
 /// A record that this run does not write itself, or could not read, is read again this often.
 const REREAD: Duration = Duration::from_secs(30);
@@ -51,6 +50,8 @@ impl Place {
 pub struct Made {
     pub opts: EngineOpts,
     pub way_out: WayOut,
+    /// Under a hold, where the system must not be asked for names. `None`: the system's.
+    pub resolver: librqbit::Resolver,
 }
 
 #[derive(Clone)]
@@ -69,7 +70,18 @@ struct Inner {
     told: AtomicBool,
     /// The owner asked for a way that this session cannot take: the restart for it does not wait.
     pressed: AtomicBool,
+    /// The record is being written: no restart now.
+    writing: AtomicBool,
+    /// Something of the above has changed that the number of the way does not show.
+    news: tokio::sync::Notify,
     says: tokio::sync::watch::Sender<Pass>,
+    /// The connection to look at, also while the stop stands over it.
+    held: tokio::sync::watch::Sender<Option<AdapterId>>,
+    dns: Arc<Dns>,
+    /// This computer seems to send through a VPN, by the newest look.
+    vpn: AtomicBool,
+    /// What this run has offered to hold to. The page gets the place in here as its id, never the system's own.
+    offered: Mutex<Vec<AdapterId>>,
 }
 
 struct Now {
@@ -80,32 +92,40 @@ struct Now {
     rev: u64,
     /// The record on the disk says what stands here.
     saved: bool,
+    /// What the watch saw of the chosen connection.
+    looks: Looks,
 }
 
 fn holds(l: &Loaded) -> bool {
     matches!(l, Loaded::Set(r) if r.stop || r.hold != Hold::Off)
 }
 
+fn chosen(l: &Loaded) -> Option<AdapterId> {
+    match l {
+        Loaded::Set(Record {
+            hold: Hold::Vpn(id),
+            ..
+        }) => Some(id.clone()),
+        _ => None,
+    }
+}
+
 impl Gate {
-    /// Before the engine's session exists. `first`: the first look at the chosen connection.
-    pub fn start(
-        loaded: Loaded,
-        place: Place,
-        can: Can,
-        first: Option<Look>,
-        s: &Settings,
-    ) -> Gate {
+    /// Before the engine's session exists.
+    pub fn start(loaded: Loaded, place: Place, first: First, s: &Settings) -> Gate {
+        let First { can, looks, vpn } = first;
+        let look = looks.newest(clock::now());
         let way = way::decide(&Facts {
             record: &loaded,
             can,
             was: &Way::Closed(Why::Starting),
             first: true,
-            look: first,
+            look,
             proxy: ProxyNow::Unproven,
             asked: Asked::Nothing,
             fits: true,
         });
-        let found = match first.map(|l| l.verdict) {
+        let found = match look.map(|l| l.verdict) {
             Some(Verdict::Through(a)) => Some(a),
             _ => None,
         };
@@ -114,22 +134,39 @@ impl Gate {
             true => WayOut::open(tie(&opts.tie)),
             false => WayOut::shut(tie(&opts.tie)),
         };
+        let says = tokio::sync::watch::Sender::new(Pass { n: 1, way });
+        let dns = Arc::new(Dns::default());
+        // a session that is not made for a hold is never opened to one
+        let resolver = (opts.tie != Tie::None).then(|| {
+            Arc::new(Resolver::new(says.subscribe(), dns.clone())) as Arc<dyn librqbit::Resolve>
+        });
         let told = place.mine && place.dir.as_deref().is_some_and(ask::told);
         Gate(Arc::new(Inner {
             place,
             can,
             settings: s.clone(),
-            made: Made { opts, way_out },
+            made: Made {
+                opts,
+                way_out,
+                resolver,
+            },
+            held: tokio::sync::watch::Sender::new(chosen(&loaded)),
             now: Mutex::new(Now {
                 held: holds(&loaded),
                 record: loaded,
                 rev: 1,
                 saved: true,
+                looks,
             }),
             file: Mutex::new(()),
             told: AtomicBool::new(told),
             pressed: AtomicBool::new(false),
-            says: tokio::sync::watch::Sender::new(Pass { n: 1, way }),
+            writing: AtomicBool::new(false),
+            news: tokio::sync::Notify::new(),
+            says,
+            dns,
+            vpn: AtomicBool::new(vpn),
+            offered: Mutex::default(),
         }))
     }
 
@@ -171,14 +208,24 @@ impl Gate {
     fn set(&self, now: &mut Now, record: Loaded) {
         self.show(now, |now| {
             now.held |= holds(&record);
+            let to = chosen(&record);
             now.record = record;
-            self.turn(now);
+            self.turn(now, clock::now());
+            // the watch begins, ends or looks at another one
+            self.0.held.send_if_modified(|held| {
+                let other = *held != to;
+                *held = to;
+                other
+            });
         });
     }
 
     /// Every change of what a page shows goes through here.
     fn show(&self, now: &mut Now, change: impl FnOnce(&mut Now)) {
-        let shown = |now: &Now| (self.now().n, now.record.clone(), now.saved);
+        let shown = |now: &Now| {
+            let there = now.looks.number().is_some();
+            (self.now().n, now.record.clone(), now.saved, there)
+        };
         let was = shown(now);
         change(now);
         now.rev += u64::from(shown(now) != was);
@@ -227,6 +274,14 @@ impl Gate {
     /// With `file` held. `closes`: it counts before it is written, and still does if that fails. Anything else
     /// counts only once it is written.
     fn keep(&self, dir: &std::path::Path, new: Record, closes: bool) -> Result<(), No> {
+        self.0.writing.store(true, Ordering::SeqCst);
+        let kept = self.write(dir, new, closes);
+        self.0.writing.store(false, Ordering::SeqCst);
+        self.0.news.notify_one();
+        kept
+    }
+
+    fn write(&self, dir: &std::path::Path, new: Record, closes: bool) -> Result<(), No> {
         let now = || self.0.now.lock().unwrap();
         if closes {
             self.set(&mut now(), Loaded::Set(new.clone()));
@@ -240,8 +295,10 @@ impl Gate {
         }
         let mut now = now();
         self.show(&mut now, |now| now.saved = true);
-        if !closes {
+        if !closes || matches!(new.hold, Hold::Vpn(_)) {
             self.0.pressed.store(true, Ordering::SeqCst);
+        }
+        if !closes {
             self.set(&mut now, Loaded::Set(new));
         }
         Ok(())
@@ -278,34 +335,59 @@ impl Gate {
         for k in ["stop", "hold", "proxy"] {
             v[k] = what[k].clone();
         }
+        if let Hold::Vpn(_) = r.hold {
+            v["hold"]["there"] = json!(now.looks.number().is_some());
+            v["hold"]["v6"] = json!(super::rules::BOUND_V6);
+        }
         let keeps = self.own().is_some();
-        let android = cfg!(target_os = "android").then_some("android");
+        let vpn = self.0.can.tie;
+        let why = match vpn {
+            true => None,
+            false if cfg!(target_os = "android") => Some("android"),
+            false => Some("unsupported"),
+        };
         v["v"] = json!(1);
-        v["can"] =
-            json!({ "stop": true, "vpn": false, "proxy": false, "ask": false, "why": android });
+        v["can"] = json!({ "stop": true, "vpn": vpn, "proxy": false, "ask": false, "why": why });
         v["editable"] = json!(own && keeps);
         v["saved"] = json!(now.saved);
-        v["names"] = json!("system");
-        v["vpn"] = json!("unknown");
+        v["names"] = match r.hold {
+            // null: nothing was asked for yet
+            Hold::Vpn(_) => json!(self.0.dns.found().map(|n| n.word())),
+            _ => json!("system"),
+        };
+        v["vpn"] = json!(match self.0.vpn.load(Ordering::SeqCst) {
+            true => "likely",
+            false => "unknown",
+        });
         v["hint"] = json!(keeps && !self.0.told.load(Ordering::SeqCst));
         v
     }
 
     /// Decide again, under the lock, so that two changes cannot cross. The engine is shut or opened first; then
     /// whoever goes by the old number is told.
-    fn turn(&self, now: &Now) {
+    fn turn(&self, now: &Now, at: Option<Moment>) {
         let was = self.now();
+        let look = now.looks.newest(at);
+        let settings = &self.0.settings;
+        // asked before the way is open: what needs a restart need not wait for the connection to settle
+        let fits = match look.map(|l| l.verdict) {
+            Some(Verdict::Through(a)) => {
+                let want = opts(&Way::Bound(a.clone()), &now.record, None, settings);
+                carries(&self.0.made.opts, &want)
+            }
+            _ => true,
+        };
         let mut way = way::decide(&Facts {
             record: &now.record,
             can: self.0.can,
             was: &was.way,
             first: false,
-            look: None,
+            look,
             proxy: ProxyNow::Unproven,
             asked: Asked::Nothing,
-            fits: true,
+            fits,
         });
-        let want = opts(&way, &now.record, None, &self.0.settings);
+        let want = opts(&way, &now.record, None, settings);
         if want.open && !carries(&self.0.made.opts, &want) {
             way = Way::Closed(Why::Retie);
         }
@@ -321,6 +403,157 @@ impl Gate {
     }
 }
 
+/// Under a VPN hold.
+impl Gate {
+    pub fn can_tie(&self) -> bool {
+        self.0.can.tie
+    }
+
+    /// The connection to look at.
+    pub fn held(&self) -> tokio::sync::watch::Receiver<Option<AdapterId>> {
+        self.0.held.subscribe()
+    }
+
+    /// The chosen adapter's, by the newest look.
+    pub fn number(&self) -> Option<u32> {
+        self.0.now.lock().unwrap().looks.number()
+    }
+
+    /// The watch looked. `got`: `None` when it could not.
+    pub fn looked(&self, id: &AdapterId, got: Option<&Sample>, said: Said, at: Option<Moment>) {
+        if let Some(s) = got {
+            let vpn = watch::likely(s).is_some();
+            self.0.vpn.store(vpn, Ordering::SeqCst);
+        }
+        let mut now = self.0.now.lock().unwrap();
+        self.show(&mut now, |now| {
+            if said.went {
+                now.looks.went();
+            }
+            match got {
+                Some(s) if said.aside => {
+                    let number = watch::number(id, s, bound::OS);
+                    let aside = Verdict::Aside { by: None };
+                    now.looks.add(id, aside, number, s.at);
+                }
+                _ => bound::add(&mut now.looks, id, got, at),
+            }
+            self.turn(now, at);
+        });
+    }
+
+    /// Nothing new but the time: a look that is too old closes.
+    pub fn again(&self, at: Option<Moment>) {
+        let mut now = self.0.now.lock().unwrap();
+        self.show(&mut now, |now| self.turn(now, at));
+    }
+
+    /// The same tie once more, for sockets of the engine that could not take it.
+    pub fn tie_again(&self) {
+        let _now = self.0.now.lock().unwrap();
+        if let Way::Bound(a) = self.now().way {
+            self.0.made.way_out.set_open(tie(&Tie::to(&a)));
+        }
+    }
+
+    pub fn say_untied(&self) {
+        let l =
+            "Torrent traffic: some connections cannot be held to the chosen one and stay silent";
+        log::line(log::Level::Warn, l);
+    }
+
+    /// `full`, with a look of this moment: whether there is a VPN, and what can be held to.
+    pub async fn full_now(&self, own: bool) -> Value {
+        let got = bound::plain_look().await;
+        if let Some(s) = &got {
+            let vpn = watch::likely(s).is_some();
+            self.0.vpn.store(vpn, Ordering::SeqCst);
+        }
+        let mut v = self.full(own);
+        if let (true, true, Some(s)) = (v["editable"] == true, self.0.can.tie, got) {
+            v["offer"] = watch::offer(&s).iter().map(|o| self.offer(o)).collect();
+        }
+        v
+    }
+
+    fn offer(&self, o: &watch::Offer) -> Value {
+        let mut all = self.0.offered.lock().unwrap();
+        let at = all.iter().position(|a| *a == o.who).unwrap_or(all.len());
+        if at == all.len() {
+            all.push(o.who.clone());
+        }
+        let reason = o.no.map(|watch::NoUse::Ipv6Only| No::Ipv6Only.word());
+        json!({
+            "id": format!("a{}", at + 1), "name": o.who.name, "kind": o.who.kind.word(),
+            "usable": reason.is_none(), "reason": reason,
+        })
+    }
+
+    /// The owner chose the connection offered as `id`. It is looked at first, and a name is looked up through it, so
+    /// that the answer can say what is found there; then it counts, and then it is written.
+    pub async fn hold(&self, id: &str) -> Result<(), No> {
+        let chosen = self.may_hold(id)?;
+        let got = bound::look_now(&chosen).await;
+        let s = got.as_ref().ok_or(No::VpnOff)?;
+        let Verdict::Through(a) = watch::judge(&chosen, s, bound::OS) else {
+            let v6 = watch::offer(s)
+                .iter()
+                .any(|o| o.who == chosen && o.no.is_some());
+            return Err(if v6 { No::Ipv6Only } else { No::VpnOff });
+        };
+        self.try_a_name(&a).await;
+        let gate = self.clone();
+        let kept = tokio::task::spawn_blocking(move || {
+            let _file = gate.file();
+            // asked again under the lock
+            gate.may_hold_now()?;
+            gate.take_hold(chosen, got.as_ref())
+        });
+        kept.await.unwrap_or(Err(No::NotSaved))
+    }
+
+    fn may_hold(&self, id: &str) -> Result<AdapterId, No> {
+        self.may_hold_now()?;
+        let n = id.strip_prefix('a').and_then(|n| n.parse::<usize>().ok());
+        let all = self.0.offered.lock().unwrap();
+        let its = n.and_then(|n| all.get(n.checked_sub(1)?));
+        its.cloned().ok_or(No::NotOffered)
+    }
+
+    fn may_hold_now(&self) -> Result<(), No> {
+        self.own().ok_or(No::NotHere)?;
+        if !self.0.can.tie {
+            return Err(No::NotYet);
+        }
+        // a tied socket does not reach a proxy on this computer
+        match &self.0.now.lock().unwrap().record {
+            Loaded::Set(r) if matches!(r.hold, Hold::Proxy(_)) => Err(No::HoldAndProxy),
+            _ => Ok(()),
+        }
+    }
+
+    /// The tracker list's host, which this bridge asks for in any case.
+    async fn try_a_name(&self, a: &Adapter) {
+        let name = crate::tracklist::HOSTS[0];
+        if let Ok(place) = names::places().try_acquire_owned() {
+            // the outcome stands in `dns`
+            let _ = self.0.dns.lookup(place, a, name).await;
+        }
+    }
+
+    /// With `file` held.
+    fn take_hold(&self, id: AdapterId, got: Option<&Sample>) -> Result<(), No> {
+        let dir = self.own().ok_or(No::NotHere)?;
+        let stop = {
+            let mut now = self.0.now.lock().unwrap();
+            bound::add(&mut now.looks, &id, got, clock::now());
+            matches!(&now.record, Loaded::Set(r) if r.stop)
+        };
+        let hold = Hold::Vpn(id);
+        self.keep(dir, Record { stop, hold }, true)
+    }
+}
+
 fn not_saved(why: &str) -> No {
     log::line(log::Level::Error, &format!("gate: {why}"));
     No::NotSaved
@@ -332,8 +565,10 @@ pub enum GateErr {
     Closed(Why),
     /// The way changed meanwhile. Whatever was begun under the old one has ended.
     Changed,
-    /// The way that holds is one this kind of request cannot take yet (G11: tied, G14: through the proxy).
+    /// The way that holds is one this kind of request cannot take yet (G14: through the proxy).
     NoWay,
+    /// Under a VPN hold there is no IPv6.
+    NoV6,
     /// The system's own error.
     Io(io::ErrorKind),
     /// No HTTP client could be made.
@@ -343,16 +578,16 @@ pub enum GateErr {
 /// What torrents and plugins may use in place of sockets of their own. Each asks for whom it is; `way::policy` has the
 /// rule.
 impl Gate {
-    /// The number of the way that holds, if this traffic may go now.
-    fn pass(&self, who: Purpose) -> Result<u64, GateErr> {
+    /// The number of the way that holds, if this traffic may go now, and the adapter it is held to.
+    fn pass(&self, who: Purpose) -> Result<(u64, Option<Adapter>), GateErr> {
         let p = self.now();
-        plain(who, &p.way).map(|()| p.n)
+        leaves(who, &p.way).map(|on| (p.n, on))
     }
 
     /// `work`, which ends at the next change of the way unless the gate does not hold such traffic.
     pub async fn run<T>(&self, who: Purpose, work: impl Future<Output = T>) -> Result<T, GateErr> {
         let mut state = self.state();
-        plain(who, &state.borrow_and_update().way)?;
+        leaves(who, &state.borrow_and_update().way)?;
         let free = way::policy(who, &Way::Closed(Why::Starting)) == Route::Plain;
         let ended = async {
             // the other end is in `self`
@@ -360,7 +595,7 @@ impl Gate {
                 if !free {
                     return GateErr::Changed;
                 }
-                if let Err(e) = plain(who, &state.borrow_and_update().way) {
+                if let Err(e) = leaves(who, &state.borrow_and_update().way) {
                     return e;
                 }
             }
@@ -373,7 +608,8 @@ impl Gate {
         }
     }
 
-    /// The addresses of `name`. While the gate is closed the system is not asked: the question itself would go out.
+    /// The addresses of `name`. While the gate is closed, and under a VPN hold, the system is not asked: the question
+    /// itself would go out by any adapter.
     pub async fn lookup(
         &self,
         place: tokio::sync::OwnedSemaphorePermit,
@@ -381,7 +617,15 @@ impl Gate {
         port: u16,
         who: Purpose,
     ) -> Result<Vec<SocketAddr>, GateErr> {
-        let got = self.run(who, names::lookup(place, name, port)).await?;
+        let on = self.pass(who)?.1;
+        let asked = async {
+            let Some(a) = on else {
+                return names::lookup(place, name, port).await;
+            };
+            let all = self.0.dns.lookup(place, &a, name).await?;
+            Ok(all.into_iter().map(|a| (a, port).into()).collect())
+        };
+        let got = self.run(who, asked).await?;
         got.map_err(|e| GateErr::Io(e.kind()))
     }
 
@@ -391,8 +635,12 @@ impl Gate {
         at: SocketAddr,
         who: Purpose,
     ) -> Result<(u64, tokio::net::UdpSocket), GateErr> {
-        let n = self.pass(who)?;
-        let s = tokio::net::UdpSocket::bind(at).await;
+        let (n, on) = self.pass(who)?;
+        let s = match on {
+            Some(_) if at.is_ipv6() => return Err(GateErr::NoV6),
+            Some(a) => bound::udp(&a).await,
+            None => tokio::net::UdpSocket::bind(at).await,
+        };
         Ok((n, s.map_err(|e| GateErr::Io(e.kind()))?))
     }
 
@@ -403,16 +651,23 @@ impl Gate {
         name: Option<&str>,
         addrs: &[SocketAddr],
     ) -> Result<reqwest::Client, GateErr> {
-        self.pass(who)?;
-        http::client(name, addrs).map_err(GateErr::Setup)
+        let (_, on) = self.pass(who)?;
+        let v4 = |a: &&SocketAddr| on.is_none() || a.is_ipv4();
+        let to: Vec<SocketAddr> = addrs.iter().filter(v4).copied().collect();
+        if to.is_empty() && !addrs.is_empty() {
+            return Err(GateErr::NoV6);
+        }
+        http::client(name, &to, on.as_ref()).map_err(GateErr::Setup)
     }
 }
 
-fn plain(who: Purpose, way: &Way) -> Result<(), GateErr> {
-    match way::policy(who, way) {
-        Route::Plain => Ok(()),
-        Route::Through => Err(GateErr::NoWay),
-        Route::Refuse(why) => Err(GateErr::Closed(why)),
+/// The adapter it is held to, or `None` for any.
+fn leaves(who: Purpose, way: &Way) -> Result<Option<Adapter>, GateErr> {
+    match (way::policy(who, way), way) {
+        (Route::Plain, _) => Ok(None),
+        (Route::Through, Way::Bound(a)) => Ok(Some(a.clone())),
+        (Route::Through, _) => Err(GateErr::NoWay),
+        (Route::Refuse(why), _) => Err(GateErr::Closed(why)),
     }
 }
 
@@ -426,11 +681,15 @@ pub async fn opens(state: &mut tokio::sync::watch::Receiver<Pass>) {
     std::future::pending().await
 }
 
-/// Can a session made so be opened as this one? Its sockets keep the tie they were made with, and what it was made
-/// without does not come later.
+/// Can a session made so be opened as this one? What it was made without does not come later, and one made for no hold
+/// takes none, nor the other way round: it gets a new identity, so that no tracker and no node can put the two
+/// addresses together. From one adapter to another, or to the same with a new address, the engine makes its sockets anew.
 fn carries(made: &EngineOpts, want: &EngineOpts) -> bool {
     let mut made = made.clone();
     made.open = want.open;
+    if made.tie != Tie::None && want.tie != Tie::None {
+        made.tie = want.tie.clone();
+    }
     made == *want
 }
 
@@ -506,6 +765,7 @@ pub async fn follow(app: Arc<crate::App>, resumed: bool) {
                     app.stop_resolves.notify_waiters();
                 }
             }
+            _ = gate.0.news.notified() => {}
             _ = tick.tick() => {
                 if gate.rereads() {
                     let gate = gate.clone();
@@ -520,7 +780,9 @@ pub async fn follow(app: Arc<crate::App>, resumed: bool) {
                 }
             }
         }
-        let retie = gate.now().way == Way::Closed(Why::Retie);
+        // what is not on the disk would be forgotten by the restart, and with it the hold
+        let kept = !gate.0.writing.load(Ordering::SeqCst) && gate.0.now.lock().unwrap().saved;
+        let retie = kept && gate.now().way == Way::Closed(Why::Retie);
         let pressed = gate.0.pressed.load(Ordering::SeqCst);
         if retie && !asked && (pressed || may_restart(resumed, app.clock.elapsed())) {
             asked = true;
@@ -536,12 +798,18 @@ impl Gate {
         Gate::with(Loaded::None, s)
     }
 
+    /// By the record that lies there. No connection can be held to.
+    pub fn at(place: Place) -> Gate {
+        let s = Settings::default();
+        Gate::start(place.load(1), place, First::default(), &s)
+    }
+
     pub fn with(loaded: Loaded, s: &Settings) -> Gate {
         let place = Place {
             dir: None,
             mine: false,
         };
-        Gate::start(loaded, place, CAN, None, s)
+        Gate::start(loaded, place, First::default(), s)
     }
 
     pub fn made(&self) -> Made {
@@ -560,8 +828,9 @@ impl Gate {
 mod tests {
     use super::super::record::{host_ok, login_ok, By, Proxy, Record};
     use super::super::rules;
-    use super::super::watch::{AdapterId, Kind};
+    use super::super::watch::Kind;
     use super::*;
+    use std::net::Ipv4Addr;
 
     fn set(stop: bool, hold: Hold) -> Loaded {
         Loaded::Set(Record { stop, hold })
@@ -598,18 +867,22 @@ mod tests {
     /// A start under a VPN hold, with this first look.
     fn held(v: Option<&Verdict>) -> Gate {
         let id = vpn();
-        let look = v.map(|verdict| Look {
-            chosen: &id,
-            verdict,
-            age_ms: 0,
-            good_ms: 0,
-        });
+        let mut looks = Looks::default();
+        if let Some(v) = v {
+            let there = matches!(v, Verdict::Through(_)).then_some(7);
+            looks.add(&id, v.clone(), there, clock::now().unwrap());
+        }
+        let first = First {
+            can: CAN_TIE,
+            looks,
+            vpn: false,
+        };
         let place = Place {
             dir: None,
             mine: false,
         };
         let r = set(false, Hold::Vpn(id.clone()));
-        Gate::start(r, place, CAN_TIE, look, &Settings::default())
+        Gate::start(r, place, first, &Settings::default())
     }
 
     #[test]
@@ -642,9 +915,422 @@ mod tests {
         }
     }
 
-    /// Nothing can be tied yet, so a record of a VPN or a proxy keeps everything shut.
+    fn up(last: u8) -> Verdict {
+        Verdict::Through(Adapter {
+            id: vpn(),
+            v4: [198, 51, 100, last].into(),
+            seen: 0,
+        })
+    }
+
+    /// A run under a hold, and looks one after another: seconds from now, so that the real clock is always before.
+    struct Run {
+        g: Gate,
+        s: u64,
+    }
+
+    impl Run {
+        fn new() -> Run {
+            Run {
+                g: held(Some(&up(7))),
+                s: 1_000_000_000,
+            }
+        }
+
+        /// One second later; the adapter's number, or that it is away.
+        fn look(&mut self, v: Verdict, number: Option<u32>) -> &mut Run {
+            self.s += 1000;
+            let at = Moment::at(self.s);
+            let mut now = self.g.0.now.lock().unwrap();
+            self.g.show(&mut now, |now| {
+                now.looks.add(&vpn(), v, number, at);
+                self.g.turn(now, Some(at));
+            });
+            drop(now);
+            self
+        }
+
+        fn up(&mut self, last: u8) -> &mut Run {
+            self.look(up(last), Some(7))
+        }
+
+        /// Looks that all find it, until it is open: how many that took.
+        fn until_open(&mut self, last: u8) -> usize {
+            for n in 1..20 {
+                if !self.up(last).g.closed() {
+                    return n;
+                }
+            }
+            panic!("it never opens")
+        }
+
+        fn open(&self) -> bool {
+            let engine = self.g.engine().way_out.is_open();
+            assert_eq!(engine, !self.g.closed(), "the engine as the gate");
+            engine
+        }
+
+        fn tie(&self) -> (Ipv4Addr, u64) {
+            match self.g.engine().way_out.tie() {
+                librqbit::Tie::Device { v4, seen, .. } => (v4, seen),
+                t => panic!("{t:?}"),
+            }
+        }
+    }
+
     #[test]
-    fn this_build_opens_no_vpn_hold_and_no_proxy() {
+    fn gone_closes_at_once_and_back_opens_after_settle_without_a_restart() {
+        let mut r = Run::new();
+        r.until_open(7);
+        let before = r.tie();
+        r.look(Verdict::Gone, None);
+        assert!(!r.open() && why(&r.g) == Some(Why::VpnGone));
+        r.up(7);
+        assert!(!r.open() && why(&r.g) == Some(Why::Starting));
+        assert!(r.until_open(7) >= 3 && r.open());
+        // the same address and number: what was tied before is not used again
+        assert_eq!(r.tie(), (before.0, before.1 + 1));
+        assert_ne!(why(&r.g), Some(Why::Retie));
+    }
+
+    #[test]
+    fn a_new_address_sets_the_tie_anew() {
+        let mut r = Run::new();
+        r.until_open(7);
+        r.up(8);
+        assert!(!r.open(), "never from one to the other");
+        r.until_open(8);
+        assert_eq!(r.tie().0, Ipv4Addr::new(198, 51, 100, 8));
+    }
+
+    #[test]
+    fn flicker_does_not_open() {
+        let mut r = Run::new();
+        r.until_open(7);
+        for _ in 0..20 {
+            r.look(Verdict::Gone, None);
+            assert!(!r.open());
+            r.up(7).up(7);
+            assert!(!r.open());
+        }
+    }
+
+    #[test]
+    fn whatever_is_not_through_closes() {
+        for (v, want) in [
+            (Verdict::Aside { by: None }, Why::VpnAside),
+            (Verdict::Unclear, Why::Starting),
+            (Verdict::Gone, Why::VpnGone),
+        ] {
+            let mut r = Run::new();
+            r.until_open(7);
+            r.look(v, Some(7));
+            assert!(!r.open() && why(&r.g) == Some(want));
+        }
+    }
+
+    #[test]
+    fn a_silent_watch_closes_and_a_late_look_is_a_wake() {
+        let mut r = Run::new();
+        r.until_open(7);
+        let fresh = rules::FRESH.as_millis() as u64;
+        r.g.again(Some(Moment::at(r.s + fresh)));
+        assert!(r.open());
+        r.g.again(Some(Moment::at(r.s + fresh + 1)));
+        assert!(!r.open() && why(&r.g) == Some(Why::Starting));
+        let mut r = Run::new();
+        r.until_open(7);
+        r.g.again(None);
+        assert!(!r.open(), "no clock");
+        // a sleep, and the first look after it finds all as it was
+        let mut r = Run::new();
+        r.until_open(7);
+        r.s += 3_600_000;
+        r.up(7);
+        assert!(!r.open());
+        assert!(r.until_open(7) >= 3);
+    }
+
+    /// A look with what was heard beside it.
+    #[test]
+    fn a_going_that_no_look_saw_closes_and_so_does_a_failed_look() {
+        let gone = Said {
+            went: true,
+            aside: false,
+        };
+        let aside = Said {
+            went: false,
+            aside: true,
+        };
+        for (said, want) in [(gone, Why::Starting), (Said::default(), Why::Starting)] {
+            let mut r = Run::new();
+            r.until_open(7);
+            r.s += 1000;
+            r.g.looked(&vpn(), None, said, Some(Moment::at(r.s)));
+            assert!(!r.open() && why(&r.g) == Some(want));
+        }
+        let mut r = Run::new();
+        r.until_open(7);
+        r.s += 1000;
+        let s = Sample {
+            at: Moment::at(r.s),
+            ifaces: vec![],
+            routes: vec![],
+            tied: vec![],
+        };
+        r.g.looked(&vpn(), Some(&s), aside, Some(Moment::at(r.s)));
+        assert!(!r.open() && why(&r.g) == Some(Why::VpnAside));
+    }
+
+    #[test]
+    fn the_same_tie_again_changes_nothing_of_the_gate_and_opens_nothing() {
+        let mut r = Run::new();
+        r.until_open(7);
+        let way = &r.g.engine().way_out;
+        let (n, engine, tie) = (r.g.now().n, way.number(), way.tie());
+        r.g.tie_again();
+        assert_eq!((r.g.now().n, way.tie()), (n, tie));
+        assert_eq!(way.number(), engine + 1);
+        r.g.stop(true);
+        let engine = r.g.engine().way_out.number();
+        r.g.tie_again();
+        assert_eq!(r.g.engine().way_out.number(), engine);
+    }
+
+    #[test]
+    fn a_hold_turned_on_or_off_makes_the_session_anew() {
+        let mut r = Run::new();
+        r.until_open(7);
+        let put = |g: &Gate, hold| g.set(&mut g.0.now.lock().unwrap(), set(false, hold));
+        put(&r.g, Hold::Off);
+        assert!(why(&r.g) == Some(Why::Retie) && !r.g.engine().way_out.is_open());
+        assert!(r.g.held().borrow().is_none(), "nothing to look at");
+        // a session made without one, the VPN found at once
+        let first = First {
+            can: CAN_TIE,
+            ..First::default()
+        };
+        let place = Place {
+            dir: None,
+            mine: false,
+        };
+        let g = Gate::start(Loaded::None, place, first, &Settings::default());
+        assert!(g.engine().resolver.is_none());
+        let now = clock::now().unwrap();
+        g.0.now
+            .lock()
+            .unwrap()
+            .looks
+            .add(&vpn(), up(7), Some(7), now);
+        put(&g, Hold::Vpn(vpn()));
+        assert!(why(&g) == Some(Why::Retie) && !g.engine().way_out.is_open());
+        assert!(g.held().borrow().as_ref() == Some(&vpn()));
+    }
+
+    #[test]
+    fn the_engine_is_made_for_ipv4_and_with_a_resolver_of_ours_under_a_hold() {
+        for v in [Some(up(7)), Some(Verdict::Gone), None] {
+            let g = held(v.as_ref());
+            assert!(g.engine().opts.ipv4_only && g.engine().resolver.is_some());
+        }
+        assert!(Gate::direct(&Settings::default())
+            .engine()
+            .resolver
+            .is_none());
+    }
+
+    /// The adapter is none of this computer, so nothing can be asked through it. The system is not asked instead.
+    #[tokio::test]
+    async fn under_a_hold_the_systems_resolver_is_never_asked() {
+        use names::tests::{Stuck, HELD};
+        let asked = Stuck::new(HELD);
+        let name = format!("tracker{HELD}");
+        let g = held(Some(&up(7)));
+        assert!(!g.closed());
+        for who in [Purpose::Torrent, Purpose::Plugin] {
+            let place = names::places().acquire_owned().await.unwrap();
+            assert!(g.lookup(place, &name, 7, who).await.is_err());
+        }
+        let engine = g.engine().resolver.clone().unwrap();
+        assert!(engine.resolve(&name).await.is_err());
+        g.stop(true);
+        assert!(engine.resolve(&name).await.is_err());
+        assert_eq!(asked.count(), 0);
+        assert!(g
+            .udp(([127, 0, 0, 1], 0).into(), Purpose::Torrent)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn no_ipv6_under_a_hold_whatever_the_adapter_has() {
+        let g = held(Some(&up(7)));
+        let (v4, v6) = ("192.0.2.1:80", "[2001:db8::1]:80");
+        let (v4, v6): (SocketAddr, SocketAddr) = (v4.parse().unwrap(), v6.parse().unwrap());
+        for who in [Purpose::Torrent, Purpose::Plugin] {
+            assert_eq!(g.http(who, None, &[v6]).unwrap_err(), GateErr::NoV6);
+            assert!(g.http(who, Some("a.example"), &[v6, v4]).is_ok());
+            assert_eq!(g.udp(v6, who).await.unwrap_err(), GateErr::NoV6);
+        }
+        // what the gate does not hold has it
+        assert!(g.http(Purpose::Upkeep, None, &[v6]).is_ok());
+    }
+
+    /// The real adapter that every computer has, as the chosen one.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn sockets_under_a_hold_are_the_adapters() {
+        let a = bound::tests::loopback();
+        let mut looks = Looks::default();
+        let v = Verdict::Through(a.clone());
+        looks.add(&a.id, v, Some(1), clock::now().unwrap());
+        let first = First {
+            can: CAN_TIE,
+            looks,
+            vpn: false,
+        };
+        let place = Place {
+            dir: None,
+            mine: false,
+        };
+        let r = set(false, Hold::Vpn(a.id.clone()));
+        let g = Gate::start(r, place, first, &Settings::default());
+        let any = SocketAddr::from(([0, 0, 0, 0], 0));
+        let (n, s) = g.udp(any, Purpose::Torrent).await.unwrap();
+        assert_eq!((n, s.local_addr().unwrap().ip()), (g.now().n, a.v4.into()));
+        // an HTTP client reaches what is there, from that address
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = l.local_addr().unwrap();
+        let c = g.http(Purpose::Plugin, None, &[to]).unwrap();
+        let url = format!("http://{to}/");
+        let ask = tokio::spawn(async move { c.get(url).send().await.is_ok() });
+        let (_s, from) = l.accept().await.unwrap();
+        assert_eq!(from.ip(), a.v4);
+        ask.abort();
+    }
+
+    fn own(d: &Tmp, tie: bool) -> Gate {
+        let place = Place {
+            dir: Some(d.0.clone()),
+            mine: true,
+        };
+        let first = First {
+            can: Can { tie },
+            ..First::default()
+        };
+        Gate::start(place.load(1), place, first, &Settings::default())
+    }
+
+    fn offer(name: &str, no: Option<watch::NoUse>) -> watch::Offer {
+        let who = AdapterId {
+            name: name.into(),
+            ..vpn()
+        };
+        watch::Offer { who, no }
+    }
+
+    #[test]
+    fn only_what_this_run_offered_can_be_chosen() {
+        let d = Tmp::new("offer");
+        let g = own(&d, true);
+        assert_eq!(g.may_hold("a1"), Err(No::NotOffered));
+        let v = g.offer(&offer("Example VPN", None));
+        assert_eq!(
+            v,
+            json!({ "id": "a1", "name": "Example VPN", "kind": "tunnel", "usable": true, "reason": null })
+        );
+        let v = g.offer(&offer("Other VPN", Some(watch::NoUse::Ipv6Only)));
+        assert_eq!(
+            (&v["id"], &v["usable"], &v["reason"]),
+            (&json!("a2"), &json!(false), &json!("ipv6-only"))
+        );
+        assert_eq!(
+            g.offer(&offer("Example VPN", None))["id"],
+            "a1",
+            "it keeps its id"
+        );
+        assert_eq!(g.may_hold("a1"), Ok(vpn()));
+        for id in ["a0", "a3", "1", "a", "", "a-1", "Example VPN"] {
+            assert_eq!(g.may_hold(id), Err(No::NotOffered), "{id}");
+        }
+        assert_eq!(
+            own(&d, true).may_hold("a1"),
+            Err(No::NotOffered),
+            "of the last run"
+        );
+        let g = own(&d, false);
+        g.offer(&offer("Example VPN", None));
+        assert_eq!(g.may_hold("a1"), Err(No::NotYet), "no tie, no hold");
+    }
+
+    #[test]
+    fn a_hold_and_a_proxy_are_one_or_the_other() {
+        let d = Tmp::new("one");
+        let r = Record {
+            stop: false,
+            hold: proxy(),
+        };
+        record::save(&d.0, &r).unwrap();
+        let g = own(&d, true);
+        g.offer(&offer("Example VPN", None));
+        assert_eq!(g.may_hold("a1"), Err(No::HoldAndProxy));
+        g.change(&Ask::Off).unwrap();
+        assert_eq!(g.may_hold("a1"), Ok(vpn()));
+    }
+
+    #[test]
+    fn a_hold_counts_before_it_is_written_and_restarts_only_once_it_is() {
+        let d = Tmp::new("before");
+        let g = own(&d, true);
+        for name in ["gate.json.tmp", "gate.held.tmp"] {
+            std::fs::create_dir(d.0.join(name)).unwrap();
+        }
+        assert_eq!(g.take_hold(vpn(), None), Err(No::NotSaved));
+        assert!(g.closed(), "for this run");
+        let v = g.full(true);
+        assert_eq!(
+            (&v["saved"], &v["hold"]["there"]),
+            (&json!(false), &json!(false))
+        );
+        assert!(!g.0.pressed.load(Ordering::SeqCst));
+        for name in ["gate.json.tmp", "gate.held.tmp"] {
+            std::fs::remove_dir(d.0.join(name)).unwrap();
+        }
+        g.take_hold(vpn(), None).unwrap();
+        assert!(g.0.pressed.load(Ordering::SeqCst) && !g.0.writing.load(Ordering::SeqCst));
+        assert!(record::read(&d.0) == set(false, Hold::Vpn(vpn())));
+        assert!(own(&d, true).closed());
+        // the stop beneath it stays
+        g.change(&Ask::Stop(true)).unwrap();
+        g.take_hold(vpn(), None).unwrap();
+        assert!(record::read(&d.0) == set(true, Hold::Vpn(vpn())));
+    }
+
+    #[test]
+    fn the_answer_under_a_hold() {
+        let mut r = Run::new();
+        r.until_open(7);
+        let v = r.g.full(true);
+        assert_eq!((&v["way"], &v["can"]["vpn"]), (&json!("vpn"), &json!(true)));
+        let want = json!({ "kind": "vpn", "name": "Example VPN", "there": true, "v6": false });
+        assert_eq!(v["hold"], want);
+        assert_eq!(v["names"], Value::Null, "nothing was asked for yet");
+        assert!(!v.to_string().contains("198.51.100"), "no address");
+        // that it went is news also while the stop stands over it
+        r.g.stop(true);
+        let g = held(Some(&up(7)));
+        g.set(&mut g.0.now.lock().unwrap(), set(true, Hold::Vpn(vpn())));
+        let mut r = Run { g, s: r.s };
+        r.up(7);
+        let rev = |r: &Run| (r.g.now().n, r.g.short()["rev"].as_u64().unwrap());
+        let (n, before) = rev(&r);
+        r.look(Verdict::Gone, None);
+        assert_eq!(rev(&r), (n, before + 1));
+    }
+
+    /// Without a tie a record of a VPN keeps everything shut, and so does one of a proxy.
+    #[test]
+    fn without_a_tie_no_hold_opens_and_no_proxy_yet() {
         let g = Gate::with(set(false, Hold::Vpn(vpn())), &Settings::default());
         assert!(why(&g) == Some(Why::Unsupported) && !g.engine().way_out.is_open());
         let g = Gate::with(set(false, proxy()), &Settings::default());
@@ -743,7 +1429,7 @@ mod tests {
                 dir: Some(self.0.clone()),
                 mine,
             };
-            Gate::start(place.load(7), place, CAN, None, &Settings::default())
+            Gate::start(place.load(7), place, First::default(), &Settings::default())
         }
     }
 
@@ -873,6 +1559,130 @@ mod tests {
         session.stop().await;
     }
 
+    /// The whole of it with real adapters, as `scripts/gate-adapters.sh` sets them up on a runner of GitHub's, which
+    /// also listens on every adapter: a running torrent, a plugin's request and stream health, while the VPN is up,
+    /// away, and back with another address.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "changes the network of this computer: only by scripts/gate-adapters.sh"]
+    async fn a_hold_with_real_adapters() {
+        use librqbit::{AddTorrent, AddTorrentOptions};
+        let root = |args: &str| {
+            let mut c = std::process::Command::new("sudo");
+            let done = c.args(args.split(' ')).status().unwrap();
+            assert!(done.success(), "{args}");
+        };
+        let vpn_up = |last: u8| {
+            root("ip link add mote0 type dummy");
+            root(&format!("ip addr add 10.77.0.{last}/24 dev mote0"));
+            root("ip link set mote0 up");
+            for net in ["96.0.0.0/8", "160.0.0.0/8"] {
+                root(&format!("ip route add {net} dev mote0"));
+            }
+        };
+        let wait = async |g: &Gate, open: bool| {
+            for _ in 0..200 {
+                if g.closed() != open {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("still {:?}", why(g));
+        };
+        let d = Tmp::new("adapters");
+        let id = AdapterId {
+            id: None,
+            name: "mote0".into(),
+            descr: None,
+            kind: Kind::Other,
+        };
+        let r = Record {
+            stop: false,
+            hold: Hold::Vpn(id),
+        };
+        record::save(&d.0, &r).unwrap();
+        let s = Settings {
+            incoming: true,
+            local_discovery: true,
+            ..Default::default()
+        };
+        vpn_up(2);
+        let place = Place {
+            dir: Some(d.0.clone()),
+            mine: true,
+        };
+        let set = place.load(1);
+        let first = bound::first(&set).await;
+        assert!(first.can.tie, "a kernel that lets a user tie");
+        let g = Gate::start(set, place, first, &s);
+        assert!(!g.closed(), "the first look opens: {:?}", why(&g));
+        bound::watch(&g);
+        let table = Some(d.0.join("dht.json"));
+        let at = (d.0.as_path(), d.0.as_path());
+        let session = crate::start_session(at, true, table, &s, g.engine(), 5, None).await;
+        let session = session.unwrap().0;
+
+        let info = crate::store::test_support::test_torrent(&d.0, &[("missing", vec![3; 50_000])]);
+        std::fs::remove_file(d.0.join("missing")).unwrap();
+        let file = [b"d4:info", info.as_slice(), b"e"].concat();
+        let opts = AddTorrentOptions {
+            overwrite: true,
+            trackers: Some(vec![
+                "udp://192.0.2.1:7001/announce".into(),
+                "http://192.0.2.2:7002/announce".into(),
+                "udp://tracker.mote-gate.example:7003/announce".into(),
+                "http://web.mote-gate.example:7004/announce".into(),
+            ]),
+            initial_peers: Some(vec!["192.0.2.3:7005".parse().unwrap()]),
+            ..Default::default()
+        };
+        let add = AddTorrent::TorrentFileBytes(file.into());
+        session.add_torrent(add, Some(opts)).await.unwrap();
+        // what the gate itself gives out, tried over and over in every state
+        let (gate, own) = (g.clone(), Arc::new(AtomicBool::new(true)));
+        let on = own.clone();
+        let tries = tokio::spawn(async move {
+            let to: SocketAddr = "192.0.2.4:7006".parse().unwrap();
+            while on.load(Ordering::SeqCst) {
+                if let Ok(c) = gate.http(Purpose::Plugin, None, &[to]) {
+                    let ask = c.get(format!("http://{to}/")).send();
+                    let _ = tokio::time::timeout(Duration::from_millis(300), ask).await;
+                }
+                if let Ok((_, s)) = gate.udp(([0, 0, 0, 0], 0).into(), Purpose::Torrent).await {
+                    let _ = s.send_to(b"x", "192.0.2.5:7007").await;
+                }
+                if let Ok(place) = names::places().try_acquire_owned() {
+                    let ask = gate.lookup(place, "health.mote-gate.example", 1, Purpose::Torrent);
+                    let _ = tokio::time::timeout(Duration::from_millis(300), ask).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let long = Duration::from_secs(20);
+        tokio::time::sleep(long).await;
+        assert!(!g.closed(), "{:?}", why(&g));
+        for last in [3, 4] {
+            root("ip link del mote0");
+            wait(&g, false).await;
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            assert!(why(&g) == Some(Why::VpnGone), "{:?}", why(&g));
+            vpn_up(last);
+            wait(&g, true).await;
+            let want = Ipv4Addr::new(10, 77, 0, last);
+            assert!(matches!(g.now().way, Way::Bound(a) if a.v4 == want));
+            tokio::time::sleep(long).await;
+        }
+        // up, and the system sends another way
+        root("ip route del 96.0.0.0/8 dev mote0");
+        wait(&g, false).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(why(&g) == Some(Why::VpnAside), "{:?}", why(&g));
+        own.store(false, Ordering::SeqCst);
+        tries.await.unwrap();
+        session.stop().await;
+        root("ip link del mote0");
+    }
+
     #[test]
     fn a_restart_for_the_session_makes_no_loop() {
         let every = rules::RETIE_RESTART_EVERY;
@@ -986,7 +1796,7 @@ mod tests {
             dir: Some(d.0.clone()),
             mine: true,
         };
-        Gate::start(place.load(1), place, CAN, None, &Settings::default())
+        Gate::at(place)
     }
 
     #[test]
@@ -1100,7 +1910,7 @@ mod tests {
             dir: Some(d.0.clone()),
             mine: false,
         };
-        let second = Gate::start(Loaded::None, place, CAN, None, &Default::default());
+        let second = Gate::start(Loaded::None, place, First::default(), &Default::default());
         for g in [second, direct()] {
             for ask in [Ask::Stop(true), Ask::Stop(false), Ask::Off, Ask::Told] {
                 assert_eq!(g.change(&ask), Err(No::NotHere));
