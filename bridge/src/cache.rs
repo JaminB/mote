@@ -243,7 +243,8 @@ pub enum Asked {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Go {
     pub hash: String,
-    /// Only the files that another Mote asked for; the owner's in the torrent stay.
+    /// Only the files that another Mote asked for, and of them only the pieces that lie wholly in them
+    /// (`clear_lone_pieces`); the owner's in the torrent stay whole.
     pub asked_only: bool,
 }
 
@@ -577,6 +578,75 @@ pub fn clear_file_pieces(
             *b &= !(0x80u8 >> (p % 8));
         }
     }
+}
+
+/// The pieces that hold bytes of `[start, end)` and of nothing else in the torrent.
+fn lone_pieces(piece_len: u64, total_len: u64, start: u64, end: u64) -> std::ops::Range<u64> {
+    let end = end.min(total_len);
+    if piece_len == 0 || start >= end {
+        return 0..0;
+    }
+    let last = if end == total_len {
+        end.div_ceil(piece_len) // the torrent's last piece is a short one
+    } else {
+        end / piece_len
+    };
+    let first = start.div_ceil(piece_len);
+    first..last.max(first)
+}
+
+/// How much of each file is here in pieces that hold nothing of another file (`wants::Details::alone`).
+#[allow(dead_code)] // no torrent is asked for yet (#280)
+pub fn alone_have(have: &[u8], piece_len: u64, total_len: u64, files: &[(u64, u64)]) -> Vec<u64> {
+    let of = |&(off, len): &(u64, u64)| {
+        let p = lone_pieces(piece_len, total_len, off, off.saturating_add(len));
+        let at = p.start.saturating_mul(piece_len);
+        let end = p.end.saturating_mul(piece_len).min(total_len);
+        let ranges = file_ranges(have, piece_len, total_len, at, end.saturating_sub(at));
+        ranges.iter().map(|(s, e)| e - s).sum()
+    };
+    files.iter().map(of).collect()
+}
+
+/// Clears in `have` the pieces that lie wholly in the files `clear` (`wants::Undo::clear`), taken together: one that
+/// any other file has a part of stays, on the disk too, so what was whole beside them is whole after it. The
+/// opposite of `clear_file_pieces`. `files`: every file's (offset in the torrent, length), in its order.
+/// -> the byte ranges of the torrent that went
+#[allow(dead_code)] // no torrent is asked for yet (#280)
+pub fn clear_lone_pieces(
+    have: &mut [u8],
+    piece_len: u64,
+    total_len: u64,
+    files: &[(u64, u64)],
+    clear: &[u32],
+) -> Vec<(u64, u64)> {
+    let go: std::collections::BTreeSet<u32> = clear.iter().copied().collect();
+    // files that lie next to each other share their pieces with nobody else
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for &(off, len) in go.iter().filter_map(|i| files.get(*i as usize)) {
+        let end = off.saturating_add(len);
+        match runs.last_mut().filter(|r| r.1 == off) {
+            Some(r) => r.1 = end,
+            None => runs.push((off, end)),
+        }
+    }
+    let mut out = Vec::new();
+    for (start, end) in runs {
+        let pieces = lone_pieces(piece_len, total_len, start, end);
+        if pieces.is_empty() {
+            continue;
+        }
+        out.push((
+            pieces.start * piece_len,
+            (pieces.end * piece_len).min(total_len),
+        ));
+        for p in pieces {
+            if let Some(b) = have.get_mut((p / 8) as usize) {
+                *b &= !(0x80u8 >> (p % 8));
+            }
+        }
+    }
+    out
 }
 
 /// What the cache knows about one file when deciding what to fetch.
@@ -1017,6 +1087,88 @@ mod tests {
     }
 
     // ---- what other Motes asked for ----
+
+    /// A season of three episodes of 25 bytes in pieces of 10: 0-24, 25-49, 50-74, so the third piece is shared by
+    /// the first two, and the last one is short.
+    #[test]
+    fn only_pieces_that_lie_wholly_in_the_cleared_files_go() {
+        const EP: [(u64, u64); 3] = [(0, 25), (25, 25), (50, 25)];
+        let after = |files: &[(u64, u64)], total, clear: &[u32]| {
+            let mut have = vec![0xff];
+            let went = clear_lone_pieces(&mut have, 10, total, files, clear);
+            let mut gone: Vec<u64> = went
+                .iter()
+                .flat_map(|(s, e)| s / 10..e.div_ceil(10))
+                .collect();
+            gone.retain(|p| p * 10 < total);
+            let bits = (0..total.div_ceil(10)).filter(|p| have[0] & (0x80 >> p) == 0);
+            assert_eq!(gone, bits.collect::<Vec<_>>(), "the ranges are the pieces");
+            (gone, file_have(&have, 10, total, files))
+        };
+        assert_eq!(
+            after(&EP, 75, &[1]),
+            (vec![3, 4], vec![25, 5, 25]),
+            "the middle"
+        );
+        assert_eq!(
+            after(&EP, 75, &[0]),
+            (vec![0, 1], vec![5, 25, 25]),
+            "the first"
+        );
+        let last = (vec![5, 6, 7], vec![25, 25, 0]);
+        assert_eq!(after(&EP, 75, &[2]), last, "the last, with the short piece");
+        // two that lie together have the piece between them for themselves, in any order, named twice
+        let two = (vec![0, 1, 2, 3, 4], vec![0, 0, 25]);
+        assert_eq!(after(&EP, 75, &[1, 0, 1]), two);
+        assert_eq!(
+            after(&EP, 75, &[0, 2]).0,
+            [0, 1, 5, 6, 7],
+            "not the second's"
+        );
+        assert_eq!(after(&EP, 75, &[0, 1, 2]).1, [0, 0, 0]);
+        // shared at both ends; files inside one piece; exactly one piece; an empty file between
+        let odd = [
+            (0, 14),
+            (14, 22),
+            (36, 2),
+            (38, 2),
+            (40, 10),
+            (50, 0),
+            (50, 10),
+        ];
+        assert_eq!(after(&odd, 60, &[1]).0, [2]);
+        assert_eq!(after(&odd, 60, &[2]).0, [0; 0], "no piece of its own");
+        assert_eq!(after(&odd, 60, &[2, 3]).0, [0; 0]);
+        assert_eq!(after(&odd, 60, &[1, 2, 3]).0, [2, 3]);
+        assert_eq!(after(&odd, 60, &[4]).0, [4]);
+        assert_eq!(after(&odd, 60, &[4, 6]).0, [4, 5]);
+        assert_eq!(after(&odd, 60, &[5, 9]).0, [0; 0], "empty, and none");
+        // whatever is cleared, no other file loses a byte
+        for mix in 0..1u32 << odd.len() {
+            let clear: Vec<u32> = (0..odd.len() as u32)
+                .filter(|i| mix >> i & 1 == 1)
+                .collect();
+            let (_, left) = after(&odd, 60, &clear);
+            for (i, (_, len)) in odd.iter().enumerate() {
+                assert!(clear.contains(&(i as u32)) || left[i] == *len);
+            }
+        }
+        assert!(clear_lone_pieces(&mut [0xff], 0, 75, &EP, &[1]).is_empty());
+        clear_lone_pieces(&mut [], 10, 75, &EP, &[1]);
+    }
+
+    #[test]
+    fn what_came_with_a_neighbour_is_not_a_files_own() {
+        const EP: [(u64, u64); 3] = [(0, 25), (25, 25), (50, 25)];
+        let alone = |have: u8| alone_have(&[have], 10, 75, &EP);
+        assert_eq!(alone(0xff), [20, 20, 25]);
+        // only the first episode was fetched: the second "has" 5 bytes of its last piece
+        assert_eq!(file_have(&[0b1110_0000], 10, 75, &EP), [25, 5, 0]);
+        assert_eq!(alone(0b1110_0000), [20, 0, 0]);
+        assert_eq!(alone(0b0001_0001), [0, 10, 5]);
+        assert_eq!(alone_have(&[0xff], 10, 10, &[(0, 4), (4, 6)]), [0, 0]);
+        assert_eq!(alone_have(&[0xff], 0, 75, &EP), [0, 0, 0]);
+    }
 
     fn item(hash: &'static str, bytes: u64, last_used: u64, asked: Asked) -> CacheItem<'static> {
         CacheItem {

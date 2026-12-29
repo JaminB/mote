@@ -373,6 +373,8 @@ struct Mark {
     brought: bool,
     /// It is to go, with its data and its place in the index.
     remove: bool,
+    /// The torrent's last use as the index had it when the book was saved; `settle` compares it.
+    used: Option<u64>,
     /// The pairs that asked for something of it.
     who: BTreeSet<String>,
     /// The files that were asked for. One that is missing here is the owner's.
@@ -384,8 +386,8 @@ struct Mark {
 #[serde(deny_unknown_fields)]
 struct Asks {
     len: u64,
-    /// Bytes of it that the owner already had. They cannot be told from the others any more, so such a file is
-    /// never cleared alone.
+    /// Bytes of it that the owner already had, in pieces of this file alone (`Details::alone`). They cannot be told
+    /// from the others any more, so such a file is never cleared alone.
     had: u64,
     who: BTreeSet<String>,
     /// A request turned it from `stream` to `warm`.
@@ -419,7 +421,8 @@ pub struct Undo {
     pub hash: Id20,
     /// These go back from `warm` to `stream`.
     pub back: Vec<u32>,
-    /// The data of these goes, and nothing else of the torrent.
+    /// The data of these goes, but only the pieces that lie wholly in them (`cache::clear_lone_pieces`): a piece
+    /// that another file has a part of stays, or the owner's file beside it would not be whole any more.
     pub clear: Vec<u32>,
     /// The torrent goes, with its data and its place in the index: it was not here before anybody asked.
     pub remove: bool,
@@ -477,6 +480,9 @@ pub struct Details {
     pub private: bool,
     /// Per file: its length, and how much of it is here.
     pub files: Vec<(u64, u64)>,
+    /// Per file: how much of it is here in pieces that hold nothing of another file (`cache::alone_have`). The rest
+    /// came with a neighbour, and stays with it. Missing: all that is here.
+    pub alone: Vec<u64>,
     /// The files that are `warm` or `keep` now and that no request made so: the owner fetches them himself.
     pub owners: Vec<u32>,
 }
@@ -518,9 +524,9 @@ pub struct Wants {
     marks: BTreeMap<[u8; 20], Mark>,
     asks: HashMap<String, VecDeque<u64>>,
     ticked: Option<u64>,
-    /// When the file that was read had been saved. `Some` until `settle`: till then nothing starts and nothing is
-    /// undone, for an older bridge may have run since.
-    unsettled: Option<u64>,
+    /// Read from the file, until `settle`: till then nothing starts and nothing is undone, for an older bridge may
+    /// have run since.
+    unsettled: bool,
 }
 
 /// Does another line than `not` want this file of the torrent, and is not ended?
@@ -542,8 +548,23 @@ impl Wants {
         crate::share::load_file(dir, FILE, now, Wants::parse_file)
     }
 
-    pub fn save(&self, dir: &Path, now: u64) -> std::io::Result<()> {
-        crate::pairing::save_private(dir, FILE, &self.file_bytes(now))
+    /// `last_used`: what the index says of a torrent now, `None` when it is not there.
+    pub fn save(
+        &mut self,
+        dir: &Path,
+        last_used: impl Fn(&Id20) -> Option<u64>,
+    ) -> std::io::Result<()> {
+        self.note(last_used);
+        crate::pairing::save_private(dir, FILE, &self.file_bytes())
+    }
+
+    /// A book that was not settled keeps what it had noted.
+    fn note(&mut self, last_used: impl Fn(&Id20) -> Option<u64>) {
+        if !self.unsettled {
+            for (h, m) in &mut self.marks {
+                m.used = last_used(&Id20::new(*h));
+            }
+        }
     }
 
     fn at(&self, rid: &Rid) -> Option<usize> {
@@ -668,7 +689,7 @@ impl Wants {
 
     /// Which lines may start now, oldest first. `held`: nothing may run here.
     pub fn next_to_start(&self, held: bool) -> Vec<Rid> {
-        if held || self.unsettled.is_some() {
+        if held || self.unsettled {
             return vec![];
         }
         let mut run: HashSet<Id20> = self.running();
@@ -710,7 +731,7 @@ impl Wants {
         let i = self.at(rid)?;
         let l = &mut self.lines[i];
         let hash = l.hash;
-        let waits = matches!(l.state, State::Line(_)) && self.unsettled.is_none();
+        let waits = matches!(l.state, State::Line(_)) && !self.unsettled;
         if !waits || self.marks.get(&hash.0).is_some_and(Mark::undoing) {
             return None;
         }
@@ -722,6 +743,7 @@ impl Wants {
                 at: l.at,
                 brought: true,
                 remove: false,
+                used: None,
                 who: BTreeSet::new(),
                 files: BTreeMap::new(),
             };
@@ -780,7 +802,8 @@ impl Wants {
             if was.is_none() && owners {
                 continue; // it is the owner's, whole or on its way
             }
-            let had = was.map_or(if brought { 0 } else { have }, |a| a.had);
+            let own = d.alone.get(*f as usize).map_or(have, |a| have.min(*a));
+            let had = was.map_or(if brought { 0 } else { own }, |a| a.had);
             let on = coming(&self.lines, &hash.0, *f);
             let all = len.saturating_sub(had);
             adds = adds.saturating_add(all - was.map_or(0, |a| a.bytes(on)).min(all));
@@ -848,6 +871,7 @@ impl Wants {
                 at: l.at,
                 brought: false,
                 remove: false,
+                used: None,
                 who: BTreeSet::new(),
                 files: BTreeMap::new(),
             });
@@ -1073,25 +1097,24 @@ impl Wants {
     }
 
     /// Once at a start, before anything else. An older bridge, which knows nothing of this book, may have run since
-    /// it was saved: what was used or changed since then is the owner's, and so are the files he keeps. In doubt it
-    /// is his. So whoever moves the last use of a torrent that is in `asked_now` saves the book too, or the next
-    /// start takes that for an older bridge's doing.
+    /// it was saved: a torrent whose last use is not the one noted then is the owner's, and so are the files he
+    /// keeps. In doubt it is his. So whoever adds a torrent for a request, or moves the last use of one that is in
+    /// `asked_now`, saves the book after it, or the next start takes that for an older bridge's doing.
     /// `index`: what the index says of a torrent, `None` when it is not there. `may`: the pairs that may ask
     /// (`Nearby::fetching`), `all`: every pair there is; a crash may lie between a change to those and to this book.
     pub fn settle(
         &mut self,
         may: &[String],
         all: &[String],
-        now: u64,
         index: impl Fn(&Id20) -> Option<Indexed>,
     ) {
-        if let Some(saved) = self.unsettled.take() {
+        if std::mem::take(&mut self.unsettled) {
             let mut lost = HashSet::new();
             for h in self.marks.keys().copied().collect::<Vec<_>>() {
                 let hash = Id20::new(h);
+                let used = self.marks[&h].used;
                 match index(&hash) {
-                    // a book from the future says nothing: the clock was set back
-                    Some(i) if saved <= now && i.last_used <= saved => {
+                    Some(i) if used == Some(i.last_used) => {
                         if !i.kept.is_empty() {
                             self.taken_over(&hash, Some(&i.kept));
                         }
@@ -1184,7 +1207,7 @@ impl Wants {
 
     /// Everything that is still to be undone, one for each torrent.
     pub fn pending(&self) -> Vec<Undo> {
-        if self.unsettled.is_some() {
+        if self.unsettled {
             return vec![];
         }
         let on = self.marks.iter().filter(|(_, m)| m.undoing());
@@ -1348,12 +1371,10 @@ impl Wants {
 
     // ---- <data>/wants.json ----
 
-    /// `now`: the time of this save, which `settle` goes by. A book that was not settled keeps the time it had.
-    pub fn file_bytes(&self, now: u64) -> Vec<u8> {
+    pub fn file_bytes(&self) -> Vec<u8> {
         let lines: Vec<Stored> = self.lines.iter().map(Stored::of).collect();
         let marks: BTreeMap<String, &Mark> = self.marks.iter().map(|(h, m)| (hex(h), m)).collect();
-        let saved = self.unsettled.unwrap_or(now);
-        let v = json!({ "v": VERSION, "saved": saved, "lines": lines, "marks": marks });
+        let v = json!({ "v": VERSION, "lines": lines, "marks": marks });
         serde_json::to_vec(&v).unwrap_or_default()
     }
 
@@ -1362,7 +1383,6 @@ impl Wants {
         #[derive(Deserialize)]
         struct File {
             v: u64,
-            saved: u64,
             lines: Vec<Stored>,
             marks: BTreeMap<String, Mark>,
         }
@@ -1386,7 +1406,7 @@ impl Wants {
         Ok(Wants {
             lines,
             marks: marks.ok_or("bad mark")?,
-            unsettled: Some(f.saved),
+            unsettled: true,
             ..Wants::default()
         })
     }
@@ -1528,6 +1548,7 @@ mod tests {
             name: "Real name".into(),
             private: false,
             files: f.to_vec(),
+            alone: vec![],
             owners: vec![],
         }
     }
@@ -1617,17 +1638,37 @@ mod tests {
         }
     }
 
-    const SAVED: u64 = 1 << 40;
+    /// The last use the index has for everything, until something moves it.
+    const USED: u64 = 100;
+
+    fn untouched(_: &Id20) -> Option<Indexed> {
+        Some(Indexed {
+            last_used: USED,
+            kept: vec![],
+        })
+    }
+
+    /// What a save writes.
+    fn saved(w: &Wants) -> Vec<u8> {
+        let mut w = w.clone();
+        w.note(|h| untouched(h).map(|i| i.last_used));
+        w.file_bytes()
+    }
 
     /// The book as a restart reads it, with nothing used since and every pair as it was.
     fn again(w: &Wants) -> Wants {
-        let bytes = w.file_bytes(SAVED);
+        let bytes = saved(w);
         let mut back = Wants::parse_file(&bytes).unwrap();
         assert!(back.pending().is_empty() && back.next_to_start(false).is_empty());
-        assert_eq!(back.file_bytes(1), bytes, "not settled: it keeps its time");
+        back.note(|_| Some(USED + 1));
+        assert_eq!(
+            back.file_bytes(),
+            bytes,
+            "not settled: it keeps what it noted"
+        );
         let pids: Vec<String> = ["a", "b", "c"].map(|p| format!("p000000{p}")).into();
-        back.settle(&pids, &pids, SAVED, |_| Some(Indexed::default()));
-        assert_eq!(back.file_bytes(SAVED), bytes);
+        back.settle(&pids, &pids, untouched);
+        assert_eq!(saved(&back), bytes);
         back
     }
 
@@ -2574,8 +2615,8 @@ mod tests {
         let mut w = Wants::default();
         beside(&mut w, A, 1, &[1], &[(4, 4), (40, 0)]);
         // saved with nothing fetched yet; 30 came, then a crash, and the pair is gone
-        let mut w = Wants::parse_file(&w.file_bytes(9)).unwrap();
-        w.settle(&[], &[], 9, |_| Some(Indexed::default()));
+        let mut w = Wants::parse_file(&saved(&w)).unwrap();
+        w.settle(&[], &[], untouched);
         w.measured(&id(1), &[4, 30]);
         assert!(w.lines.is_empty());
         assert_eq!(w.asked_now()[&id(1)], part(30));
@@ -2603,6 +2644,37 @@ mod tests {
         };
         assert_eq!(w.details(&r, &files(&[(15, 15)]), &r20), Next::There);
         assert!(w.pending().is_empty());
+    }
+
+    /// The last piece of his episode reaches into the next one, so that one "has" a little before anybody asks.
+    #[test]
+    fn a_piece_shared_with_his_file_does_not_make_the_next_one_his() {
+        for (alone, frees) in [(0, 40), (1, 0)] {
+            let mut w = Wants::default();
+            let r = listed(w.ask(A, some(1, &[1]), &Known::default(), false, 5));
+            w.start(&r, true);
+            let d = Details {
+                alone: vec![54, alone],
+                ..files(&[(55, 55), (40, 1)])
+            };
+            w.details(&r, &d, &room(999));
+            w.measured(&id(1), &[55, 40]);
+            let bytes = 40 - alone;
+            let asked = Asked::Part {
+                bytes,
+                alone: frees,
+                run: None,
+            };
+            assert_eq!(w.asked_now()[&id(1)], asked);
+            w.remove(&r, true);
+            assert_eq!(w.pending().len(), usize::from(alone == 0));
+            // cleared, the shared piece stays, and nothing is marked in it
+            if alone == 0 {
+                do_it(&mut w);
+                w.measured(&id(1), &[55, 1]);
+                assert!(w.asked_now().is_empty());
+            }
+        }
     }
 
     #[test]
@@ -2793,7 +2865,7 @@ mod tests {
         let b = fetching(&mut w, B, 2, 5);
         let c = ask(&mut w, "p000000c", 3);
         let both = [A.to_string(), B.to_string()];
-        w.settle(&both[..1], &both, 5, |_| Some(Indexed::default()));
+        w.settle(&both[..1], &both, untouched);
         assert_eq!(state(&w, &a), State::Fetching(false));
         assert_eq!(state(&w, &b), State::No(Why::Off));
         assert!(w.line(&c).is_none());
@@ -2817,36 +2889,43 @@ mod tests {
         w.remove(&gone, true); // not done yet
         there(&mut w, A, 3, 5);
         let run = fetching(&mut w, A, 4, 5);
-        let file = w.file_bytes(100);
+        let file = saved(&w);
         let read = || Wants::parse_file(&file).unwrap();
         // used since, and the pair may ask no more: nothing is deleted, nothing is marked
         let mut w = read();
         assert!(w.pending().is_empty(), "never before `settle`");
-        w.settle(&[], &[], 200, index(101, &[]));
+        w.settle(&[], &[], index(USED + 1, &[]));
         assert!(w.pending().is_empty() && w.asked_now().is_empty());
         assert!(w.hidden_from(None).is_empty());
+        // the same with a clock that was behind meanwhile
+        let mut w = read();
+        w.settle(&[], &[], index(USED - 1, &[]));
+        assert!(w.pending().is_empty() && w.asked_now().is_empty());
         // it still may: what ran is looked at again, beside what is his now
         let a = [A.to_string()];
         let mut w = read();
-        w.settle(&a, &a, 200, index(101, &[]));
+        w.settle(&a, &a, index(USED + 1, &[]));
         assert!(w.pending().is_empty() && w.asked_now().is_empty());
         assert_eq!(state(&w, &run), State::Line(Wait2::Turn));
         // not used: all as it was
         let mut w = read();
-        w.settle(&a, &a, 200, index(100, &[]));
+        w.settle(&a, &a, index(USED, &[]));
         assert_eq!(w.pending(), [undo(2, &[], &[], true)]);
         assert_eq!(w.asked_now().len(), 4);
         // what he keeps is his, whenever that was
         let mut w = read();
-        w.settle(&a, &a, 200, index(0, &[0]));
+        w.settle(&a, &a, index(USED, &[0]));
         assert!(w.pending().is_empty() && w.asked_now().is_empty());
-        // a book from the future tells nothing
-        let mut w = read();
-        w.settle(&a, &a, 99, index(0, &[]));
+        // saved before the torrent was added: in doubt it is his
+        let mut early = w.clone();
+        there(&mut early, A, 9, 5);
+        early.note(|_| None);
+        let mut w = Wants::parse_file(&early.file_bytes()).unwrap();
+        w.settle(&a, &a, index(USED, &[]));
         assert!(w.pending().is_empty() && w.asked_now().is_empty());
         // he deleted them all
         let mut w = read();
-        w.settle(&a, &a, 200, |_| None);
+        w.settle(&a, &a, |_| None);
         assert!(w.pending().is_empty() && w.asked_now().is_empty());
         assert_eq!(state(&w, &det), State::Line(Wait2::Turn));
     }
@@ -2856,11 +2935,11 @@ mod tests {
         let mut w = Wants::default();
         beside(&mut w, A, 1, &[1, 2], &[(4, 4), (40, 0), (3, 0)]);
         w.measured(&id(1), &[4, 40, 3]);
-        let mut w = Wants::parse_file(&w.file_bytes(9)).unwrap();
+        let mut w = Wants::parse_file(&saved(&w)).unwrap();
         let a = [A.to_string()];
-        w.settle(&a, &a, 9, |_| {
+        w.settle(&a, &a, |_| {
             Some(Indexed {
-                last_used: 9,
+                last_used: USED,
                 kept: vec![0, 2],
             })
         });
@@ -2871,6 +2950,8 @@ mod tests {
     #[derive(Clone, Copy, Default)]
     struct OnDisk {
         have: u64,
+        /// So many of them in a piece that a neighbour has a part of.
+        shared: u64,
         /// Bytes of a request are in it, beside `had` of the owner's.
         asked: bool,
         had: u64,
@@ -2897,7 +2978,8 @@ mod tests {
             // per torrent in the index: is it the owner's, and its files. The first is his from the start.
             let mut own = [OnDisk::default(); 3];
             own[0].have = LEN;
-            own[1].have = 2;
+            (own[1].have, own[1].shared) = (2, 1);
+            (own[2].have, own[2].shared) = (1, 1);
             let mut disk: [Option<(bool, [OnDisk; 3])>; 3] = [Some((true, own)), None, None];
             let of = |h: &Id20| h.0[3] as usize;
             for step in 0..200u64 {
@@ -2938,6 +3020,7 @@ mod tests {
                             let told = Details {
                                 private: roll(9) == 0,
                                 owners: (0..3).filter(|f| d[*f as usize].his).collect(),
+                                alone: d.map(|d| d.have - d.shared).into(),
                                 ..files(&d.map(|d| (LEN, d.have)))
                             };
                             let limit = [u64::MAX, 20][roll(2)];
@@ -2946,7 +3029,8 @@ mod tests {
                                 for f in &files {
                                     let d = &mut d[*f as usize];
                                     if !d.his && !d.asked {
-                                        (d.asked, d.had) = (true, if *his { d.have } else { 0 });
+                                        let own = d.have - d.shared;
+                                        (d.asked, d.had) = (true, if *his { own } else { 0 });
                                     }
                                 }
                             }
@@ -2994,7 +3078,7 @@ mod tests {
                     (14, _) => w.remove_left(&hash),
                     (15, _) if roll(5) == 0 => {
                         // an older bridge ran: he used one torrent, or deleted it, and the pairs may be off
-                        let mut back = Wants::parse_file(&w.file_bytes(SAVED)).unwrap();
+                        let mut back = Wants::parse_file(&saved(&w)).unwrap();
                         if roll(3) == 0 {
                             disk[n] = None;
                         }
@@ -3007,10 +3091,11 @@ mod tests {
                         }
                         let pids = [A.to_string(), B.to_string()];
                         let may = &pids[..roll(3)];
-                        back.settle(may, &pids[..may.len().max(roll(3))], SAVED + 9, |h| {
+                        let moved = [USED - 1, USED + 1][roll(2)];
+                        back.settle(may, &pids[..may.len().max(roll(3))], |h| {
                             disk[of(h)]?;
                             Some(Indexed {
-                                last_used: if *h == hash { SAVED + 1 } else { 0 },
+                                last_used: if *h == hash { moved } else { USED },
                                 kept: vec![],
                             })
                         });
@@ -3029,9 +3114,13 @@ mod tests {
                         }
                         for f in &u.clear {
                             let d = &mut d[*f as usize];
-                            let none = d.have == 0;
+                            let none = d.have == d.shared;
                             assert!(none || (d.asked && d.had == 0), "{ctx}: his bytes");
-                            *d = Default::default();
+                            *d = OnDisk {
+                                have: d.shared,
+                                shared: d.shared,
+                                ..Default::default()
+                            };
                             seen[3] += 1;
                         }
                         if u.remove {
@@ -3149,7 +3238,7 @@ mod tests {
         w.remove(&r, false);
         there(&mut w, B, 4, 5);
         again(&w);
-        let ok = String::from_utf8(w.file_bytes(9)).unwrap();
+        let ok = String::from_utf8(saved(&w)).unwrap();
         for (a, b) in [
             (r#""v":1"#, r#""v":2"#),
             ("p000000a", "../../xx"),
@@ -3164,7 +3253,7 @@ mod tests {
             (&format!("\"{}\":", hex(&id(4).0)), "\"00\":"),
             (r#""had":0"#, r#""had":6"#),
             (r#""brought""#, r#""bought""#),
-            (r#""saved":9,"#, ""),
+            (r#""used":100"#, r#""used":-1"#),
         ] {
             let bad = ok.replacen(a, b, 1);
             assert_ne!(bad, ok, "{a}");
@@ -3172,7 +3261,7 @@ mod tests {
         }
         let mut twice = w.clone();
         twice.lines.push(w.lines[0].clone());
-        assert!(Wants::parse_file(&twice.file_bytes(9)).is_err());
+        assert!(Wants::parse_file(&saved(&twice)).is_err());
         assert!(Wants::parse_file(b"garbage").is_err());
     }
 
@@ -3183,7 +3272,7 @@ mod tests {
         assert!(Wants::load(&dir, 1).unwrap().lines.is_empty());
         let mut w = Wants::default();
         ask(&mut w, A, 1);
-        w.save(&dir, 1).unwrap();
+        w.save(&dir, |_| None).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -3202,7 +3291,7 @@ mod tests {
     fn wants_json_holds_no_secret() {
         let mut w = Wants::default();
         fetching(&mut w, A, 1, 5);
-        let v: Value = serde_json::from_slice(&w.file_bytes(9)).unwrap();
+        let v: Value = serde_json::from_slice(&saved(&w)).unwrap();
         let keys = |v: &Value| {
             v.as_object()
                 .unwrap()
@@ -3214,11 +3303,11 @@ mod tests {
             let all = all.split(' ').map(String::from).collect::<BTreeSet<_>>();
             assert_eq!(keys(v), all);
         };
-        is(&v, "v saved lines marks");
+        is(&v, "v lines marks");
         let l = "answered at done files h len pid ran real rid said state total why";
         is(&v["lines"][0], l);
         let m = &v["marks"][hex(&id(1).0)];
-        is(m, "name at brought remove who files");
+        is(m, "name at brought remove used who files");
         is(&m["files"]["0"], "len had who warm back goes");
     }
 }

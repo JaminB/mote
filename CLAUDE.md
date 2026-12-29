@@ -2531,11 +2531,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   torrent fails may still wait.
 * Download on another Mote (#280): only the book is there (`wants.rs`), with the cache's order for what is asked for (`cache.rs`). No route, no
   runner and no page. The rules it keeps: `pick_evictions` clears the owner's torrents exactly as if nothing had been asked for, and what was asked
-  for on top until the whole fits; in a torrent of the owner's only the asked files go (`Go::asked_only`). Whose the bytes are is kept once, per
+  for on top until the whole fits; in a torrent of the owner's only the asked files go (`Go::asked_only`), and of them only the
+  pieces that lie wholly in them (`clear_lone_pieces`), so his file beside them stays whole. Whose the bytes are is kept once, per
   torrent and file, apart from the requests (`Mark` in `wants.rs`), and every sum is worked out from it: a request can end, be trimmed or be asked again
   without touching it, or its bytes would count as the owner's. A mark goes when the bytes are gone or the owner takes that file over (`taken_over`: kept, warmed,
-  played, changed, or the torrent added). After a time with an older bridge, whatever was used or kept since the last save of `wants.json` is the
-  owner's, and nothing is undone before `settle` said so. So whoever moves the last use of a marked torrent saves the book too. Before one starts, `asked_room` may clear torrents of the owner's that are known to be watched to the
+  played, changed, or the torrent added). After a time with an older bridge, a torrent whose last use is not the one noted in
+  its mark at the last save of `wants.json` is the owner's, and so is what he keeps; nothing is undone before `settle` said so. So whoever adds a torrent for a request, or moves
+  the last use of a marked one, saves the book after it. Before one starts, `asked_room` may clear torrents of the owner's that are known to be watched to the
   end (`CacheItem::watched`), and nothing else of the owner's, ever. **The bridge does not know that of any torrent yet**: `lastUsed` also moves when
   a torrent is added or a mode is set, a viewing lease says that a file is open and not how far, and the library mirror's `w` is what a page said, with no way to
   tell whether the file was downloaded again since. So `watched` is always false, and a full cache takes nothing. It needs a record of the bridge's own per file: watched to
