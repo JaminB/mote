@@ -5,7 +5,8 @@
 // library keeps names and metadata, the bridge's /state keeps modes, sizes and kept paths, and the
 // views merge the two each time they draw.
 import { fmtBytes, fmtSpeed, plural } from './format.js'
-import { parseMagnet, buildMagnet, libraryTrackers } from './codec.js'
+import { parseMagnet, libraryTrackers } from './codec.js'
+import { sourceOf } from './netitem.js'
 import { parseVersion, compareVersions } from './plugin-manifest.js'
 import { peersText, fromText } from './stages.js'
 
@@ -282,6 +283,7 @@ export function forgetPlan (t) {
 /**
  * The cached-and-kept overview. state: /state; has(hash): the library knows it.
  * -> { usage, keepDir, rows, known, totals: { cached, kept } }
+ *   a row's net: not a torrent (netitem.js), so /state is not enough to make a library item of it
  *   rows: torrents with something on disk or being fetched, most recently used first
  *   known: the other torrents the bridge remembers (magnet only), for adopting into the library
  */
@@ -291,10 +293,10 @@ export function overview (state, has = () => false) {
   let cached = 0; let kept = 0
   for (const t of torrents) {
     const sum = torrentSummary(t)
-    const row = { hash: t.infoHash, name: t.name || t.infoHash.slice(0, 12), magnet: t.magnet || '', inLibrary: !!has(t.infoHash), lastUsed: num(t.lastUsed), sum, t }
+    const row = { hash: t.infoHash, name: t.name || t.infoHash.slice(0, 12), magnet: t.magnet || '', inLibrary: !!has(t.infoHash), net: !!t.net, lastUsed: num(t.lastUsed), sum, t }
     cached += sum.cached; kept += sum.kept
     if (sum.cached > 0 || sum.keptFiles || sum.warming) rows.push(row)
-    else if (!row.inLibrary) known.push(row)
+    else if (!row.inLibrary && !row.net) known.push(row)
   }
   rows.sort((a, b) => b.lastUsed - a.lastUsed)
   return { usage: cacheUsage(state?.cache), keepDir: state?.keepDir || null, rows, known, totals: { cached, kept } }
@@ -371,11 +373,12 @@ export function trackersToRestore (items, torrents, done, max = RESTORE_MAX) {
   for (const e of items || []) {
     if (out.length >= max) break
     if (!e || typeof e.h !== 'string' || done.has(e.h) || !stored.has(e.h)) continue
+    if (sourceOf(e).net) continue // no torrent: it has no trackers
     const mine = libraryTrackers([], e.tr)
     if (!mine.length) continue
     const theirs = new Set((parseMagnet(stored.get(e.h))?.trackers || []).map(norm))
     const missing = mine.filter(t => !theirs.has(t))
-    if (missing.length) out.push({ hash: e.h, magnet: buildMagnet({ hash: e.h, trackers: missing }) })
+    if (missing.length) out.push({ hash: e.h, magnet: sourceOf({ h: e.h, tr: missing }).magnet })
   }
   return out
 }

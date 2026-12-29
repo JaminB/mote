@@ -6,7 +6,7 @@
 //   detail  IndexedDB (detail.js): full file lists and thumbnails, read when something is opened.
 //
 // Index document (format 3), one per torrent:
-//   { h, u, n, size, tr, added, opened, pos?, w?, ov?, fc?, mf?, nm?, t?, tc?, fb? }
+//   { h, u, n, size, tr, added, opened, pos?, w?, ov?, fc?, mf?, nm?, t?, tc?, fb?, nw? }
 //   u    last-updated stamp (docs.js says when it moves); tombstones are { h, u, x: 1 }
 //   fc   number of files in the torrent (absent: no file list yet)
 //   mf   the media files the catalog places: [[idx, path, length, x?], ...]; samples and every
@@ -16,6 +16,7 @@
 //   tc   [...file indexes whose picture is the file's own cover (embedded, attached, a poster.jpg beside it)],
 //        sorted: local to this browser. Absent: not known, taken for a frame captured while it played
 //   fb   the full file list is backed up to the bridge (sync.js): local to this browser
+//   nw   { n, s, d, k }: the item is no torrent (netitem.js), `h` only looks like an info-hash. In memory `net` is its network
 //   pos[idx] = [t, d, at]  resume point   w[idx] = at  watched   ov[idx] = manual identify
 //   ov[idx].use  'own' | 'looked': which side's picture and words go first (a choice, not an identify:
 //        { use } alone sets no type and settles no doubt)
@@ -45,6 +46,7 @@ import { parseFile, classifyTorrent } from './infer.js'
 import { applySupplied, suppliedOf } from './source-fields.js'
 import { markBooks } from './books.js'
 import { PICK_ANY } from './matchpick.js'
+import { networkOf } from './netitem.js'
 import { PlaylistStore, LIST_PREFIX, listDoc } from './playlist-store.js'
 import { LATE_PREFIX, dropLate, readLate, withoutNotes, writeLate } from './late.js'
 import { PLAYLIST_LIMITS, refuse, cleanPlaylist, playlistInfo, playlistId, songsOf, holds, makePlaylist, renamePlaylist, addSongs, removeSongs, moveSong } from './playlists.js'
@@ -83,6 +85,7 @@ let detail = createDetail(null)
 let index = null
 let items = new Map() // infohash -> entry (in memory)
 let tombs = new Map() // infohash -> tombstone document
+let nets = new Map() // id -> `nw` of items removed since the page began, none of them a torrent: a tombstone does not say so
 let cols = []; let colsU = 0
 let lists = new PlaylistStore(null) // the playlists (playlist-store.js), their tombstones too
 let listTimer = null // lists that did not fit are tried again
@@ -238,6 +241,8 @@ function fromV2 (s) {
 // source supplied (a plugin's note { md }, SOURCES.md) sits between the two: file names < supplied <
 // embedded tags (x) < the user's own identify (ov).
 export function derive (e) {
+  const net = networkOf(e)
+  if (net) e.net = net; else delete e.net
   if (!e.files) { delete e.cls; return }
   const md = e.pa ? suppliedOf(e.pa, { by: e.by })?.md : null
   if (!e.partial) {
@@ -334,7 +339,7 @@ function nonMedia (files) {
   return c
 }
 
-const DERIVED = ['files', 'partial', 'cls', 'th', 'nm', 'tx', 'tc']
+const DERIVED = ['files', 'partial', 'cls', 'th', 'nm', 'tx', 'tc', 'net']
 const omit = (o, keys) => { const r = { ...o }; for (const k of keys) delete r[k]; return r }
 
 function dehydrate (e) {
@@ -398,6 +403,13 @@ function settle (id) {
 }
 function settleAll () { for (const id of dirty) settle(id); dirty.clear() }
 
+// The item goes, its id stays known as no torrent's.
+function leave (id) {
+  const nw = items.get(id)?.nw
+  if (nw != null) nets.set(id, nw)
+  items.delete(id)
+}
+
 // A stored document (loaded, merged from another tab, or received from the bridge) -> memory.
 function adopt (id, doc) {
   if (!doc) { items.delete(id); tombs.delete(id); index?.remove(id); return }
@@ -408,7 +420,7 @@ function adopt (id, doc) {
     return
   }
   if (!HEX40.test(id)) return // a document kind from a newer page: kept in the store, untouched
-  if (D.isTomb(doc)) { items.delete(id); bad.delete(id); tombs.set(id, D.tomb(id, doc.u)); index?.remove(id); return }
+  if (D.isTomb(doc)) { leave(id); bad.delete(id); tombs.set(id, D.tomb(id, doc.u)); index?.remove(id); return }
   try {
     const e = hydrate(doc, detail.cachedFiles(id))
     items.set(id, e); tombs.delete(id); bad.delete(id)
@@ -419,7 +431,7 @@ function adopt (id, doc) {
 /* --------------------------------------------------------------- load/save */
 
 function reset () {
-  items = new Map(); tombs = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; own = new Map(); sent = []; left = false; taken = []; bad = new Map(); dirty = new Set()
+  items = new Map(); tombs = new Map(); nets = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; own = new Map(); sent = []; left = false; taken = []; bad = new Map(); dirty = new Set()
   readOnly = false; mode = 'index'; backup = null; rev++
   index = null
   clearTimeout(timer); timer = null
@@ -844,6 +856,8 @@ async function shedArt () {
 export const all = () => [...items.values()].sort((a, b) => (b.opened || 0) - (a.opened || 0))
 export const get = h => items.get(h)
 export const has = h => items.has(h)
+/** The network of an item that is no torrent, also of one removed since the page began; null: a torrent, or not known. */
+export const netOf = h => items.has(h) ? items.get(h).net || null : networkOf({ nw: nets.get(h) })
 /** Does this browser hold any picture for the torrent? */
 export const hasArt = h => { const e = items.get(h); return !!(e && (e.th || e.tx?.length || e.files?.some(f => f?.th))) }
 /** Is this file's picture its own cover (embedded, attached, a poster.jpg beside it), not a frame? false when not known. */
@@ -952,7 +966,7 @@ function saveFiles (e) {
 }
 
 export function upsert (h, patch) {
-  const cur = items.get(h) || { h, added: Date.now(), opened: Date.now() }
+  const cur = items.get(h) || { h, added: Date.now(), opened: Date.now(), ...(nets.has(h) && { nw: nets.get(h) }) }
   tombs.delete(h) // opening a removed torrent again brings it back
   Object.assign(cur, patch)
   if ('files' in patch) {
@@ -960,7 +974,7 @@ export function upsert (h, patch) {
     if (Array.isArray(patch.files)) { cur.partial = false; saveFiles(cur) } else { delete cur.files; delete cur.partial }
   }
   takePictures(cur)
-  if ('files' in patch || 'n' in patch) derive(cur)
+  if ('files' in patch || 'n' in patch || cur.nw != null) derive(cur)
   items.set(h, cur)
   changed(h)
   return cur
@@ -977,7 +991,7 @@ export function touch (h) { const e = items.get(h); if (e) { e.opened = Date.now
 // detail (file list, pictures) goes at once.
 export function remove (h) {
   if (!items.has(h) && !bad.has(h)) return
-  items.delete(h); bad.delete(h)
+  leave(h); bad.delete(h)
   tombs.set(h, D.tomb(h, 0))
   detail.remove(h)
   changed(h)
@@ -1336,7 +1350,7 @@ export async function applyImport ({ put = [], remove: gone = [], cols: nextCols
   for (const h of gone) {
     if (dropPlaylist(h)) { touched.push(h); removed++ }
     if (items.has(h) || bad.has(h)) {
-      items.delete(h); bad.delete(h)
+      leave(h); bad.delete(h)
       tombs.set(h, D.tomb(h, 0))
       detail.remove(h)
       touchIndex(h)
@@ -1414,6 +1428,14 @@ export function applyRemote (docs, sent = null) {
     const answer = sent?.has(id) && (local?.u ?? null) === sent.get(id)
     if (!answer && !D.wins(d, local)) continue
     if (local && D.canon(D.wire(local)) === D.canon(D.wire(d))) continue
+    if (home === store && local?.nw != null && d.nw == null && !D.isTomb(d)) {
+      // Every page keeps `nw`: this copy was made anew from the bare id by one that had not got the item (an old address opened
+      // before the first sync). Taken over, the item would be a torrent for every browser: ours goes on, stamped past it.
+      const ours = { ...local, u: D.stamp(Math.max(local.u || 0, d.u || 0)) }
+      home.put(id, ours); adopt(id, ours); applied.push(id)
+      stampListeners.forEach(fn => fn(id, 'normal'))
+      continue
+    }
     if (D.isTomb(d) && !local && D.expired(d)) continue // purged here long ago: nothing to delete
     const next = { ...d }
     if (local && !D.isTomb(d)) for (const k of D.LOCAL) if (local[k] != null) next[k] = local[k]

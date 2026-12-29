@@ -22,7 +22,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    browser holds and which of them are a file's own cover, never synced or exported; a file's override may hold `use`,
    the source the user chose for the item's details, and `pick`, the work the user picked by hand at a lookup site as that
    site's own short id, checked by `matchpick.js` (`movie:tt…`, `show:tm…`/`show:tt…`, `album:<digits>`, `book:OL…W`); both
-   sync and export as an edit; the playlists beside it, one key each,
+   sync and export as an edit; a document with `nw` is no torrent though its id looks like an info-hash: `sourceOf` in `netitem.js` alone
+   decides what an item is fetched as, never a magnet for such a one, and no page takes `nw` off a document; the playlists beside it, one key each,
    `mote:pl:<id>` with the id `_pl` + 12 letters, never in the library's segments: `playlist-store.js`, `playlists.js`: `{ h, u, n, c, r, e }`, at most
    200 lists of 1,000 songs, 240 KiB of UTF-8 each, 1.25 million stored characters together; checked again when read, synced like a torrent's
    document (two browsers changing one list at once: the last writer wins), exported with the edits. Its keys must never be one of `LOCAL` in
@@ -470,6 +471,8 @@ js/pcm.js       the converter's decisions: ffmpeg arguments (speed with the pitc
 js/peek.js      reading inside files when a torrent arrives: caps, byte meters, plan, queue (tested)
 js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
 js/playlists.js one playlist: every change to it, limits, cleaning a stranger's (tested)
+js/netitem.js   library items that are no torrent (`nw`): what an item is fetched as, why one cannot be fetched (tested; also over the
+                library of 0.10.2, `test/old-page.js`)
 js/libfile.js   library files (.mote): gzip'd v2 JSON, playlists with the edits, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
 js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
@@ -535,6 +538,8 @@ js/sources.js   the library merged with other bridges' lists: dedupe, origin, fi
 js/motelink.js  a pasted, typed or loaded Mote link: which dialog it opens; one with a key is never a search and leaves
                 the address before the bridge is asked (tested)
 js/playlink.js  play links: a code's row and time, the notice of a new device, the opening side's consent and errors, why not from a Mote (tested)
+js/uses.js      what this Mote is for: the use cases, how each stands (worked out from the bridge's answers, never stored), what turning
+                one on or off sends and says; only the ticks are stored, the pref `uses`; no page draws it yet (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading

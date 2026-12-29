@@ -106,7 +106,7 @@ export function needsPeek (f) {
 }
 
 /** Is there anything to read in this torrent? An entry without a file list needs its metadata first. */
-export const wantsPeek = e => !!e && (!Array.isArray(e.files) || e.files.some(needsPeek))
+export const wantsPeek = e => !!e && !e.net && (!Array.isArray(e.files) || e.files.some(needsPeek))
 
 const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })

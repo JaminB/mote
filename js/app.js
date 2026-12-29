@@ -1,6 +1,6 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
+import { parseMagnet, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
@@ -39,6 +39,7 @@ import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoi
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
+import { sourceOf, networksOf, netNeeds, NET_TEXT } from './netitem.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
 import { DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, DOOR_NOTE, noteStore, noticeNews, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
@@ -276,19 +277,45 @@ function attach (t) {
   whenReady(t).then(onReady).catch(() => {})
 }
 
-const magnetOf = hash => { const e = lib.get(hash); return buildMagnet({ hash, name: e?.n, trackers: e?.tr || [] }) }
+// An item that is no torrent (netitem.js), by the library or by the bridge: nothing may ask for its id as if it were an info-hash.
+const netOf = hash => lib.netOf(hash) || cacheTorrent(hash)?.net || null
+const NW = { list: undefined, asking: null } // the networks this connection's bridge speaks, asked where an item first needs it
+function askNetworks () {
+  if (engine.mode !== 'bridge' || NW.list !== undefined || NW.asking) return
+  const mine = NW.asking = engine.bridgeInfo().catch(() => null).then(info => {
+    if (NW.asking !== mine) return // the answer of the bridge before
+    NW.asking = null
+    if (info) { NW.list = networksOf(info); paintNets() }
+  })
+}
+/** Why it cannot be fetched, null for a torrent. */
+function notFetched (hash) {
+  const net = netOf(hash)
+  if (!net) return null
+  askNetworks()
+  return netNeeds(net, { bridge: engine.mode === 'bridge', networks: NW.list, app: !!HOST })
+}
+const paintNets = () => { for (const el of view.querySelectorAll('[data-net]')) setText(el, notFetched(el.dataset.net) || '') }
+// held, as a bridge that holds back: said where it is pressed, never as an error of its own. The one way to a magnet of an item.
+function magnetOf (hash) {
+  const why = notFetched(hash)
+  if (why) throw Object.assign(new Error(why), { held: true })
+  const e = lib.get(hash)
+  return sourceOf({ h: hash, n: e?.n, tr: e?.tr }).magnet
+}
 
 // bg: the background peek queue (the bridge then makes it wait while a stream plays). handles.js decides
 // who gets which object: a background add the user now wants becomes theirs (a stream elsewhere no longer
 // defers it, and the background queue no longer lets it go: gc does), and nobody is handed one that was
 // let go of or deferred.
-const connect = createConnector({
+const connectTorrent = createConnector({
   live: S.live,
   connecting: S.connecting,
   find: hash => engine.find(hash),
   add: (hash, bg) => engine.add(magnetOf(hash), { bg }),
   attach
 })
+const connect = async (hash, how) => { magnetOf(hash); return connectTorrent(hash, how) }
 
 function onReady (t) {
   const hash = t.infoHash
@@ -683,6 +710,8 @@ function pressDisk (a, refs, name) {
   DISK.pressed = now
   if (again) return
   if (a.id === 'resume' || a.id === 'retry') return resumeFiles(diskSet(refs).resume)
+  const whys = a.mode === 'stream' ? [] : [refs].flat().map(r => notFetched(r.h || r))
+  if (whys.length && whys.every(Boolean)) return toast(whys[0])
   const by = new Map()
   const stop = a.mode === 'stream'
   let words
@@ -1673,7 +1702,7 @@ function healthBars (lit, dash = false) {
  */
 function healthMark (hh, { need = 0, num = false, share = false, onDisk = false, own = false, asked = false } = {}) {
   // a library item is checked whatever trackers it names: the bridge reads its private flag and asks nothing then
-  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, own, inLib: lib.has(hh), asked })) return null
+  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, own, inLib: lib.has(hh), asked, net: netOf(hh) })) return null
   healthProbe()
   const el = h('span', { class: 'hm', 'aria-hidden': 'true', data: { hh, ...(need ? { need: String(Math.round(need)) } : {}), ...(num ? { num: '1' } : {}), ...(share ? { share: '1' } : {}) } })
   paintHealth(el)
@@ -1682,6 +1711,7 @@ function healthMark (hh, { need = 0, num = false, share = false, onDisk = false,
 }
 /** The item page's line: a button that opens why, or a quiet sentence when there is nothing to check. */
 function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } = {}) {
+  if (netOf(hh)) return h('p', { class: 'hline quiet', data: { net: hh } }, notFetched(hh))
   if (!lineWanted(hh, lib.has(hh))) return null // never for an item only another bridge holds
   if (engine.mode === 'bridge') healthProbe()
   const data = { hh, need: String(Math.round(need)), ...(local ? { local: '1' } : {}) }
@@ -1939,7 +1969,7 @@ function recheckBridge (ms, may, said = () => toast(recheckMessage(true))) {
     if (!found) return false
     const again = moveOver()
     renderMode()
-    healthReset() // another bridge, or this one again: ask what it checks
+    healthReset(); NW.list = undefined; NW.asking = null // another bridge, or this one again: ask what it checks
     said()
     const j = joinHere(); joinWaits = null
     if (j) askJoin(j)
@@ -2468,7 +2498,7 @@ async function handleShare (str, v) {
   let s
   try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); putPage(''); return showSection(parseRoute('')) }
   const cur = lib.get(s.hash)
-  lib.upsert(s.hash, { n: cur?.n || s.name, tr: libraryTrackers(cur?.tr, s.trackers) })
+  if (!netOf(s.hash)) lib.upsert(s.hash, { n: cur?.n || s.name, tr: libraryTrackers(cur?.tr, s.trackers) })
   if (s.time && s.file != null) S.start.set(key(s.hash, s.file), s.time)
   if (s.play) S.autoplay = { hash: s.hash, idx: s.file }
   putPage('#/t/' + s.hash)
@@ -2479,7 +2509,7 @@ async function openMagnet (uri) {
   const m = parseMagnet(uri)
   if (!m) return toast('Not a magnet link.', 'bad')
   const cur = lib.get(m.hash)
-  lib.upsert(m.hash, { n: cur?.n || m.name, tr: libraryTrackers(cur?.tr, m.trackers) })
+  if (!netOf(m.hash)) lib.upsert(m.hash, { n: cur?.n || m.name, tr: libraryTrackers(cur?.tr, m.trackers) })
   lib.touch(m.hash)
   const target = '#/t/' + m.hash
   if (location.hash === target) return route()
@@ -3383,7 +3413,7 @@ function diskRow (r) {
     h('div', { class: 'ract' },
       r.inLibrary
         ? ib('link', 'Share ' + r.name, () => openShare(r.hash, null), { tip: 'Share link', data: { k: 'ds:' + k } })
-        : h('button', { class: 'btn sec sm', type: 'button', data: { k: 'da:' + k }, onclick: () => { adopt(r.t); toast('Added to the library') } }, 'add to library'),
+        : !r.net && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'da:' + k }, onclick: () => { adopt(r.t); toast('Added to the library') } }, 'add to library'),
       r.t.magnet && ib('share', 'Copy magnet link of ' + r.name, () => copyText(r.t.magnet, 'Magnet link copied'), { tip: 'Copy magnet', data: { k: 'dm:' + k } }),
       sum.cached > 0 && ib('trash', 'Drop cached data of ' + r.name, () => dropCached(r.hash), { tip: 'Drop cached data', data: { k: 'dd:' + k } })))
 }
@@ -4527,7 +4557,7 @@ function updateLive () {
       V.cache.textContent = fmtBytes(sum ? sum.cached + sum.kept : t.downloaded)
     }
     // the same words as the player's loader (stages.js), so the two never disagree
-    const line = torrentLine({
+    const line = netOf(hash) ? { text: NET_TEXT.state, tone: 'off' } : torrentLine({
       torrent: !!t,
       connecting: S.connecting.has(hash),
       metadata: !!t?.ready,
@@ -4580,6 +4610,7 @@ function renderDiskBar () {
   const t = c === 'controls' ? cacheTorrent(hash) : null
   const sum = t ? torrentSummary(t, liveOf(hash)) : null
   const acts = sum ? torrentActions(sum) : []
+  if (!t && netOf(hash)) return box.replaceChildren() // nothing to warm or keep
   if (c === 'controls' && !t?.files?.length) return unknownDiskBar(hash, box)
   const k = c + '|' + (t ? 't' : '') + '|' + acts.map(a => a.id).join() + '|' + V.banner
   if (k !== V.diskKey) {
@@ -4641,6 +4672,16 @@ function updateRowDisk (hash, idx, r, fs, live) {
 // order: the order a song was reached in (playorder.js); without one, the song was pressed and brings its album.
 async function openFile (hash, idx, order) {
   adoptRemote(hash)
+  const why = notFetched(hash)
+  if (why) { // nothing is opened, and what plays goes on
+    for (const at of [S.hold, S.rate, S.exact, S.start]) at.delete(key(hash, idx))
+    S.going = null
+    toast(why)
+    if (S.cur !== hash || !/\/\d+$/.test(location.hash)) return
+    // the address asked for it: a film from before goes, and a second press says it again
+    if (theater.hidden) return putPage(href.torrent(hash))
+    return closeTheater(true)
+  }
   const e = lib.get(hash)
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
@@ -6949,6 +6990,7 @@ function listSongsFor (order) {
 // A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
 // revive false: goes past one whose torrent the user removed here, which a linked Mote still has.
 const inReach = ({ h: hh, i, q }, revive = true) => {
+  if (netOf(hh)) return 'away' // passed over, and it stays
   const here = isSong(hh, i)
   const who = !here && !!q && wholeCat().byRef.get(key(hh, i))?.kind === 'album' && whoLists(hh, sourcesOf())
   return reach({
@@ -7368,7 +7410,7 @@ function viewingPlayers () {
 function viewingNext () {
   const v = pageRoute().view
   const song = dockOn() && songNear({ at: audio.currentTime, duration: audio.duration, rate: audio.playbackRate }) && songAfter()
-  return [...(!document.hidden && (v === 'movie' || v === 'show') ? S.next : []), ...(song ? [song] : [])]
+  return [...(!document.hidden && (v === 'movie' || v === 'show') ? S.next : []), ...(song ? [song] : [])].filter(x => !netOf(x.h))
 }
 const nowLine = channelFor(window, 'now')
 let away = false // the app's screen is gone; document.hidden stays false while something plays
@@ -7512,6 +7554,8 @@ const handing = () => handed.waits(h => engine.liveStats(h)?.files, C.state?.cac
 async function saveFile (hash, idx, dirHandle) {
   const k = key(hash, idx)
   if (S.dl.has(k)) { S.dl.get(k).abort.abort(); return }
+  const why = notFetched(hash)
+  if (why) { toast(why); return false }
   S.saving.set(hash, (S.saving.get(hash) || 0) + 1) // from the press on: nothing else lets go of the torrent while it connects
   try { return await saveNow(hash, idx, dirHandle) } finally {
     const n = S.saving.get(hash) - 1
@@ -7563,6 +7607,8 @@ async function saveNow (hash, idx, dirHandle) {
 }
 
 async function saveAll (hash) {
+  const why = notFetched(hash)
+  if (why) return toast(why)
   let dir
   try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }) } catch { return }
   const e = lib.get(hash)
@@ -7574,6 +7620,7 @@ async function saveAll (hash) {
 /* -------------------------------------------------------------------- share */
 
 async function openShare (hash, idx, time = 0) {
+  if (netOf(hash)) return toast(NET_TEXT.share)
   const e = lib.get(hash) || {}
   const state = { play: idx != null || (e.files || []).some(f => f.m.kind === 'video' || f.m.kind === 'audio'), time: time > 0 }
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
@@ -7591,7 +7638,7 @@ async function openShare (hash, idx, time = 0) {
     time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
     e.n && opt('Include the name', 'longer link; the name loads from peers anyway', 'name'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
-      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(buildMagnet({ hash, name: e.n, trackers: shareTrackers(e.tr) })); toast('Magnet link copied') } }, 'Copy magnet'),
+      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, tr: shareTrackers(e.tr) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
   await refresh()
   url.focus(); url.select()
@@ -7725,6 +7772,8 @@ function pluginDeps () {
       // errors go back to the plugin (plugin-api.js), never as a toast of the page's own
       mode: async (hh, i, m) => {
         if (engine.mode !== 'bridge') throw new Error('warming and keeping need the bridge')
+        const why = notFetched(hh)
+        if (why) throw new Error(why)
         try { putTorrent(await engine.setMode(hh, i, m)) } catch (e) { throw new Error(bridgeError(e.status, e.message), { cause: e }) }
         await C.loading
         await refreshCache()
@@ -10158,6 +10207,7 @@ function remoteTile (e, held, shape) {
 // (until the torrent's own metadata replaces it) the file list. Nothing else crosses over.
 function openFromRemote (e) {
   const cur = lib.get(e.h)
+  if (cur?.net) return // no torrent here, whatever the other bridge took it for
   // a list cut short (cut) is never stored as the file list: the torrent's own metadata brings it
   lib.upsert(e.h, { n: cur?.n || e.n, tr: libraryTrackers(cur?.tr, e.tr), ...(cur?.files || e.cut ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })
 }
