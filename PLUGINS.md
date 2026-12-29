@@ -246,7 +246,7 @@ with a bridge that can do it, on the bridge's own computer; anywhere else both c
 
 `proxy.test(step, [{ host, port }, …])` tries one step at each address and answers in the order of the list. `host` is an IPv4
 address in numbers, never a name, and `port` 1024 or above. The first call after the page was loaded, or the plugin started, needs a
-**press** (a fresh one, as `open` does); those after it do not. An empty list asks nothing and only begins:
+**press** (a fresh one, as `open` does); those after it do not. An empty list asks nothing and only begins, also while another test runs:
 call that at the press, then read your lists. One call runs at a time, for all plugins together (`limit` meanwhile),
 at most 12 a minute, and one can take a minute: never wait for it inside `event()`, which has 10 s.
 
@@ -266,6 +266,8 @@ greet it, then ask again. After these three nothing is known about the address: 
 
 `proxy.propose({ host, port })` needs a press each time. Mote asks in its own words whether to use that proxy, tries it once more, and answers
 `set`, `declined` or `failed`. The plugin is never told why it failed, nor which proxy is in use.
+A proxy that was set stays set when the plugin is turned off or removed: torrents never go back to the normal connection by themselves.
+The user turns it off under **settings**, **torrent traffic**.
 
 What a test tells others: whoever is at an address sees the user's address, and which address and port you have tried is itself a message
 that somebody there can read. So a plugin with `proxy` can tell a stranger what it knows, also one that is not among its `hosts`; the

@@ -7,6 +7,7 @@
 // before the user has said so in Mote's dialog.
 import { PluginError } from './plugin-rpc.js'
 import { createBudget, BUDGETS } from './plugin-api.js'
+import { quoted } from './networks.js'
 
 export const STEPS = { greet: 32, check: 8, rate: 1 } // addresses of one call, as the bridge takes them
 // what the bridge may say of one address, and what it says beside it
@@ -17,7 +18,7 @@ const WORDS = {
 }
 export const PROXY_TEXT = {
   title: 'Use this free proxy?',
-  from: (at, plugin) => `${at}, suggested by “${plugin}”`,
+  from: (at, plugin) => `${at}, suggested by ${quoted(plugin)}`,
   who: 'A free proxy is a stranger’s computer. Whoever runs it sees your address, which torrents you fetch and which sites your plugins ask, and can keep a record. Peers and trackers see its address instead of yours. It encrypts nothing.',
   tries: 'Mote tries it first, through mote.watch and one.one.one.one. “Not caught tampering” does not mean safe.',
   soon: 'It will probably be slow and stop working soon. Then torrents stop; they do not go around it. A VPN or a proxy from a provider you chose is better.',
@@ -71,10 +72,10 @@ export function createPluginProxy (deps) {
     if (!Array.isArray(list) || list.length > STEPS[step]) throw err('bad-args', `"${step}" takes at most ${STEPS[step]} addresses`)
     const at = list.map(addressOf)
     can()
-    if (busy) throw err('limit', 'a test is still running')
+    if (busy && at.length) throw err('limit', 'a test is still running')
     if (!begun.has(s.pid)) pressed(s.pid, 'the first test works')
     begun.add(s.pid)
-    if (!at.length) return [] // only to begin: a plugin that reads its lists first would come too late with the press
+    if (!at.length) return [] // only to begin, also beside a running test: a plugin that reads its lists first would come too late with the press
     const budget = spent.get(s.pid) || spent.set(s.pid, createBudget(BUDGETS.proxyTest, deps.now)).get(s.pid)
     if (!budget.spend()) throw err('limit', `too many tests; try again in ${budget.wait()} s`)
     busy = true
@@ -114,7 +115,7 @@ export function createPluginProxy (deps) {
       begun.delete(pid)
       if (sheet?.s.pid === pid) sheet.close()
     },
-    /** Another bridge, or none. */
-    reset () { begun.clear() }
+    /** Another bridge, or none: what the dialog on the screen would set was meant for the last one. */
+    reset () { begun.clear(); sheet?.close() }
   }
 }

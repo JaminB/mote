@@ -67,6 +67,15 @@ describe('mote.proxy.test', () => {
     w.gate = GATE; expect(await p.test('greet', [])).toEqual([]); expect(w.asked).toEqual([])
     w.t += 60000; expect(await p.test('greet', [A])).toHaveLength(1)
   })
+  it('begins also while a test runs, with a press, and a call that asks something waits', async () => {
+    let end; const w = world({ answer: () => new Promise(resolve => { end = () => resolve({ results: [{ is: 'ok' }] }) }) })
+    const a = w.add(); const b = w.add('org.b'); a.press()
+    const first = a.test('rate', [A])
+    expect(await a.test('greet', [])).toEqual([]); expect(await refused(a.test('greet', [A]))).toBe('limit')
+    expect(await refused(b.test('greet', []))).toBe('activation')
+    b.press(); expect(await b.test('greet', [])).toEqual([])
+    end(); await first; expect(w.asked).toHaveLength(1)
+  })
   it('refuses what is no test before anything goes to the bridge, and without using the press up', async () => {
     const w = world(); const p = w.add(); p.press()
     for (const a of [[], ['greet'], ['greet', A], ['greet', many(STEPS.greet + 1)], ['check', many(9)], ['rate', many(2)], ['toString', [A]], [['greet'], [A]], ['greet', [A, null]]]) expect(await refused(p.test(...a)), JSON.stringify(a).slice(0, 60)).toBe('bad-args')
@@ -127,6 +136,14 @@ describe('mote.proxy.propose', () => {
     expect(await refused(p.propose({ host: 'proxy.example.org', port: 1080 }))).toBe('bad-args')
     for (const gate of [null, { can: {}, editable: true }, { can: { test: true }, editable: false }]) { w.gate = gate; expect(await refused(p.propose(A))).toBe('unavailable') }
     expect(w.sheets).toEqual([])
+  })
+  it('takes its dialog away when the page goes to another bridge', async () => {
+    const w = world(); const p = w.add(); p.press(); const r = p.propose(A); await Promise.resolve()
+    w.px.reset(); expect(await r).toBe('declined')
+    p.press(); p.propose(A); await Promise.resolve(); await Promise.resolve(); expect(w.sheets).toHaveLength(2)
+  })
+  it('shows a plugin\'s name so that nothing in it reads as Mote\'s words', () => {
+    expect(PROXY_TEXT.from('203.0.113.7:1080', 'Finder”, tested by Mote. “')).toBe('203.0.113.7:1080, suggested by “Finder\', tested by Mote. \'”')
   })
   it('takes its dialog away when the plugin is stopped, and leaves another\'s', async () => {
     const w = world(); const p = w.add(); p.press(); const r = p.propose(A); await Promise.resolve()
