@@ -608,7 +608,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 egress/ one gate for all traffic, built up in steps and not in use yet: rules.rs (every rule that can be turned, one
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
-                new crates and functions of the system too), the others hold a comment that says what comes there
+                new crates and functions of the system too), socks.rs (the SOCKS5 client over a stream it is given, opening none; its fake proxy for
+                tests, `testkit`; tested), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
