@@ -52,11 +52,6 @@ impl NetErr {
             NetErr::Protocol => "cut",
         }
     }
-
-    /// Is it asked again by itself, later?
-    pub fn again(self) -> bool {
-        !matches!(self, NetErr::Refused | NetErr::Gone | NetErr::Changed)
-    }
 }
 
 impl From<std::io::Error> for NetErr {
@@ -74,6 +69,7 @@ impl From<std::io::Error> for NetErr {
 pub struct Login {
     pub user: String,
     pub pass: String,
+    #[allow(dead_code)] // no driver with a typed address yet
     pub url: Option<String>,
 }
 
@@ -152,6 +148,7 @@ pub struct Incoming {
 pub enum Said {
     Ready,
     /// Signing in again after a break.
+    #[allow(dead_code)] // the test driver never signs in anew by itself
     Connecting,
     /// Our name there, as the network writes it: rows from it are our own files.
     Me(String),
@@ -362,16 +359,5 @@ mod tests {
         assert!(t.elapsed() < Duration::from_millis(900));
         g.source("ninth", &to).await.unwrap();
         assert!(t.elapsed() >= Duration::from_millis(990));
-    }
-
-    #[test]
-    fn what_is_asked_again() {
-        use NetErr::*;
-        for e in [Offline, Full, Unreachable, Timeout, Closed, Limit, Protocol] {
-            assert!(e.again(), "{e:?}");
-        }
-        for e in [Refused, Gone, Changed] {
-            assert!(!e.again(), "{e:?}");
-        }
     }
 }

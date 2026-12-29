@@ -1,12 +1,12 @@
 // Networks beside BitTorrent (#293): the generic layer. It names none. A driver (`drivers/`) knows its network's wire format and
 // nothing of Mote's cache, routes, plugins or library; every socket of it comes from the gate.
-#![allow(dead_code)] // until the routes are there
+// Until a real driver is in, a released build uses only part of it. The test build has one and shows what nothing uses.
+#![cfg_attr(not(test), allow(dead_code))]
 
+pub mod api;
 mod driver;
 mod drivers;
 mod facts;
-#[cfg(any(test, feature = "test-drivers"))]
-mod fake;
 mod handles;
 mod id;
 mod item;
@@ -16,8 +16,32 @@ mod registry;
 mod rules;
 mod settings;
 
+#[cfg(all(test, not(windows)))]
+mod route_tests;
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unordered_tests;
+
+pub use layer::Net;
+pub use registry::slots;
+
+/// The layer over the bridge's own folders. `cache` off: nothing outlives this run.
+pub fn start(
+    slots: Vec<layer::Slot>,
+    gate: &crate::egress::Gate,
+    dirs: &crate::paths::Dirs,
+    cache: bool,
+) -> std::sync::Arc<Net> {
+    let places = layer::Places {
+        cache: dirs.cache.clone(),
+        keep: dirs.keep.clone(),
+        data: cache.then(|| dirs.data.clone()),
+    };
+    Net::new(slots, gate.clone(), places)
+}
 
 /// A file at a source, as the network names it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

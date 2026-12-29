@@ -169,6 +169,8 @@ struct Live {
     left: u64,
     /// A read began it, so a small one is fetched to its end.
     finish: bool,
+    /// Paused while somebody read it: it waits with him. One paused before is fetched when it is played.
+    stopped: bool,
     jobs: Vec<Job>,
     next: u64,
     tries: u32,
@@ -195,6 +197,7 @@ impl Default for Live {
             reads: HashMap::new(),
             left: 0,
             finish: false,
+            stopped: false,
             jobs: Vec::new(),
             next: 0,
             tries: 0,
@@ -224,6 +227,8 @@ pub struct Around<'a> {
     pub starved: bool,
     /// Does a viewing lease name this file?
     pub watched: &'a dyn Fn(&str, usize) -> bool,
+    /// This computer's own addresses and ports.
+    pub own: &'a dyn Fn() -> Never,
 }
 
 /// The bodies of `POST /net/items`, checked for their form only.
@@ -291,7 +296,7 @@ impl Net {
         let ms = ms + self.ahead.load(std::sync::atomic::Ordering::Relaxed);
         ms
     }
-    fn facts(&self, n: usize) -> &'static Facts {
+    pub fn facts(&self, n: usize) -> &'static Facts {
         self.slots[n].driver.facts()
     }
     pub fn slot_of(&self, id: &str) -> Option<usize> {
@@ -408,8 +413,8 @@ impl Net {
         }
     }
 
-    fn sign_in(self: &Arc<Self>, st: &mut State, n: usize) {
-        let gate = NetGate::new(self.gate.clone(), Never::default());
+    fn sign_in(self: &Arc<Self>, st: &mut State, n: usize, never: Never) {
+        let gate = NetGate::new(self.gate.clone(), never);
         let x = &mut st.nets[n];
         x.signed = if x.tries == 0 {
             Signed::Connecting
@@ -474,7 +479,7 @@ impl Net {
                 let x = &mut st.nets[n];
                 (x.tries, x.retry_at, x.since) = (0, None, t);
             } else if word == "connecting" && x.run.is_none() && x.retry_at.is_none_or(|r| r <= t) {
-                self.sign_in(&mut st, n);
+                self.sign_in(&mut st, n, (around.own)());
             }
         }
         st.handles.sweep(now);
@@ -875,7 +880,12 @@ impl Net {
         self.st().items.contains_key(h)
     }
 
-    pub async fn make(self: &Arc<Self>, ask: Ask, mode: Mode) -> Result<Value, No> {
+    /// `limit`: the cache's; a list to keep there that is larger is refused.
+    pub async fn make(self: &Arc<Self>, ask: Ask, mode: Mode, limit: u64) -> Result<Value, No> {
+        let fits = |bytes: u64| match mode == Mode::Warm && bytes > limit {
+            true => Err(No::new(409, "too-large")),
+            false => Ok(()),
+        };
         if mode != Mode::Stream && self.places.data.is_none() {
             return Err(No::new(409, "cache-off"));
         }
@@ -901,6 +911,7 @@ impl Net {
                 if select.iter().any(|i| *i >= item.files.len()) {
                     return Err(No::new(400, "select"));
                 }
+                fits(select.iter().map(|i| item.files[*i].length).sum())?;
                 self.ready(n)?;
                 self.put(&id, item)?;
                 (id, select)
@@ -911,7 +922,10 @@ impl Net {
                 files,
                 count,
                 size,
-            } => self.of_handles(&who, folder, files, (count, size)).await?,
+            } => {
+                fits(size)?;
+                self.of_handles(&who, folder, files, (count, size)).await?
+            }
         };
         {
             let mut st = self.st();
@@ -932,6 +946,12 @@ impl Net {
         if let Some(i) = self.st().items.get(&h) {
             let k = super::id::text(&i.k);
             v["nw"] = json!({ "n": i.net, "s": i.source, "d": i.folder, "k": k });
+            // a name that was not UTF-8 is part of the id, and the document's list has to say it
+            for (n, f) in i.files.iter().enumerate() {
+                if let Some(raw) = &f.raw {
+                    v["files"][n]["raw"] = crate::nearby::hex(raw).into();
+                }
+            }
         }
         Ok(v)
     }
@@ -1135,6 +1155,7 @@ impl Net {
     pub fn item_json(&self, h: &str) -> Option<Value> {
         let st = self.st();
         let i = st.items.get(h)?;
+        let live = |n: usize| st.live.get(&(h.to_string(), n));
         let files: Vec<Value> = i
             .files
             .iter()
@@ -1143,8 +1164,9 @@ impl Net {
                 let at = f.kept.as_ref().and_then(|k| crate::paths::join_inside(&self.places.keep, k));
                 json!({
                     "index": n, "path": self.display(i, n), "length": f.length, "mode": f.mode, "have": f.here(),
-                    "complete": f.whole(), "held": f.held, "localPath": at.map(|p| p.display().to_string()),
-                    "copying": st.live.get(&(h.to_string(), n)).is_some_and(|l| l.busy),
+                    // not while it is still looked at: its check value may be wrong
+                    "complete": f.whole() && live(n).is_none_or(|l| l.jobs.is_empty()), "held": f.held, "localPath": at.map(|p| p.display().to_string()),
+                    "copying": live(n).is_some_and(|l| l.busy),
                 })
             })
             .collect();
@@ -1243,6 +1265,7 @@ impl Net {
                     continue;
                 }
                 f.held = held;
+                l.stopped = held && !l.reads.is_empty();
                 if held {
                     l.stop();
                 } else {
@@ -1259,6 +1282,21 @@ impl Net {
         let all: Vec<String> = self.st().items.keys().cloned().collect();
         for h in all {
             let _ = self.hold(&h, None, held);
+        }
+    }
+
+    /// Everything but what somebody reads.
+    pub fn hold_unread(&self) {
+        let unread: Vec<(String, usize)> = {
+            let st = self.st();
+            let read = |k: &(String, usize)| st.live.get(k).is_some_and(|l| !l.reads.is_empty());
+            let all = st.items.iter();
+            all.flat_map(|(h, i)| (0..i.files.len()).map(|n| (h.clone(), n)))
+                .filter(|k| !read(k))
+                .collect()
+        };
+        for (h, i) in unread {
+            let _ = self.hold(&h, Some(i), true);
         }
     }
 
@@ -1314,6 +1352,35 @@ impl Net {
         Ok(())
     }
 
+    /// The page is gone and there is no cache to keep them in.
+    pub fn forget_all(&self) {
+        let all: Vec<String> = self.st().items.keys().cloned().collect();
+        for h in all {
+            let _ = self.forget(&h, Some(false));
+        }
+    }
+
+    /// A file's name in its folder, its length, and whether all of it is here.
+    pub fn file(&self, h: &str, i: usize) -> Option<(String, u64, bool)> {
+        let st = self.st();
+        let f = st.items.get(h)?.files.get(i)?;
+        Some((f.name.clone(), f.length, f.whole()))
+    }
+
+    pub fn is_here(&self, h: &str, i: usize, at: u64) -> bool {
+        let st = self.st();
+        let f = st.items.get(h).and_then(|x| x.files.get(i));
+        f.is_some_and(|f| f.whole() || f.have.until(at) > at)
+    }
+
+    /// Paused, and nobody plays it.
+    pub fn held(&self, h: &str, i: usize) -> bool {
+        let st = self.st();
+        let l = st.live.get(&(h.to_string(), i));
+        let quiet = l.is_none_or(|l| l.stopped || l.reads.is_empty());
+        quiet && st.items.get(h).is_some_and(|x| x.files[i].held)
+    }
+
     fn unkeep(&self, rel: &std::path::Path) {
         if let Some(p) = crate::paths::join_inside(&self.places.keep, rel) {
             let _ = std::fs::remove_file(&p);
@@ -1364,10 +1431,11 @@ impl Net {
         let f = &st.items.get(h)?.files[i];
         let l = st.live.get(&(h.to_string(), i));
         let reads = l.is_some_and(|l| !l.reads.is_empty() || !l.jobs.is_empty());
-        if f.whole() || (f.mode == Mode::Stream && !reads && !f.held) {
+        let looked_at = l.is_none_or(|l| l.jobs.is_empty());
+        if (f.whole() && looked_at) || (f.mode == Mode::Stream && !reads && !f.held) {
             return None;
         }
-        if f.held {
+        if f.held && l.is_none_or(|l| l.stopped || l.reads.is_empty()) {
             return Some(("paused", None));
         }
         if !open {
@@ -1389,7 +1457,7 @@ impl Net {
     }
 
     /// Rows for "fetching now", as `downloads::snapshot` makes them for torrents, and the bytes a second of all.
-    pub fn downloads(&self, now_ms: u64) -> (Vec<Value>, u64) {
+    pub fn downloads(&self) -> (Vec<Value>, u64) {
         let (open, _) = self.gate.streams(Purpose::Net);
         let mut st = self.st();
         for l in st.live.values_mut() {
@@ -1440,7 +1508,6 @@ impl Net {
                 "eta": crate::downloads::eta(length.saturating_sub(have), rate),
             }));
         }
-        let _ = now_ms;
         (out, down)
     }
 
@@ -1500,7 +1567,7 @@ impl Net {
             let lingers = l.left > 0 && now - l.left < LINGER;
             let small = l.finish && ordered && f.length <= FINISH && f.have.sum() > 0;
             let background = f.mode != Mode::Stream && !around.starved;
-            if f.held
+            if (f.held && (l.stopped || !reads))
                 || !ready[n]
                 || l.failed.is_some()
                 || !(reads || background || small || lingers)
@@ -1806,7 +1873,8 @@ impl Net {
 // ---- reading ----
 
 /// What a read of a file that is not whole may be answered with at once.
-pub enum Can0 {
+#[derive(Debug, PartialEq, Eq)]
+pub enum May {
     Read,
     /// In line, at this place when it is known.
     Queued(Option<u32>),
@@ -1827,25 +1895,25 @@ pub struct Reader {
 }
 
 impl Net {
-    pub fn can_read(&self, h: &str, i: usize, at: u64) -> Can0 {
+    pub fn can_read(&self, h: &str, i: usize, at: u64) -> May {
         let (open, _) = self.gate.streams(Purpose::Net);
         let st = self.st();
         let Some(f) = st.items.get(h).and_then(|x| x.files.get(i)) else {
-            return Can0::Failed("gone");
+            return May::Failed("gone");
         };
         if f.kept.is_some() || f.have.until(at) > at {
-            return Can0::Read;
+            return May::Read;
         }
         if !open {
-            return Can0::Stopped;
+            return May::Stopped;
         }
         let Some(l) = st.live.get(&(h.to_string(), i)) else {
-            return Can0::Read;
+            return May::Read;
         };
         match (l.failed, l.jobs.first()) {
-            (Some(w), _) => Can0::Failed(w),
-            (_, Some(j)) if j.status == "queued" => Can0::Queued(j.place),
-            _ => Can0::Read,
+            (Some(w), _) => May::Failed(w),
+            (_, Some(j)) if j.status == "queued" => May::Queued(j.place),
+            _ => May::Read,
         }
     }
 
@@ -1890,6 +1958,7 @@ impl Drop for Reader {
         if let Some(l) = self.net.st().live.get_mut(&self.key) {
             l.reads.remove(&self.n);
             if l.reads.is_empty() {
+                l.stopped = false;
                 l.left = now.max(1);
             }
         }

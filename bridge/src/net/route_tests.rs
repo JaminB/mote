@@ -1,0 +1,612 @@
+// The routes, through the bridge's own router with its guard, over the invented network.
+
+use super::driver::Login;
+use super::drivers::example::Example;
+use super::layer::Slot;
+use super::tests::{folder, some, until, DIR, MB, WHO};
+use crate::egress::Gate;
+use crate::testnet::{flac, Fake};
+use crate::App;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{header, HeaderMap, Request};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio_stream::StreamExt;
+use tower::ServiceExt;
+
+const HERE: &str = "127.0.0.1:50000";
+/// A hash that is no item.
+const OTHER: &str = "00112233445566778899aabbccddeeff00112233";
+
+struct Bridge {
+    app: Arc<App>,
+    fake: Arc<Fake>,
+    gate: Gate,
+    dir: PathBuf,
+    beat: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.beat.abort();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Answer {
+    code: u16,
+    head: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+    fn says(&self, name: &str) -> &str {
+        let v = self.head.get(name).and_then(|v| v.to_str().ok());
+        v.unwrap_or("")
+    }
+    /// The code and the fixed word.
+    fn no(&self) -> (u16, String) {
+        let word = self.json()["error"].as_str().map(str::to_string);
+        (self.code, word.unwrap_or_else(|| self.text()))
+    }
+}
+
+impl Bridge {
+    async fn new() -> Bridge {
+        Self::with(u64::MAX).await
+    }
+
+    async fn with(limit: u64) -> Bridge {
+        let (fake, dir) = (Fake::start().await, folder());
+        for (n, name) in ["01 First.flac", "02 Second.flac"].iter().enumerate() {
+            fake.share(WHO, DIR, name, flac(MB + n, n as u8));
+        }
+        let mut app = crate::store::test_support::test_app(&dir, limit).await;
+        let gate = Gate::direct(&Default::default());
+        {
+            let a = Arc::get_mut(&mut app).unwrap();
+            let login = Login {
+                user: "example-owner".into(),
+                pass: "example-word".into(),
+                url: None,
+            };
+            let slot = Slot {
+                driver: Example::new(fake.addr),
+                login: Some(login),
+            };
+            a.token = "test-token".into();
+            a.gate = gate.clone();
+            a.net = super::start(vec![slot], &gate, &a.store.dirs, true);
+            std::fs::create_dir_all(&a.store.dirs.data).unwrap();
+            a.library = Some(crate::library::Library::open(&a.store.dirs.data, 1).unwrap());
+        }
+        let beat = tokio::spawn(super::api::run(app.clone()));
+        Bridge {
+            app,
+            fake,
+            gate,
+            dir,
+            beat,
+        }
+    }
+
+    async fn on() -> Bridge {
+        let b = Self::new().await;
+        b.turn_on().await;
+        b
+    }
+
+    async fn turn_on(&self) {
+        let r = self.ask("PUT", "/net/example", r#"{"on":true}"#).await;
+        assert_eq!((r.code, &r.json()["on"]), (200, &json!(true)));
+        until("ready", || self.net()["state"] == "ready").await;
+    }
+
+    fn net(&self) -> Value {
+        self.app.net.json()["networks"][0].clone()
+    }
+
+    async fn send(&self, req: axum::http::request::Builder, body: &str) -> Answer {
+        let peer: SocketAddr = HERE.parse().unwrap();
+        let req = req
+            .header(header::HOST, format!("127.0.0.1:{}", self.app.port))
+            .extension(ConnectInfo(peer))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let r = crate::api::router(self.app.clone())
+            .oneshot(req)
+            .await
+            .unwrap();
+        let (code, head) = (r.status().as_u16(), r.headers().clone());
+        let body = axum::body::to_bytes(r.into_body(), 64 << 20).await;
+        Answer {
+            code,
+            head,
+            body: body.unwrap().to_vec(),
+        }
+    }
+
+    async fn ask(&self, method: &str, path: &str, body: &str) -> Answer {
+        let uri = format!("/{}{path}", self.app.token);
+        self.send(Request::builder().method(method).uri(uri), body)
+            .await
+    }
+
+    async fn get(&self, path: &str) -> Answer {
+        self.ask("GET", path, "").await
+    }
+
+    async fn range(&self, path: &str, range: &str) -> Answer {
+        let uri = format!("/{}{path}", self.app.token);
+        let req = Request::builder().uri(uri).header(header::RANGE, range);
+        self.send(req, "").await
+    }
+
+    async fn rows(&self) -> Vec<Value> {
+        let q = r#"{"q":"example album","kind":"audio"}"#;
+        let r = self.ask("POST", "/net/example/search", q).await;
+        assert_eq!(r.code, 200, "{}", r.text());
+        let sid = r.json()["search"].as_str().unwrap().to_string();
+        let (mut out, mut after) = (Vec::new(), 0);
+        loop {
+            let at = format!("/net/search/{sid}?after={after}&limit=1&wait=5000");
+            let v = self.get(&at).await.json();
+            out.extend(v["items"].as_array().unwrap().clone());
+            after = v["next"].as_u64().unwrap();
+            if v["done"] == true {
+                assert_eq!(self.ask("DELETE", &at, "").await.code, 204);
+                assert_eq!(self.get(&at).await.no(), (404, "unknown".into()));
+                out.sort_by_key(|r| r["name"].to_string());
+                return out;
+            }
+        }
+    }
+
+    /// The first song as an item.
+    async fn item(&self, mode: &str) -> (String, Value) {
+        let row = self.rows().await[0].clone();
+        let b = json!({ "files": [row["file"]], "mode": mode, "count": 1, "size": row["size"], "by": "a-plugin" });
+        let r = self.ask("POST", "/net/items", &b.to_string()).await;
+        assert_eq!(r.code, 200, "{}", r.text());
+        let v = r.json();
+        (v["infoHash"].as_str().unwrap().into(), v)
+    }
+
+    fn file(&self, h: &str) -> Value {
+        self.app.net.item_json(h).unwrap()["files"][0].clone()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn from_the_facts_to_a_kept_file() {
+    let b = Bridge::new().await;
+    let v = b.get("/bridge").await.json();
+    assert_eq!(v["networks"], json!(["example"]));
+    let v = b.get("/net/drivers").await.json();
+    assert_eq!(v["drivers"][0]["name"], "Example");
+    assert_eq!(v["drivers"][0]["ordered"], true);
+    let v = b.get("/net").await.json();
+    assert_eq!(v["networks"][0]["state"], "off");
+    let q = r#"{"q":"example","kind":"any"}"#;
+    let r = b.ask("POST", "/net/example/search", q).await;
+    assert_eq!(r.no(), (409, "off".into()));
+    assert!(
+        b.fake.asked.lock().unwrap().is_empty(),
+        "off: nothing is said to it"
+    );
+
+    b.turn_on().await;
+    let (h, v) = b.item("stream").await;
+    assert_eq!((&v["net"], &v["magnet"]), (&json!("example"), &json!("")));
+    assert_eq!(v["nw"]["s"], WHO);
+    assert_eq!(b.fake.count("get"), 0);
+
+    // a play from the middle waits for the bytes before it
+    let want = flac(MB, 0);
+    let r = b.range(&format!("/t/{h}/0"), "bytes=500000-500009").await;
+    assert_eq!((r.code, &r.body[..]), (206, &want[500_000..500_010]));
+    assert_eq!(r.says("content-range"), format!("bytes 500000-500009/{MB}"));
+    let r = b.get(&format!("/t/{}/0?dl=1", h.to_uppercase())).await;
+    assert_eq!((r.code, r.body == want), (200, true));
+    assert_eq!(r.says("content-type"), "audio/flac");
+    assert_eq!(r.says("cache-control"), "no-store");
+    assert!(r
+        .says("content-disposition")
+        .contains("filename=\"01 First.flac\""));
+    let r = b.range(&format!("/t/{h}/0"), "bytes=2000000-").await;
+    assert_eq!(r.code, 416);
+    let v = b.get(&format!("/t/{h}/0/have")).await.json();
+    assert_eq!(v["ranges"], json!([[0, MB]]));
+    assert_eq!(
+        (&v["checking"], &v["complete"]),
+        (&json!(false), &json!(true))
+    );
+
+    let v = b.get("/state").await.json();
+    assert_eq!(v["torrents"][0]["infoHash"], h.as_str());
+    assert!(
+        v["torrents"][0].get("nw").is_none(),
+        "whose it is stays here"
+    );
+    assert_eq!(v["cache"]["used"], MB);
+
+    let r = b
+        .ask("PUT", &format!("/t/{h}/0/mode"), r#"{"mode":"keep"}"#)
+        .await;
+    assert_eq!(r.json()["files"][0]["mode"], "keep");
+    until("kept", || b.file(&h)["localPath"].is_string()).await;
+    assert!(b.get(&format!("/t/{h}/0")).await.body == want);
+    assert_eq!(b.ask("DELETE", &format!("/t/{h}"), "").await.code, 409);
+    let r = b.ask("DELETE", &format!("/t/{h}?kept=maybe"), "").await;
+    assert_eq!(r.code, 400);
+    let r = b.ask("DELETE", &format!("/t/{h}/0/kept"), "").await;
+    assert_eq!(r.code, 204);
+    assert_eq!(b.file(&h)["localPath"], Value::Null);
+    let r = b.ask("DELETE", &format!("/t/{h}?scope=cache"), "").await;
+    assert_eq!((r.code, b.app.net.is_item(&h)), (204, true));
+    let r = b.ask("DELETE", &format!("/t/{h}"), "").await;
+    assert_eq!((r.code, b.app.net.is_item(&h)), (204, false));
+    assert_eq!(b.get(&format!("/t/{h}/0")).await.code, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_token_there_is_nothing() {
+    let b = Bridge::on().await;
+    for (m, p) in [
+        ("GET", "/net"),
+        ("GET", "/net/drivers"),
+        ("PUT", "/net/example"),
+        ("POST", "/net/example/search"),
+        ("POST", "/net/browse"),
+        ("POST", "/net/items"),
+    ] {
+        let req = Request::builder().method(m).uri(format!("/wrong{p}"));
+        assert_eq!(b.send(req, "{}").await.code, 404, "{m} {p}");
+        let req = Request::builder()
+            .method(m)
+            .uri(format!("/{}{p}", b.app.token))
+            .header(header::ORIGIN, "https://other.example");
+        assert_eq!(b.send(req, "{}").await.code, 403, "{m} {p}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_routes_refuse() {
+    let b = Bridge::on().await;
+    let long = "x".repeat(5000);
+    let long = json!({ "q": long, "kind": "any" }).to_string();
+    let hundred = json!({ "files": vec!["nf_x"; 201], "count": 201, "size": 1 }).to_string();
+    let big = format!("{{\"folder\":\"{}\"}}", "x".repeat(130 * 1024));
+    let handle = b.rows().await[0]["file"].as_str().unwrap().to_string();
+    let as_file = json!({ "at": handle }).to_string();
+    for (m, path, body, code, word) in [
+        ("PUT", "/net/another", r#"{"on":true}"#, 404, "no-driver"),
+        ("PUT", "/net/example", r#"{"on":1}"#, 400, "on"),
+        ("PUT", "/net/example", r#"{"share":true}"#, 400, "share"),
+        ("PUT", "/net/example", r#"{"listen":true}"#, 400, "listen"),
+        ("PUT", "/net/example", r#"{"slots":2}"#, 400, "key"),
+        ("PUT", "/net/example", "[]", 400, "body"),
+        (
+            "POST",
+            "/net/another/search",
+            r#"{"q":"a","kind":"any"}"#,
+            404,
+            "no-driver",
+        ),
+        (
+            "POST",
+            "/net/example/search",
+            r#"{"q":"some words"}"#,
+            400,
+            "kind",
+        ),
+        (
+            "POST",
+            "/net/example/search",
+            r#"{"q":"some words","kind":"film"}"#,
+            400,
+            "kind",
+        ),
+        ("POST", "/net/example/search", r#"{"kind":"any"}"#, 400, "q"),
+        (
+            "POST",
+            "/net/example/search",
+            r#"{"q":"","kind":"any"}"#,
+            400,
+            "query",
+        ),
+        (
+            "POST",
+            "/net/example/search",
+            r#"{"q":"words","kind":"any","for":"me"}"#,
+            400,
+            "for",
+        ),
+        (
+            "POST",
+            "/net/example/search",
+            r#"{"q":"words","kind":"any","who":1}"#,
+            400,
+            "key",
+        ),
+        ("GET", "/net/search/ns_none", "", 404, "unknown"),
+        ("GET", "/net/search/ns_none?after=x", "", 400, "after"),
+        ("POST", "/net/browse", "{}", 400, "at"),
+        (
+            "POST",
+            "/net/browse",
+            r#"{"at":"nd_x","network":"example"}"#,
+            400,
+            "at",
+        ),
+        (
+            "POST",
+            "/net/browse",
+            r#"{"network":"another"}"#,
+            404,
+            "no-driver",
+        ),
+        (
+            "POST",
+            "/net/browse",
+            r#"{"network":"example"}"#,
+            400,
+            "no-top",
+        ),
+        ("POST", "/net/browse", r#"{"at":"nd_x"}"#, 404, "unknown"),
+        ("POST", "/net/browse", &as_file, 404, "unknown"),
+        ("POST", "/net/items", "{}", 400, "files"),
+        (
+            "POST",
+            "/net/items",
+            r#"{"files":[],"count":0,"size":0}"#,
+            400,
+            "files",
+        ),
+        ("POST", "/net/items", &hundred, 400, "files"),
+        ("POST", "/net/items", r#"{"files":["nf_x"]}"#, 400, "count"),
+        (
+            "POST",
+            "/net/items",
+            r#"{"folder":"nd_x","files":["nf_x"],"count":1,"size":1}"#,
+            400,
+            "files",
+        ),
+        (
+            "POST",
+            "/net/items",
+            r#"{"folder":"nd_x","count":1,"size":1}"#,
+            404,
+            "unknown",
+        ),
+        (
+            "POST",
+            "/net/items",
+            r#"{"folder":"nd_x","count":1,"size":1,"mode":"all"}"#,
+            400,
+            "mode",
+        ),
+        (
+            "POST",
+            "/net/items",
+            r#"{"folder":"nd_x","count":1,"size":1,"want":{}}"#,
+            400,
+            "key",
+        ),
+    ] {
+        let r = b.ask(m, path, body).await;
+        assert_eq!(r.no(), (code, word.into()), "{m} {path} {body:.80}");
+    }
+    assert_eq!(b.ask("POST", "/net/example/search", &long).await.code, 413);
+    assert_eq!(b.ask("POST", "/net/items", &big).await.code, 413);
+    // what may be said of the things that are not there yet
+    let r = b.ask("PUT", "/net/example", r#"{"share":false,"listen":false}"#);
+    assert_eq!(r.await.json()["on"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_budget_that_is_spent_says_when_to_ask_again() {
+    let b = Bridge::on().await;
+    let q = r#"{"q":"nothing like it","kind":"any"}"#;
+    for _ in 0..20 {
+        let r = b.ask("POST", "/net/example/search", q).await;
+        assert_eq!(r.code, 200, "{}", r.text());
+        let sid = r.json()["search"].as_str().unwrap().to_string();
+        b.ask("DELETE", &format!("/net/search/{sid}"), "").await;
+    }
+    let r = b.ask("POST", "/net/example/search", q).await;
+    assert_eq!(r.code, 429);
+    assert!((1..=60).contains(&r.says("retry-after").parse::<u64>().unwrap()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_the_gate_and_a_pause_on_the_byte_route() {
+    let b = Bridge::on().await;
+    b.fake.script(|s| s.queued = Some(7));
+    let (h, _) = b.item("warm").await;
+    let at = format!("/t/{h}/0");
+    let row = || {
+        let v = crate::store::refresh_downloads(&b.app);
+        v["items"][0]["files"][0].clone()
+    };
+    until("in line", || row()["status"] == "queued").await;
+    let r = b.get(&at).await;
+    assert_eq!(r.no(), (503, "in line, place 7".into()));
+    assert_eq!(
+        (r.says("x-mote-status"), r.says("retry-after")),
+        ("queued", "5")
+    );
+    let v = b.get("/downloads").await.json();
+    assert_eq!(
+        (&v["items"][0]["net"], &v["moved"]),
+        (&json!("example"), &json!([]))
+    );
+
+    // a pause gives the place up, a play fetches it all the same
+    let r = b.ask("POST", &format!("{at}/pause"), "").await;
+    assert_eq!(r.json()["items"][0]["files"][0]["status"], "paused");
+    assert_eq!(r.json()["held"], 1);
+    assert_eq!(b.ask("POST", &format!("{at}/pause"), "x").await.code, 400);
+    b.fake.script(|s| {
+        s.queued = None;
+        s.until = Some(100_000);
+    });
+    some().await;
+    assert_eq!(b.file(&h)["have"], 0);
+    let r = b.get(&format!("{at}?peek=1")).await;
+    assert_eq!(r.no(), (409, "paused".into()));
+    let r = b.range(&at, "bytes=0-9").await;
+    assert_eq!(r.code, 206);
+    until("again nothing", || row()["status"] == "paused").await;
+    let r = b.ask("POST", &format!("/t/{h}/resume"), "").await;
+    assert_ne!(r.json()["items"][0]["files"][0]["status"], "paused");
+
+    // all of it, and all but what is read
+    assert_eq!(b.ask("POST", "/downloads/stop", "").await.code, 200);
+    assert_eq!(b.file(&h)["held"], true);
+    assert_eq!(b.ask("POST", "/downloads/resume", "").await.code, 200);
+    assert_eq!(b.file(&h)["held"], false);
+    let but = r#"{"except":"watched"}"#;
+    assert_eq!(b.ask("POST", "/downloads/stop", but).await.code, 200);
+    assert_eq!(b.file(&h)["held"], true);
+    assert_eq!(b.ask("POST", "/downloads/resume", "").await.code, 200);
+
+    until("some", || {
+        b.file(&h)["have"] == 100_000 && row()["status"] == "fetching"
+    })
+    .await;
+    b.gate.stop(true);
+    let r = b.range(&at, "bytes=500000-").await;
+    assert_eq!((r.code, r.says("x-mote-status")), (503, "stopped"));
+    assert_eq!(r.says("retry-after"), "");
+    let r = b.range(&at, "bytes=0-9").await;
+    assert_eq!(r.code, 206, "what is here stays readable");
+    let gets = b.fake.count("get");
+    some().await;
+    assert_eq!(b.fake.count("get"), gets);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renderer_reads_an_item_by_its_ticket() {
+    let mut b = Bridge::new().await;
+    b.beat.abort();
+    let _ = (&mut b.beat).await;
+    until("alone", || Arc::strong_count(&b.app) == 1).await;
+    Arc::get_mut(&mut b.app).unwrap().lan = true;
+    b.beat = tokio::spawn(super::api::run(b.app.clone()));
+    b.turn_on().await;
+    let (h, _) = b.item("stream").await;
+    let r = b.ask("POST", &format!("/t/{h}/9/ticket"), "").await;
+    assert_eq!(r.no(), (404, "no such file".into()));
+    let now = crate::api::now() * 1000;
+    let ticket = crate::tickets::new_id().unwrap();
+    let mut t = b.app.tickets.lock().unwrap();
+    t.issue(ticket.clone(), &h, 0, now);
+    drop(t);
+    let r = b
+        .send(Request::builder().uri(format!("/s/{ticket}/x.flac")), "")
+        .await;
+    assert_eq!((r.code, r.body == flac(MB, 0)), (200, true));
+    assert_eq!(r.says("transfermode.dlna.org"), "Streaming");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn its_id_is_never_taken_for_a_torrents() {
+    let b = Bridge::on().await;
+    let (h, v) = b.item("stream").await;
+    let magnet = |h: &str| format!("magnet:?xt=urn:btih:{h}&tr=udp%3A%2F%2Ftracker.example%3A1");
+    let r = b.ask("POST", "/t", &magnet(&h)).await;
+    assert_eq!((r.code, &r.json()["net"]), (200, &json!("example")));
+    b.app
+        .health
+        .on
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let ids = json!({ "h": [h], "deep": false }).to_string();
+    let r = b.ask("POST", "/health", &ids).await;
+    assert_eq!((r.code, &r.json()["t"]), (200, &json!({})));
+
+    // no other Mote reads of it: the lists for guests and pairs are made of torrents
+    assert!(crate::api::share_torrents(&b.app).is_empty());
+
+    // only the library knows it
+    let doc = json!({ "h": h, "u": 5, "nw": v["nw"], "n": "A name" });
+    let push = json!({ "full": false, "items": [doc] }).to_string();
+    let r = b.ask("POST", "/library", &push).await;
+    assert_eq!(r.json()["rejected"], json!([]), "{}", r.text());
+    assert_eq!(b.ask("DELETE", &format!("/t/{h}"), "").await.code, 204);
+    let r = b.ask("POST", "/t", &magnet(&h)).await;
+    assert_eq!(r.no(), (409, "net-item".into()));
+    assert!(b.app.store.entry(&h).is_none() && b.app.session.with_torrents(|t| t.count()) == 0);
+    assert!(super::api::not_a_torrent(&b.app, &h) && !super::api::not_a_torrent(&b.app, OTHER));
+
+    // and out of the library it comes back
+    let list = [("01 First.flac", MB), ("02 Second.flac", MB + 1)];
+    let body = |list: Value| json!({ "h": h, "nw": v["nw"], "list": list, "select": [0] });
+    let mut more = body(json!(list));
+    more["want"] = json!({});
+    for (bad, word) in [
+        (body(json!([["01 First.flac", 5]])), "id"),
+        (body(json!([["01 First.flac"]])), "list"),
+        (body(json!([["01 First.flac", 5, "xy"]])), "list"),
+        (more, "key"),
+    ] {
+        let r = b.ask("POST", "/net/items", &bad.to_string()).await;
+        assert_eq!(r.no(), (400, word.into()));
+    }
+    let good = body(json!(list)).to_string();
+    let r = b.ask("POST", "/net/items", &good).await;
+    assert_eq!((r.code, &r.json()["infoHash"]), (200, &json!(h)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_counts_against_the_cache_and_gives_way() {
+    let b = Bridge::with(MB as u64 + 10).await;
+    b.turn_on().await;
+    let rows = b.rows().await;
+    let (a, c) = (&rows[0], &rows[1]);
+    let both = json!({ "files": [a["file"], c["file"]], "count": 2, "size": 2 * MB + 1 });
+    let r = b.ask("POST", "/net/items", &both.to_string()).await;
+    assert_eq!(r.no(), (409, "too-large".into()));
+    let (h, _) = b.item("warm").await;
+    until("whole", || b.file(&h)["complete"] == true).await;
+    let r = b
+        .ask("PUT", &format!("/t/{h}/mode"), r#"{"mode":"warm"}"#)
+        .await;
+    assert_eq!(r.code, 409, "both files are more than the cache");
+    crate::store::tick(&b.app).await;
+    assert_eq!(b.file(&h)["complete"], true, "inside the limit");
+    b.app.store.set_limit(1000);
+    crate::store::tick(&b.app).await;
+    assert_eq!((&b.file(&h)["have"], b.app.net.state().1), (&json!(0), 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_message_of_the_events_has_the_networks() {
+    let b = Bridge::on().await;
+    let peer: SocketAddr = HERE.parse().unwrap();
+    let req = Request::builder()
+        .uri(format!("/{}/events", b.app.token))
+        .header(header::HOST, format!("127.0.0.1:{}", b.app.port))
+        .extension(ConnectInfo(peer))
+        .body(Body::empty())
+        .unwrap();
+    let r = crate::api::router(b.app.clone())
+        .oneshot(req)
+        .await
+        .unwrap();
+    let mut body = r.into_body().into_data_stream();
+    let first = body.next().await.unwrap().unwrap();
+    let text = String::from_utf8_lossy(&first).into_owned();
+    let v: Value = serde_json::from_str(text.trim().strip_prefix("data: ").unwrap()).unwrap();
+    assert_eq!(v["_net"]["networks"][0]["state"], "ready");
+    assert!(!text.contains("example-word"), "never the password");
+}

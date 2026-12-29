@@ -12,7 +12,7 @@ pub async fn slots() -> Vec<Slot> {
 /// The invented network with its server in this very program, to try the page by hand. In no released build.
 #[cfg(feature = "test-drivers")]
 async fn example() -> Slot {
-    use super::fake::{flac, Fake};
+    use crate::testnet::{flac, Fake};
     let f = Fake::start().await;
     for (n, name) in ["01 First.flac", "02 Second.flac", "03 Third.flac"]
         .iter()

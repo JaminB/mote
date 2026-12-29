@@ -2,12 +2,12 @@
 
 use super::driver::Login;
 use super::drivers::example::Example;
-use super::fake::{flac, Fake};
 use super::handles::Asker;
 use super::layer::*;
 use crate::cache::Mode;
 use crate::egress::Gate;
 use crate::settings::Settings;
+use crate::testnet::{flac, Fake};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
-const WHO: &str = "example-person";
-const DIR: &str = "Music\\Example Artist\\Example Album";
-const MB: usize = 1 << 20;
+pub(super) const WHO: &str = "example-person";
+pub(super) const DIR: &str = "Music\\Example Artist\\Example Album";
+pub(super) const MB: usize = 1 << 20;
 
 struct Kit {
     net: Arc<Net>,
@@ -35,7 +35,7 @@ impl Drop for Kit {
     }
 }
 
-fn folder() -> PathBuf {
+pub(super) fn folder() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let d = std::env::temp_dir().join(format!("mote-net-{}-{n}", std::process::id()));
@@ -64,7 +64,7 @@ fn bridge(fake: &Fake, gate: &Gate, dir: &std::path::Path, data: bool) -> Arc<Ne
     Net::new(vec![slot], gate.clone(), places)
 }
 
-fn beating(net: &Arc<Net>, starved: &Arc<AtomicBool>) -> tokio::task::JoinHandle<()> {
+pub(super) fn beating(net: &Arc<Net>, starved: &Arc<AtomicBool>) -> tokio::task::JoinHandle<()> {
     let (net, starved) = (net.clone(), starved.clone());
     tokio::spawn(async move {
         loop {
@@ -72,6 +72,7 @@ fn beating(net: &Arc<Net>, starved: &Arc<AtomicBool>) -> tokio::task::JoinHandle
             net.tick(&Around {
                 starved: starved.load(Ordering::Relaxed),
                 watched: &|_, _| false,
+                own: &Default::default,
             });
         }
     })
@@ -157,7 +158,7 @@ impl Kit {
             count: 1,
             size: row["size"].as_u64().unwrap(),
         };
-        let v = self.net.make(ask, mode).await.unwrap();
+        let v = self.net.make(ask, mode, u64::MAX).await.unwrap();
         (v["infoHash"].as_str().unwrap().into(), v)
     }
 
@@ -166,7 +167,7 @@ impl Kit {
     }
 
     fn row(&self, h: &str) -> Value {
-        let (rows, _) = self.net.downloads(0);
+        let (rows, _) = self.net.downloads();
         let row = rows.iter().find(|r| r["infoHash"] == h);
         row.map_or(Value::Null, |r| r["files"][0].clone())
     }
@@ -176,8 +177,9 @@ impl Kit {
     }
 }
 
-async fn until(what: &str, mut ok: impl FnMut() -> bool) {
-    for _ in 0..500 {
+pub(super) async fn until(what: &str, mut ok: impl FnMut() -> bool) {
+    // long: a disk under load takes seconds to sync one file
+    for _ in 0..3000 {
         if ok() {
             return;
         }
@@ -186,7 +188,7 @@ async fn until(what: &str, mut ok: impl FnMut() -> bool) {
     panic!("never: {what}");
 }
 
-async fn some() {
+pub(super) async fn some() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
@@ -336,6 +338,7 @@ async fn it_is_tried_again_later_and_what_was_refused_is_not() {
         k.later(41_000);
         until("again", || k.fake.count("get") == n).await;
     }
+    until("waits", || k.row(&h)["status"] == "waiting").await;
     k.fake.script(|s| s.no = Some("gone"));
     k.later(3_700_000);
     until("failed", || k.row(&h)["status"] == "failed").await;
@@ -358,7 +361,7 @@ async fn their_line_is_shown_and_somebody_who_leaves_ends_it() {
     let r = k.net.read(&h, 0, 0, true).unwrap();
     until("in line", || k.row(&h)["status"] == "queued").await;
     assert_eq!(k.row(&h)["place"], 7);
-    assert!(matches!(k.net.can_read(&h, 0, 0), Can0::Queued(Some(7))));
+    assert!(matches!(k.net.can_read(&h, 0, 0), May::Queued(Some(7))));
     drop(r);
     k.later(31_000);
     until("ended", || k.row(&h) == Value::Null).await;
@@ -392,9 +395,9 @@ async fn the_gate_stops_all_of_it_and_opens_it_again() {
     k.state("stopped").await;
     assert_eq!(k.net.json()["networks"][0]["why"], "gate");
     until("said", || k.row(&h)["status"] == "stopped").await;
-    assert!(matches!(k.net.can_read(&h, 0, 500_000), Can0::Stopped));
+    assert!(matches!(k.net.can_read(&h, 0, 500_000), May::Stopped));
     // what is here can still be read
-    assert!(matches!(k.net.can_read(&h, 0, 5), Can0::Read));
+    assert!(matches!(k.net.can_read(&h, 0, 5), May::Read));
     let asked = k.fake.asked.lock().unwrap().len();
     k.fake.script(|s| s.until = None);
     k.later(3_600_000);
@@ -413,7 +416,10 @@ async fn the_gate_stops_all_of_it_and_opens_it_again() {
         count: 1,
         size: handle["size"].as_u64().unwrap(),
     };
-    assert_eq!(k.net.make(ask, Mode::Warm).await.unwrap_err().1, "stopped");
+    assert_eq!(
+        k.net.make(ask, Mode::Warm, u64::MAX).await.unwrap_err().1,
+        "stopped"
+    );
     let _r = k.net.read(&h, 0, 500_000, true).unwrap();
     k.net.turn(0, false);
     k.net.turn(0, true);
@@ -485,17 +491,28 @@ async fn browse_a_person_a_folder_and_fetch_it_whole() {
         size,
     };
     assert_eq!(
-        k.net.make(ask(2, size), Mode::Warm).await.unwrap_err(),
+        k.net
+            .make(ask(2, size), Mode::Warm, u64::MAX)
+            .await
+            .unwrap_err(),
         No(409, "changed", None)
     );
-    let v = k.net.make(ask(3, size), Mode::Warm).await.unwrap();
+    let v = k
+        .net
+        .make(ask(3, size), Mode::Warm, u64::MAX)
+        .await
+        .unwrap();
     let h = v["infoHash"].as_str().unwrap().to_string();
     until("all of it", || {
         (0..3).all(|i| k.file(&h, i)["complete"] == true)
     })
     .await;
     // the same folder again is the same item
-    let v = k.net.make(ask(3, size), Mode::Keep).await.unwrap();
+    let v = k
+        .net
+        .make(ask(3, size), Mode::Keep, u64::MAX)
+        .await
+        .unwrap();
     assert_eq!(v["infoHash"], h.as_str());
 }
 
@@ -536,7 +553,7 @@ async fn a_long_folder_comes_in_pages_and_is_not_fetched_as_one() {
         size: 6_000,
     };
     assert_eq!(
-        k.net.make(ask, Mode::Warm).await.unwrap_err(),
+        k.net.make(ask, Mode::Warm, u64::MAX).await.unwrap_err(),
         No(409, "too-large", None)
     );
 }
@@ -608,7 +625,7 @@ async fn an_item_out_of_the_library() {
             No(400, "select", None),
         ),
     ] {
-        assert_eq!(k.net.make(ask, Mode::Warm).await.unwrap_err(), no);
+        assert_eq!(k.net.make(ask, Mode::Warm, u64::MAX).await.unwrap_err(), no);
     }
     assert!(!k.net.is_item(&h));
     // in any order
@@ -616,7 +633,7 @@ async fn an_item_out_of_the_library() {
     l.reverse();
     let v = k
         .net
-        .make(doc("example", WHO, l, vec![1]), Mode::Warm)
+        .make(doc("example", WHO, l, vec![1]), Mode::Warm, u64::MAX)
         .await
         .unwrap();
     assert_eq!(v["infoHash"], h.as_str());
@@ -845,7 +862,7 @@ async fn without_a_cache_it_only_plays() {
         size: 1,
     };
     assert_eq!(
-        net.make(ask(), Mode::Warm).await.unwrap_err(),
+        net.make(ask(), Mode::Warm, u64::MAX).await.unwrap_err(),
         No(409, "cache-off", None)
     );
     beat.abort();

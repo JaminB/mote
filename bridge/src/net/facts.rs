@@ -28,6 +28,7 @@ pub enum Sources {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
+#[allow(dead_code)] // all the page knows; the drivers here need not say each
 pub enum AccountKind {
     None,
     UserPass,
@@ -36,6 +37,7 @@ pub enum AccountKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[allow(dead_code)]
 pub enum MadeUp {
     Allowed,
     Unsaid,
@@ -119,11 +121,6 @@ pub struct Facts {
 impl Facts {
     pub fn can(&self, c: Can) -> bool {
         self.can.contains(&c)
-    }
-
-    /// Can whoever carries the connection read it? Then a proxy that a plugin found may not carry it.
-    pub fn clear(&self) -> bool {
-        self.clear_login || self.clear_data
     }
 }
 

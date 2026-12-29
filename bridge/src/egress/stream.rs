@@ -5,7 +5,7 @@
 // both cannot be reached neither can fetch from the other, and a network whose server only tells people to come to us
 // gives nothing. A driver has to live with dialling out alone; it does so behind a proxy too, where a listener never
 // comes, because it would give away the address the proxy hides.
-#![allow(dead_code)] // until the layer dials (net/)
+#![cfg_attr(not(test), allow(dead_code))] // until a released build has a driver (net/)
 
 use super::gate::{Gate, GateErr};
 use super::way::{self, Pass, Purpose, Route, Way};

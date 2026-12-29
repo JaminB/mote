@@ -994,6 +994,10 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                 .as_id20()
                 .ok_or_else(|| Fail::BadRequest("magnet has no v1 info-hash".into()))?;
             let h = hex(id);
+            #[cfg(feature = "networks")]
+            if let Some(answer) = crate::net::api::instead(app, &h) {
+                return answer;
+            }
             // Checked before librqbit sees any of them: it announces to a magnet's trackers
             // while it fetches metadata.
             let checked = checked_trackers(app, &h, &m.trackers).await;
@@ -1706,6 +1710,12 @@ pub fn state_json(app: &App) -> Value {
         used += cached_of(&p.0, &e);
         torrents.push(torrent_json_of(app, &hx, &e, h.as_ref(), p));
     }
+    #[cfg(feature = "networks")]
+    {
+        let (items, bytes) = app.net.state();
+        torrents.extend(items);
+        used += bytes;
+    }
     json!({
         "cache": {
             "dir": app.store.dirs.cache.display().to_string(),
@@ -1862,6 +1872,8 @@ pub async fn tick(app: &App) {
             app.store.forget_runtime(id, Gone::Torrent);
         }
         app.store.activity.lock().unwrap().clear();
+        #[cfg(feature = "networks")]
+        app.net.forget_all();
         return;
     }
     app.pull
@@ -1900,6 +1912,10 @@ pub async fn tick(app: &App) {
             let saving = app.store.saves.begun(id);
             rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin, saving));
         }
+        #[cfg(feature = "networks")]
+        rows.extend(
+            (app.net.sizes().into_iter()).map(|(h, bytes, used, pin)| (h, bytes, used, pin, false)),
+        );
         let items: Vec<CacheItem> = rows
             .iter()
             .map(|(h, b, l, p, s)| CacheItem {
@@ -1916,6 +1932,11 @@ pub async fn tick(app: &App) {
             .collect();
         for hx in evict {
             logln!("Cache over its limit: evicting {hx}");
+            #[cfg(feature = "networks")]
+            if app.net.is_item(&hx) {
+                let _ = app.net.drop_cache(&hx);
+                continue;
+            }
             if let Err(e) = drop_cache_locked(app, &hx).await {
                 elogln!("cache: evicting {hx}: {}", e.logged());
             }
@@ -2541,19 +2562,33 @@ mod tests {
         assert_eq!(n, 2, "info_json and housekeeping only");
     }
 
+    /// The source directories but `store/`: each module's, and one for each network driver.
+    fn source_dirs(src: &Path) -> Vec<PathBuf> {
+        let drivers = src.join("net").join("drivers");
+        let of_driver = std::fs::read_dir(&drivers).into_iter().flatten().flatten();
+        let mut out = vec![src.into(), src.join("egress"), src.join("net")];
+        out.extend(of_driver.map(|f| f.path()).filter(|p| p.is_dir()));
+        out.push(drivers);
+        out.retain(|d| d.is_dir());
+        out
+    }
+
     /// `sources`, of the source directory `src`.
     fn sources_in(src: &Path) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
-        let gate = std::fs::read_dir(src.join("egress")).into_iter().flatten();
-        for f in std::fs::read_dir(src).unwrap().chain(gate) {
+        let dirs = source_dirs(src);
+        for f in dirs.iter().flat_map(|d| std::fs::read_dir(d).unwrap()) {
             let p = f.unwrap().path();
             if p.is_dir() {
-                // a module directory would be skipped: `store/` is read below, `egress/` here, nothing else is
-                let known = p == src.join("store") || p == src.join("egress");
+                // a module directory would be skipped: `store/` is read below, those of `source_dirs` here, nothing else is
+                let known = p == src.join("store") || dirs.contains(&p);
                 assert!(known, "{}", p.display());
                 continue;
             }
-            if p.extension() != Some(std::ffi::OsStr::new("rs")) {
+            // the networks' tests stand in files of their own
+            let name = p.file_name().unwrap().to_str().unwrap();
+            let tests = p.starts_with(src.join("net")) && name.ends_with("tests.rs");
+            if tests || p.extension() != Some(std::ffi::OsStr::new("rs")) {
                 continue;
             }
             let whole = squeeze(&std::fs::read_to_string(&p).unwrap());
@@ -2639,17 +2674,27 @@ mod tests {
         std::fs::write(d.join("egress").join("a.rs"), "fn b() {}").unwrap();
         let names: Vec<_> = sources_in(&d).into_iter().map(|s| s.0).collect();
         assert_eq!(names, ["a.rs", "egress/a.rs", "store"]);
+        let driver = d.join("net").join("drivers").join("x");
+        std::fs::create_dir_all(&driver).unwrap();
+        std::fs::write(driver.join("mod.rs"), "fn c() {}").unwrap();
+        std::fs::write(d.join("net").join("some_tests.rs"), "fn t() {}").unwrap();
+        let names: Vec<_> = sources_in(&d).into_iter().map(|s| s.0).collect();
+        let all = ["a.rs", "egress/a.rs", "net/drivers/x/mod.rs", "store"];
+        assert_eq!(names, all);
         std::fs::write(d.join("store").join("mod.rs"), "fn other() {}").unwrap();
         assert!(
             std::panic::catch_unwind(|| sources_in(&d)).is_err(),
             "no take_out"
         );
         std::fs::write(d.join("store").join("mod.rs"), "async fn take_out() {}").unwrap();
-        std::fs::create_dir_all(d.join("net")).unwrap();
-        assert!(
-            std::panic::catch_unwind(|| sources_in(&d)).is_err(),
-            "net/ skipped"
-        );
+        for other in ["other", "net/other", "net/drivers/x/other"] {
+            std::fs::create_dir_all(d.join(other)).unwrap();
+            assert!(
+                std::panic::catch_unwind(|| sources_in(&d)).is_err(),
+                "{other}/ skipped"
+            );
+            std::fs::remove_dir(d.join(other)).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2701,7 +2746,7 @@ mod tests {
         assert_eq!(after_tests(&then), ["const X: u8 = 1;"], "not one after it");
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = 0;
-        for dir in [src.clone(), src.join("store"), src.join("egress")] {
+        for dir in source_dirs(&src).into_iter().chain([src.join("store")]) {
             for f in std::fs::read_dir(dir).unwrap() {
                 let p = f.unwrap().path();
                 if p.extension() != Some(std::ffi::OsStr::new("rs")) {

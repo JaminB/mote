@@ -1,4 +1,5 @@
 // The other side of the test drivers, on this machine: a server, persons and their files, and what a hostile one does.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use serde_json::{json, Value};
 use std::net::SocketAddr;

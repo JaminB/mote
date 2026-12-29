@@ -1,5 +1,5 @@
 // An invented network, for tests: persons who hold lists, an account that its first sign-in makes, a line at each source, and files that
-// arrive from their start only. One JSON object a line; its server and its persons are all `net/fake.rs`, on this machine.
+// arrive from their start only. One JSON object a line; its server and its persons are all `testnet.rs`, on this machine.
 
 use crate::egress::Dest;
 use crate::net::driver::*;

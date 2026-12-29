@@ -53,8 +53,8 @@ pub struct Item {
     pub files: Vec<File>,
 }
 
-fn hex_of(s: &str) -> Option<Vec<u8>> {
-    let ok = s.len() % 2 == 0
+pub fn hex_of(s: &str) -> Option<Vec<u8>> {
+    let ok = s.len().is_multiple_of(2)
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let two = |i| u8::from_str_radix(&s[i..i + 2], 16).ok();

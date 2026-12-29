@@ -58,6 +58,8 @@ jobs:
           workspaces: bridge
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # the build with the invented network inside, to try the page by hand; no release has it
+      - run: cargo clippy --locked --features test-drivers -- -D warnings
       # The relay proofs (real librqbit sessions, Linux only) run on their own with their output
       # shown: what they measured is the point of them.
       - run: cargo test --locked -- --skip relay_proof_

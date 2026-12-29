@@ -632,7 +632,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 store/ is one module in files: mod.rs (`Store`, the index, add, forget, apply, tick, reconcile,
                 the per-torrent record `Runtime` (`private`, bytes fetched) and `forget_runtime`, the one place a
                 dropped or forgotten torrent's runtime state is cleared (a test names every `Store` field), the
-                `Held:` line (`note_held`), the source scans, which read every file of `store/` and `egress/` and fail on any other directory), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
+                `Held:` line (`note_held`), the source scans, which read every file of `store/`, `egress/` and `net/` and fail on any other directory), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
                 every state decision asks it, tested as a table), `take_out` -> `Removed` (the only way a torrent
                 leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
@@ -652,6 +652,12 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 which way a socket connected to `PROBES` would leave, and being told of a change; it sends nothing), tie.rs (a socket tied to an
                 adapter; tested on loopback), proxied.rs (the watch over the proxy: greetings, pauses, tampering checks; trying one out
                 before it is stored; tested against `testkit` in paused time), the others hold a comment that says what comes there
+                net/ networks beside BitTorrent (#293), the feature `networks`: layer.rs does the work for all of them (sign-in, searches,
+                lists, items, the one place that fetches their files, waiting reads), api.rs the routes and where the rest of the bridge asks
+                it, driver.rs the trait and all that a driver gets, facts.rs what a network is and which endings may be fetched, rules.rs the limits on what strangers send,
+                handles.rs, id.rs, item.rs (`<cache>/<id>/item.json`), ranges.rs, settings.rs, registry.rs (one line each); drivers/ one
+                directory each, `example` for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
+                testnet.rs the scripted server behind `example`, in tests and with the feature `test-drivers` only
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 egress/names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).

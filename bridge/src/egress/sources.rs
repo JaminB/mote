@@ -128,7 +128,7 @@ const MAY_NETWORK: &[Row] = &[
         "the one plain stream of a network beside BitTorrent, by the way that holds",
     ),
     (
-        "net/fake.rs",
+        "testnet.rs",
         &["TcpStream", "TcpListener"],
         "L",
         "the scripted server of the invented networks, on this machine: in tests and the feature `test-drivers` only",
