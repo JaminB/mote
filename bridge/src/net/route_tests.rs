@@ -344,7 +344,13 @@ async fn what_the_routes_refuse() {
     for (m, path, body, code, word) in [
         ("PUT", "/net/another", r#"{"on":true}"#, 404, "no-driver"),
         ("PUT", "/net/example", r#"{"on":1}"#, 400, "on"),
-        ("PUT", "/net/example", r#"{"share":true}"#, 400, "share"),
+        (
+            "PUT",
+            "/net/example",
+            r#"{"share":true}"#,
+            403,
+            "not-this-computer",
+        ),
         ("PUT", "/net/example", r#"{"listen":true}"#, 400, "listen"),
         ("PUT", "/net/example", r#"{"slots":2}"#, 400, "key"),
         ("PUT", "/net/example", "[]", 400, "body"),
@@ -1032,4 +1038,165 @@ async fn signed_in() -> Bridge {
     })
     .await;
     b
+}
+
+/// Two songs as a torrent that is whole in the cache. `private`: with the mark of a private one.
+async fn songs(b: &Bridge, names: [&str; 2], private: bool) -> String {
+    use crate::store::test_support::{test_register, test_torrent};
+    let files = names.map(|n| (n, flac(50_000 + n.len(), 1)));
+    let made = b.dir.join("made");
+    std::fs::create_dir_all(&made).unwrap();
+    let mut info = test_torrent(&made, &files);
+    if private {
+        info.pop();
+        info.extend(b"7:privatei1ee");
+    }
+    let h = crate::store::parse_info(&info).unwrap().hash;
+    let hx = crate::nearby::hex(&h.0);
+    let to = b.app.store.torrent_dir(&hx);
+    std::fs::create_dir_all(&to).unwrap();
+    for (n, bytes) in &files {
+        std::fs::write(to.join(n), bytes).unwrap();
+    }
+    let t = test_register(&b.app, &info).await;
+    t.wait_until_initialized().await.unwrap();
+    until("whole", || {
+        let v = crate::store::have_ranges(&b.app, &hx, 0);
+        v.is_ok_and(|v| v["complete"] == true)
+    })
+    .await;
+    hx
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
+    let b = Bridge::new().await;
+    let h = songs(&b, ["one.flac", "two.flac"], false).await;
+    let secret = songs(&b, ["three.flac", "four.flac"], true).await;
+    let summary = async || b.get("/net/example/shared/summary").await.json();
+    assert_eq!(
+        summary().await,
+        json!({ "albums": 0, "songs": 0, "bytes": 0, "left": 0, "why": "unnamed" })
+    );
+    let named = |files: Value| json!({ "kind": "music", "artist": "Example Artist", "album": "Example Album", "files": files });
+    let both = json!({ "0": "01 One", "1": "02 Two" });
+    let v = json!({ &h: named(both.clone()), &secret: named(both.clone()), OTHER: named(both) });
+    let r = b.ask("PUT", "/net/shared/names", &v.to_string()).await;
+    assert_eq!(
+        (r.code, r.json()),
+        (200, json!({ "taken": 1, "saved": true }))
+    );
+    let v = summary().await;
+    assert_eq!(
+        (&v["albums"], &v["songs"], &v["why"]),
+        (&json!(1), &json!(2), &Value::Null)
+    );
+    let rows = async || {
+        let v = b.get("/net/example/shared").await.json();
+        assert_eq!(v["next"], Value::Null);
+        let all = v["items"].as_array().unwrap().clone().into_iter();
+        let of = |h: &str| -> Vec<Value> {
+            all.clone()
+                .filter(|r| r["h"] == *h)
+                .map(|r| r["state"].clone())
+                .collect()
+        };
+        (of(&h), of(&secret))
+    };
+    assert_eq!(
+        rows().await,
+        (vec![json!("shared"); 2], vec![json!("private"); 2])
+    );
+    let text = b.get("/net/example/shared").await.text();
+    assert!(text.contains("Example Artist") && !text.contains("three.flac"));
+
+    // less is for every page, more for the one on this computer
+    let (no, yes) = (r#"{"share":false}"#, r#"{"share":true}"#);
+    let one = format!("/net/shared/{h}/0");
+    let r = b.ask("PUT", &one[..], no).await;
+    assert_eq!((r.code, r.json()), (200, json!({ "saved": true })));
+    assert_eq!(rows().await.0, [json!("left"), json!("shared")]);
+    let artist = |share: bool| json!({ "artist": "example artist", "share": share }).to_string();
+    let r = b.ask("PUT", "/net/shared/artist", &artist(false)).await;
+    assert_eq!(r.code, 200);
+    assert_eq!(rows().await.0, vec![json!("left"); 2]);
+    for (m, path, body) in [
+        ("PUT", &one[..], yes),
+        ("PUT", &format!("/net/shared/{h}")[..], yes),
+        ("PUT", "/net/shared/artist", &artist(true)[..]),
+        ("POST", "/net/shared/looked", ""),
+        ("PUT", "/net/example", yes),
+    ] {
+        let r = b.ask(m, path, body).await;
+        assert_eq!(r.no(), (403, "not-this-computer".into()), "{path}");
+    }
+    assert_eq!(
+        b.own("PUT", &one[..], yes).await.no(),
+        (409, "artist-left".into())
+    );
+    assert_eq!(
+        b.own("PUT", "/net/shared/artist", &artist(true)).await.code,
+        200
+    );
+    assert_eq!(
+        b.own("PUT", &format!("/net/shared/{h}")[..], yes)
+            .await
+            .code,
+        200
+    );
+    assert_eq!(rows().await.0, vec![json!("shared"); 2]);
+    assert_eq!(b.own("POST", "/net/shared/looked", "").await.code, 204);
+
+    // a torrent with a tracker of its own, and what another Mote asked for while its book cannot be read
+    let own = |t: Vec<String>| {
+        let mut i = b.app.store.index.lock().unwrap();
+        i.torrents.get_mut(&h).unwrap().trackers = t;
+    };
+    let fresh = async || {
+        // the list is made anew when something was changed
+        b.ask("PUT", &one[..], no).await;
+        b.own("PUT", &one[..], yes).await;
+        rows().await.0
+    };
+    own(vec!["udp://tracker.example.org:1".into()]);
+    assert_eq!(fresh().await, vec![json!("tracker"); 2]);
+    own(vec![]);
+    std::fs::write(b.app.store.dirs.data.join("wants.json"), "x").unwrap();
+    assert_eq!(fresh().await, vec![json!("asked"); 2]);
+
+    for (m, path, body, code, word) in [
+        ("GET", "/net/unknown/shared", "", 404, "no-driver"),
+        ("GET", "/net/example/shared?after=x", "", 400, "after"),
+        ("GET", "/net/example/shared?limit=x", "", 400, "limit"),
+        ("PUT", "/net/shared/names", "[]", 400, "body"),
+        (
+            "PUT",
+            "/net/shared/names",
+            r#"{"x":{"kind":null}}"#,
+            400,
+            "h",
+        ),
+        ("PUT", "/net/shared/xyz", no, 400, "h"),
+        (
+            "PUT",
+            &format!("/net/shared/{OTHER}")[..],
+            no,
+            404,
+            "unknown",
+        ),
+        ("PUT", &format!("/net/shared/{h}/2")[..], no, 404, "unknown"),
+        ("PUT", &format!("/net/shared/{h}/x")[..], no, 400, "i"),
+        ("PUT", &one[..], r#"{"share":1}"#, 400, "share"),
+        ("PUT", &one[..], r#"{"share":false,"x":1}"#, 400, "key"),
+        ("PUT", "/net/shared/artist", no, 400, "artist"),
+    ] {
+        let r = b.ask(m, path, body).await;
+        assert_eq!(r.no(), (code, word.into()), "{m} {path} {body}");
+    }
+    let long = "x".repeat(256 * 1024 + 1);
+    assert_eq!(b.ask("PUT", "/net/shared/names", &long).await.code, 413);
+    assert!(
+        b.fake.asked.lock().unwrap().is_empty(),
+        "nothing was sent to anybody"
+    );
 }

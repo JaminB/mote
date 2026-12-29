@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
-type S = State<Arc<App>>;
+pub(super) type S = State<Arc<App>>;
 
 const SMALL: usize = 4096;
 const ITEMS_BODY: usize = 128 * 1024;
@@ -57,7 +57,8 @@ async fn no_network() -> No {
 
 fn work(to: Router<Arc<App>>) -> Router<Arc<App>> {
     let small = || DefaultBodyLimit::max(SMALL);
-    to.route("/{token}/net/{id}", put(turn).layer(small()))
+    super::shared::join(to)
+        .route("/{token}/net/{id}", put(turn).layer(small()))
         .route("/{token}/net/{id}/search", post(search).layer(small()))
         .route(
             "/{token}/net/{id}/account",
@@ -92,6 +93,7 @@ pub async fn run(app: Arc<App>) {
         if app.store.exiting() {
             return;
         }
+        app.net.tend_share();
         app.net.tick(&Around {
             starved: app.level.borrow().starved,
             watched: &|h, i| watched(&app, h, i),
@@ -128,12 +130,12 @@ impl IntoResponse for No {
     }
 }
 
-fn no(word: &'static str) -> No {
+pub(super) fn no(word: &'static str) -> No {
     No(400, word, None)
 }
 
 /// An object with none but these keys.
-fn body(b: &[u8], keys: &[&str]) -> Result<Map<String, Value>, No> {
+pub(super) fn body(b: &[u8], keys: &[&str]) -> Result<Map<String, Value>, No> {
     match serde_json::from_slice(b) {
         Ok(Value::Object(o)) if o.keys().all(|k| keys.contains(&k.as_str())) => Ok(o),
         Ok(Value::Object(_)) => Err(no("key")),
@@ -141,7 +143,7 @@ fn body(b: &[u8], keys: &[&str]) -> Result<Map<String, Value>, No> {
     }
 }
 
-fn text<'a>(o: &'a Map<String, Value>, key: &'static str) -> Result<&'a str, No> {
+pub(super) fn text<'a>(o: &'a Map<String, Value>, key: &'static str) -> Result<&'a str, No> {
     o.get(key).and_then(Value::as_str).ok_or(no(key))
 }
 
@@ -163,8 +165,13 @@ async fn nets(State(app): S) -> Response {
     Json(app.net.json()).into_response()
 }
 
-async fn turn(State(app): S, Path((_t, id)): Path<(String, String)>, b: Bytes) -> Response {
-    let go = || {
+async fn turn(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
+    let go = async {
         let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
         let o = body(&b, &["on", "seen", "share", "listen"])?;
         let is = |k: &'static str| match o.get(k) {
@@ -172,24 +179,32 @@ async fn turn(State(app): S, Path((_t, id)): Path<(String, String)>, b: Bytes) -
             Some(v) => v.as_bool().map(Some).ok_or(no(k)),
         };
         let f = app.net.facts(n);
-        // neither is there yet: only "not" can be said
-        let off = |k: &'static str, has: bool| match is(k)? {
-            None => Ok(()),
-            Some(false) if has => Ok(()),
-            Some(_) => Err(no(k)),
-        };
-        off("share", f.can(Can::Share))?;
-        off("listen", true)?;
+        // that is not there yet: only "not" can be said
+        if is("listen")? == Some(true) {
+            return Err(no("listen"));
+        }
+        let share = is("share")?;
+        if share.is_some() && !f.can(Can::Share) {
+            return Err(no("share"));
+        }
+        // to share again is for a page on this bridge's own computer, as the sign-in that begins it
+        if share == Some(true) && !own {
+            return Err(No(403, "not-this-computer", None));
+        }
         let seen = is("seen")? == Some(true);
-        if let Some(on) = is("on")? {
-            if on && f.account == AccountKind::None && !seen {
-                return Err(no("seen"));
-            }
+        let on = is("on")?;
+        if on == Some(true) && f.account == AccountKind::None && !seen {
+            return Err(no("seen"));
+        }
+        if let Some(share) = share {
+            app.net.set_share(n, share).await?;
+        }
+        if let Some(on) = on {
             app.net.turn(n, on);
         }
         Ok(app.net.json()["networks"][n].take())
     };
-    match go() {
+    match go.await {
         Ok(v) => Json(v).into_response(),
         Err(n) => n.into_response(),
     }

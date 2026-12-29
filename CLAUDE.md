@@ -672,7 +672,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
                 resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), index_file.rs (index.json's one writer), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
-                (trackers checked, reloads, `tracker_upkeep`), watched.rs (what was watched to the end: the page's word, and all that takes it back), asked.rs (what other Motes asked for: the runner that starts, clears and undoes it), hole.rs (a hole in a file, by the system's own call), test_support.rs (helpers its tests share)
+                (trackers checked, reloads, `tracker_upkeep`), watched.rs (what was watched to the end: the page's word, and all that takes it back), shared.rs (which files of a torrent are whole, and whether its tracker or its mark keeps it from being shared), asked.rs (what other Motes asked for: the runner that starts, clears and undoes it), hole.rs (a hole in a file, by the system's own call), test_support.rs (helpers its tests share)
                 egress/ one gate for all traffic, built up in steps: ask.rs (what a page may ask, and is it on this computer?), http.rs (the only maker of
                 a client for torrents and plugins), gate.rs (what holds now and its number; it shuts and opens the engine's
                 way out), rules.rs (every rule that can be turned, one
@@ -692,7 +692,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 lists, items, the one place that fetches their files, waiting reads), api.rs the routes and where the rest of the bridge asks
                 it, driver.rs the trait and all that a driver gets, facts.rs what a network is and which endings may be fetched, rules.rs the limits on what strangers send,
                 handles.rs, id.rs, item.rs (`<cache>/<id>/item.json`), ranges.rs, account.rs (whose login a sign-in uses, names made from words.txt and their
-                limits; given_names.txt is for its test), settings.rs (`<data>/net-<id>.json`), registry.rs (one line each); drivers/ one
+                limits; given_names.txt is for its test), settings.rs (`<data>/net-<id>.json`), share.rs (what of
+                the music here others may see, by which names, and what is left out: `net-names.json`, `net-left.json`), shared.rs (its routes, and what the store
+                knows of a torrent's files), registry.rs (one line each); drivers/ one
                 directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
                 testnet.rs the scripted servers behind `example` and `shelf`, in tests and with the feature `test-drivers` only; testnet_bridge.rs a whole bridge
                 around a driver, asked over its routes (tests off Windows)

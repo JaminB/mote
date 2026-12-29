@@ -10,6 +10,7 @@ use super::item::{self, Bad, Item};
 use super::registry::ANY;
 use super::rules::{folder_ok, name_ok, query_ok, size_ok, source_ok, FOLDER_FILES, RAW_BYTES};
 use super::settings::Loaded;
+use super::share::{From, Holding, Its, Sharing};
 use super::Remote;
 use crate::cache::Mode;
 use crate::egress::clock;
@@ -96,6 +97,8 @@ pub struct Net {
     /// `forget_all` is at work.
     forgets: std::sync::atomic::AtomicBool,
     one: Vec<One>,
+    /// What of the music here others may see.
+    pub share: Sharing,
     poke: tokio::sync::Notify,
     clock: Instant,
     /// The same moment on the clock that goes on in a sleep.
@@ -393,6 +396,8 @@ thread_local! {
 
 impl Net {
     pub fn new(slots: Vec<Slot>, gate: Gate, places: Places) -> Arc<Net> {
+        let some = ANY && !slots.is_empty();
+        let share = Sharing::load(places.data.as_deref().filter(|_| some));
         let mut st = State::default();
         for s in slots.iter().filter(|_| ANY) {
             let Loaded {
@@ -445,6 +450,7 @@ impl Net {
             now: Mutex::new(st),
             memory: Default::default(),
             looks: Default::default(),
+            share,
             forgets: Default::default(),
             poke: Default::default(),
             clock: Instant::now(),
@@ -558,7 +564,7 @@ impl Net {
                 json!({
                     "id": self.facts(n).id, "on": x.on, "state": state, "why": why, "whyUser": of, "since": x.since,
                     "retryAt": x.retry_at.map(|d| self.due_at(d)), "account": x.who.json(), "via": via,
-                    "share": { "on": false, "why": null, "saved": x.saved, "files": 0, "folders": 0, "bytes": 0, "left": 0 },
+                    "share": self.share.json(x.who.shares(), x.saved),
                     "uploads": { "now": 0, "waiting": 0, "slots": 2, "limit": 0 },
                     "listen": { "on": false, "port": null, "open": false },
                 })
@@ -613,6 +619,60 @@ impl Net {
         }
         on_disk(|| self.save_settings(n));
         self.poke.notify_one();
+    }
+
+    /// May the owner's music be seen there? Takes effect first and is saved after. No sign-in begins or is taken back meanwhile.
+    pub async fn set_share(self: &Arc<Self>, n: usize, on: bool) -> Result<(), No> {
+        let _one = self.one[n].account.lock().await;
+        let known = on_disk(|| {
+            let _one = self.one[n].settings.lock().unwrap();
+            self.have_read(n)
+        });
+        if !known {
+            return Err(No::new(500, "not-saved"));
+        }
+        if !self.st().nets[n].who.set_share(on) {
+            return Err(No::new(409, "signed-out"));
+        }
+        on_disk(|| self.save_settings(n));
+        self.poke.notify_one();
+        Ok(())
+    }
+
+    /// What of sharing could not be read or written is tried again now and then.
+    pub fn tend_share(&self) {
+        on_disk(|| self.share.tend());
+    }
+
+    fn holding_of(&self, h: &str, i: &Item) -> Option<Holding> {
+        let one = |(n, f): (usize, &item::File)| Its {
+            name: f.name.clone(),
+            length: f.length,
+            at: match &f.kept {
+                Some(k) => crate::paths::join_inside(&self.places.keep, k),
+                None => f.whole().then(|| self.part(h, n)),
+            },
+            asked: false,
+        };
+        let any = i.files.iter().any(|f| super::facts::music(&f.name));
+        any.then(|| Holding {
+            h: h.into(),
+            from: From::Net(i.net.clone(), i.source.clone(), i.folder.clone()),
+            private: false,
+            tracker: false,
+            files: i.files.iter().enumerate().map(one).collect(),
+        })
+    }
+
+    /// An item with songs, as sharing sees it.
+    pub fn holding(&self, h: &str) -> Option<Holding> {
+        self.holding_of(h, self.st().items.get(h)?)
+    }
+
+    pub fn holdings(&self) -> Vec<Holding> {
+        let st = self.st();
+        let all = st.items.iter();
+        all.filter_map(|(h, i)| self.holding_of(h, i)).collect()
     }
 
     /// Writes down what holds now: of two changes at once the later one may be here first.

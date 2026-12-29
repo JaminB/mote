@@ -1305,7 +1305,7 @@ every other route under `/net/` answers `404` `no-driver`. What a bridge with a 
 
 Everything goes out through [the gate](#the-gate) and by no other way. While it is closed nothing is opened, streams that were open end at
 once, and the gate's change wakes a network, never a timer. A network cannot go through a proxy yet, nor be tied to a VPN: with either set it stays `stopped`.
-Nobody can connect to the bridge from a network (`listen`), and nothing is shared there (`share`).
+Nobody can connect to the bridge from a network (`listen`). What of the music here would be shared is worked out and listed (**Sharing**, below), and nothing of it is sent yet.
 
 An error is `{ "error": word }` with a fixed word, never text or a name from the other side. `400` names what is wrong (`key`: a key the route does not know).
 
@@ -1313,7 +1313,7 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | --- | --- |
 | `GET /{token}/net/drivers` | `{ "drivers": [facts] }`: what each network is, fixed in the driver's code. The only source for what the page says about its risks |
 | `GET /{token}/net` | `{ "networks": [state] }` |
-| `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` and `listen` may only be `false`. `404` `no-driver` |
+| `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` turns sharing on or off for the account there: `409` `signed-out` without one, `400` `share` where the driver cannot share, `403` `not-this-computer` for `true` from another device. `listen` may only be `false`. `404` `no-driver` |
 | `PUT /{token}/net/{id}/account` | sets the login, turns the network on and signs in: below. `202` `{ "state": "connecting" }` |
 | `DELETE /{token}/net/{id}/account` | signs out, turns it off and forgets the login: at once in the memory, then in every file. `204`; `500` `not-saved` when the disk refused, so that it is still in a file there. An empty `<data>/net-<id>.forget` then keeps later starts from using it, and they try again to delete it |
 | `POST /{token}/net/{id}/account/name` | `{ "user" }`: a made-up name to begin with. Nothing is sent anywhere. 10 in a minute. `400` `kind` where a sign-in makes no account |
@@ -1352,6 +1352,34 @@ when that is refused or the gate closes; it goes once a newer login is taken. `m
 The login is in `<data>/net-<id>.json` and nowhere else, as plain text, because the network wants the password itself. On Linux, macOS and Android the file is readable by the owner's account alone. On Windows it has the rights of
 the data directory, as `pairing.json` has: whoever may read that directory can read it. Any program that runs as the owner can read it everywhere.
 Of a `fresh` name only the times are written. Nothing of a login is in the log, the library, its copy, or what another Mote gets.
+
+**Sharing.** Music that is here, kept or only cached (also a song that was tried once), and only through an account whose `share` is on. One rule decides for each file, `shareable` in `net/share.rs`. `state`
+in a row is `shared`, or the first of these that holds:
+
+| `state` | |
+| --- | --- |
+| `private` | of a private torrent, or the bridge cannot tell |
+| `tracker` | its torrent has a tracker that is not on Mote's public list, or 32 of them, where more may have been left out |
+| `other` | no page named it as music, its ending is none of music, or its first bytes do not fit its ending |
+| `part` | not all of it is here and checked |
+| `asked` | it is here because another Mote asked for it, and the owner has not played or kept it or taken it into his library |
+| `left` | the owner left it out: the file, its item, or its artist |
+| `unsure` | what was left out cannot be read, so nothing is shared |
+
+| Route | |
+| --- | --- |
+| `PUT /{token}/net/shared/names` | how the page says what is music: `{ "<h>": { "kind": "music", "artist", "album", "year", "files": { "<i>": "01 Title" } } }`, or `{ "kind": null }` (or another word) for what is none. At most 256 KiB, more in more calls. `200` `{ "taken", "saved" }`: private torrents and what is not here are not taken. An unknown artist, album or year is `null` or left out. `409` `names-full` over 20,000 items or 16 MiB |
+| `GET /{token}/net/{id}/shared?after=&limit=` | `{ "items": [{ "h", "i", "as", "length", "state" }], "next" }`: every file here with an ending of music, at most 500. `as` is the name others would see, `null` when there is none |
+| `GET /{token}/net/{id}/shared/summary` | `{ "albums", "songs", "bytes", "left", "why" }`, also signed out, so that the sign-in can say it before. Nobody is contacted |
+| `PUT /{token}/net/shared/{h}`, `…/{h}/{i}` | `{ "share": bool }`: leaves an item or a file out of every network's sharing, or puts it back. `{ "saved" }`: it holds at once, and `false` says that it is not on the disk yet. `409` `left-full` over 10,000, `artist-left`, `left-unreadable`; `500` `not-saved` |
+| `PUT /{token}/net/shared/artist` | `{ "artist", "share" }`: the same with everything by an artist, also what comes later. Capitals do not matter |
+| `POST /{token}/net/shared/looked` | the owner has seen that what he had left out is lost: `204`, that file is set aside, and sharing goes on |
+
+`true` in these is only for a page on the bridge's own computer (`403` `not-this-computer`); to share less, any page may ask. `share` in a network's state is `on`, `why` (`null`, `unnamed`: no page has said what
+is music yet; `left-unread`: the file cannot be read for now; `left-unreadable`: it makes no sense, and the owner has to look), `saved`, and the numbers of the last list that was made.
+
+A name is `Music\<artist>\<album> (<year>)\<title>.<ending>` and made of what the page gave alone. The bridge never puts a torrent's name, a path in it or a source's folder there; the page must not give them either.
+`\`, `/`, `:` and control characters become `-`, characters nobody sees go, each part has at most 255 bytes, and a part with 40 hex digits in a row is dropped.
 
 **Handles.** `nf_…` (a file), `nd_…` (a folder) and `np_…` (a source) are random and say nothing. One is good only for the `for` it was
 given to (22 characters of base64url, which the page makes anew for each plugin at each start; left out for the owner's own screens), for 2 hours
@@ -2893,6 +2921,10 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                directory's rights); written to net-<id>.json.tmp then renamed. One that makes no sense is renamed
                                net-<id>.json.unusable-<time> and the network is off; one that cannot be read stays, and is read again before
                                anything is written
+<data>/net-names.json          what the page said is music (0.11): {"v":1,"items":{"<h>":{"kind","artist","album","year","files"}}}, only of what is here. Owner-only
+<data>/net-left.json           what the owner left out of sharing, for all networks (0.11): {"v":1,"key","left"}: ids of torrents, `<h>:<i>`, artists, and for
+                               what a network brought marks (HMAC-SHA-256 under `key`, which never leaves the bridge). Owner-only. While it cannot be read, or makes
+                               no sense, nothing is shared and nothing is written over it; set aside as .unusable-<time> only when the owner has looked
 <data>/net-<id>.forget         empty: the login in the file beside it was forgotten and could not be deleted. It is not used
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <data>/share.json              sharing: on/off, its port, the links (keys), whether a first link is made by itself (0.11) (written to share.json.tmp then renamed)

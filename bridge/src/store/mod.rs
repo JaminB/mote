@@ -40,6 +40,8 @@ pub mod preroll;
 mod retry;
 mod saves;
 mod session;
+#[cfg(feature = "networks")]
+pub mod shared;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod tracking;
@@ -931,6 +933,12 @@ impl Store {
     pub fn kept_path_of(&self, hx: &str, idx: usize) -> Option<PathBuf> {
         let f = self.entry(hx)?.files.get(idx)?.clone();
         self.kept_path(&f)
+    }
+
+    #[cfg(feature = "networks")]
+    pub fn entries(&self) -> Vec<(String, TorrentEntry)> {
+        let i = self.index.lock().unwrap();
+        (i.torrents.iter().map(|(h, e)| (h.clone(), e.clone()))).collect()
     }
 
     pub fn entry(&self, hex: &str) -> Option<TorrentEntry> {

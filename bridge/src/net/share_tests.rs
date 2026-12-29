@@ -1,0 +1,548 @@
+// What of the music here others may see: rule by rule, the names, what is left out, and the files over a restart.
+
+use super::share::*;
+use super::tests::folder;
+use crate::testnet::flac;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const A: &str = "00112233445566778899aabbccddeeff00112233";
+const B: &str = "10112233445566778899aabbccddeeff00112233";
+
+fn song(name: &str) -> Its {
+    Its {
+        name: name.into(),
+        length: 100,
+        at: None,
+        asked: false,
+    }
+}
+
+/// Songs that are whole in `dir`.
+fn torrent(dir: &Path, h: &str, names: &[&str]) -> Holding {
+    let one = |n: &&str| {
+        let at = dir.join("cache").join(format!("{}-{n}", &h[..4]));
+        std::fs::write(&at, flac(100, 1)).unwrap();
+        Its {
+            at: Some(at),
+            ..song(n)
+        }
+    };
+    Holding {
+        h: h.into(),
+        from: From::Torrent,
+        private: false,
+        tracker: false,
+        files: names.iter().map(one).collect(),
+    }
+}
+
+fn fetched(dir: &Path, h: &str, folder: &str) -> Holding {
+    Holding {
+        from: From::Net("example".into(), "example-person".into(), folder.into()),
+        ..torrent(dir, h, &["one.flac", "two.flac"])
+    }
+}
+
+fn load(dir: &Path) -> Sharing {
+    Sharing::load(Some(&dir.join("data")))
+}
+
+fn name(s: &Sharing, v: Value) -> Result<(usize, bool), &'static str> {
+    s.name(parse_names(v.as_object().unwrap())?, |_| true)
+}
+
+fn album(artist: &str, files: Value) -> Value {
+    json!({ "kind": "music", "artist": artist, "album": "Example Album", "year": 2001, "files": files })
+}
+
+fn both(s: &Sharing) {
+    let v = json!({ A: album("Example Artist", json!({ "0": "01 One", "1": "02 Two" })), B: album("Other Artist", json!({ "0": "01 One", "1": "02 Two" })) });
+    assert_eq!(name(s, v), Ok((2, true)));
+}
+
+/// The state of every file, in order.
+fn states(s: &Sharing, all: &[Holding]) -> Vec<String> {
+    let v = s.list(all.to_vec()).page(None, 500).unwrap();
+    let all = v["items"].as_array().unwrap().iter();
+    all.map(|r| r["state"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn names(s: &Sharing, all: &[Holding]) -> Vec<Value> {
+    let v = s.list(all.to_vec()).page(None, 500).unwrap();
+    let all = v["items"].as_array().unwrap().iter();
+    all.map(|r| r["as"].clone()).collect()
+}
+
+#[test]
+fn a_file_is_shared_only_when_everything_holds() {
+    let good = Is {
+        music: true,
+        whole: true,
+        fits: true,
+        ..Is::default()
+    };
+    assert_eq!(shareable(&good), Ok(()));
+    assert!(shareable(&Is::default()).is_err());
+    for (is, why) in [
+        (
+            Is {
+                private: true,
+                ..good
+            },
+            Why::Private,
+        ),
+        (
+            Is {
+                tracker: true,
+                ..good
+            },
+            Why::Tracker,
+        ),
+        (
+            Is {
+                music: false,
+                ..good
+            },
+            Why::Other,
+        ),
+        (
+            Is {
+                whole: false,
+                ..good
+            },
+            Why::Part,
+        ),
+        (
+            Is {
+                fits: false,
+                ..good
+            },
+            Why::Other,
+        ),
+        (
+            Is {
+                asked: true,
+                ..good
+            },
+            Why::Asked,
+        ),
+        (Is { left: true, ..good }, Why::Left),
+        (
+            Is {
+                unsure: true,
+                ..good
+            },
+            Why::Unsure,
+        ),
+    ] {
+        assert_eq!(shareable(&is), Err(why));
+    }
+}
+
+#[test]
+fn only_what_the_page_named_as_music_is_listed_under_the_names_it_gave() {
+    let d = folder();
+    let s = load(&d);
+    let mut all = [
+        torrent(
+            &d,
+            A,
+            &[
+                "The.Torrent.s01.flac",
+                "two.flac",
+                "book.m4b",
+                "cover.jpg",
+                "x.mkv",
+            ],
+        ),
+        torrent(&d, B, &["one.flac", "two.flac"]),
+    ];
+    assert_eq!(states(&s, &all), ["other"; 4], "no page has said anything");
+    assert_eq!(s.why(), Some("unnamed"));
+
+    let files = json!({ "0": "01 One", "2": "Chapter", "3": "Cover", "4": "Film" });
+    name(&s, json!({ A: album("Example Artist", files) })).unwrap();
+    assert_eq!(s.why(), None);
+    assert_eq!(states(&s, &all), ["shared", "other", "other", "other"]);
+    let one = "Music\\Example Artist\\Example Album (2001)\\01 One.flac";
+    let l = s.list(all.to_vec());
+    assert_eq!(names(&s, &all)[0], one);
+    assert_eq!(l.find(one), Some(&(A.to_string(), 0)));
+    for no in [
+        &one.to_lowercase()[..],
+        &one.replace('\\', "/"),
+        "Music\\Example Artist\\Example Album (2001)\\..\\Example Album (2001)\\01 One.flac",
+        "Music\\Example Artist\\Example Album (2001)",
+        "The.Torrent.s01.flac",
+        "",
+    ] {
+        assert_eq!(l.find(no), None, "{no}");
+    }
+    let v = s.summary(&l);
+    assert_eq!(
+        v,
+        json!({ "albums": 1, "songs": 1, "bytes": 100, "left": 0, "why": null })
+    );
+
+    // each reason, as the store found it
+    all[0].files[0].at = None;
+    assert_eq!(states(&s, &all)[0], "part");
+    all[0].files[0].at = Some(d.join("cache/gone"));
+    assert_eq!(states(&s, &all)[0], "other");
+    all[0] = torrent(&d, A, &["one.flac"]);
+    all[0].files[0].asked = true;
+    assert_eq!(states(&s, &all)[0], "asked");
+    all[0].tracker = true;
+    assert_eq!(states(&s, &all)[0], "tracker");
+    all[0].private = true;
+    assert_eq!(states(&s, &all)[0], "private");
+    assert_eq!(names(&s, &all)[0], Value::Null, "nor is its name kept");
+
+    // taken back: it was a book after all
+    all[0] = torrent(&d, A, &["one.flac"]);
+    assert_eq!(states(&s, &all)[0], "shared");
+    assert_eq!(name(&s, json!({ A: { "kind": "book" } })), Ok((0, true)));
+    assert_eq!(states(&s, &all)[0], "other");
+}
+
+#[test]
+fn a_song_whose_first_bytes_are_something_else_is_not_shared() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let all = [torrent(&d, A, &["one.flac", "two.flac"])];
+    let at = all[0].files[0].at.clone().unwrap();
+    assert_eq!(states(&s, &all), ["shared", "shared"]);
+    let mut b = vec![7; 100];
+    std::fs::write(&at, &b).unwrap();
+    // as if a minute had gone by: two writes at once have one time on some disks
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let f = std::fs::File::options().write(true).open(&at).unwrap();
+    f.set_modified(later).unwrap();
+    assert_eq!(states(&s, &all), ["other", "shared"]);
+    b = flac(99, 1);
+    std::fs::write(&at, &b).unwrap();
+    assert_eq!(states(&s, &all), ["other", "shared"], "shorter than it was");
+}
+
+#[test]
+fn a_name_cannot_add_a_level_hide_anything_or_say_which_torrent_it_is() {
+    let d = folder();
+    let s = load(&d);
+    let all = [torrent(
+        &d,
+        A,
+        &["a.FLAC", "b.flac", "c.flac", "d.flac", "e.flac"],
+    )];
+    let long = "\u{e9}".repeat(400);
+    let v = json!({ A: { "kind": "music", "artist": "..\\..\\AC/DC: Live\n", "album": format!("x {A}"), "files": {
+        "0": "a\u{202e}\\b", "1": "A-B", "2": " .. ", "3": long, "4": long } } });
+    name(&s, v).unwrap();
+    let got = names(&s, &all);
+    let folder = "Music\\..-..-AC-DC- Live-\\Unknown Album\\";
+    assert_eq!(got[0], format!("{folder}a-b.flac"));
+    assert_eq!(
+        got[1],
+        format!("{folder}A-B (2).flac"),
+        "one name for some that see it"
+    );
+    assert_eq!(got[2], format!("{folder}Track 3.flac"));
+    assert_ne!(got[3], got[4]);
+    for n in &got {
+        let n = n.as_str().unwrap();
+        assert!(n.split('\\').count() == 4 && !n.contains(A), "{n}");
+        assert!(n.split('\\').all(|p| p.len() <= 255 && !p.is_empty()));
+    }
+}
+
+#[test]
+fn a_song_an_album_and_an_artist_are_left_out_and_put_back() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let two = ["one.flac", "two.flac"];
+    let all = [torrent(&d, A, &two), torrent(&d, B, &two)];
+    let (shared, left) = ("shared", "left");
+    let is = |s: &Sharing, want: [&str; 4]| assert_eq!(states(s, &all), want);
+    is(&s, [shared; 4]);
+    assert_eq!(s.set(&all[0], Some(0), false), Ok(true));
+    is(&s, [left, shared, shared, shared]);
+    assert_eq!(s.set(&all[0], None, false), Ok(true));
+    is(&s, [left, left, shared, shared]);
+    assert_eq!(s.summary(&s.list(all.to_vec()))["left"], 2);
+    // it is so after a restart as well
+    let s = load(&d);
+    is(&s, [left, left, shared, shared]);
+    // one song of it alone comes back
+    assert_eq!(s.set(&all[0], Some(1), true), Ok(true));
+    is(&s, [left, shared, shared, shared]);
+    assert_eq!(s.set(&all[0], None, true), Ok(true));
+    is(&s, [shared; 4]);
+
+    assert_eq!(s.set_artist("EXAMPLE artist", false), Ok(true));
+    is(&s, [left, left, shared, shared]);
+    assert_eq!(s.set(&all[0], Some(1), true), Err("artist-left"));
+    // what comes later is left out too
+    name(
+        &s,
+        json!({ B: album("Example Artist", json!({ "0": "x" })) }),
+    )
+    .unwrap();
+    is(&s, [left, left, left, "other"]);
+    let s = load(&d);
+    assert_eq!(s.set_artist("Example Artist", true), Ok(true));
+    is(&s, [shared, shared, shared, "other"]);
+    assert_eq!(s.set_artist("...", false), Err("artist"));
+}
+
+#[test]
+fn a_folder_of_a_network_stays_left_out_under_another_id() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let folder = "Music\\Example Folder";
+    s.set(&fetched(&d, A, folder), Some(1), false).unwrap();
+    assert_eq!(states(&s, &[fetched(&d, B, folder)]), ["shared", "left"]);
+    s.set(&fetched(&d, A, folder), None, false).unwrap();
+    assert_eq!(states(&s, &[fetched(&d, B, folder)]), ["left", "left"]);
+    assert_eq!(states(&s, &[fetched(&d, B, "Else")]), ["shared", "shared"]);
+    let text = std::fs::read_to_string(d.join("data/net-left.json")).unwrap();
+    for no in ["example-person", "Example Folder", "two.flac", A] {
+        assert!(!text.contains(no), "{no}");
+    }
+    let s = load(&d);
+    assert_eq!(states(&s, &[fetched(&d, B, folder)]), ["left", "left"]);
+    s.set(&fetched(&d, B, folder), None, true).unwrap();
+    assert_eq!(states(&s, &[fetched(&d, A, folder)]), ["shared", "shared"]);
+}
+
+/// A directory where the file would be: it cannot be read, and is not missing.
+fn block(at: &Path) -> PathBuf {
+    let aside = at.with_extension("aside");
+    if at.exists() {
+        std::fs::rename(at, &aside).unwrap();
+    }
+    std::fs::create_dir_all(at).unwrap();
+    aside
+}
+
+#[test]
+fn while_what_was_left_out_cannot_be_read_nothing_is_shared_and_nothing_written() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let two = ["one.flac", "two.flac"];
+    let all = [torrent(&d, A, &two), torrent(&d, B, &two)];
+    s.set(&all[0], None, false).unwrap();
+    let at = d.join("data/net-left.json");
+    let was = std::fs::read(&at).unwrap();
+    let aside = block(&at);
+
+    let s = load(&d);
+    assert_eq!((s.why(), s.saved()), (Some("left-unread"), false));
+    assert_eq!(states(&s, &all), ["unsure"; 4]);
+    assert_eq!(s.set(&all[1], None, false), Err("not-saved"));
+    assert_eq!(s.set_artist("Other Artist", false), Err("not-saved"));
+    assert_eq!(s.looked(), Err("not-saved"), "it is not lost yet");
+    assert!(at.is_dir());
+
+    std::fs::remove_dir(&at).unwrap();
+    std::fs::rename(&aside, &at).unwrap();
+    assert_eq!(states(&s, &all), ["left", "left", "shared", "shared"]);
+    assert_eq!((s.why(), s.saved()), (None, true));
+    assert_eq!(std::fs::read(&at).unwrap(), was);
+}
+
+#[test]
+fn what_makes_no_sense_waits_for_the_owner_also_over_restarts() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let all = [torrent(&d, A, &["one.flac", "two.flac"])];
+    let at = d.join("data/net-left.json");
+    let good = json!({ "v": 1, "key": null, "left": [A] });
+    let mark = json!({ "m": "00".repeat(32) });
+    for bad in [
+        json!({ "v": 2, "key": null, "left": [] }),
+        json!({ "v": 1, "left": [] }),
+        json!({ "v": 1, "key": null, "left": [], "more": 1 }),
+        json!({ "v": 1, "key": "00", "left": [] }),
+        json!({ "v": 1, "key": null, "left": [mark] }),
+        json!({ "v": 1, "key": null, "left": [A, A] }),
+        json!({ "v": 1, "key": null, "left": ["example"] }),
+        json!({ "v": 1, "key": null, "left": [format!("{A}:01")] }),
+        json!({ "v": 1, "key": null, "left": [{ "a": 1 }] }),
+        json!({ "v": 1, "key": null, "left": [7] }),
+        json!("cut off"),
+    ] {
+        std::fs::write(&at, bad.to_string()).unwrap();
+        for _ in 0..2 {
+            let s = load(&d);
+            assert_eq!(s.why(), Some("left-unreadable"), "{bad}");
+            assert_eq!(states(&s, &all), ["unsure"; 2]);
+            assert_eq!(s.set(&all[0], None, false), Err("left-unreadable"));
+        }
+        assert_eq!(std::fs::read(&at).unwrap(), bad.to_string().as_bytes());
+    }
+    let s = load(&d);
+    assert_eq!(s.looked(), Ok(()));
+    assert_eq!((s.why(), s.saved()), (None, true));
+    assert_eq!(states(&s, &all), ["shared"; 2]);
+    let aside = std::fs::read_dir(d.join("data")).unwrap().flatten();
+    let aside = aside.filter(|e| e.file_name().to_string_lossy().contains("unusable"));
+    assert_eq!(aside.count(), 1);
+    assert_eq!(states(&load(&d), &all), ["shared"; 2]);
+    std::fs::write(&at, good.to_string()).unwrap();
+    assert_eq!(states(&load(&d), &all), ["left"; 2]);
+}
+
+#[test]
+fn left_out_holds_at_once_when_the_disk_refuses_and_is_written_later() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let all = [torrent(&d, A, &["one.flac", "two.flac"])];
+    let tmp = d.join("data/net-left.json.tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    assert_eq!(s.set(&all[0], None, false), Ok(false));
+    assert_eq!(
+        (states(&s, &all), s.saved()),
+        (vec!["left".to_string(); 2], false)
+    );
+    assert_eq!(
+        states(&load(&d), &all),
+        ["shared"; 2],
+        "what the page warns of"
+    );
+    std::fs::remove_dir(&tmp).unwrap();
+    s.tend();
+    assert!(!s.saved(), "only now and then");
+    s.tend_now();
+    assert!(s.saved());
+    assert_eq!(states(&load(&d), &all), ["left"; 2]);
+}
+
+#[test]
+fn ten_thousand_things_are_left_out_and_no_more() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let t = torrent(&d, A, &["one.flac", "two.flac"]);
+    let some: Vec<Value> = (0..9_999).map(|i| json!(format!("{B}:{i}"))).collect();
+    let v = json!({ "v": 1, "key": null, "left": some });
+    std::fs::write(d.join("data/net-left.json"), v.to_string()).unwrap();
+    let s2 = load(&d);
+    assert_eq!(s2.set(&t, Some(0), false), Ok(true));
+    assert_eq!(s2.set(&t, Some(1), false), Err("left-full"));
+    assert_eq!(states(&s2, std::slice::from_ref(&t)), ["left", "shared"]);
+    // an album in the place of its songs makes no more of them
+    assert_eq!(s2.set(&t, None, false), Ok(true));
+    assert_eq!(s2.set(&t, None, true), Ok(true));
+    drop(s);
+}
+
+#[test]
+fn the_page_names_music_in_one_form_only() {
+    let ok = |v: Value| parse_names(json!({ A: v }).as_object().unwrap());
+    assert!(ok(album("x", json!({ "0": "a" }))).is_ok());
+    assert!(ok(json!({ "kind": "music", "files": {} })).is_ok());
+    for no in [json!({ "kind": null }), json!({ "kind": "book" })] {
+        assert_eq!(ok(no), Ok(vec![(A.to_string(), None)]));
+    }
+    let long = "x".repeat(1025);
+    let many: serde_json::Map<_, _> = (0..2001).map(|i| (i.to_string(), json!("a"))).collect();
+    for (bad, why) in [
+        (json!([]), "item"),
+        (json!({}), "kind"),
+        (json!({ "kind": 1 }), "kind"),
+        (json!({ "kind": "book", "files": {} }), "kind"),
+        (json!({ "kind": "music" }), "files"),
+        (json!({ "kind": "music", "files": {}, "path": "x" }), "key"),
+        (
+            json!({ "kind": "music", "files": {}, "artist": 1 }),
+            "artist",
+        ),
+        (
+            json!({ "kind": "music", "files": {}, "album": long }),
+            "album",
+        ),
+        (json!({ "kind": "music", "files": {}, "year": 99 }), "year"),
+        (json!({ "kind": "music", "files": { "01": "a" } }), "files"),
+        (json!({ "kind": "music", "files": { "x": "a" } }), "files"),
+        (json!({ "kind": "music", "files": { "1": 1 } }), "files"),
+        (json!({ "kind": "music", "files": many }), "files"),
+    ] {
+        assert_eq!(ok(bad.clone()), Err(why), "{bad}");
+    }
+    let v = json!({ "example": { "kind": null } });
+    assert_eq!(parse_names(v.as_object().unwrap()), Err("h"));
+}
+
+#[test]
+fn names_are_kept_over_a_restart_and_only_of_what_is_here() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let all = [torrent(&d, A, &["one.flac", "two.flac"])];
+    let s = load(&d);
+    let was = names(&s, &all);
+    assert_eq!(states(&s, &all), ["shared"; 2]);
+    // the other one is gone from this bridge, and one that may not be named is not taken
+    let v = json!({ A: album("Example Artist", json!({ "0": "01 One", "1": "02 Two" })), "20112233445566778899aabbccddeeff00112233": album("x", json!({})) });
+    let v = parse_names(v.as_object().unwrap()).unwrap();
+    assert_eq!(s.name(v, |h| h == A), Ok((1, true)));
+    let s = load(&d);
+    assert_eq!(s.named().into_iter().collect::<Vec<_>>(), [A]);
+    assert_eq!(names(&s, &all), was);
+    // a file that makes no sense is no more than names the page tells again
+    std::fs::write(d.join("data/net-names.json"), "{").unwrap();
+    let s = load(&d);
+    assert_eq!(s.why(), Some("unnamed"));
+    both(&s);
+    assert_eq!(names(&load(&d), &all), was);
+}
+
+#[test]
+fn a_long_list_comes_in_pages() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let two = ["one.flac", "two.flac"];
+    let l = s.list(vec![torrent(&d, B, &two), torrent(&d, A, &two)]);
+    let (mut after, mut got) = (None, Vec::new());
+    loop {
+        let v = l.page(after.as_deref(), 1).unwrap();
+        got.push(format!(
+            "{}:{}",
+            v["items"][0]["h"].as_str().unwrap(),
+            v["items"][0]["i"]
+        ));
+        after = v["next"].as_str().map(str::to_string);
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        got,
+        [
+            format!("{A}:0"),
+            format!("{A}:1"),
+            format!("{B}:0"),
+            format!("{B}:1")
+        ]
+    );
+    assert_eq!(l.page(Some("x"), 1), None);
+}
+
+/// No network may take a name that a file or a route of the bridge has already.
+#[test]
+fn a_networks_id_is_no_word_of_the_layers_own() {
+    let src = include_str!("registry.rs");
+    for id in [
+        "names", "left", "shared", "search", "items", "browse", "drivers",
+    ] {
+        assert!(!src.contains(&format!("drivers::{id}::")), "{id}");
+    }
+}
