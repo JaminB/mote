@@ -277,7 +277,7 @@ Each file the bridge knows is in one of three modes, chosen on the page of the f
 
 ## Download for another Mote
 
-With bridge 0.11, a device you connected can be allowed to download on this computer: its owner picks something there, and it is downloaded here. It is off for every device until you allow it, once, on the computer Mote runs on. **Mote does not offer the asking yet**: this part is only the permission and the list.
+With bridge 0.11, a device you connected can be allowed to download on this computer: its owner picks something there, and it is downloaded here. It is off for every device until you allow it, once, on the computer Mote runs on. How to ask is under [Download on another Mote](motes.md#download-on-another-mote).
 
 1. Open **devices**, then **sharing**. Under **allowed**, tick **can download on this Mote** beside the device.
 2. From then on, what that device asks for starts here at once, without asking you. This Mote joins those torrents under this computer's address (or through your VPN or proxy, if you set one) and uploads while it downloads. There is no limit unless you set one.

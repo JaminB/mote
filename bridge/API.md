@@ -418,7 +418,7 @@ a restart (of the page or of the bridge).
   missing key as "not supported"): `"plugins": { "available": true, "count": 3 }` (see
   [Plugin packages](#plugin-packages)), `"fetch": true`, `"lan": { "discover": true, "tickets":
   false }` (`tickets` is `true` only when the bridge runs with `--lan`).
-- `share`, `remotes` (added in 0.6.0; missing on older bridges): see [Other bridges](#other-bridges).
+- `share`, `remotes` (added in 0.6.0; missing on older bridges): see [Other bridges](#other-bridges). `remotes.asks` (0.11) is `true`: this bridge has the routes to ask another one to download.
 - `nearby` (added in 0.7.0; missing on older bridges): `asking` is how many bridges wait for the
   owner's answer. See [Bridges nearby](#bridges-nearby).
   `share.port` is the port the share listener is on, `null` when it is off.
@@ -2047,6 +2047,24 @@ When a bridge that allowed this one answers at none of its addresses, this bridg
 once by itself (0.10; while `discover` is on, at most once in 5 minutes, none while another search runs), tries at most
 3 answers with that bridge's `bid` (one from an address), and keeps the address where its sealed list opened. The request that found it
 missing still answers `502`; the next one finds it. For a link nothing is searched: its key is never sent to an address a search found.
+#### `GET`, `POST /{token}/remotes/{id}/wants`, `DELETE /{token}/remotes/{id}/wants/{rid}` (0.11)
+
+What this bridge asked that one to download (`want_ask.rs`). Only for a bridge that allowed this one (`via: "nearby"`) and whose last list
+said `"fetch": 1`; the request goes as its list does, sealed, to the same addresses, and nothing is stored here. The other side is under
+[Downloading for another Mote](#downloading-for-another-mote-011).
+
+- `GET` looks. A look within 2 s gets the last answer again.
+- `POST {"hash", "name", "len"?, "files"?}` (exactly these) asks for a torrent, or for these file numbers of it (at most 64, ascending). `409` `private` for a torrent
+  this bridge knows to be private, `409` `maybe private` for one it cannot tell: in its index with trackers of its own, not loaded, its info file missing. Nothing is sent.
+- `DELETE` takes a request back.
+
+All three answer that bridge's book, `{"ask", "room", "wants": [...]}` with the lines and states listed there, checked strictly. Else: `403` `refused` (this one may not ask, or no longer),
+`404` no such bridge, `409` one known by a link, `429` with `"why"` (`open`, `burst`, or `now`: try again), `502` `unreachable` or `bad answer`. Each within 10 s from when it goes out; one at a time goes to a bridge, so
+one may wait for those before it.
+
+An answer counts when it is sealed for that very request, from whichever address it came. A `404` or `429` without a seal, which anybody could give, counts only when no address
+gave a sealed one. A bridge taken away here is sent nothing more, also of a request that waits: `404`.
+
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
 
@@ -2295,7 +2313,7 @@ Sealed: exactly one whole piece (the last one may be short).
 ### Downloading for another Mote (0.11)
 
 `wants.rs`, `want_host.rs`, `store/asked.rs`. A pair whose `fetch` the owner turned on can ask this bridge to download a torrent into its
-cache. No Mote asks yet. The page gives the permission and shows the requests (`js/wants.js`).
+cache. The page gives the permission and shows the requests (`js/wants.js`).
 
 #### `POST /pair/{pid}/want?e=&c=&n=&m=`
 
@@ -2322,8 +2340,10 @@ A sealed `200` is the pair's own book:
 
 ```json
 { "v": 1, "ask": false, "room": { "of": 5368709120, "left": 5368709120 },
-  "wants": [ { "rid": "<16 hex>", "h": "<40 hex>", "n": "a name", "at": 1767000000, "state": "fetching", "why": null, "done": 1, "total": 2 } ] }
+  "wants": [ { "rid": "<16 hex>", "h": "<40 hex>", "n": "a name", "f": [0, 2], "at": 1767000000, "state": "fetching", "why": null, "done": 1, "total": 2 } ] }
 ```
+
+`f`: the file numbers as asked for, or `null` for all.
 
 | `state` | `why` |
 | --- | --- |
@@ -2334,7 +2354,7 @@ A sealed `200` is the pair's own book:
 | `there` | whole, in the cache |
 | `no` | why it ended, for example `private`, `room` (the pair's own limit), `full` (the cache or the disk), `cleared`, `off` |
 
-A sealed `429` `{"busy": "open"}` (64 open requests of a pair, 256 of all) or `{"busy": "burst"}` (30 in a minute): nothing was listed.
+A sealed `429` `{"busy": "open"}` (64 open requests of a pair, 256 of all) or `{"busy": "burst"}` (30 new ones in a minute; one that is listed already is not counted): nothing was listed.
 
 What the bridge does with a request:
 
@@ -2358,7 +2378,7 @@ A pair's list says `"fetch": 1` while it may ask (beside `relay`, outside the et
 #### `GET /{token}/wants`
 
 What other Motes asked for: `{"wait", "new", "wants": [...], "left": [...]}`. `wants` has every request of every pair with the pair's name (`who`); one that its asker took back stays here for a day (`no`, `withdrawn`; the latest 128 of each pair), counts in no limit, is never in the asker's
-own book, and cannot be removed. `left` has the torrents with something
+own book, and cannot be removed. `new` on a request: it began since the owner last looked; `new` beside `wait` counts them. `left` has the torrents with something
 that was asked for by a request no book has any more. `409` where nothing can be asked.
 
 The changes below answer the same, are saved to `wants.json` first, and are taken only from a page on the computer the bridge runs on (else `403`). `404` for an id that is gone.
