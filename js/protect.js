@@ -6,6 +6,7 @@ import { GATE_TEXT, holdPress, whyWords } from './gate.js'
 export const WEEK = 7 * 86400; export const MONTH = 30 * 86400 // seconds, as the bridge says ages
 export const WAIT_MS = 120000 // how long a press waits, not counted while the choice is on the screen or a proxy is tried
 export const MOST_MS = 600000 // and how long at most, all counted
+export const UNHEARD_MS = 60000 // a restart for a proxy is over by then: a bridge that is still not heard is not waited for
 
 export const PROTECT_TEXT = {
   line: 'A torrent is loaded from other people’s computers. They, and the servers that help find them, can see this computer’s internet address.',
@@ -96,6 +97,8 @@ export const pendingPress = {
 
 // a proxy is stored closed, proved ('starting') and then needs a new run ('retie', with no VPN held)
 const proving = g => g.way === 'closed' && (g.why === 'starting' || (g.why === 'retie' && !g.hold))
+/** Is this gate, as heard, a choice that is being proved? */
+export const beingProved = gate => !!gate && !gate.silent && proving(gate)
 /** What a press is told while the choice is being proved. */
 export const checkingWords = gate => whyWords({ way: 'closed', why: 'starting', proxy: !gate?.hold })
 
@@ -108,6 +111,14 @@ export function waitingPress () {
   let chosen = false // the choice was seen open where it can be made, and the gate has not opened or closed otherwise since
   let onWay = false // and it was being proved when the bridge was last heard
   let said = false
+  let lost = null // since when no gate has been heard, while it was being proved
+  const end = () => { chosen = onWay = said = false; kept = null; lost = null }
+  // older: a bridge is connected and has no gate. Asked before anything else is made of a gate.
+  const listen = (gate, now, older) => {
+    if (older || (lost !== null && !(now - lost >= 0 && now - lost < UNHEARD_MS))) end()
+    if (gate && !gate.silent) lost = null
+    else if (onWay && lost === null) lost = now
+  }
   const hold = (busy, now) => {
     if (!kept || (!busy && !kept.held)) return
     kept.held = busy
@@ -119,8 +130,14 @@ export function waitingPress () {
     drop () { kept = null },
     /** The page is another one, by nothing the press did: it is dropped. */
     turned (page) { if (kept && kept.page !== page) kept = null },
-    /** Is the choice being proved: a press now takes the place of the one before, and waits. */
-    coming: gate => chosen && (!gate || gate.silent ? onWay : !!gate.trying || proving(gate)), // a restart leaves it unheard
+    /**
+     * Is the choice being proved: a press now takes the place of the one before, and waits. A restart leaves the gate
+     * unheard for a while; after UNHEARD_MS that is over, and the waiting press with it.
+     */
+    coming (gate, now, older = false) {
+      listen(gate, now, older)
+      return chosen && (!gate || gate.silent ? onWay : !!gate.trying || proving(gate))
+    },
     /** True once for each time the choice is proved: the words are said once. */
     sayOnce () { const first = !said; said = true; return first },
     /** busy: the choice, the connections or the proxy's form is open, or a proxy is tried. The 2 minutes start when that ends. */
@@ -134,7 +151,8 @@ export function waitingPress () {
       if (!open && !tried && choosing(gate)) kept = null
     },
     /** -> { act: 'again', press } | { act: 'say', text } | { act: 'wait' } | { act: 'drop' } */
-    look (gate, now) {
+    look (gate, now, older = false) {
+      listen(gate, now, older)
       if (choosing(gate) && gate.editable) chosen = true
       else if (gate && !gate.silent && !gate.brief && !proving(gate)) chosen = false
       if (gate && !gate.silent) onWay = chosen && (!!gate.trying || proving(gate))

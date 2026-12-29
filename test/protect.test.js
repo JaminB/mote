@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { gateOf, GATE_TEXT } from '../js/gate.js'
-import { WEEK, MONTH, WAIT_MS, MOST_MS, choiceWaits, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, checkingWords, reminderOf, remindWords, remindRow } from '../js/protect.js'
+import { WEEK, MONTH, WAIT_MS, MOST_MS, choiceWaits, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, checkingWords, beingProved, UNHEARD_MS, reminderOf, remindWords, remindRow } from '../js/protect.js'
 
 const CAN = { stop: true, vpn: true, proxy: true, why: null }
 const ONE = { id: 'a1', name: 'Tunnel One', kind: 'tunnel' }
@@ -198,13 +198,13 @@ describe('which press waits, and for how long', () => {
   ])('%s', (_, steps, want) => { expect(after(steps).done).toEqual(want) })
 
   it('is proved only after the choice was seen open: an existing user’s proxy check holds nothing', () => {
-    expect(after([['heard', starting]]).w.coming(starting)).toBe(false)
-    for (const g of [starting, retie, tried]) expect(after([['heard', open], ['heard', g]]).w.coming(g)).toBe(true)
-    expect(after([['heard', open], ['heard', starting], ['heard', null]]).w.coming(starting)).toBe(true) // the new run
-    for (const g of [null, open, proxy, choose({}, { silent: true })]) expect(after([['heard', open]]).w.coming(g)).toBe(false) // a bridge that is only away
-    for (const g of [null, { ...starting, silent: true }, { ...open, silent: true }]) expect(after([['heard', open], ['heard', starting]]).w.coming(g)).toBe(true) // the restart of the proof
-    expect(after([['heard', choose({ editable: false })], ['heard', starting]]).w.coming(starting)).toBe(false) // another device
-    for (const end of [proxy, gate({ way: 'closed', why: 'proxy-down' })]) expect(after([['heard', open], ['heard', end]]).w.coming(starting)).toBe(false)
+    expect(after([['heard', starting]]).w.coming(starting, 0)).toBe(false)
+    for (const g of [starting, retie, tried]) expect(after([['heard', open], ['heard', g]]).w.coming(g, 0)).toBe(true)
+    expect(after([['heard', open], ['heard', starting], ['heard', null]]).w.coming(starting, 0)).toBe(true) // the new run
+    for (const g of [null, open, proxy, choose({}, { silent: true })]) expect(after([['heard', open]]).w.coming(g, 0)).toBe(false) // a bridge that is only away
+    for (const g of [null, { ...starting, silent: true }, { ...open, silent: true }]) expect(after([['heard', open], ['heard', starting]]).w.coming(g, 0)).toBe(true) // the restart of the proof
+    expect(after([['heard', choose({ editable: false })], ['heard', starting]]).w.coming(starting, 0)).toBe(false) // another device
+    for (const end of [proxy, gate({ way: 'closed', why: 'proxy-down' })]) expect(after([['heard', open], ['heard', end]]).w.coming(starting, 0)).toBe(false)
   })
   it('says that it checks once for each check', () => {
     const { w } = after([['heard', open], ['heard', starting]])
@@ -228,6 +228,50 @@ describe('which press waits, and for how long', () => {
     expect(checkingWords(tried)).toBe('Checking the proxy.')
     expect(checkingWords(null)).toBe('Checking the proxy.')
     expect(checkingWords(gate({ way: 'closed', why: 'starting', hold: { kind: 'vpn', name: 'Tunnel One' } }))).toBe('Looking at your VPN.')
+  })
+})
+
+describe('a bridge that does not come back from the restart', () => {
+  const open = choose()
+  const starting = gate({ way: 'closed', why: 'starting' })
+  const proxy = gate({ way: 'proxy', proxy: { host: 'proxy.example.org', port: 1080 } })
+  const away = { ...starting, silent: true }
+  // chosen, being proved, a press waits, and the bridge was last heard at 1000
+  const gone = g => {
+    const w = waitingPress()
+    w.look(open, 0); w.look(starting, 500); w.keep('play', 900, '#/'); w.look(g, 1000)
+    return w
+  }
+  it.each([['silent', away], ['not heard at all', null]])('%s: waited for one minute', (_, g) => {
+    expect(UNHEARD_MS).toBe(60000)
+    expect(gone(g).coming(g, 1000 + 59000)).toBe(true)
+    expect(gone(g).coming(g, 1000 + 61000)).toBe(false)
+    expect(gone(g).coming(g, 999)).toBe(false) // the clock was set back
+  })
+  it('the waiting press ends with it: back later, nothing starts', () => {
+    expect(gone(away).look(proxy, 1000 + 59000)).toEqual({ act: 'again', press: 'play' })
+    const w = gone(away)
+    expect(w.look(proxy, 1000 + 75000)).toEqual({ act: 'drop' })
+    const x = gone(null)
+    x.coming(null, 1000 + 61000)
+    expect(x.look(starting, 1000 + 62000)).toEqual({ act: 'drop' })
+    expect(x.coming(starting, 1000 + 62000)).toBe(false) // not taken up again without the choice
+  })
+  it('is counted from the last gate that was heard, not from the first one lost', () => {
+    const w = gone(away)
+    w.look(starting, 40000); w.look(away, 50000)
+    expect(w.coming(away, 109000)).toBe(true)
+    expect(w.coming(away, 111000)).toBe(false)
+  })
+  it('a connected bridge without a gate ends it at once', () => {
+    const w = gone(null)
+    expect(w.coming(null, 1001, true)).toBe(false)
+    expect(w.coming(null, 1002)).toBe(false)
+    expect(gone(null).look(null, 1001, true)).toEqual({ act: 'drop' })
+  })
+  it('says which gate is being proved', () => {
+    expect([starting, gate({ way: 'closed', why: 'retie' })].map(beingProved)).toEqual([true, true])
+    for (const g of [null, open, proxy, away, gate({ way: 'closed', why: 'stopped', stop: true })]) expect(beingProved(g)).toBe(false)
   })
 })
 
