@@ -401,6 +401,7 @@ export const ASK_WORDS = {
   'player.control': 'controls playback',
   'cache.write': 'fetches files to disk',
   networks: 'uses networks through your bridge',
+  proxy: 'tests free proxies, which see your address',
   open: 'opens torrents',
   trackers: 'uses its own trackers',
   health: 'asks public trackers',

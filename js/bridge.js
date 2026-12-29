@@ -475,6 +475,8 @@ export async function tryProxy (more) {
     return { ok: false, text: codeWords(saidIn(e).error) }
   }
 }
+/** Tries free proxies out for a plugin (plugin-proxy.js asks, and checks the answer). The bridge ends each try itself, within a minute. */
+export const testProxies = body => call('/proxy/test', { ...json(body), method: 'POST', signal: AbortSignal.timeout(90000) })
 /** The gate read afresh: which connections it could be held to now. Without an answer what is shown stays. */
 export async function readGate () {
   const mine = connection; const take = watch.begin()

@@ -10,6 +10,12 @@ pub fn now() -> Option<Moment> {
     os::ms().map(Moment)
 }
 
+/// How long ago that was, to some 16 ms. Nothing without a clock: who measures looks at the clock itself as well.
+pub fn gone(from: Option<Moment>) -> std::time::Duration {
+    let ms = from.and_then(|f| f.until(now()?));
+    std::time::Duration::from_millis(ms.unwrap_or(0))
+}
+
 impl Moment {
     /// Milliseconds from this one to a later one; `None` when the other is not later.
     pub fn until(self, later: Moment) -> Option<u64> {

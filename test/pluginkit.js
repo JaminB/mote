@@ -204,7 +204,7 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
   if (level) deps.level = level
   const host = createPluginHost({
     level,
-    onStop: id => deps.networks?.stop(id),
+    onStop: id => { deps.networks?.stop(id); deps.proxy?.stop(id) },
     store,
     sandbox,
     workerSource,

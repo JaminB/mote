@@ -42,6 +42,7 @@ import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peer
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
 import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
+import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
 import { DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, DOOR_NOTE, noteStore, noticeNews, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
@@ -2222,7 +2223,7 @@ function recheckBridge (ms, may, said = () => toast(recheckMessage(true))) {
     if (!found) return false
     const again = moveOver()
     renderMode()
-    healthReset(); NW.list = undefined; NW.asking = null; NETS.reset() // another bridge, or this one again: ask what it checks
+    healthReset(); NW.list = undefined; NW.asking = null; NETS.reset(); PROXIES.reset() // another bridge, or this one again: ask what it checks
     said()
     linkAfterBridge()
     // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
@@ -8320,6 +8321,7 @@ function pluginDeps () {
     limiters: PLUGIN_LIMITERS,
     healthBudgets: PLUGIN_HEALTH,
     networks: NETS,
+    proxy: PROXIES,
     // warm and keep: whole or chosen on the disk; play also what the user started here himself
     asksFirst: (hh, i, use) => !!netOf(hh) && !(use === 'play' ? chosenNet(hh, i) : chosenFile(fileCache(hh, i))),
     returned: PLUGIN_RETURNED,
@@ -8832,7 +8834,7 @@ async function startPlugins (backend) {
     makeApi: p => buildApi(p, { ...pluginDeps(), settings: id => PL.host.settings(id), subscribe: (id, name) => PL.host.subscribe(id, name) }),
     // source definitions: read by Mote's own interpreter, no sandbox (plugin-sources.js)
     declarative: p => createDeclarative(p, { page: pageActions, notes: PL.store.host(p.id, p.data), lock: navigator.locks ? (name, fn) => navigator.locks.request(`mote:plugin ${p.id} ${name}`, () => fn()) : null }),
-    onStop: id => NETS.stop(id),
+    onStop: id => { NETS.stop(id); PROXIES.stop(id) },
     onChange: pluginsChanged
   })
   await PL.host.load()
@@ -9353,6 +9355,42 @@ function netSheet (m) {
   }, { once: true })
   foot.querySelector('button').focus({ preventScroll: true })
   return { next: () => new Promise(resolve => { answer = resolve }), show: draw, close: () => { if (root.isConnected) shut() } }
+}
+
+// Free proxies for plugins (plugin-proxy.js decides): what the page does for it.
+const PROXIES = createPluginProxy({ now: Date.now, activation: PL.activation, gate: () => gateHere(), test: engine.testProxies, sheet: proxySheet })
+/**
+ * Mote's own question before a proxy that a plugin suggested is used. null while another one is open; the plugin's own panel gives way.
+ * Its buttons act as those of netSheet do. What went wrong stands in it, and the plugin hears no more than that it failed.
+ */
+function proxySheet ({ host, port, plugin, by }) {
+  if (GT.trying || (!$('#modal').hidden && !(PL.panel && panelShown(PL.panel)))) return null
+  let done = () => {}; let busy = false; let over = false
+  const answer = new Promise(resolve => { done = v => { over = true; resolve(v) } })
+  const msg = h('p', { class: 'small gate-msg', role: 'status' })
+  const no = h('button', { class: 'btn sm sec', type: 'button', data: { k: 'proxy-no' }, onclick: () => shut() }, PROXY_TEXT.no)
+  const use = h('button', { class: 'btn sm', type: 'button', disabled: true, data: { k: 'proxy-use', pad: 'no' }, onclick: async () => {
+    if (!arm.on || busy || over) return
+    busy = true; arm.stop(); use.disabled = true
+    setText(msg, GATE_TEXT.proxyTrying)
+    const text = await askGate('proxy', { host, port, by }, true)
+    busy = false; done(text ? 'failed' : 'set')
+    if (!root.isConnected) { if (text) toast(text, 'bad'); return }
+    if (!text) return shut()
+    msg.classList.add('bad'); setText(msg, text); use.remove(); setText(no, PROXY_TEXT.close); no.focus({ preventScroll: true })
+  } }, PROXY_TEXT.use)
+  const arm = createArm({ timers: { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: t => clearTimeout(t) }, set: on => { use.disabled = !on } })
+  const root = h('div', { class: 'gate-sheet' }, h('h3', {}, PROXY_TEXT.title), h('p', { dir: 'auto' }, PROXY_TEXT.from(`${host}:${port}`, plugin)),
+    h('p', {}, PROXY_TEXT.who), h('p', {}, PROXY_TEXT.tries), h('p', {}, PROXY_TEXT.soon), msg)
+  const shut = modal(root, h('div', { class: 'foot wraps' }, no, h('span', { class: 'acts' }, use)))
+  arm.start()
+  for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, arm.touch, true)
+  root.closest('.dlg').addEventListener('closed', () => {
+    arm.stop(); if (busy) toast(GATE_TEXT.proxyClosed); else if (!over) done('declined')
+    for (const ev of ['pointerdown', 'keydown']) removeEventListener(ev, arm.touch, true)
+  }, { once: true })
+  no.focus({ preventScroll: true })
+  return { answer, close: () => { if (root.isConnected && !busy) shut() } }
 }
 
 // A search a plugin made after a press goes out under the owner's name: said for as long as it runs, over any view.

@@ -35,7 +35,8 @@ export const BUDGETS = {
   netResults: [[60, 60 * 1000]],
   netBrowse: [[10, 60 * 1000], [100, 24 * 60 * 60 * 1000]],
   netFetch: [[10, 60 * 1000], [100, 60 * 60 * 1000]],
-  netTransfers: [[30, 60 * 1000]]
+  netTransfers: [[30, 60 * 1000]],
+  proxyTest: [[12, 60 * 1000]] // mote.proxy.test (plugin-proxy.js)
 }
 
 /**
@@ -517,6 +518,8 @@ export function buildApi (plugin, deps) {
     },
     // networks beside torrents: every rule of theirs is in plugin-networks.js
     ...(deps.networks?.entries(plugin) || {}),
+    // free proxies: plugin-proxy.js
+    ...(deps.proxy?.entries(plugin) || {}),
     info: { perm: null, fn: () => ({ id, name: plugin.name, version: manifest.version, api: deps.level ?? API_LEVEL }) }
   }
 }
