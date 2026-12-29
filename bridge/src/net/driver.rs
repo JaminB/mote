@@ -35,18 +35,24 @@ pub enum NetErr {
     Limit,
     /// It broke off, or what came made no sense.
     Protocol,
+    /// Of a sign-in only: this name signed in somewhere else and took its place.
+    Elsewhere,
+    /// Of a sign-in only: they take no name of this form.
+    BadName,
+    /// Of a sign-in only: they took the connection and said nothing.
+    Silent,
 }
 
 impl NetErr {
     pub fn word(self) -> &'static str {
         match self {
             NetErr::Offline => "offline",
-            NetErr::Refused => "refused",
+            NetErr::Refused | NetErr::Elsewhere | NetErr::BadName => "refused",
             NetErr::Full => "full",
             NetErr::Gone => "gone",
             NetErr::Unreachable => "unreachable",
             NetErr::Changed => "changed",
-            NetErr::Timeout => "slow",
+            NetErr::Timeout | NetErr::Silent => "slow",
             NetErr::Closed => "gate",
             NetErr::Limit => "limit",
             NetErr::Protocol => "cut",
@@ -64,13 +70,29 @@ impl From<std::io::Error> for NetErr {
     }
 }
 
-/// How a driver signs in. It never learns which kind of account it is. No `Debug`: a password must not reach a line.
+/// How a driver signs in. It never learns which kind of account it is. No `Debug`: a password must not reach a line, and while one of
+/// these lives `log::redact` takes both parts out of every line.
 #[derive(Clone)]
 pub struct Login {
-    pub user: String,
-    pub pass: String,
-    #[allow(dead_code)] // no driver with a typed address yet
-    pub url: Option<String>,
+    user: Arc<str>,
+    pass: Arc<str>,
+    _hidden: [crate::log::Hidden; 2],
+}
+
+impl Login {
+    pub(super) fn new(user: &str, pass: &str) -> Login {
+        Login {
+            user: user.into(),
+            pass: pass.into(),
+            _hidden: [crate::log::hide_name(user), crate::log::hide(pass)],
+        }
+    }
+    pub fn user(&self) -> &str {
+        &self.user
+    }
+    pub fn pass(&self) -> &str {
+        &self.pass
+    }
 }
 
 pub struct Query {

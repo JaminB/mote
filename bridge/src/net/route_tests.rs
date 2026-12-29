@@ -79,17 +79,14 @@ impl Bridge {
         let gate = Gate::direct(&Default::default());
         {
             let a = Arc::get_mut(&mut app).unwrap();
-            let login = Login {
-                user: "example-owner".into(),
-                pass: "example-word".into(),
-                url: None,
-            };
+            let login = Login::new("example-owner", "example-word");
             let slot = Slot {
                 driver: Example::new(fake.addr),
                 login: Some(login),
             };
             let slots = if network { vec![slot] } else { Vec::new() };
             a.token = "test-token".into();
+            a.origins = vec!["https://mote.example".into()];
             a.gate = gate.clone();
             a.net = super::start(slots, &gate, &a.store.dirs, true);
             std::fs::create_dir_all(&a.store.dirs.data).unwrap();
@@ -145,6 +142,14 @@ impl Bridge {
         let uri = format!("/{}{path}", self.app.token);
         self.send(Request::builder().method(method).uri(uri), body)
             .await
+    }
+
+    /// As the page on this computer asks: it always names itself with a change.
+    async fn own(&self, method: &str, path: &str, body: &str) -> Answer {
+        let uri = format!("/{}{path}", self.app.token);
+        let req = Request::builder().method(method).uri(uri);
+        let req = req.header(header::ORIGIN, self.app.origins[0].as_str());
+        self.send(req, body).await
     }
 
     async fn get(&self, path: &str) -> Answer {
@@ -283,6 +288,11 @@ async fn without_the_token_there_is_nothing() {
         ("POST", "/net/example/search"),
         ("POST", "/net/browse"),
         ("POST", "/net/items"),
+        ("PUT", "/net/example/account"),
+        ("DELETE", "/net/example/account"),
+        ("POST", "/net/example/account/name"),
+        ("POST", "/net/example/account/show"),
+        ("POST", "/net/example/signin"),
     ] {
         let req = Request::builder().method(m).uri(format!("/wrong{p}"));
         assert_eq!(b.send(req, "{}").await.code, 404, "{m} {p}");
@@ -310,6 +320,9 @@ async fn without_a_network_two_routes_answer_and_the_rest_says_so() {
         ("DELETE", "/net/search/ns_x"),
         ("POST", "/net/browse"),
         ("POST", "/net/items"),
+        ("PUT", "/net/example/account"),
+        ("POST", "/net/example/account/show"),
+        ("POST", "/net/example/signin"),
     ] {
         let r = b.ask(m, path, "{}").await;
         assert_eq!(r.no(), (404, "no-driver".into()), "{m} {path}");
@@ -769,4 +782,248 @@ async fn every_message_of_the_events_has_the_networks() {
     let v: Value = serde_json::from_str(text.trim().strip_prefix("data: ").unwrap()).unwrap();
     assert_eq!(v["_net"]["networks"][0]["state"], "ready");
     assert!(!text.contains("example-word"), "never the password");
+}
+
+const TYPED: &str = r#"{"kind":"own","share":false,"user":"example-typed","pass":"a-typed-word"}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_is_set_shown_and_forgotten_on_this_computer_alone() {
+    let b = Bridge::new().await;
+    let kept = r#"{"kind":"kept","share":false,"user":"example-kept","make":true}"#;
+    let all = [
+        ("PUT", "/net/example/account", kept),
+        ("POST", "/net/example/account/name", ""),
+        ("POST", "/net/example/account/show", ""),
+        ("DELETE", "/net/example/account", ""),
+    ];
+    // one without an origin is no page, and one of another device is not on this computer
+    for (m, path, body) in all {
+        let r = b.ask(m, path, body).await;
+        assert_eq!(r.no(), (403, "not-this-computer".into()), "{m} {path}");
+        let req = Request::builder()
+            .method(m)
+            .uri(format!("/{}{path}", b.app.token))
+            .header(header::HOST, "127.0.0.1:1")
+            .header(header::ORIGIN, b.app.origins[0].as_str())
+            .extension(ConnectInfo::<SocketAddr>(
+                "192.0.2.7:50000".parse().unwrap(),
+            ))
+            .body(Body::from(body))
+            .unwrap();
+        let router = crate::api::router(b.app.clone());
+        let r = router.oneshot(req).await.unwrap();
+        assert!(r.status().is_client_error(), "{m} {path}");
+    }
+    assert!(b.net()["account"].is_null() || b.net()["account"]["user"] == "example-owner");
+    some().await;
+    assert_eq!(b.fake.count("hello"), 0);
+
+    let r = b.own("POST", "/net/example/account/name", "").await;
+    assert!(r.code == 200 && r.json()["user"].as_str().unwrap().len() >= 7);
+    let r = b.own("PUT", "/net/example/account", kept).await;
+    assert_eq!((r.code, r.json()), (202, json!({ "state": "connecting" })));
+    until("ready", || b.net()["state"] == "ready").await;
+    let sent = {
+        let all = b.fake.asked.lock().unwrap();
+        let hello = all.iter().rfind(|v| v["do"] == "hello").unwrap();
+        hello["pass"].as_str().unwrap().to_string()
+    };
+    assert_eq!(sent.len(), 24);
+    let r = b.own("POST", "/net/example/account/show", "").await;
+    assert_eq!((r.code, r.json()), (200, json!({ "pass": sent })));
+    assert_eq!(r.says("cache-control"), "no-store");
+    // pressed on another device too: it changes nothing about the login
+    assert_eq!(b.ask("POST", "/net/example/signin", "").await.code, 202);
+    until("ready", || b.net()["state"] == "ready").await;
+    let r = b.own("DELETE", "/net/example/account", "").await;
+    assert_eq!(r.code, 204, "{}", r.text());
+    assert_eq!(
+        (&b.net()["on"], &b.net()["account"]),
+        (&json!(false), &Value::Null)
+    );
+    let r = b.own("POST", "/net/example/account/show", "").await;
+    assert_eq!(r.no(), (404, "no-account".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_account_routes_refuse() {
+    let b = Bridge::new().await;
+    for (path, body, code, word) in [
+        ("another/account", TYPED, 404, "no-driver"),
+        ("example/account", "[]", 400, "body"),
+        ("example/account", "{}", 400, "kind"),
+        (
+            "example/account",
+            r#"{"kind":"mine","share":false}"#,
+            400,
+            "kind",
+        ),
+        ("example/account", r#"{"kind":"fresh"}"#, 400, "share"),
+        (
+            "example/account",
+            r#"{"kind":"fresh","share":false,"user":"a"}"#,
+            400,
+            "key",
+        ),
+        (
+            "example/account",
+            r#"{"kind":"fresh","share":false,"make":true}"#,
+            400,
+            "key",
+        ),
+        (
+            "example/account",
+            r#"{"kind":"fresh","share":false,"why":1}"#,
+            400,
+            "key",
+        ),
+        (
+            "example/account",
+            r#"{"kind":"own","share":false,"pass":"a"}"#,
+            400,
+            "user",
+        ),
+        (
+            "example/account",
+            r#"{"kind":"own","share":false,"user":"a"}"#,
+            400,
+            "pass",
+        ),
+        (
+            "example/account",
+            r#"{"kind":"own","share":false,"user":"a","make":true}"#,
+            400,
+            "make",
+        ),
+        (
+            "example/account",
+            r#"{"kind":"kept","share":false,"user":"a","make":false}"#,
+            400,
+            "make",
+        ),
+        (
+            "example/account",
+            r#"{"kind":"kept","share":false,"user":"a","pass":"b","make":true}"#,
+            400,
+            "make",
+        ),
+        (
+            "example/account",
+            r#"{"kind":"own","share":false,"user":"a\nb","pass":"c"}"#,
+            400,
+            "user",
+        ),
+        (
+            "example/account",
+            r#"{"kind":"own","share":false,"user":"a","pass":""}"#,
+            400,
+            "pass",
+        ),
+    ] {
+        let r = b.own("PUT", &format!("/net/{path}"), body).await;
+        assert_eq!(r.no(), (code, word.into()), "{body}");
+        assert!(!r.text().contains("a-typed-word"));
+    }
+    b.gate.stop(true);
+    let r = b.own("PUT", "/net/example/account", TYPED).await;
+    assert_eq!(r.no(), (409, "stopped".into()));
+    some().await;
+    assert_eq!(b.fake.count("hello"), 0);
+}
+
+/// Signed in with a typed login, and everything a page can write out of it: its export and its backup are made of these answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_answer_that_an_export_is_made_of_has_a_login() {
+    let b = signed_in().await;
+    for path in [
+        "/state",
+        "/bridge",
+        "/downloads",
+        "/library",
+        "/net/drivers",
+    ] {
+        let r = b.get(path).await;
+        assert_eq!(r.code, 200, "{path}");
+        let t = r.text();
+        assert!(
+            !t.contains("example-typed") && !t.contains("a-typed-word"),
+            "{path}"
+        );
+    }
+    let t = b.get("/net").await.text();
+    assert!(t.contains("example-typed") && !t.contains("a-typed-word"));
+}
+
+/// The bridge's own copy of the library, and every other file but the one that is for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_copy_of_the_library_and_no_other_file_has_a_login() {
+    let b = signed_in().await;
+    b.app.library.as_ref().unwrap();
+    let doc = json!({ "kind": "mote-library", "version": 1, "items": {} });
+    let _ = b.ask("POST", "/library", &doc.to_string()).await;
+    some().await;
+    let mut seen = 0;
+    let mut dirs = vec![b.dir.clone()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.path().is_dir() {
+                dirs.push(e.path());
+                continue;
+            }
+            let t = std::fs::read(e.path()).unwrap_or_default();
+            let t = String::from_utf8_lossy(&t);
+            let its = e.file_name() == "net-example.json";
+            assert_eq!(t.contains("a-typed-word"), its, "{:?}", e.file_name());
+            assert_eq!(t.contains("example-typed"), its, "{:?}", e.file_name());
+            seen += usize::from(its);
+        }
+    }
+    assert_eq!(seen, 1);
+}
+
+/// Every line goes through `redact` on its way to the file that a user sends for help.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_line_of_the_log_has_a_login() {
+    let b = signed_in().await;
+    let mut all = vec![("example-typed".to_string(), "a-typed-word".to_string())];
+    let r = b.own(
+        "PUT",
+        "/net/example/account",
+        r#"{"kind":"fresh","share":false}"#,
+    );
+    assert_eq!(r.await.code, 202);
+    until("a made name", || b.fake.count("hello") == 2).await;
+    until("ready", || b.net()["state"] == "ready").await;
+    {
+        let asked = b.fake.asked.lock().unwrap();
+        let v = asked.iter().rfind(|v| v["do"] == "hello").unwrap();
+        let text = |k: &str| v[k].as_str().unwrap().to_string();
+        all.push((text("user"), text("pass")));
+    }
+    for forgotten in [false, true] {
+        if forgotten {
+            let r = b.own("DELETE", "/net/example/account", "").await;
+            assert_eq!(r.code, 204);
+        }
+        for (user, pass) in &all {
+            let line = format!("hello {user} with {pass}: \"{user}\" x{pass}x");
+            let line = crate::log::redact(&line);
+            assert!(!line.contains(&**user) && !line.contains(&**pass), "{line}");
+        }
+    }
+}
+
+/// With an account that somebody typed, once it is written.
+async fn signed_in() -> Bridge {
+    let b = Bridge::new().await;
+    let r = b.own("PUT", "/net/example/account", TYPED).await;
+    assert_eq!(r.code, 202, "{}", r.text());
+    until("ready", || b.net()["state"] == "ready").await;
+    let f = b.app.store.dirs.data.join("net-example.json");
+    until("written", || {
+        std::fs::read_to_string(&f)
+            .is_ok_and(|t| t.contains("\"next\":null") && t.contains("a-typed-word"))
+    })
+    .await;
+    b
 }

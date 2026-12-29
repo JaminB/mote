@@ -40,10 +40,7 @@ async fn example() -> Slot {
     }
     Slot {
         driver: super::drivers::example::Example::new(f.addr),
-        login: Some(super::driver::Login {
-            user: "example-owner".into(),
-            pass: "example-word".into(),
-            url: None,
-        }),
+        #[cfg(test)]
+        login: None,
     }
 }

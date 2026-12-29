@@ -1314,6 +1314,11 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `GET /{token}/net/drivers` | `{ "drivers": [facts] }`: what each network is, fixed in the driver's code. The only source for what the page says about its risks |
 | `GET /{token}/net` | `{ "networks": [state] }` |
 | `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` and `listen` may only be `false`. `404` `no-driver` |
+| `PUT /{token}/net/{id}/account` | sets the login, turns the network on and signs in: below. `202` `{ "state": "connecting" }` |
+| `DELETE /{token}/net/{id}/account` | signs out, turns it off and forgets the login: at once in the memory, then in every file. `204`; `500` `not-saved` when the disk refused, so that it is still in a file there |
+| `POST /{token}/net/{id}/account/name` | `{ "user" }`: a made-up name to begin with. Nothing is sent anywhere. 10 in a minute. `400` `kind` where a sign-in makes no account |
+| `POST /{token}/net/{id}/account/show` | `{ "pass" }` of a name that is kept, with `Cache-Control: no-store`. The only answer with a password in it. 5 in a minute. `404` `no-account` for any other |
+| `POST /{token}/net/{id}/signin` | tries the same login again. `202`, or `409` `off`, `stopped`, `signed-out` |
 | `POST /{token}/net/{id}/search` | `{ "q", "kind": "audio" or "any", "for" }` → `{ "search": "ns_…" }`. `409` with the state's word unless it is `ready`, `400` `no-search`, `429` with `Retry-After` after 20 in a minute (or the network's own lower number), `503` `busy` with 16 open |
 | `GET /{token}/net/search/{sid}?after=&limit=&wait=` | `{ "items", "next", "done", "cut", "people" }`; waits up to `wait` ms (at most 10,000) for the first new row; at most 200 rows. `404` `unknown` |
 | `DELETE /{token}/net/search/{sid}` | `204` |
@@ -1321,7 +1326,28 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `POST /{token}/net/items` | makes an item and begins to fetch: below |
 
 State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null`, `via` (`direct`, `vpn`, `proxy`, `closed`) and
-`account.user`, which is for the owner's own screen. Never a password.
+`account` (`null`, or `kind`, `user` and `accepted`: did the network take it yet), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
+`null`. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
+`no-name` (no made-up name was taken, or its time could not be written down) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`; the others wait for somebody to press.
+
+**The login.** Only a page on the bridge's own computer sets, shows or forgets one, as with [the gate](#the-gate): `403` `not-this-computer` for any other. The body has always `kind` and `share`
+(`false` where the network's driver cannot share), and by kind:
+
+| `kind` | and | |
+| --- | --- | --- |
+| `own` | `user`, `pass` | an account the user has |
+| `kept` | `user`, and `pass` or `"make": true` | one name for good; with `make` the bridge makes the password. Only where the first sign-in makes the account |
+| `fresh` | nothing | a new name and password at each start of the bridge, in the memory only. Only where the driver's facts say `newEachStart` |
+
+`400` `kind`, `share`, `user` (not of the form the network takes), `pass` (empty, over 128 bytes, or with a control character), `make`, `key`. `409` `stopped` while the gate is closed or everything goes through a VPN or a proxy,
+also when that comes between the request and the first use of the login: then nothing was sent, and the bridge holds nothing of it. `500` `not-saved`: a password that the bridge makes is
+written down before it is sent, and when that fails it is not used. `429` with `Retry-After` after 5 sign-ins in 10 minutes or 20 in a day.
+
+A typed login is written once the network took it. Until then the account before it stays in the file, and is there again when the new one is refused. A made password is written before, as not yet taken: a
+bridge that ended in between tries that same login again and makes no second name. A bridge makes at most 3 `fresh` names in an hour and 12 in a day for a network, also when it starts again and again.
+
+The login is in `<data>/net-<id>.json` and nowhere else, as plain text, because the network wants the password itself. The file is readable by the owner's account alone, so any program that runs as the owner can read it.
+Of a `fresh` name only the times are written. Nothing of a login is in the log, the library, its copy, or what another Mote gets.
 
 **Handles.** `nf_…` (a file), `nd_…` (a folder) and `np_…` (a source) are random and say nothing. One is good only for the `for` it was
 given to (22 characters of base64url, which the page makes anew for each plugin at each start; left out for the owner's own screens), for 2 hours
@@ -1349,6 +1375,7 @@ fetched from this network).
 - `/downloads`: an item has `net`; a file's `status` may also be `asking`, `queued` (with `place`), `stopped` or `failed` (with `why`: `offline`, `refused`, `full`, `gone`, `unreachable`, `changed`, `slow`, `cut`, `limit`, `disk`). `moved` is an empty list for now.
 - What does not arrive is asked for again after 1, 5, 15 and 60 minutes, then each hour for a day. A file of another size than the list said, or with other first bytes than its ending has, or with a wrong check value, is `changed`.
   A file is `complete`, and is kept, only after that look over all of it, also when the bridge ended or the network was turned off in the middle; until then `GET …/have` says `checking`.
+- A source that takes the connection and says nothing about the file for a minute (unless the file waits in a line there), or stops in the middle of it for two, is given up as `slow` and asked again as above.
 - Turned off, or stopped by the gate, a network ends its searches, lists and transfers at once: a request that waits for a list gets `409` with the state's word, and makes no item.
 - An unfinished `warm` or `keep` file holds its place in the cache only while it can go on: not while it is paused or failed, nor while its network is off, signed out, refused or not in this bridge.
 - `POST /downloads/stop` with `{"except":"watched"}` counts an item's files in `paused` and `pausedLater` like a torrent's.
@@ -2783,7 +2810,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
 <data>/bridge.pid              the process id of the bridge holding the data directory
 <data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
-<data>/net-<id>.json           is this network on (0.11): {"v":1,"on"} (written to net-<id>.tmp then renamed). One that cannot be
+<data>/net-<id>.json           a network (0.11): {"v":1,"on","account","next","made"}: is it on, the login as plain text, one the network did not take yet, and
+                               when names were made up. Owner-only; written to net-<id>.json.tmp then renamed. One that cannot be
                                read is renamed net-<id>.json.unusable-<time> and the network is off
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <data>/share.json              sharing: on/off, its port, the links (keys), whether a first link is made by itself (0.11) (written to share.json.tmp then renamed)

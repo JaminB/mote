@@ -32,6 +32,7 @@ static FACTS: Facts = Facts {
     name_form: None,
     unused_name_days: None,
     made_up_names: MadeUp::Unsaid,
+    new_each_start: false,
     clear_login: false,
     clear_data: false,
     checks: true,
@@ -219,6 +220,9 @@ impl Driver for Shelf {
 pub async fn slot() -> crate::net::layer::Slot {
     let s = crate::testnet::Shelves::start().await;
     s.fill(3 << 20);
-    let (driver, login) = (Shelf::new(s.addr), None);
-    crate::net::layer::Slot { driver, login }
+    crate::net::layer::Slot {
+        driver: Shelf::new(s.addr),
+        #[cfg(test)]
+        login: None,
+    }
 }

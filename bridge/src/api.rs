@@ -1321,7 +1321,7 @@ async fn bridge_info(State(app): S, Own(own): Own) -> Response {
 }
 
 /// Is the page that asks on this computer (`egress::own_computer`)?
-struct Own(bool);
+pub(crate) struct Own(pub(crate) bool);
 
 impl axum::extract::FromRequestParts<Arc<App>> for Own {
     type Rejection = std::convert::Infallible;

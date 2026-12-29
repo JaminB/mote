@@ -25,6 +25,10 @@ pub struct Script {
     /// Lines sent in place of its own answer to `search` or `list`.
     pub rows: Option<Vec<Value>>,
     pub never_answers: bool,
+    /// `hello` is answered with `no: …`, so many times.
+    pub no_hello: Option<(&'static str, u32)>,
+    /// Said to whoever is signed in when the number changes.
+    pub out: Option<(&'static str, u32)>,
     /// `get` is answered with `no: …`.
     pub no: Option<&'static str>,
     /// `get` waits in line at this place while it is set.
@@ -255,11 +259,19 @@ impl Fake {
             if now.pass.is_some_and(|p| ask["pass"] != p) {
                 return line(&mut s, json!({ "no": "refused" })).await;
             }
+            if let Some((no, n)) = now.no_hello.filter(|x| x.1 > 0) {
+                self.script(|s| s.no_hello = Some((no, n - 1)));
+                return line(&mut s, json!({ "no": no })).await;
+            }
             line(&mut s, json!({ "me": ask["user"], "seen": "203.0.113.9" })).await?;
-            // until the other side goes
-            let mut end = String::new();
-            s.read_line(&mut end).await?;
-            return Ok(());
+            // until the other side goes, or is sent away
+            let (mut end, was) = (String::new(), now.out);
+            let out = says.wait_for(|x| x.out != was && x.out.is_some());
+            let out = tokio::select! {
+                _ = s.read_line(&mut end) => return Ok(()),
+                o = out => o.ok().and_then(|x| x.out).map(|x| x.0),
+            };
+            return line(&mut s, json!({ "no": out })).await;
         }
         if what == "get" {
             return self.send(&mut s, &ask, &mut says).await;

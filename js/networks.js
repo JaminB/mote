@@ -36,6 +36,7 @@ const FACTS = {
   sources: oneOf('persons', 'servers'),
   account: oneOf('none', 'user-pass', 'url-user-pass'),
   firstSignInMakesAccount: bool,
+  newEachStart: bool,
   passwordReset: bool,
   onePlace: bool,
   oneAnswer: bool,

@@ -33,6 +33,7 @@ static FACTS: Facts = Facts {
     }),
     unused_name_days: Some(30),
     made_up_names: MadeUp::Unsaid,
+    new_each_start: true,
     clear_login: true,
     clear_data: true,
     checks: false,
@@ -114,6 +115,8 @@ fn wrong(v: &Value) -> Option<NetErr> {
         "gone" => NetErr::Gone,
         "offline" => NetErr::Offline,
         "changed" => NetErr::Changed,
+        "elsewhere" => NetErr::Elsewhere,
+        "bad-name" => NetErr::BadName,
         _ => NetErr::Refused,
     })
 }
@@ -147,7 +150,7 @@ impl Driver for Example {
                 let a = account.ok_or(NetErr::Refused)?;
                 *self.gate.lock().unwrap() = Some(gate.clone());
                 let link = gate.server(&Dest::Here(self.server)).await?;
-                let hello = json!({ "do": "hello", "user": a.user, "pass": a.pass });
+                let hello = json!({ "do": "hello", "user": a.user(), "pass": a.pass() });
                 let mut r = say(link, hello).await?;
                 while let Some(v) = line(&mut r).await? {
                     if let Some(e) = wrong(&v) {
