@@ -111,7 +111,7 @@ export function gateWatch ({ ask, moved }) {
       want = n
       if (n === null) return
       brief = raw
-      if (behind) lay()
+      if (behind || rev === null) lay() // also after the stream opened again: what stands may be from the run before
       if ((n === rev && !laid) || asking) return
       const mine = asking = look().finally(() => { if (asking === mine) asking = null })
     },
@@ -337,8 +337,8 @@ export function gateModel (g) {
   return rows.length ? { rows, note: g.editable ? '' : GATE_TEXT.elsewhere } : null
 }
 
-/** Why nothing is fetched while the gate is closed, in one word and a sentence, own: the owner stopped it. -> { word, text, own } or null. */
-export const closedNow = g => g?.way !== 'closed' ? null : g.silent ? { word: 'not known', text: GATE_TEXT.notKnown, own: false } : { word: g.why === 'starting' ? 'checking' : 'stopped', text: whyWords(g), own: g.why === 'stopped' }
+/** Why nothing is fetched while the gate is closed, in one word and a sentence, own: the owner stopped it, known: false while the bridge does not answer. -> { word, text, own, known } or null. */
+export const closedNow = g => g?.way !== 'closed' ? null : g.silent ? { word: 'not known', text: GATE_TEXT.notKnown, own: false, known: false } : { word: g.why === 'starting' ? 'checking' : 'stopped', text: whyWords(g), own: g.why === 'stopped', known: true }
 
 /* ---- PUT /gate: the bodies, and what is said when it did not work ---- */
 

@@ -596,7 +596,7 @@ const diskRefs = (item, kind, season = null) => targetsOf(item, kind, { season, 
 const versionsOf = r => wholeCat().byRef.get(key(r.h, r.i))?.item?.versions
 const diskSet = refs => {
   const now = Date.now()
-  return setState(refs, { fileOf: fileCache, liveOf, dl: dlSnap(), stopped: !!gateClosed(), pending: DISK.pending, since: hh => DISK.growth.since(hh, now), now })
+  return setState(refs, { fileOf: fileCache, liveOf, dl: dlSnap(), stopped: !!gateClosed()?.known, pending: DISK.pending, since: hh => DISK.growth.since(hh, now), now })
 }
 // null while the bridge does not know the torrent's files
 const fileStates = hash => { const t = cacheTorrent(hash); return t?.files?.length ? t.files.map((_, i) => fileCache(hash, i)) : null }
@@ -716,11 +716,11 @@ function pressDisk (a, refs, name) {
   const stop = a.mode === 'stream'
   let words
   let tell = say
-  if (typeof refs === 'string') { by.set(refs, null); words = pressWords(a.mode, name, 0, { closed: !!gateClosed(), known: !!fileStates(refs) }) } else {
+  if (typeof refs === 'string') { by.set(refs, null); words = pressWords(a.mode, name, 0, { closed: !!gateClosed()?.known, known: !!fileStates(refs) }) } else {
     // a file another version still needs is not stopped with this one
     const plan = stop ? stopPlan(refs, { versionsOf, modeOf: p => askedMode(DISK.pending, fileCache(p.h, p.i), p.h, p.i), wholeOf: p => !!fileCache(p.h, p.i)?.ready }) : { stop: refs, stay: [] }
     for (const r of plan.stop) { if (!by.has(r.h)) by.set(r.h, []); by.get(r.h).push(r.i) }
-    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stay: plan.stay.length, closed: !!gateClosed(), known: refs.every(r => fileStates(r.h)) })
+    words = pressWords(a.mode, name, stop ? 0 : diskSet(refs).need, { stay: plan.stay.length, closed: !!gateClosed()?.known, known: refs.every(r => fileStates(r.h)) })
     if (plan.stay.length) tell = toast // seen as well as heard: less was stopped than pressed for
   }
   DISK.stops = DISK.stops.filter(s => !s.hashes.some(hh => by.has(hh)))
