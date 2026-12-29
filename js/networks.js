@@ -239,16 +239,33 @@ export async function storedNow (list, here) {
 /**
  * Which of these networks a plugin of another browser names: a package on the bridge's disk that this browser has not got. One it has
  * tells nothing (the copy there may be its own). list(): the bridge's packages; here: ids installed here; read(id): that package's
- * manifest, or null when it cannot be read.
+ * manifest, or null when this page cannot read the package.
+ * -> { named: Set, unread: how many this page cannot read, failed: how many did not come }. With any of the last two nothing may be turned off.
  */
 export async function namedElsewhere (ids, { list, here, read }) {
-  const out = new Set()
+  const out = { named: new Set(), unread: 0, failed: 0 }
   if (!ids.length) return out
   for (const { id } of (await list()).filter(p => !here.includes(p.id))) {
-    const m = await read(id).catch(() => null)
-    for (const n of m?.networks || []) if (ids.includes(n.id)) out.add(n.id)
+    let m
+    try { m = await read(id) } catch { out.failed++; continue }
+    if (!m) { out.unread++; continue }
+    for (const n of m.networks || []) if (ids.includes(n.id)) out.named.add(n.id)
   }
   return out
+}
+/**
+ * Networks left on, now that the bridge answers. ids: those nobody here names; elsewhere: namedElsewhere(); off(id): turns one off at the bridge;
+ * same(): is it still that bridge. -> { still: ids to try again, unsure: ids left on because a package there cannot be read } or null: another bridge
+ */
+export async function endLeft (ids, elsewhere, { off, same }) {
+  const go = ids.filter(id => !elsewhere.named.has(id))
+  if (elsewhere.failed || elsewhere.unread) return { still: go, unsure: elsewhere.failed ? [] : go }
+  const still = []
+  for (const id of go) {
+    if (!await same()) return null
+    try { await off(id) } catch (err) { if (err.status !== 404) still.push(id) }
+  }
+  return { still, unsure: [] }
 }
 /** Whether a plugin that is on names the network. */
 export const isNamed = (id, plugins) => declaring(plugins).some(p => p.rec.manifest.networks.some(n => n.id === id))
@@ -353,12 +370,13 @@ export function forPlugin (row) {
   if (!isObj(row) || !isKind(row.file, 'f') || !isKind(row.from, 'p') || !isKind(row.folder, 'd') || typeof row.name !== 'string' || !row.name || !count(row.size)) return null
   const a = isObj(row.audio) ? row.audio : {}
   const v = isObj(row.video) ? row.video : null
+  const who = row.fromName
   return {
     file: row.file,
     from: row.from,
     folder: row.folder,
     name: cut(row.name),
-    path: names(row.path).slice(-PATH_SHOWN).map(x => cut(x)),
+    path: names(row.path).slice(-PATH_SHOWN).filter(x => x !== who).map(x => cut(x)),
     size: row.size,
     ext: typeof row.ext === 'string' && /^[a-z0-9]{1,8}$/.test(row.ext) ? row.ext : '',
     audio: { bitrate: numOr(a.bitrate), vbr: boolOr(a.vbr), duration: numOr(a.duration), rate: numOr(a.rate), depth: numOr(a.depth) },
@@ -370,16 +388,21 @@ export function forPlugin (row) {
     have: null
   }
 }
-/** The same for one page of a folder (A4, Listing): its own name is the last of the three. */
-export function listingForPlugin (list) {
+/**
+ * The same for one page of a folder (A4, Listing): its own name is the last of the three. top: it is all that a person shares, whose name there may be
+ * the person's: none is given. `next` is the bridge's cursor, which the page keeps to itself (plugin-networks.js).
+ */
+export function listingForPlugin (list, { top = false } = {}) {
   if (!isObj(list) || !isKind(list.folder, 'd') || !isKind(list.from, 'p') || !Array.isArray(list.files) || !Array.isArray(list.folders)) return null
+  const who = list.fromName
+  const named = v => typeof v === 'string' && v !== who ? cut(v) : ''
   return {
     folder: list.folder,
     from: list.from,
-    name: typeof list.name === 'string' ? cut(list.name) : '',
-    path: names(list.path).slice(1 - PATH_SHOWN).map(x => cut(x)),
-    files: list.files.map(forPlugin).filter(Boolean),
-    folders: list.folders.filter(d => isObj(d) && isKind(d.folder, 'd') && typeof d.name === 'string').map(d => ({ folder: d.folder, name: cut(d.name), files: count(d.files) ? d.files : null })),
+    name: top ? '' : named(list.name),
+    path: names(list.path).slice(1 - PATH_SHOWN).filter(x => x !== who).map(x => cut(x)),
+    files: list.files.map(x => forPlugin(isObj(x) ? { ...x, fromName: x.fromName ?? who } : x)).filter(Boolean),
+    folders: list.folders.filter(d => isObj(d) && isKind(d.folder, 'd') && typeof d.name === 'string').map(d => ({ folder: d.folder, name: named(d.name), files: count(d.files) ? d.files : null })),
     next: typeof list.next === 'string' && list.next.length <= 200 ? list.next : null
   }
 }
@@ -389,7 +412,12 @@ export function listingForPlugin (list) {
 export const NET_STATES = ['unavailable', ...STATES]
 const files = n => n === 1 ? '1 file' : `${n.toLocaleString('en-US')} files`
 export const USE_TEXT = {
-  line: (plugin, name, query) => `${plugin} searches ${name} for: ${query}`,
+  line: (plugin, name, query) => `${plugin} searches ${name} for: ${quoted(query)}`,
+  untyped: 'These words came with the address of this page. Nobody typed them here, so nothing was sent.',
+  agree: name => `search ${name} for these words`,
+  unsure: names => names.length === 1
+    ? `${names[0]} is still on at the bridge: a plugin on its disk, which this page cannot read, may use it.`
+    : `${and(names)} are still on at the bridge: a plugin on its disk, which this page cannot read, may use them.`,
   asked: n => n === 1 ? 'one search it made for you' : `${n} searches it made for you`,
   notice: {
     unavailable: name => `${name} needs a bridge that speaks it.`,
@@ -408,5 +436,8 @@ export const USE_TEXT = {
   asks: (plugin, n, { keep, play }) => `${plugin} asks to ${keep ? 'fetch and keep' : 'fetch'} ${files(n)}${play ? ' and play' : ''}.`,
   sum: (n, size) => `${files(n)}, ${size}`,
   folder: (n, size) => `This folder has ${files(n)}, ${size}. Only the ticked ones are fetched.`,
-  rest: n => `and ${files(n)} more`
+  whole: (n, size) => `This folder has ${files(n)}, ${size}. All of them are fetched.`,
+  rest: n => `and ${files(n)} more`,
+  restOut: n => `and ${files(n)} more, which are not fetched`,
+  tooMany: n => `this folder has more than ${n.toLocaleString('en-US')} files; choose some of them`
 }

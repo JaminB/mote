@@ -14,6 +14,7 @@ import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX, carriesOwn } from '
 import { K as HEALTH_K, needOfEntry, pluginView } from './health.js'
 import { SUB_LIMITS, parseSubtitles, langTag } from './subtitles.js'
 import { cutText } from './source-fields.js'
+import { NET_TEXT } from './netitem.js'
 
 export const PARSE_BUDGET = { ms: 1000, window: 5000 } // a fifth of the main thread at most, per plugin
 const perfNow = () => globalThis.performance?.now?.() ?? Date.now()
@@ -249,9 +250,13 @@ export function buildApi (plugin, deps) {
 
   const readSubtitles = parsing(parseSubtitles)
 
+  // a file of an item from a network: a plugin gets more of it only through networks.fetch, where Mote's own sheet asks
+  const allowed = (h, i, use) => { if (deps.asksFirst?.(h, i, use)) throw new PluginError('permission', NET_TEXT.sheet) }
+
   async function cacheMode (h, i, mode) {
     entry(h)
     index(i)
+    allowed(h, i, mode)
     pressed(mode + ' works')
     if (!caches.spend()) throw new PluginError('limit', 'too many cache requests; at most 10 a minute and 100 an hour')
     try { return await deps.cache.mode(h, i, mode) } catch (err) { throw new PluginError('failed', String(err?.message || err).slice(0, 200)) }
@@ -364,6 +369,7 @@ export function buildApi (plugin, deps) {
         if (ref.rate != null && !(ref.rate >= 0.5 && ref.rate <= 3)) throw bad('rate must be between 0.5 and 3')
         if (!e.files) throw new PluginError('not-found', 'the file list of that torrent is not known yet')
         if (!e.files[ref.i]) throw new PluginError('not-found', 'no such file in that torrent')
+        allowed(ref.h, ref.i, 'play')
         pressed('play works')
         return deps.player.play({ h: ref.h, i: ref.i, at: ref.at ?? null, rate: ref.rate ?? null })
       }

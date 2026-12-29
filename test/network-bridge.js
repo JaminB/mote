@@ -39,6 +39,7 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     fail: null, // the next answer: { status, error, retry }
     batch, // rows that have arrived when a search begins
     states,
+    sources,
     searches,
     items,
     row: (k, net, s, f) => ({ file: give(k, 'f', [net, s.path, f.name]), from: give(k, 'p', [net, s.who]), folder: give(k, 'd', [net, s.path]), name: f.name, path: s.path, size: f.size, ext: f.name.split('.').pop(), audio: f.audio || { bitrate: null, vbr: null, duration: null, rate: null, depth: null }, free: s.free ?? null, speed: s.speed ?? null, queue: s.queue ?? null, checked: net === 'shelf', fromName: s.who }),
@@ -85,11 +86,11 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         const all = sources[net]
         const inside = Array.isArray(where) ? all.filter(s => s.path.join('/') === where.join('/')) : []
         const s = inside[0] || all[0]
-        const list = { folder: give(body.for, 'd', [net, inside.length ? where : ['']]), from: give(body.for, 'p', [net, s.who]), fromName: s.who, name: inside.length ? s.path.at(-1) : '', path: inside.length ? s.path.slice(0, -1) : [], next: null, folders: [] }
+        const list = { folder: give(body.for, 'd', [net, inside.length ? where : ['']]), from: give(body.for, 'p', [net, s.who]), fromName: s.who, name: inside.length ? s.path.at(-1) : b.topName || '', path: inside.length ? s.path.slice(0, -1) : [], next: null, folders: [] }
         const files = inside.flatMap(x => x.files.map(f => b.row(body.for, net, x, f)))
-        const from = body.after ? +body.after.slice(1) : 0; const page = b.page || 500
+        const from = body.after ? parseInt(body.after.slice(1)) : 0; const page = b.page || 500
         if (!inside.length) list.folders = all.map(x => ({ folder: give(body.for, 'd', [net, x.path]), name: x.path.at(-1), files: x.files.length }))
-        return { status: 200, json: { ...list, files: files.slice(from, from + page), next: from + page < files.length ? 'c' + (from + page) : null } }
+        return { status: 200, json: { ...list, files: files.slice(from, from + page), next: from + page < files.length ? 'x' + (from + page) + (b.cursor || '') : null } }
       }
       if (one === 'items') {
         const asked = body.folder ? [known(body.folder)] : (body.files || []).map(known)
@@ -98,6 +99,8 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         if (open(net)) return open(net)
         if (asked.some(x => x[1].join() !== where.join())) return no(400, 'one-folder')
         const s = sources[net].find(x => x.path.join() === where.join())
+        const meant = body.folder ? s.files : s.files.filter(f => asked.some(x => x[2] === f.name))
+        if (body.count !== meant.length || body.size !== meant.reduce((n, f) => n + f.size, 0)) return no(409, 'changed')
         const h = [...net + where.join()].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(40, 'a')
         const list = [...s.files].sort((x, y) => x.name < y.name ? -1 : 1)
         const item = items.get(h) || { infoHash: h, name: s.path.at(-1), magnet: '', net, state: 'live', length: list.reduce((n, f) => n + f.size, 0), files: list.map((f, index) => ({ index, path: s.path.at(-1) + '/' + f.name, length: f.size, mode: 'stream', have: 0 })), nw: { n: net, s: s.who, d: s.path.join('/'), k: 'k'.repeat(22) } }

@@ -26,6 +26,8 @@ export const networksOf = info => Array.isArray(info?.networks) ? info.networks.
 export const NET_TEXT = {
   state: 'cannot be fetched now',
   held: 'your bridge has this',
+  press: 'Press play to fetch this file.',
+  sheet: 'this file comes from a network: ask for it with networks.fetch',
   share: 'This cannot be shared with a link.',
   unread: 'This needs a newer version of Mote.',
   noBridge: 'This needs the bridge.',
@@ -61,4 +63,22 @@ export function bringBack (h, { lib, refused, trackers = [] }) {
 export function openedOr (ok, none) {
   if (ok) return true
   throw new Error(ok === null ? NET_TEXT.state : none)
+}
+/**
+ * May this file of such an item be read or fetched without asking the user? Only one that is whole on the disk or that he chose: to keep, to
+ * download, or (agreed) by pressing play himself in this visit. Reading any other makes the bridge ask somebody for it.
+ * fs: cache.js fileState, null when the bridge does not have the item.
+ */
+export const chosenFile = (fs, agreed = false) => agreed || (!!fs && (fs.ready === true || fs.mode === 'warm' || fs.mode === 'keep'))
+/** The bridge has an item this library has no record of as one: an entry made of it would be a bare id, a torrent to every other browser. */
+export const unrecorded = (net, known) => !!net && !known
+/** Can an answer of the bridge be kept as such an item? Without `nw` that fits its network it would come back as a torrent. */
+export const recordable = item => nwFits(item?.nw) && networkOf(item) === item.net
+/** What was fetched goes into the library with where it came from, also where an entry without that is there already. -> whether it did */
+export function keepItem (item, { lib, entry, by }) {
+  if (!recordable(item)) return false
+  const h = item.infoHash
+  if (!lib.has(h)) lib.upsert(h, { ...entry, nw: item.nw, by })
+  else if (!lib.netOf(h)) lib.upsert(h, { nw: item.nw, tr: [] })
+  return true
 }

@@ -2,7 +2,7 @@
 // also through a page that knows nothing of it (old-page.js).
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { networkOf, sourceOf, nwFits, networksOf, netNeeds, bringBack, openedOr, NET_TEXT, UNREAD, NW_MAX } from '../js/netitem.js'
+import { networkOf, sourceOf, nwFits, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, recordable, keepItem, NET_TEXT, UNREAD, NW_MAX } from '../js/netitem.js'
 import { memoryBackend } from '../js/detail.js'
 import { canon, tomb } from '../js/docs.js'
 import { pack, unpack, clean } from '../js/libfile.js'
@@ -95,6 +95,18 @@ describe('nothing asks about it as a torrent', () => {
     known.clear(); all.clear()
     expect(bringBack(NET, { lib, refused })).toBe(false); expect(all.size).toBe(0); expect(said).toEqual([NET])
     expect(bringBack(TOR, { lib, refused, trackers: ['wss://t.example.org'] })).toBe(true); expect(all.get(TOR)).toEqual({ n: '', tr: ['wss://t.example.org'] }); expect(lib.touch).toHaveBeenLastCalledWith(TOR)
+  })
+  it('S2: what was fetched is kept with where it came from, also over an entry that has none, and never without', () => {
+    const all = new Map(); const lib = { has: h => all.has(h), netOf: h => networkOf(all.get(h)), upsert: (h, e) => all.set(h, { ...all.get(h), ...e }) }
+    const item = { infoHash: NET, net: 'example', nw: NW }; const keep = x => keepItem(x, { lib, entry: { n: 'An Album' }, by: 'org.a' })
+    for (const nw of [undefined, null, 'x', { ...NW, n: 'other' }, { ...NW, d: 'x'.repeat(NW_MAX) }]) { expect(recordable({ ...item, nw })).toBe(false); expect(keep({ ...item, nw })).toBe(false) }
+    expect(all.size).toBe(0); expect(keep(item)).toBe(true); expect(all.get(NET)).toEqual({ n: 'An Album', nw: NW, by: 'org.a' })
+    all.set(NET, { n: 'bare', tr: ['wss://t.example.org'] }); expect(keep(item)).toBe(true); expect(all.get(NET)).toEqual({ n: 'bare', tr: [], nw: NW })
+    expect([unrecorded('example', null), unrecorded('example', 'example'), unrecorded(null, null)]).toEqual([true, false, false])
+  })
+  it('M3, S3: a file is chosen when it is whole, kept, downloading, or started by the user here', () => {
+    expect([null, { mode: 'stream', ready: false }, { mode: 'stream', ready: true }, { mode: 'warm' }, { mode: 'keep' }].map(f => chosenFile(f))).toEqual([false, false, true, true, true])
+    expect(chosenFile({ mode: 'stream', ready: false }, true)).toBe(true)
   })
   it('a plugin\'s link that is refused says why, one that is none says that', () => {
     expect(openedOr(true, 'none')).toBe(true)

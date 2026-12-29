@@ -39,9 +39,9 @@ import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoi
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
-import { sourceOf, networkOf, nwFits, networksOf, netNeeds, bringBack, openedOr, NET_TEXT } from './netitem.js'
-import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, NETWORK_TEXT, USE_TEXT } from './networks.js'
-import { createPluginNetworks } from './plugin-networks.js'
+import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
+import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
+import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
 import { DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, DOOR_NOTE, noteStore, noticeNews, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
@@ -293,6 +293,14 @@ function askNetworks () {
 }
 /** The bridge has it in its own index: it plays, is kept and saved from there, like a torrent's file. */
 const heldNet = hash => { const t = engine.mode === 'bridge' && cacheTorrent(hash); return !!t?.net && t.net === netOf(hash) }
+// files of such items that the user started here himself, by pressing play or in Mote's sheet
+const startedNet = new Set()
+const started = (hh, i) => { if (netOf(hh)) startedNet.add(key(hh, i)) }
+/** May Mote read this file by itself? Any of a torrent; of an item from a network only one that is whole or that the user chose. */
+const chosenNet = (hh, i) => !netOf(hh) || chosenFile(fileCache(hh, i), startedNet.has(key(hh, i)))
+let pressedAt = -Infinity // the user's last press in this page, or a remote's (padDo)
+for (const ev of ['pointerdown', 'keydown', 'click']) addEventListener(ev, e => { if (e.isTrusted) pressedAt = performance.now() }, true)
+const justPressed = () => performance.now() - pressedAt < 5000
 /** Why it cannot be fetched, null for a torrent and for what the bridge holds. */
 function notFetched (hash) {
   const net = netOf(hash)
@@ -330,6 +338,7 @@ const connect = async (hash, how) => { if (!heldNet(hash)) magnetOf(hash); retur
 
 function onReady (t) {
   const hash = t.infoHash
+  if (unrecorded(netOf(hash), lib.netOf(hash))) return
   const prev = lib.get(hash)
   const files = t.files.map((f, i) => {
     const old = prev?.files?.[i]
@@ -1468,7 +1477,7 @@ async function peekPass (t) {
   if (t.destroyed || (t.numPeers === 0 && !bridge)) throw new ShortRead(1, 0)
   const e = await lib.loadDetail(hash)
   if (!e?.files) return
-  const plan = planTorrent(e, { limit: open() ? LIMITS.filesOpen : bridge ? LIMITS.filesBridge : LIMITS.filesInPage, cover: i => lib.isCover(hash, i) })
+  const plan = planTorrent(e, { limit: open() ? LIMITS.filesOpen : bridge ? LIMITS.filesBridge : LIMITS.filesInPage, cover: i => lib.isCover(hash, i), may: i => !netOf(hash) || !!fileCache(hash, i)?.ready })
   const tm = peekVisit.child(LIMITS.torrentBytes, 'torrent')
   const torrent = { meter: tm, pieceLength: bridge ? 0 : t.pieceLength, seen: new Set() }
   const readerOf = i => metered(fileReader(t.files[i], LIMITS.readMs), { length: t.files[i].length, offset: bridge ? 0 : t.files[i].offset }, torrent)
@@ -1858,6 +1867,7 @@ async function drawRoute () {
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter')
     clearTimeout(route.t); route.t = setTimeout(() => view.classList.remove('enter'), 400)
   }
+  if (r.view !== 'search') TYPED.shows(null)
   if (r.view !== 'torrent') S.shelf = null // only the torrent opened from a shelf leads back to it
   try {
     switch (r.view) {
@@ -3208,7 +3218,10 @@ function deckTile (x, { sq = false } = {}) {
 // each keystroke is not a history entry); Enter on a magnet link or info-hash opens it instead.
 const qInput = $('#q')
 let searchTimer = null
+// Only what is typed here may go out in a network's search: neither an address nor a remote's text (its event is the page's own).
+const TYPED = createTyped()
 qInput.addEventListener('input', ev => {
+  if (ev.isTrusted) TYPED.said(qInput.value)
   clearTimeout(searchTimer)
   const link = linkIn(qInput.value)
   if (link) {
@@ -3234,9 +3247,11 @@ qInput.addEventListener('keydown', ev => {
       openInput(/^[a-z2-7]{32}$/i.test(v) ? 'magnet:?xt=urn:btih:' + v : v)
       return
     }
+    if (ev.isTrusted) TYPED.said(v)
     searchNow(v)
   } else if (ev.key === 'Escape') {
     ev.preventDefault()
+    TYPED.said(null)
     clearTimeout(searchTimer) // a pending keystroke must not reopen the search after leaving it
     qInput.value = ''
     if (parseRoute(location.hash).view === 'search') history.back()
@@ -3260,6 +3275,7 @@ function showSearch (r, { typing = false } = {}) {
     closeTheater(false); gc()
   }
   const text = r.query.q || ''
+  TYPED.shows(text)
   if (document.activeElement !== qInput) qInput.value = text
   renderTabs(r); renderSubnav(null)
   cornersReset()
@@ -4687,7 +4703,8 @@ function updateRowDisk (hash, idx, r, fs, live) {
 // order: the order a song was reached in (playorder.js); without one, the song was pressed and brings its album.
 async function openFile (hash, idx, order) {
   adoptRemote(hash)
-  const why = notFetched(hash)
+  // an address, a countdown: nobody pressed for this file, and reading it would ask somebody for it
+  const why = notFetched(hash) || (!chosenNet(hash, idx) && !justPressed() ? NET_TEXT.press : null)
   if (why) { // nothing is opened, and what plays goes on
     for (const at of [S.hold, S.rate, S.exact, S.start]) at.delete(key(hash, idx))
     S.going = null
@@ -4697,6 +4714,7 @@ async function openFile (hash, idx, order) {
     if (theater.hidden) return putPage(href.torrent(hash))
     return closeTheater(true)
   }
+  started(hash, idx)
   const e = lib.get(hash)
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
@@ -5353,10 +5371,11 @@ function offerNext (mine) {
   if (!next) {
     // other videos (lectures, clips) go on to the torrent's next file, as they always did
     const type = lib.get(mine.hash)?.files?.[mine.idx]?.m?.type
-    if (type !== 'movie' && type !== 'episode' && around(mine.hash, mine.idx).next) step(1)
+    const after = around(mine.hash, mine.idx).next
+    if (type !== 'movie' && type !== 'episode' && after && chosenNet(after.h, after.i)) step(1)
     return
   }
-  mine.upnext = startCountdown(next, Date.now(), { auto: lib.pref('autonext') !== 0 })
+  mine.upnext = startCountdown(next, Date.now(), { auto: lib.pref('autonext') !== 0 && chosenNet(next.h, next.i) })
   clearInterval(mine.upTick)
   mine.upTick = setInterval(() => drawUpNext(mine), 250)
   drawUpNext(mine)
@@ -6952,12 +6971,13 @@ function aroundPlaying (hash, idx) {
   return { prev: nextInTorrent(e, idx, -1, cmpRef), next: nextInTorrent(e, idx, 1, cmpRef) }
 }
 const cmpRef = (a, b) => fileOrder({ m: a.f.m, f: a.f }, { m: b.f.m, f: b.f })
-function stepAudio (d) {
+// alone: a plugin's press, which chooses no new file of a network's item
+function stepAudio (d, alone = false) {
   const song = songNow()
-  if (song) return stepSong(d < 0 ? 'previous' : 'next', song)
+  if (song) return stepSong(d < 0 ? 'previous' : 'next', song, alone)
   if (!S.play) return
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
-  if (n) openFile(n.h, n.i)
+  if (n && (!alone || chosenNet(n.h, n.i))) openFile(n.h, n.i)
 }
 
 /* ---- the order songs play in (playorder.js) ---- */
@@ -7004,8 +7024,9 @@ function listSongsFor (order) {
 }
 // A song only a linked library has is played from the queue, where the user put it: that adds its torrent, as a press does.
 // revive false: goes past one whose torrent the user removed here, which a linked Mote still has.
-const inReach = ({ h: hh, i, q }, revive = true) => {
-  if (netOf(hh) && !heldNet(hh)) return 'away' // passed over, and it stays
+// alone: nobody presses for it. Then a file from a network that is neither whole nor chosen is passed over, and stays.
+const inReach = ({ h: hh, i, q }, revive = true, alone = false) => {
+  if (netOf(hh) && (!heldNet(hh) || (alone && !chosenNet(hh, i)))) return 'away' // passed over, and it stays
   const here = isSong(hh, i)
   const who = !here && !!q && wholeCat().byRef.get(key(hh, i))?.kind === 'album' && whoLists(hh, sourcesOf())
   return reach({
@@ -7021,15 +7042,17 @@ const inReach = ({ h: hh, i, q }, revive = true) => {
   })
 }
 // ... and so in a playlist
-const reachIn = order => order.ctx.startsWith(LIST_CTX) ? s => inReach({ ...s, q: true }, !!s.q) : s => inReach(s)
-const songStep = (why, now) => PO.step(why, {
-  ...songsFor(now.order),
+const reachIn = (order, alone) => order.ctx.startsWith(LIST_CTX) ? s => inReach({ ...s, q: true }, !!s.q, alone) : s => inReach(s, true, alone)
+// the songs of an order, without the files nobody chose when it goes on alone
+const standsAt = (at, alone) => { const s = songsFor(at); return alone ? { ...s, songs: PO.byItself(s.songs, s.order, x => chosenNet(x.h, x.i)) } : s }
+const songStep = (why, now, alone = why === 'end') => PO.step(why, {
+  ...standsAt(now.order, alone),
   queue: S.queue,
   modes: modes(),
   loading: now.loading,
   seconds: S.kept ? comePlace().at : audio.readyState ? audio.currentTime : 0,
   ended: audio.ended,
-  has: reachIn(now.order)
+  has: reachIn(now.order, alone)
 })
 // The song that follows by itself, as things stand; null for a book, the same one again, and one that is still on its way.
 function songAfter () {
@@ -7101,8 +7124,8 @@ const fader = createFader(decks, fadeDock({
   pause: () => pauseAudio(),
   progress: (...heard) => lib.setProgress(...heard)
 }))
-function stepSong (why, now) {
-  const to = songStep(why, now)
+function stepSong (why, now, alone) {
+  const to = songStep(why, now, alone)
   if (!to) return
   S.queue = to.queue // taken out at the press: what is changed in the queue while the song loads stays changed
   if (to.song?.q) cleared = null
@@ -7359,8 +7382,8 @@ function drawQueue () {
     ib('up', 'Move up: ' + name, () => move(s, -1, name), { tip: 'Move up', disabled: n === 0, data: { k: 'up:' + s.id } }),
     ib('down', 'Move down: ' + name, () => move(s, 1, name), { tip: 'Move down', disabled: n === S.queue.length - 1, data: { k: 'down:' + s.id } }),
     ib('close', 'Remove: ' + name, () => change(PO.queueDrop(S.queue, s.id), 'Removed ' + name), { tip: 'Remove', data: { k: 'drop:' + s.id } })]))
-  const stands = now && songsFor(now.order)
-  const coming = now ? once(PO.upcoming(stands.songs, stands.order, modes(), NEXT_SHOWN, reachIn(stands.order))) : []
+  const stands = now && standsAt(now.order, true)
+  const coming = now ? once(PO.upcoming(stands.songs, stands.order, modes(), NEXT_SHOWN, reachIn(stands.order, true))) : []
   QP.replaceChildren(...[
     h('h3', {}, 'now playing'),
     now ? row(now, '') : h('p', { class: 'small' }, 'No music.'),
@@ -7425,7 +7448,7 @@ function viewingPlayers () {
 function viewingNext () {
   const v = pageRoute().view
   const song = dockOn() && songNear({ at: audio.currentTime, duration: audio.duration, rate: audio.playbackRate }) && songAfter()
-  return [...(!document.hidden && (v === 'movie' || v === 'show') ? S.next : []), ...(song ? [song] : [])].filter(x => !netOf(x.h) || heldNet(x.h))
+  return [...(!document.hidden && (v === 'movie' || v === 'show') ? S.next : []), ...(song ? [song] : [])].filter(x => !netOf(x.h) || (heldNet(x.h) && chosenNet(x.h, x.i)))
 }
 const nowLine = channelFor(window, 'now')
 let away = false // the app's screen is gone; document.hidden stays false while something plays
@@ -7502,12 +7525,14 @@ addEventListener('pagehide', () => {
   if (engine.mode === 'bridge' && VW.sender.holds()) engine.releaseViewing(VW.client)
   VW.sender.released()
 })
-hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1) } } })
+hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1, true) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
 function nextInBook () {
   if (!dk?.book) return false
   const { chapters, at } = dk.book
-  if (at + 1 < chapters.length) playBookAt(chapters, at + 1, 0); else bookOver()
+  if (at + 1 >= chapters.length) bookOver()
+  else if (chosenNet(chapters[at + 1].ref.h, chapters[at + 1].ref.i)) playBookAt(chapters, at + 1, 0)
+  else toast(NET_TEXT.press)
   return true
 }
 let audioGuard = createStreamGuard()
@@ -7733,6 +7758,8 @@ function pluginDeps () {
     limiters: PLUGIN_LIMITERS,
     healthBudgets: PLUGIN_HEALTH,
     networks: NETS,
+    // warm and keep: whole or chosen on the disk; play also what the user started here himself
+    asksFirst: (hh, i, use) => !!netOf(hh) && !(use === 'play' ? chosenNet(hh, i) : chosenFile(fileCache(hh, i))),
     returned: PLUGIN_RETURNED,
     health: healthForPlugins,
     now: Date.now,
@@ -7771,8 +7798,8 @@ function pluginDeps () {
       seek: t => { if (!S.play) return false; audio.currentTime = t; return true },
       rate: r => { setRate(r); return true },
       // a song that came back after a reload is not playing: a plugin does not start it
-      next: () => { if (S.kept) return false; stepAudio(1); return !!(S.play || SB) },
-      prev: () => { if (S.kept) return false; stepAudio(-1); return !!(S.play || SB) },
+      next: () => { if (S.kept) return false; stepAudio(1, true); return !!(S.play || SB) },
+      prev: () => { if (S.kept) return false; stepAudio(-1, true); return !!(S.play || SB) },
       subtitles: {
         current: () => tv?.kind === 'video' ? { h: tv.hash, i: tv.idx } : null,
         set: (pid, track) => tv.tracks.set(pid, track), // checked against current() in the same turn (plugin-api.js)
@@ -8455,14 +8482,17 @@ function runProviders (text, list) {
   }
 }
 // round: of a plugin whose answers come bit by bit (`again`): the first page is asked for once more, and its rows replace the ones there
-async function loadProviderPage (s, text, rec, page, round = 0) {
+// agreed: the user pressed Mote's own button for words that came with the address
+async function loadProviderPage (s, text, rec, page, round = 0, agreed = false) {
   clearTimeout(rec.timer); rec.timer = null
   rec.loading = true
   if (!round) rerenderProvider(s, text)
   try {
     const granted = PL.host.get(s.pid)?.rec.granted
     const nets = !!granted?.permissions.includes('networks')
-    const raw = await NETS.typed(s.pid, text, { page, round }, () => PL.host.call(s.pid, 'search', [{ provider: s.id, query: text, page, ...(nets && { round }) }]))
+    const run = () => PL.host.call(s.pid, 'search', [{ provider: s.id, query: text, page, ...(nets && { round }) }])
+    if (page === 1 && !round) rec.untyped = nets && !agreed && !TYPED.is(text)
+    const raw = rec.untyped ? await run() : await NETS.typed(s.pid, text, { page, round }, run)
     const res = searchResults(raw, granted?.hosts || [], PROVIDER_ROWS, linkRules(granted), nets ? v => NETS.rowOk(s.pid, v) : null)
     noteResults(PLUGIN_RETURNED, s.pid, res.items)
     if (page === 1) providerRound(rec, res, round); else { providerPageDone(rec, res, page); rec.again = 0 }
@@ -8505,14 +8535,20 @@ function fillProvider (sec, s, text, rec) {
   const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, fromWords(s.label, s.name)), btn && h('span', { class: 'acts' }, btn))
   const state = providerState(rec)
   if (state === 'searching') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
+  const ask = rec.untyped && NETS.searches(s.pid)
+  if (ask) {
+    // the plugin ran without leave to send anything: what it found otherwise stays below
+    head.append(h('p', { class: 'quietline untyped' }, USE_TEXT.untyped, ' ', h('button', { class: 'btn sm', type: 'button', disabled: rec.loading || null, data: { k: 'pask:' + s.pid + ':' + s.id, pad: 'no' }, onclick: () => { rec.err = null; loadProviderPage(s, text, rec, 1, 0, true) } }, USE_TEXT.agree(ask))))
+    if (!rec.pages.length) { sec.replaceChildren(head); return }
+  }
   if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
-  if (state === 'notice') { sec.replaceChildren(head, h('p', { class: 'quietline' }, NETS.notice(s.pid, rec.notice))); return }
+  if (state === 'notice') { sec.replaceChildren(head, h('p', { class: 'quietline' }, NETS.notice(s.pid, rec.notice) || 'Nothing found.')); return }
   if (state === 'empty') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'Nothing found.')); return }
   const rows = rec.pages.map((x, n) => ({ x, n }))
   const shown = rec.byHealth && sortable ? sortByHealth(rows, ({ x }) => badged(x) ? healthScore(x.hash, inLibOf(x) ? undefined : HEALTH_K.NEED_DEFAULT) : null, 'desc', ({ x }) => badged(x) ? HL.cache.get(x.hash)?.facts.s ?? null : null) : rows
   // (filtered: replaceChildren would write a false or null out as text)
   sec.replaceChildren(...[head, rec.pages.length ? h('div', { class: 'list' }, shown.map(({ x, n }) => providerRow(s, x, n, allowed))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
-    rec.notice && h('p', { class: 'quietline' }, NETS.notice(s.pid, rec.notice)),
+    rec.notice && NETS.notice(s.pid, rec.notice) && h('p', { class: 'quietline' }, NETS.notice(s.pid, rec.notice)),
     rec.again > 0 && h('p', { class: 'quietline' }, 'more may still come…'),
     rec.err && h('p', { class: 'quietline' }, rec.err),
     rec.more && h('p', {}, h('button', { class: 'btn sec sm', type: 'button', disabled: rec.loading || null, data: { k: 'pm:' + s.pid }, onclick: () => loadProviderPage(s, text, rec, (rec.page || 1) + 1) }, rec.loading ? 'loading…' : 'more'))].filter(Boolean))
@@ -8685,7 +8721,7 @@ const NETS = createPluginNetworks({
   emit: (pid, data) => PL.host?.emitTo(pid, 'networks', data),
   sheet: netSheet,
   take: takeNetItem,
-  play: ({ h: hh, i }) => { openFile(hh, i) },
+  play: ({ h: hh, i }) => { started(hh, i); openFile(hh, i) }, // agreed to in the sheet
   stop: async (hh, i) => { putTorrent(await engine.setMode(hh, i, 'stream')); afterCacheChange() },
   file: async (hh, i) => { if (!await readState()) throw new Error('the bridge did not answer'); return hadFile(hh, i) },
   had: (hh, i) => hadFile(hh, i),
@@ -8696,16 +8732,19 @@ engine.onNet(v => v === null ? NETS.tell() : NETS.states(v))
 engine.onDownloads(raw => NETS.downloads(raw))
 function hadFile (hh, i) { const fs = fileCache(hh, i); return fs && { whole: fs.ready, mode: fs.mode } }
 /** What the bridge made of a fetch: its state here, and the library's item with where it came from (`nw`). Never one without: that would be a torrent. */
-function takeNetItem ({ nw, ...item }, pid) {
+function takeNetItem (whole, pid) {
+  const item = { ...whole }
+  delete item.nw // where it came from stays out of the bridge's state here
   putTorrent(item)
-  if (!lib.has(item.infoHash) && nwFits(nw) && networkOf({ nw }) === item.net) lib.upsert(item.infoHash, { ...adoptEntry(item), nw, by: pid })
+  keepItem(whole, { lib, entry: adoptEntry(item), by: pid })
   refreshCache().then(afterCacheChange)
 }
 const openNet = (pid, handle) => NETS.open(pid, handle).catch(err => toast(`${pluginName(pid)}: ${err.message}`, 'bad'))
 
 /**
  * Mote's own sheet before anything is fetched from a network. m: the model of plugin-networks.js. null while another question is open; the
- * plugin's own panel gives way to it. Its buttons act half a second after they came, so that a press meant for the plugin's screen never agrees.
+ * plugin's own panel gives way to it. Its buttons act half a second after they came and after the last press since, so that presses meant for the
+ * plugin's screen never agree.
  */
 function netSheet (m) {
   if (!$('#modal').hidden && !(PL.panel && panelShown(PL.panel))) return null
@@ -8713,31 +8752,36 @@ function netSheet (m) {
   const root = h('div', { class: 'netsheet' })
   const foot = h('div', { class: 'foot wraps' })
   const picks = new Map()
-  let ready = false
-  const say = act => { if (ready || !act) answer(act && { act, picks: [...picks].filter(([, on]) => on).map(([file]) => file) }) }
+  const arm = createArm({ timers: { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: t => clearTimeout(t) }, set: on => { for (const b of foot.querySelectorAll('[data-act]')) b.disabled = !on } })
+  const say = act => { if (arm.on || !act) answer(act && { act, picks: [...picks].filter(([, on]) => on).map(([file]) => file) }) }
   const draw = next => {
     m = next
     picks.clear()
     for (const r of m.rows) picks.set(r.file, r.picked !== false)
+    const rest = h('p', { class: 'small' }); const sum = h('p', { class: 'small', role: 'status' })
+    // which files go: all of them, or only the ticked ones
+    const count = () => { const x = m.some && [...picks.values()].includes(false) ? m.some : m; rest.textContent = x.rest || ''; sum.textContent = x.sum || ''; rest.hidden = !x.rest; sum.hidden = !x.sum }
     root.replaceChildren(...[
       h('h3', { dir: 'auto' }, m.title), m.lead && h('p', {}, m.lead), h('p', { class: 'small', dir: 'auto' }, m.of),
       m.busy && h('p', { class: 'quietline', role: 'status' }, m.busy), m.problem && h('p', { class: 'notice', role: 'alert' }, m.problem),
       m.rows.length > 0 && h('ul', { class: 'netfiles', tabindex: '0', 'aria-label': 'files' }, m.rows.map(r => h('li', {}, r.picked == null
         ? h('span', { dir: 'auto' }, r.name)
-        : h('label', { class: 'opt', dir: 'auto' }, h('input', { type: 'checkbox', checked: r.picked || null, onchange: ev => picks.set(r.file, ev.target.checked) }), r.name), h('span', { class: 'small' }, r.size)))),
-      m.rest && h('p', { class: 'small' }, m.rest), m.sum && h('p', { class: 'small' }, m.sum)].filter(Boolean))
+        : h('label', { class: 'opt', dir: 'auto' }, h('input', { type: 'checkbox', checked: r.picked || null, onchange: ev => { picks.set(r.file, ev.target.checked); count() } }), r.name), h('span', { class: 'small' }, r.size)))),
+      rest, sum].filter(Boolean))
+    count()
     foot.replaceChildren(h('button', { class: 'btn sm sec', type: 'button', data: { k: 'net-no' }, onclick: () => say(null) }, 'cancel'),
-      h('span', { class: 'acts' }, m.more && h('button', { class: 'btn sm sec', type: 'button', data: { k: 'net-more', pad: 'no' }, onclick: () => say('more') }, USE_TEXT.more),
-        ...m.acts.map((a, i) => h('button', { class: 'btn sm' + (i ? ' sec' : ''), type: 'button', disabled: ready ? null : true, data: { k: 'net-' + a.id, pad: 'no', act: a.id }, onclick: () => say(a.id) }, a.label))))
+      h('span', { class: 'acts' }, m.more && h('button', { class: 'btn sm sec', type: 'button', disabled: true, data: { k: 'net-more', pad: 'no', act: 'more' }, onclick: () => say('more') }, USE_TEXT.more),
+        ...m.acts.map((a, i) => h('button', { class: 'btn sm' + (i ? ' sec' : ''), type: 'button', disabled: true, data: { k: 'net-' + a.id, pad: 'no', act: a.id }, onclick: () => say(a.id) }, a.label))))
     if (!root.closest('.dlg')?.contains(document.activeElement)) foot.querySelector('button')?.focus({ preventScroll: true })
-    ready = false
-    clearTimeout(timer)
-    timer = setTimeout(() => { ready = true; for (const b of foot.querySelectorAll('[data-act]')) b.disabled = false }, 500)
+    arm.start()
   }
-  let timer = null
   draw(m)
   const shut = modal(root, foot)
-  root.closest('.dlg').addEventListener('closed', () => { clearTimeout(timer); answer(null) }, { once: true })
+  for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, arm.touch, true)
+  root.closest('.dlg').addEventListener('closed', () => {
+    arm.stop(); answer(null)
+    for (const ev of ['pointerdown', 'keydown']) removeEventListener(ev, arm.touch, true)
+  }, { once: true })
   foot.querySelector('button').focus({ preventScroll: true })
   return { next: () => new Promise(resolve => { answer = resolve }), show: draw, close: () => { if (root.isConnected) shut() } }
 }
@@ -8752,7 +8796,7 @@ function drawSearches () {
 }
 function searchesMade (pid) {
   const all = NETS.asked(pid)
-  return all.length > 0 && h('details', {}, h('summary', {}, USE_TEXT.asked(all.length)), h('ul', { class: 'paccess' }, all.map(x => h('li', { dir: 'auto' }, `${x.name}: ${x.query}`))))
+  return all.length > 0 && h('details', {}, h('summary', {}, USE_TEXT.asked(all.length)), h('ul', { class: 'paccess' }, all.map(x => h('li', { dir: 'auto' }, `${x.name}: ${quoted(x.query)}`))))
 }
 // A section drawn again while rows still come: what the user looks at stays where it is, and the focus on its row.
 function holdRows (sec, draw) {
@@ -8904,20 +8948,19 @@ const saveLeft = v => Object.keys(v).length ? PL.store.meta.set('leftOn', v) : P
 const bridgeSum = async () => { try { return HOST ? 'here' : await tokenSum(engine.liveToken() ?? engine.savedPairing().token) } catch { return null } } // null: no sums here (plain http)
 // Networks left on at this bridge while it did not answer: turned off now, but for one that a plugin names again, here or (the packages on
 // the bridge's disk that this browser has not got) in another browser. After each reading of its plugin store.
+let saidUnsure = false // once a visit
 const endLeftOn = () => leftQueue(async () => {
   const all = await PL.store.meta.get('leftOn')
   const at = all && await bridgeSum()
   const speaks = leftAt(all, at).length && networksOf(await engine.bridgeInfo())
   if (!speaks) return
-  const still = []; const plugins = await storedPlugins()
+  const plugins = await storedPlugins()
   const go = leftAt(all, at).filter(id => speaks.includes(id) && !isNamed(id, plugins))
-  const others = await namedElsewhere(go, { list: bridgePlugins.list, here: plugins.map(p => p.id), read: async id => { const r = await fromZip(await bridgePlugins.get(id)); return r.ok ? r.pkg.manifest : null } })
-  for (const id of go) {
-    if (others.has(id)) continue
-    if (await bridgeSum() !== at) return // another bridge since
-    try { await engine.networks.off(id) } catch (err) { if (err.status !== 404) still.push(id) }
-  }
-  await saveLeft(leftWith(all, at, still))
+  const elsewhere = await namedElsewhere(go, { list: bridgePlugins.list, here: plugins.map(p => p.id), read: async id => { const r = await fromZip(await bridgePlugins.get(id)); return r.ok ? r.pkg.manifest : null } })
+  const r = await endLeft(go, elsewhere, { off: engine.networks.off, same: async () => await bridgeSum() === at })
+  if (!r) return // another bridge since
+  await saveLeft(leftWith(all, at, r.still))
+  if (r.unsure.length && !saidUnsure) { saidUnsure = true; const { drivers = [] } = await netFacts(); toast(USE_TEXT.unsure(r.unsure.map(id => drivers.find(d => d.id === id)?.name || quoted(id)))) }
 }).catch(err => console.warn('networks left on', err))
 async function switchPlugin (p, box) {
   const on = box.checked
@@ -11816,6 +11859,7 @@ function padText (v) {
 }
 
 function padDo (s, m) {
+  pressedAt = performance.now()
   PAD.acks.set(s.id, Math.max(PAD.acks.get(s.id) || 0, m.s ?? 0))
   let ok = true // true, NOPE_EDGE, or anything else for refused (padNope)
   if (RM.at.open() && !padPastLayer(m)) ok = false

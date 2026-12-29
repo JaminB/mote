@@ -7,6 +7,7 @@
 // Nothing is fetched before the user has said so in Mote's own sheet.
 import { PluginError } from './plugin-rpc.js'
 import { createBudget, BUDGETS } from './plugin-api.js'
+import { recordable } from './netitem.js'
 import { forPlugin, listingForPlugin, handleKind, statesOf, quoted, NET_STATES, USE_TEXT } from './networks.js'
 
 export const NET_LIMITS = {
@@ -25,6 +26,7 @@ export const NET_LIMITS = {
   place: 60000, // ms one press opens a folder and its further pages
   folder: 2000, // files read for the sheet
   line: 5000, // ms the line about a search stands at least, however short the search was
+  arm: 500, // ms without a press before the buttons of Mote's sheet act
   tell: 1000 // ms between two events about one search or one file
 }
 const PULL = 200 // rows asked of the bridge at once
@@ -131,7 +133,8 @@ export function createPluginNetworks (deps) {
       handles: new Map(), // handle -> { net, at, row? } the longest unused first
       searches: new Map(),
       closed: new Set(),
-      places: new Map(), // folder or person -> { until, next: the cursors handed out }
+      places: new Map(), // folder or person -> { until, next: a cursor handed out -> the bridge's }
+      cursors: 0,
       got: new Map(), // a file's handle -> { h, i }
       transfers: [] // the newest first
     }
@@ -213,6 +216,7 @@ export function createPluginNetworks (deps) {
       case 404: return word === 'no-driver' ? err('unavailable', `this bridge has no "${n.id}"`) : notFound()
       case 409:
         if (word === 'cache-off') return err('failed', 'the cache is off')
+        if (word === 'changed') return err('failed', 'the folder is not as it was shown; look again')
         if (word === 'too-large') return err('failed', 'that is larger than the cache')
         return NET_STATES.includes(word) && word !== 'ready' ? refusal(n, word) : err('failed', 'the bridge refused that')
       case 429: return err('limit', `too many requests for "${n.id}" from this bridge${again}`)
@@ -305,7 +309,7 @@ export function createPluginNetworks (deps) {
     if (typeof query !== 'string') throw bad('query must be text')
     const q = query.trim()
     const [min, max] = NET_LIMITS.query
-    if (q.length < min || q.length > max || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(q) || !/[\p{L}\p{N}]/u.test(q)) throw bad(`query must be ${min} to ${max} characters, with a letter or digit and no control characters`)
+    if (q.length < min || q.length > max || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/u.test(q) || !/[\p{L}\p{N}]/u.test(q)) throw bad(`query must be ${min} to ${max} characters, with a letter or digit and nothing that cannot be seen`)
     if (opts != null && !isObj(opts)) throw bad('opts must be { kind }')
     const kind = opts?.kind ?? 'audio'
     if (kind !== 'audio' && kind !== 'any') throw bad('kind must be "audio" or "any"')
@@ -375,8 +379,8 @@ export function createPluginNetworks (deps) {
   }
 
   /* ---- folders ---- */
-  function keepListing (s, net, raw) {
-    const list = listingForPlugin(raw)
+  function keepListing (s, net, raw, top = false) {
+    const list = listingForPlugin(raw, { top })
     if (!list) throw err('failed', 'the bridge did not answer')
     const fromName = typeof raw.fromName === 'string' ? raw.fromName.slice(0, 64) : ''
     keep(s, list.folder, { net, fromName })
@@ -393,17 +397,19 @@ export function createPluginNetworks (deps) {
     const place = top ? 'top ' + net : at
     const after = opts?.after ?? null
     const seen = s.places.get(place)
-    if (after != null && !seen?.next.has(after)) throw bad('after must be the "next" of the page before')
+    if (after != null && !(typeof after === 'string' && seen?.next.has(after))) throw bad('after must be the "next" of the page before')
     await ready(s, n, 'browse')
     if (!(seen && now() <= seen.until)) press(s, 'browse works')
     spend(s, 'netBrowse', net)
-    const here = seen && now() <= seen.until ? seen : { until: now() + NET_LIMITS.place, next: seen?.next || new Set() }
+    const here = seen && now() <= seen.until ? seen : { until: now() + NET_LIMITS.place, next: seen?.next || new Map() }
     s.places.delete(place)
     s.places.set(place, here)
     if (s.places.size > 200) s.places.delete(s.places.keys().next().value)
-    const list = keepListing(s, net, await ask(s, n, () => deps.bridge.browse({ ...(top ? { network: net } : { at }), ...(after != null && { after }), for: s.key })))
-    if (list.next != null) here.next.add(list.next)
-    return { ...list, files: list.files.map(row => shown(s, row)) }
+    const list = keepListing(s, net, await ask(s, n, () => deps.bridge.browse({ ...(top ? { network: net } : { at }), ...(after != null && { after: seen.next.get(after) }), for: s.key })), top || handleKind(at) === 'p')
+    // the bridge's own cursor can hold anything: the plugin gets one of the page's
+    let next = null
+    if (list.next != null) { next = 'c' + ++s.cursors; here.next.set(next, list.next) }
+    return { ...list, next, files: list.files.map(row => shown(s, row)) }
   }
   // Every file directly in a folder, for Mote's own sheet: the plugin gets nothing of it.
   async function readFolder (s, n, folder) {
@@ -413,8 +419,9 @@ export function createPluginNetworks (deps) {
       const list = keepListing(s, n.id, await ask(s, n, () => deps.bridge.browse({ at: folder, ...(after != null && { after }), for: s.key })))
       rows.push(...list.files)
       after = list.files.length ? list.next : null
-    } while (after != null && rows.length < NET_LIMITS.folder)
-    return rows.slice(0, NET_LIMITS.folder)
+    } while (after != null && rows.length <= NET_LIMITS.folder)
+    // one that goes on was not read whole: it is never fetched as "the folder"
+    return Object.assign(rows.slice(0, NET_LIMITS.folder), { cut: after != null || rows.length > NET_LIMITS.folder })
   }
 
   /* ---- fetching ---- */
@@ -422,6 +429,8 @@ export function createPluginNetworks (deps) {
   const ROWS = 200
   function model (s, n, who, { rows = null, picked = null, lead = null, acts, more = false, problem = null }) {
     const list = rows || []
+    const size = deps.size(list.reduce((t, r) => t + r.size, 0))
+    const hidden = list.length - ROWS
     return {
       title: lead ? `${quoted(s.name)} · ${callName(n)}` : list.length === 1 ? list[0].name : callName(n),
       lead,
@@ -429,8 +438,10 @@ export function createPluginNetworks (deps) {
       busy: rows ? null : USE_TEXT.reading,
       problem,
       rows: list.slice(0, ROWS).map(r => ({ file: r.file, name: r.name, size: deps.size(r.size), picked: picked ? picked.has(r.file) : null })),
-      rest: list.length > ROWS ? USE_TEXT.rest(list.length - ROWS) : null,
-      sum: rows && USE_TEXT[picked ? 'folder' : 'sum'](list.length, deps.size(list.reduce((t, r) => t + r.size, 0))),
+      // files without a box go with the others only while every box is ticked: `some` is what holds as soon as one is not
+      rest: hidden > 0 ? USE_TEXT.rest(hidden) : null,
+      sum: rows && (picked && !list.cut ? USE_TEXT.whole(list.length, size) : USE_TEXT[picked ? 'folder' : 'sum'](list.length, size)),
+      some: rows && picked ? { rest: hidden > 0 ? USE_TEXT.restOut(hidden) : null, sum: USE_TEXT.folder(list.length, size) } : null,
       acts: rows?.length ? acts : [],
       more
     }
@@ -446,15 +457,15 @@ export function createPluginNetworks (deps) {
   function closeSheet (box) { box.close(); if (sheet?.box === box) sheet = null }
 
   // The bridge makes the item and fetches; rows: what was asked for, in order.
-  async function make (s, n, rows, { folder = null, mode }) {
+  async function make (s, n, rows, { folder = null, mode, who }) {
     let item
-    try { item = await deps.bridge.items({ ...(folder ? { folder } : { files: rows.map(r => r.file) }), mode, by: s.pid, for: s.key }) } catch (e) { throw wrong(e, n) }
+    try { item = await deps.bridge.items({ ...(folder ? { folder } : { files: rows.map(r => r.file) }), mode, count: rows.length, size: rows.reduce((t, r) => t + r.size, 0), by: s.pid, for: s.key }) } catch (e) { throw wrong(e, n) }
     const at = new Map((Array.isArray(item?.files) ? item.files : []).map((f, i) => [last(f?.path), { i: Number.isInteger(f?.index) ? f.index : i, f }]))
     const files = rows.map(r => ({ file: r.file, row: r, ...at.get(r.name) })).filter(x => x.i != null)
-    if (typeof item?.infoHash !== 'string' || !HEX40.test(item.infoHash) || item.net !== n.id || !files.length) throw err('failed', 'the bridge did not answer')
+    if (typeof item?.infoHash !== 'string' || !HEX40.test(item.infoHash) || item.net !== n.id || !recordable(item) || !files.length) throw err('failed', 'the bridge did not answer')
     const had = files.map(x => deps.had(item.infoHash, x.i)) // before the page takes the answer
     deps.take(item, s.pid) // also when the plugin stopped meanwhile: the user agreed, and it is theirs
-    return { h: item.infoHash, name: typeof item.name === 'string' ? item.name : '', files, had }
+    return { h: item.infoHash, name: typeof item.name === 'string' && item.name !== who ? item.name : '', files, had }
   }
   const unfinished = s => s.transfers.filter(T => !T.over).length
 
@@ -490,6 +501,7 @@ export function createPluginNetworks (deps) {
       if (!rows) {
         rows = await unlessClosed(box, readFolder(s, n, folder))
         if (rows && !rows.length) throw err('not-found', 'no files in that folder')
+        if (rows?.cut) throw err('limit', USE_TEXT.tooMany(NET_LIMITS.folder))
         if (rows) box.show(draw())
       }
       if (!rows || !(await box.next())) throw err('activation', 'the user did not confirm')
@@ -497,7 +509,7 @@ export function createPluginNetworks (deps) {
     still(s)
     if (stateOf(n.id) !== 'ready') throw refusal(n)
     const mode = keepIt ? 'keep' : 'warm'
-    const made = await make(s, n, rows, { folder: rows.length > NET_LIMITS.list ? folder : null, mode })
+    const made = await make(s, n, rows, { folder: rows.length > NET_LIMITS.list ? folder : null, mode, who })
     made.files.forEach((x, k) => track(s, n, made, x, made.had[k], mode))
     if (play) deps.play({ h: made.h, i: made.files[0].i })
     return { h: made.h, name: made.name, files: made.files.map(({ file, i }) => ({ file, i })) }
@@ -536,12 +548,13 @@ export function createPluginNetworks (deps) {
     } finally { closeSheet(box) }
     if (!answer) return false
     still(s)
-    const want = picked ? rows.filter((r, i) => i < ROWS ? answer.picks.includes(r.file) : picked.has(r.file)) : rows
+    // the files without a box count only when every box is ticked: then it is the whole folder
+    const all = !picked || (!rows.cut && rows.slice(0, ROWS).every(r => answer.picks.includes(r.file)))
+    const want = all ? rows : rows.slice(0, ROWS).filter(r => answer.picks.includes(r.file))
     if (!want.length) return false
     if (stateOf(n.id) !== 'ready') throw refusal(n)
-    const whole = want.length === rows.length && want.length > NET_LIMITS.list
-    if (want.length > NET_LIMITS.list && !whole) throw bad(`at most ${NET_LIMITS.list} files at once, or the whole folder`)
-    const made = await make(s, n, want, { folder: whole ? folder : null, mode: answer.act === 'play' ? 'stream' : answer.act })
+    const whole = want.length > NET_LIMITS.list // never but for all of them
+    const made = await make(s, n, want, { folder: whole ? folder : null, mode: answer.act === 'play' ? 'stream' : answer.act, who: k.fromName })
     if (answer.act === 'play') deps.play({ h: made.h, i: made.files[0].i })
     return true
   }
@@ -693,14 +706,39 @@ export function createPluginNetworks (deps) {
     },
     /** Which handles a row of this plugin's may carry. */
     rowOk: (pid, v) => { const s = live.get(pid); const k = s && 'fd'.includes(handleKind(v) || '-') && s.handles.get(v); return !!k && s.nets.some(n => n.id === k.net && n.use.includes('fetch')) },
-    /** Mote's sentence for the state a plugin's search() gave as `notice`. */
+    /** Mote's sentence for what is wrong with a plugin's network, asked for by the `notice` of its search(): the state it is in, whatever the plugin says; null when all are ready. */
     notice (pid, state) {
       const nets = live.get(pid)?.nets || []
-      const n = nets.find(x => stateOf(x.id) === state) || nets[0]
-      return (n && USE_TEXT.notice[state]?.(callName(n))) || null
+      const n = nets.find(x => stateOf(x.id) === state) || nets.find(x => stateOf(x.id) !== 'ready')
+      return (n && USE_TEXT.notice[stateOf(n.id)]?.(callName(n))) || null
     },
+    /** The networks its search() could send words to, as they stand on Mote's button; '' when there is none now. */
+    searches: pid => (live.get(pid)?.nets || []).filter(n => n.use.includes('search') && stateOf(n.id) === 'ready').map(callName).join(' or '),
     lines: () => lines.map(({ plugin, name, query }) => USE_TEXT.line(plugin, name, query)),
     asked: pid => asked.get(pid) || []
   }
 }
 const CALLS = ['list', 'search', 'results', 'close', 'browse', 'fetch', 'transfers', 'cancel'].map(m => 'networks.' + m)
+
+/**
+ * The words that were typed into this page's own search field. An address can be anybody's: a link, a plugin's row, a tab that comes back. Only the
+ * last text said by the user's own keys counts, and only until the page shows anything else.
+ */
+export function createTyped () {
+  let last = null
+  let shown = false // the page follows the keys a moment later: what it shows until then is still the text before
+  return {
+    said (text) { last = text; shown = false },
+    /** What the page shows now: the text of its search, or null for any other view. */
+    shows (text) { if (text === last) shown = true; else if (shown) last = null },
+    is: text => last !== null && text === last
+  }
+}
+
+/** When the buttons of Mote's sheet act: ms after it was drawn or last pressed at (repeated clicks never agree). set(on) draws it. */
+export function createArm ({ timers, ms = NET_LIMITS.arm, set }) {
+  let on = false
+  let timer = null
+  const start = () => { on = false; timers.clearTimeout(timer); timer = timers.setTimeout(() => { on = true; set(true) }, ms); set(false) }
+  return { start, touch: () => { if (!on) start() }, get on () { return on }, stop: () => { timers.clearTimeout(timer) } }
+}

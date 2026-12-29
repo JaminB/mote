@@ -209,18 +209,19 @@ fresh one in the plugin's own screen; it covers one call.
 | call | rule |
 |---|---|
 | `list()` -> `[{ id, name, state, can, ordered, sources, kinds, account, line, checks }]` | `state`: `ready`, or `unavailable`, `off`, `signed-out`, `connecting`, `refused`, `stopped`. In every state but `ready` the other calls answer `unavailable` |
-| `search(id, query, { kind }?)` -> `{ search }` | 2 to 120 characters; `kind` `'audio'` (default) or `'any'`. Allowed once inside `search()` in round 0, with words the user typed and no others, each sent as it was typed; or after a press, with any words: Mote then shows them while the search runs, and lists them in the plugin's row. Two open at once, a third closes the oldest. 6 a minute, 60 an hour, 300 a day |
+| `search(id, query, { kind }?)` -> `{ search }` | 2 to 120 characters; `kind` `'audio'` (default) or `'any'`. Allowed once inside `search()` in round 0, with words the user typed into Mote's search field and no others, each sent as it was typed (words that came with a link or an address are refused with `activation` until the user presses Mote's button for them); or after a press, with any words that can be seen: Mote then shows them while the search runs, and lists them in the plugin's row. Two open at once, a third closes the oldest. 6 a minute, 60 an hour, 300 a day |
 | `results(search, { after, limit, wait }?)` -> `{ items, next, done, cut, people }` | rows in the order they came; `after`: the `next` of the call before; `wait` up to 10,000 ms for the first new row. 60 a minute |
 | `close(search)` | stops it and forgets its rows |
-| `browse(at, { after }?)` -> `{ folder, from, name, path, files, folders, next }` | `at`: a folder (`nd_…`), a person or server (`np_…`), or `{ network: id }` for the top of a network that has one. A press covers that place and its further pages for a minute. 10 a minute, 100 a day |
-| `fetch(what, { keep, play }?)` -> `{ h, name, files: [{ file, i }] }` | one folder, or 1 to 200 files of one folder. A press, and then Mote's own sheet, where the user agrees: a refusal is `activation`. `keep` needs `cache.write` too, `play` `player.control`. 10 a minute, 100 an hour, and none while 64 files of the plugin are unfinished |
+| `browse(at, { after }?)` -> `{ folder, from, name, path, files, folders, next }` | `at`: a folder (`nd_…`), a person or server (`np_…`), or `{ network: id }` for the top of a network that has one. `name` is empty where it could be a person's. A press covers that place and its further pages for a minute. 10 a minute, 100 a day |
+| `fetch(what, { keep, play }?)` -> `{ h, name, files: [{ file, i }] }` | one folder, or 1 to 200 files of one folder. A press, and then Mote's own sheet, where the user agrees: a refusal is `activation`. A folder of more than 2,000 files is refused. `keep` needs `cache.write` too, `play` `player.control`. 10 a minute, 100 an hour, and none while 64 files of the plugin are unfinished |
 | `transfers()` -> `[{ h, i, file, name, state, have, length, speed, eta, place, why, moved }]` | what this plugin fetched since it started. 30 a minute |
 | `cancel(h, i?)` | only files this plugin started, that are not done and that the user did not choose otherwise since |
 
 A row is `{ file, from, folder, name, path, size, ext, audio, free, speed, queue, checked, have }`. `path` has at most the last three
 folder names, and `audio` is what the other side claims. `file`, `from` and `folder` are **handles**: they say nothing about
 what they stand for, work only for the plugin that got them, and are gone (`not-found`) when it stops, when the page is
-reloaded or after two hours without use. What lasts is `{ h, i }` of the library item that `fetch` made. A plugin never gets a
+reloaded or after two hours without use. What lasts is `{ h, i }` of the library item that `fetch` made: `player.play` works on its files that are whole, chosen, or
+started by the user, `cache.warm` and `cache.keep` on those that are whole or chosen. For any other they fail with `permission`: ask with `fetch`. A plugin never gets a
 user name, the owner's or anybody else's, nor an address.
 
 `mote.on('networks', fn)` tells `{ type: 'state', id, state }`, `{ type: 'results', search, count, done }` and
@@ -234,7 +235,7 @@ Events are hints: `results` and `transfers()` have everything. Ignore keys, stat
 
 **Answers that come bit by bit.** `search()` also gets `round`, 0 at first. When its answer has `again` (1,000 to 5,000 ms), Mote calls it
 again after that time while the section is on screen, with `round` one higher, at most 30 times, and the new rows replace the old. With
-`notice: <state>` Mote says in its own words why there is nothing. Do not search on a timer: what you send goes out under the user's name.
+`notice: <state>` Mote says in its own words which of your networks is not ready, and in what state it really is. Do not search on a timer: what you send goes out under the user's name.
 
 ## Contributions
 

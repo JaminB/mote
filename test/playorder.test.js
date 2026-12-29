@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { passOf, newOrder, reshuffle, missed, firstOf, next, prev, step, upcoming, continues, repeatOf, cycleRepeat, restarts, BACK_MAX, QUEUE_MAX, queueAdd, queueDrop, queueMove } from '../js/playorder.js'
+import { passOf, newOrder, reshuffle, missed, firstOf, next, prev, step, upcoming, continues, repeatOf, cycleRepeat, restarts, BACK_MAX, QUEUE_MAX, queueAdd, queueDrop, queueMove, byItself } from '../js/playorder.js'
 import { cpuTime } from './cpu.js'
 
 const H = 'a'.repeat(40)
@@ -25,6 +25,14 @@ function longestRun (list) {
   for (const s of list) { row = s.by === last ? row + 1 : 1; last = s.by; most = Math.max(most, row) }
   return most
 }
+
+describe('going on alone', () => {
+  it('S3: passes over songs that may not follow by themselves, but not the one that plays', () => {
+    const list = songs(5); const o = newOrder('album:x', 1, list[1]); const may = s => s.i !== 1 && s.i !== 2
+    expect(ids(byItself(list, o, may))).toEqual(ids([list[0], list[1], list[3], list[4]])); expect(byItself(list, o, () => true)).toBe(list)
+    expect(next(byItself(list, o, may), o, {}).song.i).toBe(3); expect(next(byItself(list, o, () => false), o, {})).toBe(null)
+  })
+})
 
 describe('in order', () => {
   const list = songs(4)

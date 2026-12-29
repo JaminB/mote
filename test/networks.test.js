@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, partingOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, quoted, FACT_LIMITS, NETWORK_TEXT, PARTING_TEXT } from '../js/networks.js'
+import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, partingOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, FACT_LIMITS, NETWORK_TEXT, PARTING_TEXT } from '../js/networks.js'
 import { consentModel, rowModel } from '../js/plugin-page.js'
 import { grantDiff, grantOf } from '../js/plugin-manifest.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
@@ -190,9 +190,17 @@ describe('which networks appear', () => {
   it('finds what a plugin of another browser names: a package on the bridge that is not here', async () => {
     const disk = { a: M(N('example')), b: M(N('shelf')), old: { id: 'old' } }; const read = vi.fn(async id => { if (!disk[id]) throw new Error('x'); return disk[id] })
     const list = async () => [{ id: 'a' }, { id: 'b' }, { id: 'old' }, { id: 'torn' }]
-    expect([...await namedElsewhere(['example', 'shelf'], { list, here: ['a'], read })]).toEqual(['shelf']); expect(read).not.toHaveBeenCalledWith('a')
-    expect([...await namedElsewhere(['example'], { list, here: ['a', 'b'], read })]).toEqual([])
+    expect(await namedElsewhere(['example', 'shelf'], { list, here: ['a'], read })).toEqual({ named: new Set(['shelf']), unread: 0, failed: 1 }); expect(read).not.toHaveBeenCalledWith('a')
+    expect(await namedElsewhere(['example'], { list, here: ['a', 'b', 'torn'], read: async id => id === 'old' ? null : read(id) })).toEqual({ named: new Set(), unread: 1, failed: 0 })
     read.mockClear(); await namedElsewhere([], { list, here: [], read }); expect(read).not.toHaveBeenCalled()
+  })
+  it('S7: turns nothing off while a package there did not come or cannot be read', async () => {
+    const off = vi.fn(async id => { if (id === 'gone') throw Object.assign(new Error(), { status: 404 }); if (id === 'busy') throw new Error('x') }); const same = async () => true
+    const at = (o = {}) => ({ named: new Set(['shelf']), unread: 0, failed: 0, ...o }); const ids = ['example', 'shelf', 'gone', 'busy']
+    expect(await endLeft(ids, at({ failed: 1 }), { off, same })).toEqual({ still: ['example', 'gone', 'busy'], unsure: [] })
+    expect(await endLeft(ids, at({ unread: 1 }), { off, same })).toEqual({ still: ['example', 'gone', 'busy'], unsure: ['example', 'gone', 'busy'] }); expect(off).not.toHaveBeenCalled()
+    expect(await endLeft(ids, at(), { off, same })).toEqual({ still: ['busy'], unsure: [] }); expect(off.mock.calls.flat()).toEqual(['example', 'gone', 'busy'])
+    expect(await endLeft(ids, at(), { off, same: async () => false })).toBe(null)
   })
   it('one that is off or being removed declares nothing', () => {
     expect(appearing([P('a', [N('example')], { rec: { enabled: false } }), P('b', [N('example')], { state: 'removing' }), P('c', [])])).toEqual([])

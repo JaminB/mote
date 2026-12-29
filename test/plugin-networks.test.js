@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { buildApi, BUDGETS, createActivation, createBudget } from '../js/plugin-api.js'
-import { NET_LIMITS, onlyTyped, wordsOf } from '../js/plugin-networks.js'
+import { NET_LIMITS, onlyTyped, wordsOf, createTyped, createArm } from '../js/plugin-networks.js'
 import { forPlugin, listingForPlugin, PATH_SHOWN } from '../js/networks.js'
 import { providerState } from '../js/plugin-page.js'
 import { fakeDeps, fakeNetworks, runPlugin } from './pluginkit.js'
@@ -232,7 +232,7 @@ describe('a search', () => {
   it('after a press may be for anything, and Mote says so while it runs and lists it', async () => {
     const w = world({ batch: 1 })
     await w.pressed('search', 'example', 'other   words of its own')
-    expect(w.kit.nets.lines()).toEqual(['Finder searches Example for: other words of its own']); expect(w.kit.lines).toEqual(w.kit.nets.lines())
+    expect(w.kit.nets.lines()).toEqual(['Finder searches Example for: “other words of its own”']); expect(w.kit.lines).toEqual(w.kit.nets.lines())
     const { search } = await w.pressed('search', 'example', 'example'); await w.call('close', search)
     expect(w.kit.nets.lines()).toHaveLength(2) // closed at once: it still stands long enough to be read
     await w.c.pass(NET_LIMITS.line + 1); expect(w.kit.nets.lines()).toEqual([])
@@ -283,7 +283,7 @@ describe('a folder', () => {
   it('opens with one press, with its further pages for a minute, and only with a page\'s own cursor', async () => {
     const w = world(); w.bridge.page = 2; const { items } = await w.find(); const { folder } = items[0]
     const a = await w.pressed('browse', folder)
-    expect(a).toMatchObject({ name: 'Example Album', path: ['Music', 'Example Artist'], next: 'c2' }); expect(a.files).toHaveLength(2)
+    expect(a).toMatchObject({ name: 'Example Album', path: ['Music', 'Example Artist'], next: 'c1' }); expect(a.files).toHaveLength(2)
     const b = await w.call('browse', folder, { after: a.next }); expect(b.files.map(f => f.name)).toEqual(['cover.jpg']); expect(b.next).toBe(null)
     expect(await refused(w.call('browse', items.find(x => x.folder !== folder).folder))).toMatchObject({ code: 'activation' })
     await w.c.pass(NET_LIMITS.place + 1); expect(await refused(w.call('browse', folder, { after: a.next }))).toMatchObject({ code: 'activation' })
@@ -292,11 +292,100 @@ describe('a folder', () => {
   })
 })
 
+describe('from the review: names', () => {
+  it('S4: neither the name of a listing or an item nor the next page hands over whose it is', async () => {
+    const w = world(); Object.assign(w.bridge, { topName: 'example-person', page: 1, cursor: ' example-person' }); const { items } = await w.find()
+    const top = await w.pressed('browse', items[0].from); expect(top.name).toBe('')
+    const net = await w.pressed('browse', { network: 'example' }); expect(net.name).toBe('')
+    const a = await w.pressed('browse', items[0].folder); const b = await w.call('browse', items[0].folder, { after: a.next }); expect(b.files.map(f => f.name)).toEqual(['02 Second Example.flac'])
+    const real = w.bridge.networks.items; w.bridge.networks.items = async x => ({ ...await real(x), name: 'example-person' })
+    const got = await w.pressed('fetch', [items[0].file]); expect(got.name).toBe('')
+    expect(JSON.stringify([top, net, a, b, got])).not.toMatch(/example-person/)
+    const H = (k, n) => `n${k}_${String(n).padStart(22, '0')}`
+    const list = listingForPlugin({ folder: H('d', 1), from: H('p', 1), fromName: 'somebody', name: 'somebody', path: ['x', 'somebody'], files: [{ file: H('f', 1), from: H('p', 1), folder: H('d', 1), name: 'a.mp3', path: ['somebody', 'Album'], size: 1 }], folders: [{ folder: H('d', 2), name: 'somebody' }] })
+    expect(JSON.stringify(list)).not.toMatch(/somebody/); expect(list.files[0].path).toEqual(['Album'])
+  })
+})
+
+describe('from the review: Mote\'s own field and sheet', () => {
+  it('M1: only the last text said by the user\'s keys counts, until the page shows anything else', () => {
+    const t = createTyped()
+    t.shows('from a link'); expect(t.is('from a link')).toBe(false)
+    t.said('fo'); t.said('foo'); t.shows('fo'); expect([t.is('foo'), t.is('fo')]).toEqual([true, false]) // the page follows a moment later
+    t.shows('foo'); expect(t.is('foo')).toBe(true); t.shows('foo'); expect(t.is('foo')).toBe(true)
+    t.shows('from a link'); expect([t.is('foo'), t.is('from a link')]).toEqual([false, false]); t.shows('foo'); expect(t.is('foo')).toBe(false) // back
+    t.said('foo'); t.shows('foo'); t.shows(null); t.shows('foo'); expect(t.is('foo')).toBe(false)
+    t.said(''); expect(t.is('')).toBe(true); t.said(null); expect(t.is(null)).toBe(false)
+  })
+  it('M1: without leave a plugin\'s search() sends nothing, and the button names where the words would go', async () => {
+    const w = world(); await w.c.pass(0)
+    expect(await refused(w.call('search', 'example', 'marker7731 visitor'))).toMatchObject({ code: 'activation' })
+    expect(w.bridge.log.some(x => /search$/.test(x.path))).toBe(false); expect(w.kit.nets.searches('org.a')).toBe('Example or Shelf')
+    w.bridge.states.set('example', 'off'); w.kit.states(); expect(w.kit.nets.searches('org.a')).toBe('Shelf')
+    w.add('org.few', [{ ...USES[0], use: ['fetch'] }]); expect(w.kit.nets.searches('org.few')).toBe(''); expect(w.kit.nets.searches('org.none')).toBe('')
+  })
+  it('S1: repeated clicks never agree: the buttons act half a second after the last of them', async () => {
+    const c = clock(); const set = []; const arm = createArm({ timers: c.timers, set: on => set.push(on) })
+    arm.start(); expect(arm.on).toBe(false)
+    for (let i = 0; i < 9; i++) { await c.pass(200); arm.touch(); expect(arm.on).toBe(false) }
+    await c.pass(499); expect(arm.on).toBe(false); await c.pass(1); expect(arm.on).toBe(true); arm.touch(); expect(arm.on).toBe(true)
+    expect(set.at(-1)).toBe(true); arm.start(); expect([arm.on, set.at(-1)]).toEqual([false, false]); arm.stop(); await c.pass(1000); expect(arm.on).toBe(false)
+  })
+  const many = n => ({ sources: { example: [{ who: 'x', path: ['A'], files: Array.from({ length: n }, (_, i) => ({ name: `Example ${String(i).padStart(4, '0')}.flac`, size: 10 })) }], shelf: [] } })
+  it('M4: files without a box go only with a whole folder, and the sheet says which it is', async () => {
+    const w = world(many(230)); const { items } = await w.find(); const nets = w.kit.nets; const sent = () => w.bridge.log.at(-1).body
+    w.kit.sheet = m => m.busy ? new Promise(() => {}) : { act: 'warm', picks: [m.rows[0].file] }
+    expect(await nets.open('org.a', items[0].folder)).toBe(true); expect(sent()).toMatchObject({ files: [items[0].file], count: 1, size: 10 }); expect(sent().folder).toBeUndefined()
+    const m = w.kit.sheets.at(-1)
+    expect([m.sum, m.rest]).toEqual(['This folder has 230 files, 2300 B. All of them are fetched.', 'and 30 files more'])
+    expect(m.some).toEqual({ sum: 'This folder has 230 files, 2300 B. Only the ticked ones are fetched.', rest: 'and 30 files more, which are not fetched' })
+    w.kit.sheet = m => m.busy ? new Promise(() => {}) : { act: 'warm', picks: picksOf(m) }
+    expect(await nets.open('org.a', items[0].folder)).toBe(true); expect(sent()).toMatchObject({ folder: items[0].folder, count: 230, size: 2300 })
+  })
+  const picksOf = m => m.rows.map(r => r.file)
+  it('S8: a folder that is not as it was shown is not fetched', async () => {
+    const w = world(many(230)); const { items } = await w.find(); const src = w.bridge.sources.example[0]
+    w.kit.sheet = m => { if (!m.busy) src.files.push({ name: 'Later.flac', size: 10 }); return m.busy ? new Promise(() => {}) : { act: 'fetch', picks: picksOf(m) } }
+    expect(await refused(w.pressed('fetch', items[0].folder))).toEqual({ code: 'failed', message: 'the folder is not as it was shown; look again' }); expect(w.kit.taken).toEqual([])
+  })
+  it('a folder of more than 2,000 files is never fetched as a whole', async () => {
+    const w = world(many(2100)); const { items } = await w.find(); w.kit.sheet = m => m.busy ? new Promise(() => {}) : { act: 'warm', picks: picksOf(m) }
+    expect(await refused(w.pressed('fetch', items[0].folder))).toMatchObject({ code: 'limit' })
+    expect(await w.kit.nets.open('org.a', items[0].folder)).toBe(true); expect(w.bridge.log.at(-1).body).toMatchObject({ count: 200 }); expect(w.kit.sheets.at(-1).sum).toMatch('Only the ticked ones')
+  })
+  it('S2: an answer that does not say where it came from is no item', async () => {
+    const w = world(); const { items } = await w.find(); const real = w.bridge.networks.items
+    for (const nw of [undefined, null, 'x', { n: 'shelf' }]) { w.bridge.networks.items = async b => ({ ...await real(b), nw }); expect(await refused(w.pressed('fetch', [items[0].file]))).toMatchObject({ code: 'failed' }) }
+    expect(w.kit.taken).toEqual([])
+  })
+  it('M3: warm, keep and play take no file of a network\'s item that is neither whole nor chosen, and use up no press', async () => {
+    const w = world(); const h = 'b'.repeat(40); const asked = []
+    w.deps.lib.get = x => x === h ? { h, files: [{ p: 'a.mp3' }, { p: 'b.mp3' }] } : null
+    w.deps.cache.mode = async (...a) => { asked.push(a); return true }; w.deps.player.play = ({ i }) => { asked.push(['play', i]); return true }
+    w.deps.asksFirst = (x, i, use) => i === 1 && (use !== 'play' || !w.started)
+    const api = buildApi(pluginOf(), w.deps); const run = async (m, ...a) => api[m].fn(...a); w.p.press()
+    for (const [m, ...a] of [['cache.warm', h, 1], ['cache.keep', h, 1], ['player.play', { h, i: 1 }]]) expect(await refused(run(m, ...a)), m).toEqual({ code: 'permission', message: 'this file comes from a network: ask for it with networks.fetch' })
+    expect(asked).toEqual([]); expect(await run('cache.warm', h, 0)).toBe(true)
+    w.started = true; w.p.press(); expect(await run('player.play', { h, i: 1 })).toBe(true); w.p.press(); expect(await refused(run('cache.keep', h, 1))).toMatchObject({ code: 'permission' })
+    expect(asked).toEqual([[h, 0, 'warm'], ['play', 1]])
+  })
+  it('S5: a query holds nothing that cannot be seen', async () => {
+    const w = world()
+    for (const x of ['\ufe00', '\u{e0101}', '\u3164', '\u115f', '\u2800', '\u034f']) expect(await refused(w.pressed('search', 'example', 'song' + x)), x.codePointAt(0).toString(16)).toMatchObject({ code: 'bad-args' })
+    expect(w.kit.nets.lines()).toEqual([])
+  })
+  it('S6: Mote says the state a network is in, not the one a plugin names', async () => {
+    const w = world(); await w.c.pass(0); const say = s => w.kit.nets.notice('org.a', s)
+    expect(say('signed-out')).toBe(null)
+    w.bridge.states.set('shelf', 'off'); w.kit.states(); expect(say('signed-out')).toBe('Shelf is off.'); expect(say('off')).toBe('Shelf is off.')
+  })
+})
+
 describe('fetching', () => {
   it('asks in Mote\'s own sheet first, with whose it is, which the plugin never hears', async () => {
     const w = world(); const { items } = await w.find(); const [a, b] = items
     const got = await w.pressed('fetch', [b.file, a.file, a.file])
-    expect(w.kit.sheets).toEqual([{ title: '“Finder” · Example', lead: '“Finder” asks to fetch 2 files.', of: 'From “example-person” on Example', busy: null, problem: null, rows: [b, a].map(f => ({ file: f.file, name: f.name, size: f.size + ' B', picked: null })), rest: null, sum: `2 files, ${a.size + b.size} B`, acts: [{ id: 'fetch', label: 'fetch' }], more: false }])
+    expect(w.kit.sheets).toEqual([{ title: '“Finder” · Example', lead: '“Finder” asks to fetch 2 files.', of: 'From “example-person” on Example', busy: null, problem: null, rows: [b, a].map(f => ({ file: f.file, name: f.name, size: f.size + ' B', picked: null })), rest: null, some: null, sum: `2 files, ${a.size + b.size} B`, acts: [{ id: 'fetch', label: 'fetch' }], more: false }])
     expect(got).toEqual({ h: expect.stringMatching(/^[0-9a-f]{40}$/), name: 'Example Album', files: [{ file: b.file, i: 1 }, { file: a.file, i: 0 }] })
     expect(w.bridge.log.at(-1)).toMatchObject({ path: '/net/items', body: { mode: 'warm', by: 'org.a' } }); expect(w.deps.calls).toContainEqual(['take', got.h, 'org.a'])
     expect((await w.call('results', (await w.find()).search)).items.find(x => x.file === a.file).have).toEqual({ h: got.h, i: 0 })
