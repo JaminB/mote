@@ -8,13 +8,17 @@ export const WAIT_MS = 120000 // how long a press waits, not counted while the c
 export const MOST_MS = 600000 // and how long at most, all counted
 
 export const PROTECT_TEXT = {
-  line: 'Everyone who shares the same torrent can see this computer’s internet address, unless a VPN or a proxy stands in between.',
+  line: 'A torrent is loaded from other people’s computers. They, and the servers that help find them, can see this computer’s internet address.',
   head: GATE_TEXT.howHead,
   vpn: 'set up a VPN',
   proxy: 'use a proxy',
   off: 'go on without',
   noVpn: 'Mote sees no VPN on this computer. Turn it on, Mote looks again.', // one in the router is not seen
-  offFollows: 'Torrents use this computer’s normal connection, and others can see its address.',
+  vpnShows: 'A VPN shows them its own address instead.',
+  proxyFollows: 'A proxy is another computer that passes torrents on. Fewer torrents start this way. Its owner can see what passes, and the way there is not encrypted.',
+  offFollows: 'They see this computer’s own address.',
+  looking: 'Looking…',
+  still: 'Still no VPN on this computer. Connect it in its own program; Mote looks again.', // after a press that found none
   waiting: 'Waiting: choose first how torrents connect.',
   android: 'Mote cannot see on Android whether a VPN is on.',
   never: 'don’t remind me',
@@ -24,15 +28,16 @@ export const PROTECT_TEXT = {
 // the choice is open; a gate known by the stream's short form alone says too little to act on
 const choosing = g => !!g && !g.silent && !g.brief && g.way === 'closed' && g.why === 'choose'
 
-function vpnRow (g) {
+function vpnRow (g, asked) {
   const row = (state, follows, press) => ({ id: 'vpn', label: PROTECT_TEXT.vpn, follows, state, ...(press && { press }) })
   // Android holds a VPN itself: a sentence, not a choice that does something
   if (!g.can.vpn) return g.can.android ? row('say', GATE_TEXT.android) : null
   const press = holdPress(g)
-  if (press.act === 'vpn') return row('ready', `Torrents connect only through ${press.name}, and stop when it is off. Mote cannot check what the VPN does with them.`, press)
+  if (press.act === 'vpn') return row('ready', `${PROTECT_TEXT.vpnShows} Torrents connect only through ${press.name}, and stop when it is off. Mote cannot check what the VPN does with them.`, press)
   if (g.offer?.some(o => o.usable)) return row('choose', GATE_TEXT.choose, press)
-  if (!g.offer) return row('looking', '') // only GET /gate looks which connections there are
-  return row('waiting', g.offer.length ? GATE_TEXT.noV4 : PROTECT_TEXT.noVpn)
+  const looking = asked === 'looking' && PROTECT_TEXT.looking
+  if (!g.offer) return row('looking', looking || '') // only GET /gate looks which connections there are
+  return row('waiting', looking || (g.offer.length ? GATE_TEXT.noV4 : asked === 'looked' ? PROTECT_TEXT.still : PROTECT_TEXT.noVpn))
 }
 
 /**
@@ -40,13 +45,13 @@ function vpnRow (g) {
  * -> { line, head (first only), rows: [{ id: 'vpn'|'proxy'|'off', label, follows, state, press? }], canClose: true }
  * state: 'ready' (a press does it; press is holdPress's), 'choose' (several connections, or one that looks like no tunnel),
  * 'waiting' (no VPN to hold to: look again), 'looking' (not asked yet), 'say' (words only), 'form' (the proxy form).
- * Nothing is preselected, and closing sends nothing.
+ * Nothing is preselected, and closing sends nothing. asked: what came of a press on the VPN row, 'looking' | 'looked'.
  */
-export function choiceModel (gate, { first = false } = {}) {
+export function choiceModel (gate, { first = false, asked = null } = {}) {
   if (!choosing(gate) || !gate.editable) return null
   const rows = [
-    vpnRow(gate),
-    gate.can.proxy && { id: 'proxy', label: PROTECT_TEXT.proxy, follows: GATE_TEXT.proxyNone, state: 'form' },
+    vpnRow(gate, asked),
+    gate.can.proxy && { id: 'proxy', label: PROTECT_TEXT.proxy, follows: PROTECT_TEXT.proxyFollows, state: 'form' },
     { id: 'off', label: PROTECT_TEXT.off, follows: PROTECT_TEXT.offFollows, state: 'ready' }
   ].filter(Boolean)
   return { line: PROTECT_TEXT.line, ...(first && { head: PROTECT_TEXT.head }), rows, canClose: true }
@@ -60,10 +65,12 @@ export const choiceWaits = gate => !choosing(gate) ? null : gate.editable ? { te
 
 /**
  * What a press that starts a torrent meets. byHand: this page's own press; remote: a remote's; firstRun: the first run is on
- * the screen. -> 'sheet' (keep the press, show the choice) | 'wait' (keep it, the first run's block is there) |
- * 'told' (notHere) | null (not the choice's business; nothing is kept).
+ * the screen; coming: waitingPress().coming. -> 'sheet' (keep the press, show the choice) | 'wait' (keep it, the first
+ * run's block is there) | 'checking' (keep it, the choice is being proved) | 'quiet' (nothing starts, nothing is kept: a
+ * redraw meanwhile) | 'told' (notHere) | null (not the choice's business; nothing is kept).
  */
-export function atPress (gate, { byHand = false, remote = false, firstRun = false } = {}) {
+export function atPress (gate, { byHand = false, remote = false, firstRun = false, coming = false } = {}) {
+  if (coming && !remote) return byHand ? 'checking' : 'quiet'
   if (!choosing(gate)) return null
   if (remote) return 'told'
   if (!byHand) return null
@@ -83,25 +90,55 @@ export const pendingPress = {
     if (!(all >= 0 && all <= MOST_MS && (kept.held || (idle >= 0 && idle <= WAIT_MS)))) return 'drop'
     if (!gate || gate.silent) return 'wait'
     if (gate.way !== 'closed') return 'again'
-    // a proxy is stored closed, proved ('starting') and then needs a new run ('retie', with no VPN held)
-    return ['choose', 'starting'].includes(gate.why) || (gate.why === 'retie' && !gate.hold) ? 'wait' : 'say'
+    return gate.why === 'choose' || proving(gate) ? 'wait' : 'say'
   }
 }
 
-/** The one press that waits, the newest. look() hands it out once. */
+// a proxy is stored closed, proved ('starting') and then needs a new run ('retie', with no VPN held)
+const proving = g => g.way === 'closed' && (g.why === 'starting' || (g.why === 'retie' && !g.hold))
+/** What a press is told while the choice is being proved. */
+export const checkingWords = gate => whyWords({ way: 'closed', why: 'starting', proxy: !gate?.hold })
+
+/**
+ * The one press that waits, the newest. look() hands it out once. A press lives only while something of the choice is open
+ * on the page it was made on, or is being tried because of it.
+ */
 export function waitingPress () {
   let kept = null
+  let chosen = false // the choice was seen open where it can be made, and the gate has not opened or closed otherwise since
+  let onWay = false // and it was being proved when the bridge was last heard
+  let said = false
+  const hold = (busy, now) => {
+    if (!kept || (!busy && !kept.held)) return
+    kept.held = busy
+    if (!busy) kept.at = now
+  }
   return {
-    keep (press, now) { kept = pendingPress.keep(press, now) },
+    /** page: the address the press was made at, or the one it put there itself. */
+    keep (press, now, page) { kept = { ...pendingPress.keep(press, now), page } },
     drop () { kept = null },
+    /** The page is another one, by nothing the press did: it is dropped. */
+    turned (page) { if (kept && kept.page !== page) kept = null },
+    /** Is the choice being proved: a press now takes the place of the one before, and waits. */
+    coming: gate => chosen && (!gate || gate.silent ? onWay : !!gate.trying || proving(gate)), // a restart leaves it unheard
+    /** True once for each time the choice is proved: the words are said once. */
+    sayOnce () { const first = !said; said = true; return first },
     /** busy: the choice, the connections or the proxy's form is open, or a proxy is tried. The 2 minutes start when that ends. */
-    hold (busy, now) {
-      if (!kept || (!busy && !kept.held)) return
-      kept.held = busy
-      if (!busy) kept.at = now
+    hold,
+    /**
+     * After a dialog closed, a try ended or a gate was heard. open: something of the choice is on the screen; tried: it
+     * is being asked for or tried. With neither, and the choice still to be made, nothing waits any more.
+     */
+    settle (gate, { open = false, tried = false }, now) {
+      hold(open || tried, now)
+      if (!open && !tried && choosing(gate)) kept = null
     },
     /** -> { act: 'again', press } | { act: 'say', text } | { act: 'wait' } | { act: 'drop' } */
     look (gate, now) {
+      if (choosing(gate) && gate.editable) chosen = true
+      else if (gate && !gate.silent && !gate.brief && !proving(gate)) chosen = false
+      if (gate && !gate.silent) onWay = chosen && (!!gate.trying || proving(gate))
+      if (!chosen || (gate && !gate.trying && !proving(gate))) said = false
       const act = pendingPress.due(kept, gate, now)
       if (act === 'wait') return { act }
       const { press } = kept || {}

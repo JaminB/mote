@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { gateOf, GATE_TEXT } from '../js/gate.js'
-import { WEEK, MONTH, WAIT_MS, MOST_MS, choiceWaits, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, reminderOf, remindWords, remindRow } from '../js/protect.js'
+import { WEEK, MONTH, WAIT_MS, MOST_MS, choiceWaits, PROTECT_TEXT, choiceModel, notHere, atPress, pendingPress, waitingPress, checkingWords, reminderOf, remindWords, remindRow } from '../js/protect.js'
 
 const CAN = { stop: true, vpn: true, proxy: true, why: null }
 const ONE = { id: 'a1', name: 'Tunnel One', kind: 'tunnel' }
@@ -17,13 +17,14 @@ const rowOf = (g, id) => choiceModel(g).rows.find(r => r.id === id)
 describe('the choice', () => {
   it('three rows, in order, nothing preselected, one line', () => {
     const m = choiceModel(choose())
-    expect(m.line).toBe('Everyone who shares the same torrent can see this computer’s internet address, unless a VPN or a proxy stands in between.')
+    expect(m.line).toBe('A torrent is loaded from other people’s computers. They, and the servers that help find them, can see this computer’s internet address.')
     expect(m.rows.map(r => [r.id, r.label, r.state])).toEqual([['vpn', 'set up a VPN', 'ready'], ['proxy', 'use a proxy', 'form'], ['off', 'go on without', 'ready']])
     expect(m.canClose).toBe(true)
     expect(m.rows.some(r => 'on' in r || 'checked' in r || 'selected' in r)).toBe(false)
     expect(m.head).toBeUndefined()
-    expect(rowOf(choose(), 'off').follows).toBe('Torrents use this computer’s normal connection, and others can see its address.')
-    expect(rowOf(choose(), 'proxy').follows).toBe(GATE_TEXT.proxyNone)
+    expect(rowOf(choose(), 'off').follows).toBe('They see this computer’s own address.')
+    expect(rowOf(choose(), 'proxy').follows).toBe('A proxy is another computer that passes torrents on. Fewer torrents start this way. Its owner can see what passes, and the way there is not encrypted.')
+    expect(rowOf(choose(), 'vpn').follows).toBe('A VPN shows them its own address instead. Torrents connect only through Tunnel One, and stop when it is off. Mote cannot check what the VPN does with them.')
   })
   it.each([
     ['one tunnel is held to at once', { offer: [ONE] }, 'ready', /only through Tunnel One/],
@@ -144,6 +145,89 @@ describe('the press that waits', () => {
   it('only the newest press waits', () => {
     const w = waitingPress(); w.keep('first', 0); w.keep('second', 1)
     expect(w.look(gate(), 2)).toEqual({ act: 'again', press: 'second' })
+  })
+})
+
+describe('a press on the VPN row that finds none', () => {
+  it.each([
+    ['looking, none before', { offer: [] }, 'looking', 'Looking…'],
+    ['looked and found none', { offer: [] }, 'looked', 'Still no VPN on this computer. Connect it in its own program; Mote looks again.'],
+    ['looked and found one it cannot use', { offer: [V6] }, 'looked', GATE_TEXT.noV4],
+    ['not asked yet, looking', { offer: undefined }, 'looking', 'Looking…'],
+    ['not asked yet', { offer: undefined }, 'looked', ''],
+    ['one came', { offer: [ONE] }, 'looked', /Tunnel One/]
+  ])('%s', (_, more, asked, want) => {
+    const follows = choiceModel(choose(more), { asked }).rows[0].follows
+    if (want instanceof RegExp) expect(follows).toMatch(want); else expect(follows).toBe(want)
+  })
+})
+
+describe('which press waits, and for how long', () => {
+  const open = choose()
+  const starting = gate({ way: 'closed', why: 'starting', proxy: { host: 'proxy.example.org', port: 1080 } })
+  const retie = gate({ way: 'closed', why: 'retie' })
+  const proxy = gate({ way: 'proxy', proxy: { host: 'proxy.example.org', port: 1080 } })
+  const tried = choose({}, { trying: true })
+  const step = {
+    press: (w, [name, page = '#/']) => w.keep(name, 0, page),
+    page: (w, page) => w.turned(page),
+    sheet: (w, g) => w.settle(g, { open: true }, 0),
+    trying: (w, g) => w.settle(g, { tried: true }, 0),
+    closed: (w, g) => w.settle(g, {}, 0), // the sheet closed, or a try ended, and nothing of the choice is left
+    heard: (w, g) => w.look(g, 0)
+  }
+  const after = steps => {
+    const w = waitingPress()
+    const done = steps.map(([what, arg]) => step[what](w, arg)).filter(r => r?.act === 'again').map(r => r.press)
+    return { w, done }
+  }
+  it.each([
+    ['a press, then the choice', [['press', ['A']], ['sheet', open], ['heard', proxy]], ['A']],
+    ['another page drops it', [['press', ['A']], ['sheet', open], ['page', '#/settings'], ['heard', proxy]], []],
+    ['the same page keeps it', [['press', ['A', '#/t/x']], ['page', '#/t/x'], ['heard', proxy]], ['A']],
+    ['Back with the sheet open', [['press', ['A', '#/t/x']], ['page', '#/'], ['heard', proxy]], []],
+    ['a second press takes its place', [['press', ['A']], ['press', ['B']], ['heard', proxy]], ['B']],
+    ['a second press while the proxy is checked', [['press', ['A']], ['heard', open], ['heard', starting], ['press', ['B']], ['heard', proxy]], ['B']],
+    ['a try that ends well', [['press', ['A']], ['trying', tried], ['heard', starting], ['closed', starting], ['heard', retie], ['heard', null], ['heard', proxy]], ['A']],
+    ['a try that fails with the form open', [['press', ['A']], ['trying', tried], ['sheet', open], ['heard', proxy]], ['A']],
+    ['a try that fails with nothing open', [['press', ['A']], ['trying', tried], ['closed', open], ['heard', proxy]], []],
+    ['the sheet closed', [['press', ['A']], ['sheet', open], ['closed', open], ['heard', proxy]], []],
+    ['chosen elsewhere with the sheet open', [['press', ['A']], ['sheet', open], ['heard', proxy]], ['A']],
+    ['chosen elsewhere after the sheet closed', [['press', ['A']], ['closed', open], ['heard', gate()]], []],
+    ['closed while the bridge is silent says nothing about the choice', [['press', ['A']], ['closed', choose({}, { silent: true })], ['heard', proxy]], ['A']]
+  ])('%s', (_, steps, want) => { expect(after(steps).done).toEqual(want) })
+
+  it('is proved only after the choice was seen open: an existing user’s proxy check holds nothing', () => {
+    expect(after([['heard', starting]]).w.coming(starting)).toBe(false)
+    for (const g of [starting, retie, tried]) expect(after([['heard', open], ['heard', g]]).w.coming(g)).toBe(true)
+    expect(after([['heard', open], ['heard', starting], ['heard', null]]).w.coming(starting)).toBe(true) // the new run
+    for (const g of [null, open, proxy, choose({}, { silent: true })]) expect(after([['heard', open]]).w.coming(g)).toBe(false) // a bridge that is only away
+    for (const g of [null, { ...starting, silent: true }, { ...open, silent: true }]) expect(after([['heard', open], ['heard', starting]]).w.coming(g)).toBe(true) // the restart of the proof
+    expect(after([['heard', choose({ editable: false })], ['heard', starting]]).w.coming(starting)).toBe(false) // another device
+    for (const end of [proxy, gate({ way: 'closed', why: 'proxy-down' })]) expect(after([['heard', open], ['heard', end]]).w.coming(starting)).toBe(false)
+  })
+  it('says that it checks once for each check', () => {
+    const { w } = after([['heard', open], ['heard', starting]])
+    expect([w.sayOnce(), w.sayOnce()]).toEqual([true, false])
+    w.look(retie, 0); w.look(null, 0)
+    expect(w.sayOnce()).toBe(false)
+    w.look(open, 0) // it failed
+    expect(w.sayOnce()).toBe(true)
+    w.look(proxy, 0)
+    expect(w.sayOnce()).toBe(true)
+  })
+  it('what a press meets then', () => {
+    expect(atPress(starting, { byHand: true, coming: true })).toBe('checking')
+    expect(atPress(tried, { byHand: true, coming: true })).toBe('checking')
+    expect(atPress(starting, { coming: true })).toBe('quiet')
+    expect(atPress(starting, { byHand: true, coming: true, remote: true })).toBeNull()
+    expect(atPress(null, { byHand: true, coming: true })).toBe('checking')
+    expect(atPress(null, { byHand: true, coming: true, remote: true })).toBeNull()
+    expect(atPress(starting, { byHand: true })).toBeNull()
+    expect(checkingWords(starting)).toBe('Checking the proxy.')
+    expect(checkingWords(tried)).toBe('Checking the proxy.')
+    expect(checkingWords(null)).toBe('Checking the proxy.')
+    expect(checkingWords(gate({ way: 'closed', why: 'starting', hold: { kind: 'vpn', name: 'Tunnel One' } }))).toBe('Looking at your VPN.')
   })
 })
 
