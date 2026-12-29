@@ -266,22 +266,29 @@ class WorkTest : OnScreen() {
     until("nothing was said") { screen.getString(R.string.bridge_gone) in words() }
   }
 
-  // six seconds instead of Android's six hours: it ends an app whose service does not go then
+  // Six seconds instead of Android's six hours: it ends an app whose service does not go then. Google's services fetch such values some minutes
+  // after the emulator's start and replace all of them at once: then it is six hours again, also for a service that has begun. So they wait until the test is over.
   @Test fun whenAndroidsTimeIsUpItEndsAndSaysSo() {
-    shell("device_config put activity_manager data_sync_fgs_timeout_duration 6000")
+    val time = "activity_manager data_sync_fgs_timeout_duration"
+    fun holds() = assertEquals("the test's time was taken away", "6000", shell("device_config get $time").trim())
+    shell("device_config set_sync_disabled_for_tests until_reboot")
     try {
+      shell("device_config put $time 6000")
       fetching()
       home()
       until("no service") { runs() && notes.isNotEmpty() }
       FakeBridge.seen.clear()
-      until("the service stayed") { !runs() }
+      until("the service stayed") { holds(); !runs() }
       until("the bridge was not told") { FakeBridge.seen.any { it.endsWith("/downloads/stop") } }
       val all = device.targetContext.getSystemService(NotificationManager::class.java)
       until("nothing was said") { all.activeNotifications.any { it.id == WorkService.ENDED } }
       Thread.sleep(12_000) // Android looks once more some seconds later
       back()
       assertTrue(loaded())
-    } finally { shell("device_config delete activity_manager data_sync_fgs_timeout_duration") }
+    } finally {
+      shell("device_config delete $time")
+      shell("device_config set_sync_disabled_for_tests none")
+    }
   }
 
   // Android has taken the service while Mote still waits for the bridge: leaving again needs a new one, not a wake lock alone
