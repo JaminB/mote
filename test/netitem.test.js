@@ -78,6 +78,15 @@ describe('nothing asks about it as a torrent', () => {
     const said = JSON.stringify(itemDetail(e, 'org.example.x', { files: true }))
     for (const part of [NW.s, NW.d, NW.k]) expect(said).not.toContain(part)
   })
+  it('app.js adds nothing new under an id the bridge calls no torrent: an address, library.add, a plugin\'s link', () => {
+    const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
+    const body = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)))
+    expect(body('function refusedNew', '\n}')).toMatch(/!lib\.has\(hash\) && notFetched\(hash\)[^]*toast\(why\)/)
+    for (const [from, to] of [['function showTorrent', '\n}'], ['add: (magnet, name, pid', 'annotate:'], ['async function openFromPlugin', '\n}']]) {
+      const b = body(from, to)
+      expect(b.indexOf('refusedNew('), from).toBeGreaterThan(0); expect(b.indexOf('refusedNew('), from).toBeLessThan(b.indexOf('lib.upsert('))
+    }
+  })
   // app.js is not run by a test: its one way to an engine is read
   it('app.js makes a magnet of an item only through sourceOf, and connects only through magnetOf', () => {
     const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
@@ -168,6 +177,20 @@ describe('a copy made anew from the bare id', () => {
     expect(lib.get(NET).n).toBe('Renamed'); expect(lib.get(TOR)).toMatchObject({ n: 'bare', u: 2000 })
     lib.applyRemote([tomb(NET, 3000)])
     expect(lib.has(NET)).toBe(false)
+  })
+  it('of an item removed here in this visit: it comes back with its nw, stamped past the copy, and is told', () => {
+    lib.applyRemote([netDoc(), torDoc()])
+    lib.remove(NET); lib.remove(TOR); lib.wireDoc(NET); lib.wireDoc(TOR)
+    const told = vi.fn(); lib.onStamp(told)
+    const u = Date.now() + 5000
+    expect(lib.applyRemote([bare(u), { ...bare(u), h: TOR }])).toMatchObject({ applied: [NET, TOR], arrivedIds: [NET, TOR] })
+    expect(lib.wireDoc(NET)).toMatchObject({ nw: NW, u: u + 1, added: u }); expect(lib.netOf(NET)).toBe('example')
+    expect(lib.wireDoc(TOR)).toMatchObject({ u }); expect(lib.netOf(TOR)).toBe(null)
+    expect(told.mock.calls).toEqual([[NET, 'normal']])
+    // an older copy, and a removal, change nothing about it
+    lib.remove(NET); lib.wireDoc(NET)
+    lib.applyRemote([bare(5)]); expect(lib.has(NET)).toBe(false)
+    lib.applyRemote([tomb(NET, u + 9000)]); expect(lib.has(NET)).toBe(false)
   })
   it('through sync: the bridge has the item again, and nothing goes back and forth', async () => {
     const docs = new Map([[NET, bare(Date.now() - 1000)]]); let rev = 1; const pushes = []

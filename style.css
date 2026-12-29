@@ -1049,6 +1049,10 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
 .pitem summary { cursor: pointer; color: var(--dim); text-transform: lowercase; }
 .paccess { margin: var(--s2) 0; padding-left: var(--s5); line-height: 1.5; }
 .paccess .chip { margin-left: var(--s2); color: var(--accent); }
+.pnet { margin: var(--s3) 0; padding-left: var(--s3); border-left: 1px solid var(--line); overflow-wrap: anywhere; }
+.pnet h4 { margin: 0 0 var(--s1); font-size: inherit; font-weight: 600; }
+.pnet h4 .chip { margin-left: var(--s2); color: var(--accent); font-weight: 400; }
+.pnet p { margin: var(--s1) 0; }
 .pfacts { display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s4); margin: var(--s3) 0; font-size: var(--t-small); }
 .pfacts dt { color: var(--faint); text-transform: lowercase; }
 .pfacts dd { margin: 0; overflow-wrap: anywhere; }

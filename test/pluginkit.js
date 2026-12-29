@@ -7,6 +7,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fromFiles, workerSource } from '../js/plugin-package.js'
 import { createPluginHost } from '../js/plugin-host.js'
+import { grantOf } from '../js/plugin-manifest.js'
 import { createPluginStore } from '../js/plugin-store.js'
 import { buildApi, createActivation, createReturned, noteResults } from '../js/plugin-api.js'
 import { searchResults, linkRules, PROVIDER_ROWS } from '../js/plugin-page.js'
@@ -172,7 +173,7 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
   await host.load()
   const m = pkg.manifest
   if (deps.here === undefined) deps.here = { view: 'plugin', pid: m.id, tab: 'tab', path: '' } // the user is in its tab
-  await host.install(pkg, { source: { kind: 'test' }, granted: { permissions: m.permissions, hosts: m.hosts } })
+  await host.install(pkg, { source: { kind: 'test' }, granted: grantOf(m) })
   return {
     host,
     id: m.id,

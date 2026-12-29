@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, sameKeeper, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, sameKeeper, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, grantOf, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -112,7 +112,7 @@ describe('plugin-manifest: validation', () => {
     expect(errs(base({ permissions: ['lan'] })).join()).toMatch('reserved')
     expect(errs(base({ permissions: ['ui', 'ui'] })).join()).toMatch('listed twice')
     expect(errs(base({ permissions: 'ui' })).join()).toMatch('must be a list')
-    expect(Object.keys(PERMISSIONS)).toHaveLength(16)
+    expect(Object.keys(PERMISSIONS)).toHaveLength(17)
   })
   it('pictures: .json files of the package, their permission and level 8, without code or beside it', () => {
     const { main, ...none } = base({ api: 8, files: ['main.js', 'a.json', 'b.json'], permissions: ['visuals'], contributes: { visuals: ['a.json', 'b.json'] } })
@@ -224,8 +224,8 @@ describe('plugin-manifest: consent', () => {
     expect(c.hosts).toEqual(['archive.org'])
   })
   it('asks again only when an update adds a permission or a host', () => {
-    expect(grantDiff({ permissions: ['net', 'search'], hosts: ['archive.org'] }, m)).toEqual({ consent: false, permissions: [], hosts: [] })
-    expect(grantDiff({ permissions: ['search'], hosts: [] }, m)).toEqual({ consent: true, permissions: ['net'], hosts: ['archive.org'] })
+    expect(grantDiff({ permissions: ['net', 'search'], hosts: ['archive.org'] }, m)).toEqual({ consent: false, permissions: [], hosts: [], networks: [] })
+    expect(grantDiff({ permissions: ['search'], hosts: [] }, m)).toEqual({ consent: true, permissions: ['net'], hosts: ['archive.org'], networks: [] })
     expect(grantDiff(null, m).consent).toBe(true)
   })
 })
@@ -404,9 +404,9 @@ describe('plugin-manifest: the health permission', () => {
     expect(validateManifest(dataOnly).errors).toEqual([])
   })
   it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
-    expect(API_LEVEL).toBe(9)
+    expect(API_LEVEL).toBe(10)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
-    expect(validateManifest({ ...base, api: 10 }).errors.join()).toMatch('needs a newer Mote (host API 10; this page has 9)')
+    expect(validateManifest({ ...base, api: 11 }).errors.join()).toMatch('needs a newer Mote (host API 11; this page has 10)')
   })
 })
 
@@ -432,5 +432,52 @@ describe('plugin-manifest: values of the wrong type never throw', () => {
       expect(() => { r = validateManifest(m) }).not.toThrow()
       expect(r.errors.join(' | ')).toContain(why)
     }
+  })
+})
+
+describe('plugin-manifest: networks', () => {
+  const one = (over = {}) => ({ id: 'example', name: 'Example', about: 'People who share music.', use: ['search'], ...over })
+  const net = (networks, over = {}) => validateManifest(base({ api: 10, permissions: ['networks'], networks, ...over }))
+  it('reads them in the order written, the uses in a fixed one; without the key there are none', () => {
+    const r = net([one({ id: 'shelf', name: ' Shelf ', use: ['fetch', 'browse'] }), one({ use: ['fetch', 'search', 'browse'] }), one({ id: 'ab' }), one({ id: 'a234567890123456', name: 'x'.repeat(40), about: 'y'.repeat(160) })])
+    expect(r.errors).toEqual([])
+    expect(r.manifest.networks.slice(0, 2)).toEqual([{ ...one({ id: 'shelf', name: 'Shelf' }), use: ['browse', 'fetch'] }, one({ use: ['search', 'browse', 'fetch'] })])
+    expect(validateManifest(base()).manifest.networks).toEqual([])
+  })
+  it.each([
+    ['no list', {}, '"networks" must be a list'],
+    ['five', ['ab', 'ac', 'ad', 'ae', 'af'].map(id => one({ id })), '"networks" lists more than 4 networks'],
+    ['none', [], 'the "networks" permission needs at least one entry in "networks"'],
+    ['no key', undefined, 'the "networks" permission needs at least one entry in "networks"'],
+    ['no object', ['example'], 'each "networks" entry must be an object'],
+    ['a word about risk', [one({ encrypted: true })], 'unknown field "encrypted" in "networks"'],
+    ...['Example', 'a', 'a-b', '1a', 'a2345678901234567', 5, null].map(id => ['the id ' + id, [one({ id })], '"networks" ids must be short lowercase names such as "example"']),
+    ['one twice', [one(), one()], '"networks" lists "example" twice'],
+    ...['', 'x'.repeat(41), 'a\u202eb', 7, undefined].map(name => ['the name ' + JSON.stringify(name), [one({ name })], '"networks.name" must be text of at most 40 characters']),
+    ...['Mote', 'the library'.slice(4), 'Net work', 'Sharing'].map(name => ['the name ' + name, [one({ name })], '"networks.name" must not be one of Mote\'s own names']),
+    ...[' ', 'x'.repeat(161), 'a\nb', {}].map(about => ['the sentence ' + JSON.stringify(about).slice(0, 12), [one({ about })], '"networks.about" must be text of at most 160 characters']),
+    ...[[], ['share'], ['search', 'search'], 'search', undefined, [null]].map(use => ['the use ' + JSON.stringify(use), [one({ use })], '"networks.use" must list some of: search, browse, fetch'])
+  ])('refuses %s', (_, networks, why) => { expect(net(networks).errors).toEqual([why]) })
+  it('needs the permission, the level and code', () => {
+    expect(net([one()], { permissions: [] }).errors).toEqual(['"networks" needs the "networks" permission'])
+    for (const api of [undefined, 9]) expect(net([one()], { api }).errors).toEqual(['networks need "api": 10'])
+    const noCode = { main: undefined, files: ['s.json'], contributes: { sources: ['s.json'] }, hosts: ['archive.org'], permissions: ['net', 'networks'] }
+    expect(net([one()], noCode).errors.join()).toMatch('permission "networks" needs code: a plugin without "main" can ask only for')
+    expect(net([one()], { ...noCode, contributes: { visuals: ['s.json'] }, hosts: [], permissions: ['visuals', 'networks'] }).errors.join()).toMatch('can ask only for "visuals"')
+  })
+  it('asks again for a new network and a new use, not for other words or fewer uses', () => {
+    const m = (...n) => net(n).manifest
+    const was = grantOf(m(one({ use: ['search', 'browse'] })))
+    expect(was).toEqual({ permissions: ['networks'], hosts: [], networks: [one({ use: ['search', 'browse'] })] })
+    expect(grantDiff(was, m(one()))).toEqual({ consent: false, permissions: [], hosts: [], networks: [] })
+    expect(grantDiff(was, m(one({ name: 'Other', about: 'New words.' })))).toMatchObject({ consent: false, networks: [{ id: 'example', added: false, use: [], changed: ['name', 'about'] }] })
+    expect(grantDiff(was, m(one({ use: ['fetch'] })))).toMatchObject({ consent: true, networks: [{ added: false, use: ['fetch'] }] })
+    expect(grantDiff(was, m(one(), one({ id: 'shelf' })))).toMatchObject({ consent: true, networks: [{ id: 'shelf', added: true, use: ['search'], changed: [] }] })
+    expect(grantDiff({ permissions: ['networks'], hosts: [] }, m(one())).consent).toBe(true) // the permission alone names none
+  })
+  it('a plugin without networks is granted, compared and asked as ever, also one stored before there were any', () => {
+    const old = validateManifest(base({ permissions: ['ui'] })).manifest; delete old.networks
+    expect(grantOf(old)).toEqual({ permissions: ['ui'], hosts: [] })
+    expect(grantDiff({ permissions: ['ui'], hosts: [] }, old)).toEqual({ consent: false, permissions: [], hosts: [], networks: [] })
   })
 })

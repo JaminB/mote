@@ -40,6 +40,7 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, NET_TEXT } from './netitem.js'
+import { driversOf, statesOf, lastOf, partingOf, PARTING_TEXT, NETWORK_TEXT } from './networks.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
 import { DOOR_TEXT, mayAsk, offersDoor, readPermission, pressDoor, awaitNew, afterPress, mayRestore, tokenSum, proofStore, fitsProof, strayTab, overPart, noticeStands, DOOR_NOTE, noteStore, noticeNews, doorPart, noticeDue, inSight, watchNotice, turnOn } from './door.js'
@@ -103,7 +104,7 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { canonRepo, grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys } from './plugin-manifest.js'
+import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
@@ -294,6 +295,12 @@ function notFetched (hash) {
   if (!net) return null
   askNetworks()
   return netNeeds(net, { bridge: engine.mode === 'bridge', networks: NW.list, app: !!HOST })
+}
+/** The library has not got it, and the bridge calls it no torrent: said, and nothing is added. A bare entry without its `nw` would be synced as a torrent. */
+function refusedNew (hash) {
+  const why = !lib.has(hash) && notFetched(hash)
+  if (why) toast(why)
+  return !!why
 }
 const paintNets = () => { for (const el of view.querySelectorAll('[data-net]')) setText(el, notFetched(el.dataset.net) || '') }
 // held, as a bridge that holds back: said where it is pressed, never as an error of its own. The one way to a magnet of an item.
@@ -4305,6 +4312,7 @@ function identify (ref, parts = null, then = null) {
 /* ------------------------------------------------------------- torrent view */
 
 function showTorrent (hash, idx) {
+  if (refusedNew(hash)) return location.replace('#/')
   renderTabs({ view: 'torrent' })
   const same = V.hash === hash && S.cur === hash
   S.cur = hash
@@ -7648,13 +7656,14 @@ function pluginDeps () {
         const m = parseMagnet(magnet)
         if (!m) return null
         if (lib.has(m.hash)) return { h: m.hash, added: false } // never touched: no trackers merged in
+        if (refusedNew(m.hash)) throw new Error(NET_TEXT.state)
         lib.upsert(m.hash, { n: name || m.name, tr: libraryTrackers([], m.trackers), by: pid })
         keepSupplied(m.hash, pid, fields)
         return { h: m.hash, added: true }
       },
       annotate: (hh, pid, v) => { if (!lib.setAnnotation(hh, pid, v)) throw new Error('the note was not kept (too large, or too many plugins left notes on this item)') }
     },
-    open: (magnet, pid) => openFromPlugin(magnet, pid),
+    open: async (magnet, pid) => { const ok = await openFromPlugin(magnet, pid); if (ok === null) throw new Error(NET_TEXT.state); return ok },
     player: {
       state: () => S.play ? { playing: { h: S.play.hash, i: S.play.idx, at: audio.currentTime || 0, duration: isFinite(audio.duration) ? audio.duration : null, paused: audio.paused, rate: audio.playbackRate } } : { playing: null },
       play: ({ h: hh, i, at, rate }) => {
@@ -7720,6 +7729,7 @@ const saveMeta = (k, v) => emptyMeta(v) ? PL.store.meta.delete(k) : PL.store.met
 async function openFromPlugin (link, pid, fields = null) {
   const r = await reduceLink(link, rulesOf(pid))
   if (!r) return false
+  if (refusedNew(r.hash)) return null // said already
   if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); keepSupplied(r.hash, pid, fields) }
   // opened from a shelf: the torrent's page, which says when nobody is there, leads back to it
   const at = pageRoute()
@@ -8309,7 +8319,7 @@ function thumbUrl (k, cold) {
 async function pluginAction (r, a, values) {
   try {
     // the user pressed this, in the plugin's own tab: the page carries it out itself
-    if (a.open != null) { if (!(await openFromPlugin(a.open, r.pid))) toast('That is not a magnet link or share link.', 'bad'); return }
+    if (a.open != null) { if (await openFromPlugin(a.open, r.pid) === false) toast('That is not a magnet link or share link.', 'bad'); return }
     if (a.play) { if (lib.get(a.play.h)?.files?.[a.play.i]) pluginDeps().player.play({ ...a.play, at: a.at ?? null }); return }
     PL.activation.grant(r.pid) // the press goes to the plugin: it may start one visible thing
     await PL.host.call(r.pid, 'event', [{ tab: r.tab, path: r.path, event: a.event, value: a.value ?? null, values: values ?? null }])
@@ -8565,13 +8575,15 @@ async function offerPackage (pkg, source, opts = {}) {
   const data = cur && !sameKeeper(source, cur.rec.source)
     ? await PL.store.kv(m.id, cur.rec.data).stored().then(u => u.names.length ? u : null, () => ({ bytes: null, names: [] }))
     : null
+  const nets = m.networks.length ? await netFacts() : {}
   const at = PL.host.get(m.id)
   if (at?.rec !== cur?.rec || (cur && at.state === 'changed')) return offerPackage(pkg, source, opts) // changed while that was read
   const model = consentModel(m, source, {
     data,
+    nets,
     again: !!again,
     hint: hintWords(motes, pkg),
-    update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
+    update: diff,
     replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
     settings: withSettings,
     keys: { lost: lost.length, kept: kept.length, absent: absent.length }
@@ -8583,7 +8595,7 @@ async function offerPackage (pkg, source, opts = {}) {
   const go = async () => {
     const take = withSettings && (!choice || choice.checked) ? brings : null
     try {
-      const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
+      const granted = grantOf(m)
       if (cur) await PL.host.update(pkg, { source, granted, settings: take, retype: absent, keepData: !!hand?.checked, seen: data?.names })
       else await PL.host.install(pkg, { source, granted, settings: take, retype: absent })
       PL.failed = null
@@ -8611,6 +8623,7 @@ async function offerPackage (pkg, source, opts = {}) {
       ? h('p', {}, 'It asks for no access.')
       : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
+    ...netParts(model.networks),
     h('p', { class: 'small' }, model.note),
     choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
@@ -8618,12 +8631,72 @@ async function offerPackage (pkg, source, opts = {}) {
     hand && h('p', { class: 'small', id: 'pin-data-note' }, model.dataNote)
   ].filter(Boolean), [{ label: model.confirm, id: 'pin-go', padNo: true, run: go }])
   label()
+  if (model.networks.length) $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
 }
 
-function removePlugin (row) {
+/* What plugins name as networks (networks.js), in one place: the facts for the dialog above, its blocks, and a network's last plugin leaving. */
+
+// Asked only for a plugin that names one, and /net only of a bridge that says it has networks: any other is asked nothing new.
+async function netFacts () {
+  if (engine.mode !== 'bridge') return { bridge: 'none', speaks: [] }
+  try {
+    const speaks = networksOf(await engine.bridgeInfo().catch(e => { if (e.status === 404) return null; throw e })) || []
+    return { bridge: 'ok', speaks, drivers: speaks.length ? driversOf(await engine.networks.drivers()) : [] }
+  } catch { return { bridge: 'silent', speaks: [] } }
+}
+const netParts = blocks => blocks.length
+  ? [h('p', {}, NETWORK_TEXT.lead), ...blocks.map(b => h('section', { class: 'pnet', 'aria-label': b.title, data: { pnet: b.id } },
+      h('h4', {}, b.title, b.added && h('span', { class: 'chip' }, 'new'), b.changed && h('span', { class: 'chip' }, 'changed')),
+      h('p', { class: 'small' }, NETWORK_TEXT.says + ' ' + b.about),
+      h('p', { class: 'small' }, NETWORK_TEXT.may),
+      h('ul', { class: 'paccess' }, b.uses.map(u => h('li', {}, u.text, u.added && !b.added && h('span', { class: 'chip' }, 'new')))),
+      b.facts.length > 0 && h('p', { class: 'small' }, NETWORK_TEXT.knows),
+      b.facts.length > 0 && h('ul', { class: 'paccess' }, b.facts.map(t => h('li', {}, t))),
+      b.end && h('p', { class: 'notice' }, b.end)))]
+  : []
+/**
+ * The last plugin of a network goes, or is turned off: the bridge turns the network off first, or the plugin stays.
+ * -> null (nothing to say or do) | { stop: why it stays } | { lines, forget, off(forgetToo) -> done? }
+ */
+async function netParting (id, name) {
+  const last = lastOf(id, PL.host.list())
+  if (!last.length || (engine.mode !== 'bridge' && !engine.savedPairing())) return null
+  const facts = await netFacts()
+  if (facts.bridge === 'ok' && !last.some(n => facts.speaks.includes(n.id))) return null
+  const states = facts.bridge === 'ok' && await engine.networks.get().then(statesOf, () => null)
+  if (!states) return { stop: PARTING_TEXT.silent(name, last) }
+  const p = partingOf(last, { drivers: facts.drivers, states })
+  if (!p.lines.length) return null
+  return {
+    ...p,
+    off: async forgetToo => {
+      try {
+        for (const x of p.off) await engine.networks.off(x)
+        if (forgetToo) for (const x of p.forget.ids) await engine.networks.forget(x)
+        return true
+      } catch (err) { confirmBox(`${name} stays`, [h('p', {}, PARTING_TEXT.failed(name, bridgeError(err.status, err.message)))], []); return false }
+    }
+  }
+}
+async function switchPlugin (p, box) {
+  const on = box.checked
+  const set = () => PL.host.setEnabled(p.id, on).catch(err => toast(err.message, 'bad'))
+  if (on || !lastOf(p.id, PL.host.list()).length) return set()
+  const nets = await netParting(p.id, p.rec.name)
+  if (!nets) return set()
+  box.checked = true // until it is agreed to, and done
+  if (nets.stop) return confirmBox(`${p.rec.name} stays on`, [h('p', {}, nets.stop)], [])
+  confirmBox(`turn off ${p.rec.name}?`, nets.lines.map(t => h('p', {}, t)), [{ label: 'turn off', run: async () => { if (await nets.off(false)) set() } }])
+}
+
+async function removePlugin (row) {
+  const nets = lastOf(row.id, PL.host.list()).length ? await netParting(row.id, row.name) : null
+  if (nets?.stop) return confirmBox(`${row.name} stays`, [h('p', {}, nets.stop)], [])
+  const forget = nets?.forget && h('input', { type: 'checkbox', id: 'prm-account' })
   const model = removeModel(row)
   const also = model.added && h('input', { type: 'checkbox', id: 'prm-added' })
   const run = clear => async () => {
+    if (nets && !(await nets.off(!!forget?.checked))) return
     const p = PL.host.get(row.id)
     const drop = also?.checked ? lib.unopenedBy(row.id, onDiskByChoice) : []
     // nothing else is cleaned up unless the store really deleted it: a failed removal stays listed (stopped)
@@ -8644,7 +8717,7 @@ function removePlugin (row) {
     toast(`${row.name} removed`)
     showPlugins({ quiet: true })
   }
-  confirmBox(model.title, [h('p', {}, model.body), model.notes && h('p', {}, model.notes), also && h('label', { class: 'opt', for: 'prm-added' }, also, model.added)].filter(Boolean),
+  confirmBox(model.title, [h('p', {}, model.body), ...(nets?.lines || []).map(t => h('p', {}, t)), forget && h('label', { class: 'opt', for: 'prm-account' }, forget, nets.forget.label), model.notes && h('p', {}, model.notes), also && h('label', { class: 'opt', for: 'prm-added' }, also, model.added)].filter(Boolean),
     model.notes
       ? [{ label: 'remove, keep notes', run: run(false), danger: true }, { label: 'remove, clear notes', run: run(true), danger: true }]
       : [{ label: 'remove', run: run(false), danger: true }])
@@ -8884,7 +8957,7 @@ function pluginRow (p) {
         h('p', { class: 'small' }, row.description),
         h('p', { class: 'rs' }, h('span', {}, 'by ' + row.author), h('span', {}, row.source), h('span', {}, 'stores ' + sizeWords(row.storage)), h('span', { class: row.problem ? 'pstate bad' : 'pstate' }, row.state))),
       h('label', { class: 'opt ptoggle', for: tid },
-        h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => PL.host.setEnabled(p.id, ev.target.checked).catch(err => toast(err.message, 'bad')) }), 'on')),
+        h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => switchPlugin(p, ev.target) }), 'on')),
     row.retype && h('p', { class: 'notice' }, `${row.name} ${row.retype}.`),
     claimLine(p.rec),
     row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart'),
@@ -8892,7 +8965,8 @@ function pluginRow (p) {
     (p.errors || []).length > 1 && h('ul', { class: 'perrs' }, p.errors.map(e => h('li', {}, e))),
     h('details', {}, h('summary', {}, 'access'),
       row.access.length ? h('ul', { class: 'paccess' }, row.access.map(a => h('li', {}, a))) : h('p', { class: 'small' }, 'No access.'),
-      row.hosts.length > 0 && h('p', { class: 'small' }, 'Sites: ', h('span', { class: 'mono' }, row.hosts.join(', ')))),
+      row.hosts.length > 0 && h('p', { class: 'small' }, 'Sites: ', h('span', { class: 'mono' }, row.hosts.join(', '))),
+      row.networks.length > 0 && h('p', { class: 'small' }, 'Networks: ', row.networks.join(' · '))),
     row.settings.length > 0 && h('details', {}, h('summary', {}, 'settings'), settingsForm(row)),
     h('div', { class: 'actions' },
       row.update && ri && h('button', { class: 'btn sm', type: 'button', onclick: () => installFromRepo(ri.r, ri.e) }, 'update to ' + row.update),
