@@ -5,5 +5,6 @@
 # First numbers: main of 28 December 2026 (0c6c043) plus 1 %. Half of it is the page's vendor folder, nearly all of that ffmpeg.
 # Both raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; the first run of each that was over, plus 1 %.
 # The one from the Play Store raised with torrents and plugin requests through a proxy (#371): 37,384 bytes over in that pull request's run; its size + 1 %.
-mote-github.apk 20154153
-mote-play.apk 20325595
+# Both raised for the same as in size-budget.txt, what other Motes ask a bridge to download: 137,800 and 187,586 bytes over in that pull request's run; its size + 1 %.
+mote-github.apk 20494873
+mote-play.apk 20477299

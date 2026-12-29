@@ -5,6 +5,7 @@
 # Lowered again with the bridge's own updater left out (42 kB for arm64, 48 kB for x86_64), plus 1 %.
 # Raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; that run, plus 1 %.
 # Both raised for the settings of a pair that may ask for downloads: 2,684 and 7,286 bytes over in that pull request's run; its size + 1 %.
+# Both raised for what other Motes ask a bridge to download (its route, its book and its runner, which Android has and does not use yet): 190,997 and 247,133 bytes over in that pull request's run; its size + 1 %.
 # Raised with torrents and plugin requests through a proxy (#371): the watch over it, the check of two sites, trying one out; that run, plus 1 %. After that main grew too: the numbers are main's plus this growth.
-libmote_bridge_jni-arm64-v8a.so 7529033
-libmote_bridge_jni-x86_64.so 8740427
+libmote_bridge_jni-arm64-v8a.so 7795835
+libmote_bridge_jni-x86_64.so 9075877

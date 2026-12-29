@@ -333,6 +333,17 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
             "statvfs",
         ],
     ),
+    (
+        "store/hole.rs",
+        &[
+            "DeviceIoControl",
+            "FALLOC_FL_KEEP_SIZE",
+            "FALLOC_FL_PUNCH_HOLE",
+            "c_int",
+            "fallocate64",
+            "fcntl",
+        ],
+    ),
 ];
 
 /// Every crate the bridge names. A new one that can open a socket needs its words above.

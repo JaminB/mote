@@ -306,8 +306,7 @@ fn known(
 }
 
 /// Is all that the cache holds of this torrent known to be watched to its end (`CacheItem::watched`)? Reads the
-/// library's document: asked when room is needed, not at every tick.
-#[allow(dead_code)] // the runner of asked downloads asks it (#280)
+/// library's document: asked when room is needed, not at every tick, and again right before anything goes.
 pub fn watched_now(app: &App, h: &Handle, e: &TorrentEntry) -> bool {
     if e.files.iter().all(|f| f.watched.is_none()) {
         return false;
@@ -747,7 +746,7 @@ mod tests {
         tell(&[1], true).unwrap();
         // a piece of the first file lent to another Mote; the second one's mark stays
         assert!(out());
-        crate::relay_host::Holder::lent(&Lending(app.clone()), id, &[0]);
+        crate::relay_host::Holder::lent(&Lending(app.clone(), None), id, &[0]);
         assert!(!out(), "streamed to another Mote");
         assert!(app.store.entry(&hx).unwrap().files[1].watched.is_some());
         tell(&[0], true).unwrap();
