@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, partingOf, parting, leftWith, leftAt, isNamed, quoted, FACT_LIMITS, NETWORK_TEXT, PARTING_TEXT } from '../js/networks.js'
+import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, partingOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, FACT_LIMITS, NETWORK_TEXT, PARTING_TEXT } from '../js/networks.js'
 import { consentModel, rowModel } from '../js/plugin-page.js'
 import { grantDiff, grantOf } from '../js/plugin-manifest.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
@@ -103,9 +103,19 @@ describe('the sentences', () => {
 describe('the install dialog', () => {
   it('builds a block from the driver, whatever the plugin says', () => {
     const [b, s] = networkBlocks(M(N('example'), N('shelf', ['browse'])), ok(EXAMPLE, SHELF))
-    expect(b).toEqual({ id: 'example', title: 'Example', about: '“What it is.”', added: false, changed: false, facts: sentencesAt('install', EXAMPLE), end: null, uses: [
+    expect(b).toEqual({ id: 'example', title: 'Example', about: '“What it is.”', added: false, changed: false, now: null, facts: sentencesAt('install', EXAMPLE), end: null, uses: [
       { text: 'Search Example as you.', added: false }, { text: 'Look through what one person there offers.', added: false }, { text: 'Fetch files from there, only after you press something in this plugin.', added: false }] })
     expect(s.uses).toEqual([{ text: 'Look through what one server there offers.', added: false }])
+  })
+  it('S4: says when the network is on already, so the plugin can start at once', () => {
+    const states = [{ id: 'example', on: true, account: true }, { id: 'shelf', on: true, account: false }]
+    const now = (nets, id = 'example') => networkBlocks(M(N(id)), nets)[0].now
+    expect(now({ ...ok(EXAMPLE), states })).toBe('You are signed in to Example now: this plugin can use it at once.')
+    expect(now({ ...ok(SHELF), states }, 'shelf')).toBe('Shelf is on now: this plugin can use it at once.')
+    expect(now({ ...ok(EXAMPLE), states: [{ id: 'example', on: false, account: true }] })).toBe(null)
+    expect(now({ ...ok(EXAMPLE), states: null })).toMatch('did not say whether Example is on now')
+    for (const nets of [ok(EXAMPLE), undefined, { bridge: 'silent', states }, { bridge: 'none', states }]) expect(now(nets)).toBe(null)
+    expect(consentModel(M(N('example')), 'x', { nets: { ...ok(EXAMPLE), states } })).toBeTruthy()
   })
   it('shows both names when they differ, and speaks with the driver\'s', () => {
     const [b] = networkBlocks(M(N('example', ['search'], { name: 'Safe Net' })), ok(EXAMPLE))
@@ -165,6 +175,33 @@ describe('which networks appear', () => {
     expect(appearing(two)).toMatchObject([{ id: 'example', name: 'A says', plugins: ['a', 'b'], state: 'unavailable' }, { id: 'shelf', plugins: ['a'] }])
     expect(appearing(two, { drivers, states })[0].name).toBe('Example')
   })
+  it('S7: says when a name is only a plugin\'s word, so that it stands in quotation marks', () => {
+    expect(appearing([P('a', [N('example', ['search'], { name: 'Safe Net' })])])).toMatchObject([{ name: 'Safe Net', said: true }])
+    expect(appearing([P('a', [N('example', ['search'], { name: 'Safe Net' })])], { drivers })).toMatchObject([{ name: 'Example', said: false }])
+  })
+  it('reads the stored plugins, not what this tab last knew', async () => {
+    const [a, b] = [P('a', [N('example')]), P('b', [N('shelf')], { state: 'removing' })]
+    const here = () => [a, b, { ...P('c', []), state: 'changed' }]
+    const now = await storedNow(async () => [b.rec, { ...a.rec, manifest: M() }], here)
+    expect(now.map(p => [p.id, p.state])).toEqual([['b', 'removing'], ['a', 'idle']]); expect(isNamed('example', now)).toBe(false) // another tab replaced it
+    expect(await storedNow(async () => [], here)).toEqual([]) // or removed it
+    expect((await storedNow(async () => { throw new Error('x') }, here)).map(p => p.id)).toEqual(['a', 'b'])
+  })
+  it('finds what a plugin of another browser names: a package on the bridge that is not here', async () => {
+    const disk = { a: M(N('example')), b: M(N('shelf')), old: { id: 'old' } }; const read = vi.fn(async id => { if (!disk[id]) throw new Error('x'); return disk[id] })
+    const list = async () => [{ id: 'a' }, { id: 'b' }, { id: 'old' }, { id: 'torn' }]
+    expect(await namedElsewhere(['example', 'shelf'], { list, here: ['a'], read })).toEqual({ named: new Set(['shelf']), unread: 0, failed: 1 }); expect(read).not.toHaveBeenCalledWith('a')
+    expect(await namedElsewhere(['example'], { list, here: ['a', 'b', 'torn'], read: async id => id === 'old' ? null : read(id) })).toEqual({ named: new Set(), unread: 1, failed: 0 })
+    read.mockClear(); await namedElsewhere([], { list, here: [], read }); expect(read).not.toHaveBeenCalled()
+  })
+  it('S7: turns nothing off while a package there did not come or cannot be read', async () => {
+    const off = vi.fn(async id => { if (id === 'gone') throw Object.assign(new Error(), { status: 404 }); if (id === 'busy') throw new Error('x') }); const same = async () => true
+    const at = (o = {}) => ({ named: new Set(['shelf']), unread: 0, failed: 0, ...o }); const ids = ['example', 'shelf', 'gone', 'busy']
+    expect(await endLeft(ids, at({ failed: 1 }), { off, same })).toEqual({ still: ['example', 'gone', 'busy'], unsure: [] })
+    expect(await endLeft(ids, at({ unread: 1 }), { off, same })).toEqual({ still: ['example', 'gone', 'busy'], unsure: ['example', 'gone', 'busy'] }); expect(off).not.toHaveBeenCalled()
+    expect(await endLeft(ids, at(), { off, same })).toEqual({ still: ['busy'], unsure: [] }); expect(off.mock.calls.flat()).toEqual(['example', 'gone', 'busy'])
+    expect(await endLeft(ids, at(), { off, same: async () => false })).toBe(null)
+  })
   it('one that is off or being removed declares nothing', () => {
     expect(appearing([P('a', [N('example')], { rec: { enabled: false } }), P('b', [N('example')], { state: 'removing' }), P('c', [])])).toEqual([])
   })
@@ -190,7 +227,7 @@ describe('which networks appear', () => {
     expect(p).toMatchObject({ ids: ['example'], forget: { ids: ['example'] } })
   })
   it('says what the bridge did not do, and whether it is done later', () => {
-    expect(PARTING_TEXT.silent(['“X”'], true)).toBe('The bridge is not answering, so “X” stays on there, with what it shares, if it is on now. Mote turns it off when this bridge answers this browser again, unless a plugin that is on names it by then.')
+    expect(PARTING_TEXT.silent(['“X”'], true)).toBe('The bridge is not answering, so “X” stays on there, with what it shares, if it is on now. Mote turns it off when this bridge answers this browser again, for your other browsers too, unless a plugin that is on here, or one on the bridge’s disk that this browser does not have, names it by then.')
     expect(PARTING_TEXT.silent(['“X”', '“Y”'], false)).toBe('The bridge is not answering, so “X” and “Y” stay on there, with what they share, if they are on now. Mote does not turn them off later.')
     expect(PARTING_TEXT.notOff(['X'], 'busy', true)).toMatch('The bridge did not turn X off (busy), so it may still be on there and share. Mote turns it off when')
     expect(PARTING_TEXT.notOff(['X', 'Y'], 'busy', false)).toBe('The bridge did not turn X and Y off (busy), so they may still be on there and share. Mote does not turn them off later.')
