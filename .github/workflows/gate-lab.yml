@@ -13,6 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
+        scenes: [engine-none engine-off, engine-none-v6 engine-life-v6 engine-off-v6]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -39,10 +40,35 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then IF=$(ip route show default | sed 's/.* dev \([^ ]*\).*/\1/' | head -1); else IF=$(route -n get default | awk '/interface:/{print $2}'); fi
           sudo tcpdump -i "$IF" -s 160 -U -w gate.pcap 'port 53 or net 198.51.100.0/24 or net 203.0.113.0/24 or net 2001:db8::/32 or net 239.192.0.0/16' > tcpdump.txt 2>&1 &
           sleep 2; cat tcpdump.txt
+      # The runners have no IPv6 route out. So the test network gets one by the own adapter, to a router that is not there but
+      # whose hardware address is told: the packets are sent, and the capture sees them.
+      - name: An IPv6 route by the own adapter
+        run: |
+          case $RUNNER_OS in
+            Linux)
+              IF=$(ip route show default | sed 's/.* dev \([^ ]*\).*/\1/' | head -1); ip -6 route show default
+              sudo sysctl -w net.ipv6.conf.$IF.disable_ipv6=0
+              sudo ip -6 addr add fd99::2/64 dev $IF nodad
+              sudo ip -6 neigh replace fd99::1 lladdr 02:00:00:00:00:01 dev $IF nud permanent
+              sudo ip -6 route add 2001:db8:2::/48 via fd99::1 dev $IF;;
+            macOS)
+              IF=$(route -n get default | awk '/interface:/{print $2}'); netstat -rnf inet6 | grep default || true
+              sudo ifconfig $IF inet6 fd99::2 prefixlen 64 alias
+              sudo ndp -s fd99::1 02:00:00:00:00:01
+              sudo route -n add -inet6 2001:db8:2::/48 fd99::1;;
+            Windows)
+              powershell -Command '
+                $i = (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object RouteMetric | Select-Object -First 1).ifIndex
+                Get-NetRoute -DestinationPrefix ::/0 -ErrorAction SilentlyContinue | Out-String
+                Enable-NetAdapterBinding -InterfaceAlias (Get-NetAdapter -InterfaceIndex $i).Name -ComponentID ms_tcpip6
+                New-NetIPAddress -InterfaceIndex $i -IPAddress fd99::2 -PrefixLength 64 | Out-Null
+                New-NetNeighbor -InterfaceIndex $i -IPAddress fd99::1 -LinkLayerAddress 020000000001 -State Permanent | Out-Null
+                New-NetRoute -InterfaceIndex $i -DestinationPrefix 2001:db8:2::/48 -NextHop fd99::1 | Out-Null';;
+          esac
       - name: Lab
         run: |
           [ "$RUNNER_OS" = Windows ] && S= || S=sudo
-          for x in tie dns engine-none engine-life engine-number; do
+          for x in ${{ matrix.scenes }}; do
             [[ $x = *-dev ]] && [ "$RUNNER_OS" != Linux ] && continue
             $S perl -e 'alarm shift; exec @ARGV' 240 target/debug/gate-lab $x 2>&1 | tee -a lab.txt || true
             sleep 2
@@ -72,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lab-${{ runner.os }}
+          name: lab-${{ runner.os }}-${{ strategy.job-index }}
           path: |
             lab.txt
             join.md

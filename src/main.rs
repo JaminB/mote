@@ -618,14 +618,18 @@ async fn names() {
 #[tokio::main]
 async fn main() {
     let what = std::env::args().nth(1).unwrap();
-    let list = ["tie", "in", "noroute", "nov6", "best", "dns", "life-addr", "life-if", "life-ifaddr", "life-dev", "life-none", "near", "odd-if", "odd-dev", "address-addr", "address-if", "address-ifaddr", "engine-none", "engine-life", "engine-number"];
+    let list = ["tie", "in", "noroute", "nov6", "best", "dns", "life-addr", "life-if", "life-ifaddr", "life-dev", "life-none", "near", "odd-if", "odd-dev", "address-addr", "address-if", "address-ifaddr", "engine-none", "engine-life", "engine-number", "engine-off", "engine-none-v6", "engine-life-v6", "engine-off-v6"];
     let n = list.iter().position(|l| *l == what).expect("which?") as u16;
     PORT.store(20001 + n * 1000, Ordering::Relaxed);
     println!("# ==== {what}");
     match what.as_str() {
-        "engine-none" => engine::run(false, false).await,
-        "engine-life" => engine::run(true, false).await,
-        "engine-number" => engine::run(true, true).await,
+        "engine-none" => engine::run(engine::Kind::None, Fam::V4).await,
+        "engine-life" => engine::run(engine::Kind::Life, Fam::V4).await,
+        "engine-number" => engine::run(engine::Kind::Number, Fam::V4).await,
+        "engine-off" => engine::run(engine::Kind::Off, Fam::V4).await,
+        "engine-none-v6" => engine::run(engine::Kind::None, Fam::V6).await,
+        "engine-life-v6" => engine::run(engine::Kind::Life, Fam::V6).await,
+        "engine-off-v6" => engine::run(engine::Kind::Off, Fam::V6).await,
         "tie" => {
             let (zero, _one) = both(true).await;
             table("both up");

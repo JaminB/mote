@@ -133,6 +133,10 @@ pub fn is_test_net(ip: IpAddr) -> bool {
 }
 fn answer(p: &[u8]) -> Option<Vec<u8>> {
     let (proto, src, dst, l4) = parse(p)?;
+    let last = match dst.ip() {
+        IpAddr::V4(a) => a.octets()[3] as u16,
+        IpAddr::V6(a) => a.segments()[7],
+    };
     if !is_test_net(dst.ip()) {
         return None;
     }
@@ -142,33 +146,31 @@ fn answer(p: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         // DHT nodes: 14 is a first node and names 19, whose port is two higher. (An echo would be taken for an answer.)
-        if let IpAddr::V4(a) = dst.ip() {
-            let [net, x, y, last] = a.octets();
-            if last == 14 || last == 19 {
-                let q = &l4[8..];
-                let at = q.windows(5).position(|w| w == b"1:t2:")? + 5;
-                let mut r = b"d1:rd2:id20:".to_vec();
-                r.extend([net ^ last; 20]);
-                if last == 14 {
-                    r.extend(b"5:nodes26:");
-                    r.extend([net ^ 19; 20]);
-                    r.extend([net, x, y, 19]);
-                    r.extend((dst.port() + 2).to_be_bytes());
-                } else {
-                    r.extend(b"5:nodes0:");
-                }
-                r.extend(b"e1:t2:");
-                r.extend(q.get(at..at + 2)?);
-                r.extend(b"1:y1:re");
-                return Some(udp(dst, src, &r));
+        if last == 14 || last == 19 {
+            let (net, own) = match dst.ip() {
+                IpAddr::V4(a) => (a.octets()[0], a.octets()[..3].to_vec()),
+                IpAddr::V6(a) => (a.segments()[2] as u8, a.octets()[..15].to_vec()),
+            };
+            let q = &l4[8..];
+            let at = q.windows(5).position(|w| w == b"1:t2:")? + 5;
+            let mut r = b"d1:rd2:id20:".to_vec();
+            r.extend([net ^ last as u8; 20]);
+            if last == 14 {
+                r.extend(if own.len() == 3 { &b"5:nodes26:"[..] } else { b"6:nodes638:" });
+                r.extend([net ^ 19; 20]);
+                r.extend(own);
+                r.push(19);
+                r.extend((dst.port() + 2).to_be_bytes());
+            } else {
+                r.extend(b"5:nodes0:");
             }
+            r.extend(b"e1:t2:");
+            r.extend(q.get(at..at + 2)?);
+            r.extend(b"1:y1:re");
+            return Some(udp(dst, src, &r));
         }
         return Some(udp(dst, src, &l4[8..]));
     }
-    let last = match dst.ip() {
-        IpAddr::V4(a) => a.octets()[3],
-        _ => 0,
-    };
     if last == 18 {
         return None;
     }

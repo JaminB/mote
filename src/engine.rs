@@ -28,8 +28,10 @@ const ASKED: [(&str, u8, bool); 9] = [
 struct Names;
 impl Resolve for Names {
     fn resolve(&self, name: &str) -> Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send>> {
-        let n: Vec<u8> = name.split('.').next().unwrap().split('-').filter_map(|p| p.parse().ok()).collect();
-        Box::pin(async move { Ok(vec![Ipv4Addr::new(n[0], n[1], n[2], n[3]).into()]) })
+        // The address, with "x" for its dots or colons.
+        let name = name.split('.').next().unwrap().trim_start_matches("gate-lab-");
+        let ip = name.replace('x', ".").parse().or_else(|_| name.replace('x', ":").parse());
+        Box::pin(async move { Ok(vec![ip.map_err(io::Error::other)?]) })
     }
 }
 
@@ -38,13 +40,22 @@ fn device(i: &Info, seen: u64) -> librqbit::Tie {
 }
 
 /// Whom it asks: what, network, address and port.
-fn asked() -> Vec<(&'static str, &'static str, SocketAddr, bool)> {
+fn asked(fam: Fam) -> Vec<(&'static str, &'static str, SocketAddr, bool)> {
     let mut all = Vec::new();
     for (what, last, is_tcp) in ASKED {
         for to in ["one", "two"] {
-            let IpAddr::V4(a) = dst(Fam::V4, to) else { unreachable!() };
-            let [a, b, c, _] = a.octets();
-            all.push((what, to, SocketAddr::new(Ipv4Addr::new(a, b, c, last).into(), port()), is_tcp));
+            let ip = match dst(fam, to) {
+                IpAddr::V4(a) => {
+                    let [a, b, c, _] = a.octets();
+                    Ipv4Addr::new(a, b, c, last).into()
+                }
+                IpAddr::V6(a) => {
+                    let mut s = a.segments();
+                    s[7] = last as u16;
+                    Ipv6Addr::from(s).into()
+                }
+            };
+            all.push((what, to, SocketAddr::new(ip, port()), is_tcp));
         }
     }
     all
@@ -53,6 +64,7 @@ fn asked() -> Vec<(&'static str, &'static str, SocketAddr, bool)> {
 struct Watch {
     scene: String,
     tie: Tie,
+    fam: Fam,
     all: Vec<(&'static str, &'static str, SocketAddr, bool)>,
 }
 impl Watch {
@@ -63,11 +75,13 @@ impl Watch {
             let result = match (is_open, heard) {
                 _ if self.tie == Tie::None && is_open => "control",
                 (true, true) => "heard",
+                // A tied socket speaks IPv4 only, and refuses the rest.
+                (true, false) if self.fam == Fam::V6 => "refused",
                 (true, false) => "NOT HEARD by lab0",
                 (false, true) => "HEARD by lab0",
                 (false, false) => "silent",
             };
-            Line { scene: &self.scene, step, fam: Fam::V4, tie: self.tie, what, to }.print(result, at.port(), t);
+            Line { scene: &self.scene, step, fam: self.fam, tie: self.tie, what, to }.print(result, at.port(), t);
         }
         for r in LOG.lock().unwrap().iter().filter(|r| !is_open && r.t >= t) {
             if let Some((what, to, ..)) = self.all.iter().find(|a| a.2 == r.dst) {
@@ -79,14 +93,31 @@ impl Watch {
     }
 }
 
-/// `tied`: else a control without a tie, which has to leave by the other adapters. `reused`: another adapter gets the
-/// number of the one that went, while the way out still counts as open.
-pub async fn run(tied: bool, reused: bool) {
-    let scene = format!("engine-{}", if !tied { "none" } else if reused { "number" } else { "life" });
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Without a tie.
+    None,
+    Life,
+    /// Another adapter gets the number.
+    Number,
+    /// Switched off, and on again, while the way out still counts as open.
+    Off,
+}
+
+/// Without a tie it is a control, which has to leave by the other adapters.
+pub async fn run(kind: Kind, fam: Fam) {
+    let (tied, reused) = (kind != Kind::None, kind == Kind::Number);
+    let name = match kind {
+        Kind::None => "none",
+        Kind::Life => "life",
+        Kind::Number => "number",
+        Kind::Off => "off",
+    };
+    let scene = format!("engine-{name}{}", if fam == Fam::V6 { "-v6" } else { "" });
     let (zero, one) = both(true).await;
     let i = zero.info.clone();
-    let w = Watch { scene: scene.clone(), tie: if tied { Tie::IfAddr } else { Tie::None }, all: asked() };
-    let name = |a: &SocketAddr| format!("gate-lab-{}.example.com:{}", a.ip().to_string().replace('.', "-"), a.port());
+    let w = Watch { scene: scene.clone(), tie: if tied { Tie::IfAddr } else { Tie::None }, fam, all: asked(fam) };
+    let name = |a: &SocketAddr| format!("gate-lab-{}.example.com:{}", a.ip().to_string().replace(['.', ':'], "x"), a.port());
     let of = |kinds: &[&str], form: &dyn Fn(&SocketAddr) -> String| -> Vec<String> {
         w.all.iter().filter(|a| kinds.contains(&a.0)).map(|a| form(&a.2)).collect()
     };
@@ -143,6 +174,34 @@ pub async fn run(tied: bool, reused: bool) {
 
     // The gate has not noticed yet: open, under the old tie, with TCP connections up.
     let t = now();
+    if kind == Kind::Off {
+        up(false, &zero.info);
+        sleep(MS(20_000)).await;
+        table("lab0 is off");
+        println!("D|{scene}|lab0 by name while off: {}", sys::by_name(&i.name));
+        w.print("2 off, still open", t, false, &way);
+        let t = now();
+        up(true, &zero.info);
+        sleep(MS(1500)).await;
+        defaults(true, &zero.info);
+        sleep(MS(15_000)).await;
+        // Whether the old sockets work again is not promised, only that they go by lab0.
+        w.print("3 on again, nobody told the engine", t, false, &way);
+        table("lab0 is on again");
+        let t = now();
+        way.set_shut();
+        sleep(MS(3000)).await;
+        w.print("4 shut", t, false, &way);
+        // On Windows switching it off ends the test's tunnel.
+        let back = std::net::UdpSocket::bind((zero.info.v4, 0)).is_ok();
+        println!("D|{scene}|the address of lab0 can be used again: {back}");
+        let t = now();
+        way.set_open(device(&i, 2));
+        sleep(MS(20_000)).await;
+        w.print("5 told, open", t, true, &way);
+        way.set_shut();
+        return;
+    }
     zero.gone().await;
     let mut more = Vec::new();
     if reused {
@@ -161,7 +220,7 @@ pub async fn run(tied: bool, reused: bool) {
             }
         }
     }
-    while way.gone() == 0 && now() - t < 60_000 {
+    while way.gone() == 0 && now() - t < if fam == Fam::V6 { 5_000 } else { 60_000 } {
         sleep(MS(100)).await;
     }
     println!("D|{scene}|first told as gone after {} ms", now() - t);
@@ -181,7 +240,7 @@ pub async fn run(tied: bool, reused: bool) {
     seen_no += 1;
     way.set_open(device(&zero.info, seen_no));
     // A tracker that has not answered is asked again after a minute.
-    sleep(MS(75_000)).await;
+    sleep(MS(if fam == Fam::V6 { 20_000 } else { 75_000 })).await;
     w.print("4 back with another address, open", t, true, &way);
 
     let t = now();
