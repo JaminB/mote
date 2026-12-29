@@ -124,7 +124,7 @@ Open **settings**, then **this mote**. Each row is something you can use Mote fo
 
 A row says how it stands: **off**, **waits for a device**, **checking…**, **works**, or **one thing is missing** with what it is and, where Mote can do it, a button. A row that is not ticked says what ticking it opens. Mote asks only before you untick one that cuts off a connected device or a link. A tick sets the switches under **network** and the sharing under **devices** for you; every switch stays there, and one you change by hand shows here by its name. What you ticked is kept in this browser. With an older bridge some rows can be missing, and turning sharing on also makes a link for the list, which you can revoke under **devices**, **sharing**.
 
-**your devices** lists the Motes and remotes that are connected, each with **remove**. **connect a device** leads to the place under **devices** where you connect another Mote or a phone.
+**your devices** lists the Motes and remotes that are connected, each with **remove**. **connect a device** shows a code for another Mote or a phone (bridge 0.11; with an older one it leads to the places under **devices**; see [Connect a device](devices.md#connect-a-device)).
 
 ## Settings
 
@@ -187,15 +187,46 @@ From bridge 0.11 on (not released yet), **stop all torrent traffic** is on the *
 - On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
 - If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
 
+### Before the first torrent
+
+A new installation of a bridge that asks this loads nothing from peers until you have said how torrents connect; no released bridge does yet. Peers and trackers can see the address of whoever loads a torrent. An installation that was there before is not asked.
+
+The choice comes when you start a torrent (play, open, warm, keep or add), or in the [first run](getting-started.md#open-mote) under **How torrents connect**, where nothing is picked for you:
+
+- **set up a VPN**: hold torrents to the VPN that is running, as under [Torrents only through a VPN](#torrents-only-through-a-vpn). If none is running, Mote says so and looks again every few seconds. On Android, Mote cannot hold to one and says how Android does it itself.
+- **use a proxy**: the form of [Torrents through a proxy](#torrents-through-a-proxy).
+- **go on without**: torrents use this computer's normal connection.
+
+The torrent you started goes on by itself once you have chosen, if you are still on the page where you started it; going to another page forgets it, and so does a proxy that fails with its form closed. Only the newest press waits, also one made while a proxy is checked. The two minutes it waits do not count while the choice or one of its forms is open or a proxy is being tried; ten minutes is the most. Closing the choice sends nothing and loads nothing, and the next torrent asks again; the torrent's page says that it waits, with **choose**. Meanwhile the header says **not chosen**, with the same choice behind it, and so does the **network** tab. The bridge keeps the answer for every browser paired with it. A torrent started by a plugin or another page does not wait: it is refused until somebody has chosen. Plugin searches are not held back.
+
+Only a browser on the bridge's own computer can choose. Another device, or a remote's press, is told that it has to be done on the computer. A browser without a bridge is not asked.
+
+While the choice is open, a browser that has heard of it starts no torrent and sends no plugin request itself when the bridge is away, as after a stop.
+
+### The reminder
+
+If torrents go out on the computer's normal connection and Mote sees no VPN running, it reminds you from time to time, with a line at the top of the page: first a week after your choice (or after the update, on an installation that was there before), then about once a month. No released bridge does this yet.
+
+It comes only when you start a torrent yourself, on the bridge's own computer, and after the start is under way. It does not come while something plays, at a remote's press, or for a torrent that a plugin or another page started. It stops nothing and delays nothing. It is not shown while a film is open: it comes when the player is closed. A line you do not answer comes at most once a day in the same browser.
+
+- **what can be done** opens the same three choices as before the first torrent. Opening them counts as an answer, whether you choose one or not.
+- **not now** puts it away until the next time.
+- **don't remind me** ends it. To undo that, press **remind me about a VPN or proxy** on the **network** tab.
+
+Mote can miss a VPN, for example one that runs in your router. On Android it cannot see whether one is on, and says so.
+
 ### Torrents only through a VPN
 
 On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it; no released bridge can yet.
 
-- **only use torrents through my VPN**: connect your VPN in its own program, then turn this on. With one VPN connected Mote holds to it at once. With several, or when what is connected does not look like a VPN, it asks which connection you mean.
+- **only use torrents through my VPN**: connect your VPN in its own program, then turn this on. With one VPN connected Mote holds to it at once. With several, or when what is connected does not look like a VPN, it asks which connection you mean. Of some connections Mote cannot tell whether they are a VPN, such as the VPNs built into Windows; it says so and never takes one by itself.
 - Torrents and plugin requests then connect only through that connection. When it is off they stop, and go on by themselves when it is back. What is on your disk still plays.
 - Mote uses IPv4 only while it holds to a VPN. A VPN that carries IPv6 only cannot be chosen.
 - If Mote finds no name server through the VPN, it says so: trackers with names are then not asked, so fewer torrents start.
 - **start again now** appears when the bridge has to start again to hold to the VPN. It does so by itself after a while too.
+- Some VPN programs let chosen programs skip the VPN. If yours does that with Mote, torrents stop, and others may have seen this computer's own address. It does not go on by itself while the VPN stays on: take Mote off that list in the VPN program, then press **use the VPN again**.
+- If two connections have the same address, Mote cannot tell them apart and stops. Turn one of them off.
+- If the bridge stops for a reason the page does not know, reload the page. **turn off** is there too; torrents then use your normal connection.
 - Mote cannot check what the VPN does with your traffic.
 - Turning it off sends torrents over your computer's normal connection again, at once.
 

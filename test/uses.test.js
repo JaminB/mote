@@ -615,6 +615,9 @@ describe('uses: your devices', () => {
     const f = both({ remotes: [remote('Laptop', 1)], states: new Map([['aaaaaaa1', 'online']]) })
     expect(devices(f)).toEqual([{ k: 'mote:p0000001', name: 'Laptop', kind: 'Mote', dot: 'live', text: 'Mote · shares both ways', pid: 'p0000001', rid: 'aaaaaaa1', pad: null }])
     expect(devices({ ...f, remotes: [remote('Laptop', 9)] })).toHaveLength(2) // another address
+    // one code made both (0.11): the bridge says so, whatever the names and addresses
+    expect(devices({ ...f, remotes: [remote('Den', 9, { pair: 'p0000001' })] })).toEqual([expect.objectContaining({ pid: 'p0000001', rid: expect.any(String) })])
+    expect(devices({ ...f, remotes: [remote('Laptop', 1, { pair: 'p0000009' })] })).toHaveLength(2) // its pair is gone
     expect(devices({ ...f, remotes: [remote('Desk', 1)] })).toHaveLength(2) // another name
     expect(devices({ ...f, remotes: [remote('Laptop', 1), remote('Laptop', 1, { id: 'aaaaaaa2' })] })).toHaveLength(3) // no telling which
     expect(devices({ ...f, nearby: near(pair('Laptop', 1), pair('Laptop', 2, { from: '192.168.1.1' })) })).toHaveLength(3)
