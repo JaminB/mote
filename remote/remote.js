@@ -41,10 +41,11 @@ let current = null // the one mount of this page: two would take the connection 
  * (a layer inside Mote). own: the rooms of the Mote it is open in, which it never controls. onClose: the user closed
  * it from inside; it is not called for close(). room: the Mote to start with (else the one used last); pair: a pairing link
  * to ask about first. onChange({ room, live }): the record or the connection changed, and which Mote this is on.
+ * pair: a pairing link to ask about; sure: that was asked already, so it is paired at once.
  * -> { close, use, ask, forget }. close: ends the connection and takes back all the mount started; box is empty again.
  * use(room), ask(pair), forget(room): as from inside.
  */
-export function mountRemote (box, { shell = 'app', own = () => [], onClose = () => {}, onChange = () => {}, room = '', pair = null } = {}) {
+export function mountRemote (box, { shell = 'app', own = () => [], onClose = () => {}, onChange = () => {}, room = '', pair = null, sure = false } = {}) {
   current?.close()
   const { TEXT, w } = wordsFor(shell)
   const life = lifetime()
@@ -987,7 +988,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     }
     const p = shell === 'page' ? bootPage() : null
     if (p) return askPair(p)
-    if (pair && !mine(pair)) return ask(pair) // before anything is contacted
+    if (pair && !mine(pair)) return sure ? pairWith(pair, S.rec.name) : ask(pair) // before anything is contacted
     home()
     if (pair) ask(pair)
   }
@@ -1031,7 +1032,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   if (navigator.webdriver) window.__remote = { S, setState, life }
   const me = {
     close,
-    ask,
+    ask: (p, sure = false) => { if (sure && !mine(p)) pairWith(p, S.rec.name); else ask(p) },
     use: id => { const t = known(id); if (t && (t.room !== S.tv?.room || !live() || !S.el.pad)) switchTo(t) },
     forget: id => { const t = known(id); if (t) forget(t) }
   }
