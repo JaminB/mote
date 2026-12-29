@@ -361,9 +361,10 @@ impl Net {
             });
         }
         if places.data.is_some() {
-            st.items = item::load_all(&places.cache, &places.keep)
-                .into_iter()
-                .collect();
+            // one by one: to collect them would bring a sort of its own into the program
+            for (h, i) in item::load_all(&places.cache, &places.keep) {
+                st.items.insert(h, i);
+            }
         }
         Arc::new(Net {
             one: slots.iter().map(|_| One::default()).collect(),
