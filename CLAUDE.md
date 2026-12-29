@@ -966,7 +966,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
 
-* **Held to a VPN** (`egress/bound.rs`, `dns.rs`, `gate.rs`): never run with a real VPN, and switched off until then (`HOLD`). Run in tests, and on a Linux
+* **Held to a VPN** (`egress/bound.rs`, `dns.rs`, `gate.rs`): never run with a real VPN, and switched off on each system until it was tried there (`HOLD_WINDOWS`, `HOLD_LINUX`, `HOLD_MACOS`). Run in tests, and on a Linux
   runner with an adapter where nobody answers, so open TCP connections at a drop were not. What cannot be closed: another program can turn a tied connection
   round (split tunnelling by program). That is seen only once the connection, or a plugin's request, has gone out; then the gate stays closed until the VPN was gone and is back,
   the owner goes on or chooses it again, or the bridge starts anew; from the second time in a run on only the owner or a new start opens it. A plugin's request is
