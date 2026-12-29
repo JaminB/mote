@@ -15,7 +15,9 @@ fn read(net: &Path, name: &str) -> Kind {
     let dir = net.join(name);
     let ty = std::fs::read_to_string(dir.join("type")).unwrap_or_default();
     let has = |f: &str| dir.join(f).exists();
-    kind(name, &ty, has("tun_flags"), has("wireless"), has("device"))
+    // newer kernels can be without the first
+    let wireless = has("wireless") || has("phy80211");
+    kind(name, &ty, has("tun_flags"), wireless, has("device"))
 }
 
 /// `ty`: ARPHRD_* of the kernel. `device`: there is hardware behind it, not a bridge or a container's end.
@@ -82,8 +84,15 @@ mod tests {
         std::fs::write(dir.join("a0/type"), "1\n").unwrap();
         std::fs::write(dir.join("a0/tun_flags"), "0x1002\n").unwrap();
         let got = read(&dir, "a0");
+        let mut wifi = vec![];
+        for sign in ["wireless", "phy80211"] {
+            std::fs::create_dir_all(dir.join(sign).join(sign)).unwrap();
+            std::fs::write(dir.join(sign).join("type"), "1\n").unwrap();
+            wifi.push(read(&dir, sign));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(got, Kind::Tunnel);
+        assert_eq!(wifi, [Kind::Wifi; 2]);
     }
 
     #[tokio::test]

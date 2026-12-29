@@ -53,3 +53,21 @@ fn option(
 pub fn tie<S>(_s: &S, _name: &str, _index: u32) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
+
+/// Can this system tie a socket at all? A Linux before 5.7 lets no plain user do it, and every look would then say
+/// "starting" for ever. For `Can::tie`.
+pub fn can() -> bool {
+    // loopback: the first adapter of every system, by its name on Linux and by its number elsewhere
+    std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .and_then(|s| tie(&s, "lo", 1))
+        .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn this_system_can_tie_or_offers_no_hold() {
+        let offers = cfg!(any(windows, target_os = "linux", target_os = "macos"));
+        assert_eq!(super::can(), offers);
+    }
+}

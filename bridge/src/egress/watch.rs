@@ -4,6 +4,7 @@
 // socket of this process would leave. "Through" is said only when every sign is there, one by one: what is missing,
 // doubtful or shared with another adapter is one of the other three, and all of those are closed.
 
+use super::clock::Moment;
 use super::rules::{ASIDE_CLOSES, MAC_FOLLOW_TUNNEL, PROBES_V4, PROBES_V6};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -54,8 +55,10 @@ pub struct AdapterId {
 }
 
 /// One look.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sample {
+    /// From before the first question: one that hung, or that a sleep cut in two, is as old as its oldest answer.
+    pub at: Moment,
     pub ifaces: Vec<IfaceNow>,
     /// Plain sockets: the way the system sends.
     pub routes: Vec<Probe>,
@@ -335,6 +338,7 @@ pub fn offer(s: &Sample) -> Vec<Offer> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::clock;
     use super::*;
 
     // ---- invented computers, with addresses from the documentation ranges ----
@@ -397,6 +401,7 @@ mod tests {
 
     fn sample(ifaces: Vec<IfaceNow>, routes: Vec<Probe>, tied: Vec<Probe>) -> Sample {
         Sample {
+            at: clock::now().unwrap(),
             ifaces,
             routes,
             tied,
@@ -488,7 +493,7 @@ mod tests {
     #[test]
     fn an_empty_sample_is_gone() {
         for os in ALL_OS {
-            assert_eq!(on(&Sample::default(), os), Verdict::Gone);
+            assert_eq!(on(&sample(vec![], vec![], vec![]), os), Verdict::Gone);
         }
     }
 
@@ -807,7 +812,7 @@ mod tests {
     #[test]
     fn likely_never_says_no() {
         // there is no such answer: only a reason, or nothing
-        assert_eq!(likely(&Sample::default()), None);
+        assert_eq!(likely(&sample(vec![], vec![], vec![])), None);
         let s = sample(vec![wifi()], v4(HOME, HOME), vec![]);
         assert_eq!(likely(&s), None);
         for os in ALL_OS {
@@ -841,7 +846,7 @@ mod tests {
             s.ifaces[1].up = false;
             assert_eq!(offer(&s), []);
         }
-        assert_eq!(offer(&Sample::default()), []);
+        assert_eq!(offer(&sample(vec![], vec![], vec![])), []);
     }
 
     #[test]

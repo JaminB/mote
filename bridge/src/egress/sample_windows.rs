@@ -3,15 +3,17 @@
 use super::watch::{IfaceNow, Kind};
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    CancelMibChangeNotify2, GetAdaptersAddresses, GetBestInterfaceEx, NotifyIpInterfaceChange,
-    NotifyRouteChange2, NotifyUnicastIpAddressChange, GAA_FLAG_SKIP_ANYCAST,
-    GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211,
-    IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2,
-    MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
+    CancelMibChangeNotify2, GetAdaptersAddresses, GetBestInterfaceEx, MibDeleteInstance,
+    NotifyIpInterfaceChange, NotifyRouteChange2, NotifyUnicastIpAddressChange,
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+    IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL,
+    IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
+    MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{
@@ -164,6 +166,13 @@ pub fn route_index(to: SocketAddr) -> u32 {
 /// meanwhile, and nothing has to be handed to Windows.
 static TOLD: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
 
+/// Of these, the adapters that were taken away.
+static TAKEN: AtomicU64 = AtomicU64::new(0);
+
+pub fn taken_away() -> u64 {
+    TAKEN.load(Ordering::SeqCst)
+}
+
 fn told() {
     TOLD.send_modify(|n| *n = n.wrapping_add(1));
 }
@@ -171,8 +180,12 @@ fn told() {
 unsafe extern "system" fn adapter(
     _: *const c_void,
     _: *const MIB_IPINTERFACE_ROW,
-    _: MIB_NOTIFICATION_TYPE,
+    what: MIB_NOTIFICATION_TYPE,
 ) {
+    // before the waking, so that whoever is woken sees it
+    if what == MibDeleteInstance {
+        TAKEN.fetch_add(1, Ordering::SeqCst);
+    }
     told();
 }
 
@@ -304,5 +317,14 @@ mod tests {
         // SAFETY: it uses nothing it is given
         unsafe { route(std::ptr::null(), std::ptr::null(), 0) };
         assert_eq!(c.next().await, Some(()));
+    }
+
+    #[test]
+    fn an_adapter_taken_away_is_counted() {
+        let before = taken_away();
+        // SAFETY: it uses nothing it is given but the number
+        unsafe { adapter(std::ptr::null(), std::ptr::null(), MibDeleteInstance) };
+        // this computer's own adapters may go meanwhile too
+        assert!(taken_away() > before);
     }
 }

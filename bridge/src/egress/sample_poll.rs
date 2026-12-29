@@ -3,6 +3,7 @@
 // It is asked of a socket of this process and not of the table of routes: a VPN program that sends some programs past
 // its tunnel does it to their sockets, and the table does not show it.
 
+use super::clock::{self, Moment};
 use super::rules::{PROBES_V4, PROBES_V6};
 use super::watch::{Adapter, Got, IfaceNow, Probe, Sample};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -11,12 +12,16 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 const PORT: u16 = 443;
 
 /// `tie`: the chosen adapter, from `watch::to_tie`. `None`: this system does not say what adapters there are, or did
-/// not this time. That is no look, and never one that found nothing.
+/// not this time, or has no clock. That is no look, and never one that found nothing. It is decided on at once as
+/// `Verdict::Unclear`, and never leaves the last look in place.
+///
+/// It can hang as long as the system does, so not on a thread that others wait for.
 pub fn look(tie: Option<&Adapter>) -> Option<Sample> {
-    look_with(ifaces()?, tie)
+    let at = clock::now()?;
+    look_with(at, ifaces()?, tie)
 }
 
-fn look_with(ifaces: Vec<IfaceNow>, tie: Option<&Adapter>) -> Option<Sample> {
+fn look_with(at: Moment, ifaces: Vec<IfaceNow>, tie: Option<&Adapter>) -> Option<Sample> {
     // even a computer on no network has its loopback
     if ifaces.is_empty() {
         return None;
@@ -34,6 +39,7 @@ fn look_with(ifaces: Vec<IfaceNow>, tie: Option<&Adapter>) -> Option<Sample> {
         })
     });
     Some(Sample {
+        at,
         routes: routes.collect(),
         tied: tied.collect(),
         ifaces,
@@ -125,6 +131,16 @@ impl Changes {
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             heard: system::Changes::listen(),
         }
+    }
+
+    /// Goes up when an adapter was taken away, however short. A rise since the look before counts as `Gone` for the
+    /// adapter's `seen`: one that comes back between two looks with the same id, address and number looks as if it had
+    /// never left, and the sockets of before are dead. Read it before the look. Only Windows tells.
+    pub fn taken_away() -> u64 {
+        #[cfg(windows)]
+        return system::taken_away();
+        #[cfg(not(windows))]
+        0
     }
 
     /// One call may stand for many changes.
@@ -273,8 +289,10 @@ mod tests {
 
     #[test]
     fn no_adapters_is_no_look() {
-        assert_eq!(look_with(vec![], None), None);
-        assert!(look_with(vec![iface("a", 7, HOME)], None).is_some());
+        let at = clock::now().unwrap();
+        assert_eq!(look_with(at, vec![], None), None);
+        let s = look_with(at, vec![iface("a", 7, HOME)], None).unwrap();
+        assert_eq!(s.at, at);
     }
 
     #[test]

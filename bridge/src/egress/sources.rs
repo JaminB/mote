@@ -97,6 +97,12 @@ const MAY_NETWORK: &[Row] = &[
         "a socket to the system itself, which tells of changes",
     ),
     (
+        "egress/tie.rs",
+        &["UdpSocket"],
+        "-",
+        "tied to loopback to learn whether this system lets it",
+    ),
+    (
         "fetch.rs",
         &["Client", "names::lookup"],
         "P, U",
@@ -274,6 +280,7 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
             "IfOperStatusUp",
             "IpDadStateDeprecated",
             "IpDadStatePreferred",
+            "MibDeleteInstance",
             "NotifyIpInterfaceChange",
             "NotifyRouteChange2",
             "NotifyUnicastIpAddressChange",
