@@ -513,6 +513,9 @@ js/netitem.js   library items that are no torrent (`nw`): what an item is fetche
                 library of 0.10.2, `test/old-page.js`)
 js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), every sentence made from them, a manifest's
                 networks in the dialog, which networks appear, a network's last plugin leaving, those left on at a bridge that did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
+js/netsettings.js  networks in the settings: a row for each that appears (`netRow`), the sign-in's three kinds of account and its request's body, a sent sign-in's outcome (`since` tells
+                it from the account before), the bridge's refusals in words and what leads on from each, the account's sheet, the one mark in the header. app.js draws it (`NS`, `netSection`, `netSignIn`, `netAccount`). A password is in the field, the
+                request's body and the element that shows it, and nowhere else (tested)
 js/copies.js    the rows of a network search as albums and songs: which copy is which person's, its quality from the file's own facts, the order
                 they are picked in, the words for why (pure; nothing shows it yet) (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,
@@ -997,6 +1000,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   through free proxies was not measured. That a proxy passed twice says nothing about what it does later or writes down.
 * **The bridge's link in a paired browser** (`pairlink.js`): what it decides is tested; that `app.js` asks, saves and connects by it was looked at in
   headless Chrome and Edge with two stand-in bridges, by hand, never with two real ones.
+* **Networks in the settings** (`netsettings.js`): decisions are tested; the rows, the sign-in, the account and the mark were looked at in headless Chrome at 1280 and 390 px with a stand-in bridge (`test/network-bridge.js`) only,
+  never with a real bridge or network. A bridge that keeps no settings (`--no-cache`) says that the gate is not to be changed there, which the page takes for another computer: no sign-in is offered beside it.
 * **The page's part of the door** was run in headless Chrome and Edge with a stand-in bridge and door, the built files handed to the
   browser as mote.watch, and on 2026-12-28 by hand with a real bridge in Chrome 159 and Edge 159 on Windows (all seven steps passed). Both are run by hand; the wiring in `app.js` (what the notice asks, what a press leads to) is covered by nothing in CI. Never on Linux with a real bridge, in Firefox or Safari, or with two accounts on one computer. Whether asking three ports at once raises one question or three was not measured. A paired page
   that lost its bridge asks only on a press (issue 173 says what that loses). A tab whose pairing another tab undid or

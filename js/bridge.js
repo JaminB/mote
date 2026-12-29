@@ -657,6 +657,13 @@ export const networks = {
   drivers: () => pcall('/net/drivers'),
   get: () => pcall('/net'),
   off: id => pcall(`/net/${id}`, jbody('PUT', { on: false })),
+  // seen: the page showed what the bridge says of it (needed where there is no account)
+  on: (id, seen) => pcall(`/net/${id}`, jbody('PUT', { on: true, ...(seen && { seen: true }) })),
+  // the login (js/netsettings.js), only from the bridge's own computer. An error names none of it: it is one of the bridge's fixed words
+  account: (id, body) => pcall(`/net/${id}/account`, jbody('PUT', body)),
+  name: id => pcall(`/net/${id}/account/name`, { method: 'POST' }),
+  show: id => pcall(`/net/${id}/account/show`, { method: 'POST' }),
+  again: id => pcall(`/net/${id}/signin`, { method: 'POST' }),
   forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' }),
   // for: the key of the plugin whose handles they are (js/plugin-networks.js); left out for the owner's own screens
   search: (id, body) => pcall(`/net/${id}/search`, jbody('POST', body)),

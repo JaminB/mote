@@ -111,7 +111,7 @@ export const SENTENCES = [
 
   { id: 'more', at: ['install', 'signin'], when: f => f.more === true, say: w => `Your bridge says more about ${w.name} than this page can show. Reload the page to see it.` },
 
-  { id: 'rules', at: ['signin'], when: f => f.foreign, say: w => `${w.name} is not part of Mote and has rules of its own${w.rules ? `: ${w.rules}` : ''}. Those who run it can refuse Mote.` },
+  { id: 'rules', at: ['signin'], when: f => f.foreign, say: w => `${w.name} is not part of Mote. It has rules of its own${w.rules ? ` (${w.rules})` : ''} and can refuse Mote.` },
   { id: 'newName', at: ['signin'], when: f => f.firstSignInMakesAccount, say: () => 'If nobody has this name yet, it is yours from the first sign-in.' },
   { id: 'newNameTyped', at: ['typed'], when: f => f.firstSignInMakesAccount, say: () => 'If this name is new, it is made now.' },
   { id: 'password', at: ['signin'], when: f => f.clearLogin, say: w => `The password goes to ${w.name} unencrypted: never one you use anywhere else.` },
@@ -135,9 +135,11 @@ export const SENTENCES = [
  * start) · share (what I share) · elsewhere (thrown out by another program) · list (someone's list) · offer (a file) ·
  * proxy (one a plugin found) · budget. more: what only that moment knows ({ who, you } or { n }).
  */
-export function sentencesAt (at, f, more = {}) {
+export const sentencesAt = (at, f, more) => saidAt(at, f, more).map(s => s.text)
+/** The same with each sentence's id, for a screen that puts them in different places. -> [{ id, text }] */
+export function saidAt (at, f, more = {}) {
   const w = { ...more, name: f.name, source: f.sources === 'persons' ? 'person' : 'server', kinds: and(f.shares.map(k => KIND_WORDS[k])), rules: f.rules }
-  return SENTENCES.filter(s => s.at.includes(at) && s.when(f)).map(s => s.say(w, f))
+  return SENTENCES.filter(s => s.at.includes(at) && s.when(f)).map(s => ({ id: s.id, text: s.say(w, f) }))
 }
 
 /* ---- the install dialog ---- */
