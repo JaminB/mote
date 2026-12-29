@@ -133,8 +133,7 @@ impl Changes {
         }
     }
 
-    /// Goes up when an adapter was taken away, however short. A rise since the look before counts as `Gone` for the
-    /// adapter's `seen`: one that comes back between two looks with the same id, address and number looks as if it had
+    /// Goes up when an adapter was taken away, however short. A rise since the look before is `Looks::went`: one that comes back between two looks with the same id, address and number looks as if it had
     /// never left, and the sockets of before are dead. Read it before the look. Only Windows tells.
     pub fn taken_away() -> u64 {
         #[cfg(windows)]

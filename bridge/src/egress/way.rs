@@ -3,7 +3,7 @@
 
 use super::record::{addr_allowed, Hold, Host, Loaded, Login, Proxy};
 use super::rules;
-use super::watch::{Adapter, Verdict};
+use super::watch::{Adapter, AdapterId, Look, Verdict};
 use crate::settings::Settings;
 use std::net::{Ipv4Addr, SocketAddr};
 
@@ -84,15 +84,6 @@ pub enum Asked {
     NotConnected,
 }
 
-/// The newest look, in ages from a clock that counts sleep.
-#[derive(Clone, Copy)]
-pub struct Look<'a> {
-    pub verdict: &'a Verdict,
-    pub age_ms: u64,
-    /// How long looks have said this same thing without a break, the adapter with its address and `seen` included.
-    pub good_ms: u64,
-}
-
 #[derive(Clone, Copy)]
 pub struct Facts<'a> {
     pub record: &'a Loaded,
@@ -121,7 +112,7 @@ pub fn decide(f: &Facts) -> Way {
     match &record.hold {
         // nothing else is read here: whoever asked for nothing waits for nothing
         Hold::Off => Way::Direct,
-        Hold::Vpn(_) => match through(f) {
+        Hold::Vpn(id) => match through(id, f) {
             Ok(a) => Way::Bound(a.clone()),
             Err(why) => Way::Closed(why),
         },
@@ -132,11 +123,15 @@ pub fn decide(f: &Facts) -> Way {
     }
 }
 
-fn through<'a>(f: &Facts<'a>) -> Result<&'a Adapter, Why> {
+fn through<'a>(id: &AdapterId, f: &Facts<'a>) -> Result<&'a Adapter, Why> {
     if !f.can.tie {
         return Err(Why::Unsupported);
     }
     let look = f.look.ok_or(Why::Starting)?;
+    // made for the VPN that was held to before. The adapter it found cannot tell: one made anew may have another id
+    if look.chosen != id {
+        return Err(Why::Starting);
+    }
     if look.age_ms > ms(rules::FRESH) {
         return Err(Why::Starting);
     }
@@ -303,7 +298,8 @@ pub struct EngineOpts {
 /// How a session is made that starts under this way. A closed one is made as its hold wants it, so that it can be
 /// opened later. `look`: the chosen adapter, when a look found it. `pin`: the address of a proxy with a name.
 ///
-/// A way that does not go with the hold stays shut: between the two something has changed.
+/// `way` must come from `decide` with this same `hold`: of two VPNs nothing here can tell which one an adapter is. A
+/// way of another sort than the hold stays shut: between the two something has changed.
 pub fn engine_opts(
     way: &Way,
     hold: &Hold,
@@ -394,8 +390,9 @@ fn engine_opts_by(
 #[cfg(test)]
 mod tests {
     use super::super::record::{login_ok, Bad, By, Record};
-    use super::super::watch::{AdapterId, Kind};
+    use super::super::watch::Kind;
     use super::*;
+    use std::sync::LazyLock;
 
     const CAN: Can = Can { tie: true };
     const FRESH: u64 = rules::FRESH.as_millis() as u64;
@@ -479,8 +476,12 @@ mod tests {
         assert!(got == want, "{case}: {}", word(&got));
     }
 
+    static CHOSEN: LazyLock<AdapterId> = LazyLock::new(|| a().id);
+    static OTHER: LazyLock<AdapterId> = LazyLock::new(|| others()[0].id.clone());
+
     fn through_look(v: &Verdict, age_ms: u64, good_ms: u64) -> Option<Look<'_>> {
         Some(Look {
+            chosen: &CHOSEN,
             verdict: v,
             age_ms,
             good_ms,
@@ -698,7 +699,9 @@ mod tests {
         for v in &verdicts {
             for age in [0, FRESH, FRESH + 1, u64::MAX] {
                 for good in [0, SETTLE - 1, SETTLE, u64::MAX] {
-                    looks.push(through_look(v, age, good));
+                    let look = through_look(v, age, good);
+                    let chosen = &*OTHER;
+                    looks.extend([look, look.map(|l| Look { chosen, ..l })]);
                 }
             }
         }
@@ -754,8 +757,9 @@ mod tests {
             };
             match (&got, hold) {
                 (Way::Direct, Hold::Off) => open[0] += 1,
-                (Way::Bound(b), Hold::Vpn(_)) => {
+                (Way::Bound(b), Hold::Vpn(id)) => {
                     let l = f.look.expect("a look");
+                    assert!(l.chosen == id);
                     assert!(matches!(l.verdict, Verdict::Through(x) if x == b));
                     assert!(f.can.tie && f.fits && f.asked != Asked::NotConnected);
                     assert!(l.age_ms <= FRESH);
@@ -777,6 +781,31 @@ mod tests {
             }
         });
         assert!(n > 400_000 && open.iter().all(|o| *o > 100), "{n} {open:?}");
+    }
+
+    /// The owner held to `a` until now, and its look is still fresh.
+    #[test]
+    fn a_look_for_another_vpn_opens_nothing() {
+        let t = Verdict::Through(a());
+        for was in [Way::Bound(a()), Way::Closed(Why::Starting)] {
+            for first in [true, false] {
+                let go = |hold: &AdapterId, want: Way| {
+                    let f = Facts {
+                        record: &set(false, Hold::Vpn(hold.clone())),
+                        can: CAN,
+                        was: &was,
+                        first,
+                        look: through_look(&t, 0, u64::MAX),
+                        proxy: ProxyNow::Unproven,
+                        asked: Asked::Nothing,
+                        fits: true,
+                    };
+                    is(&f, want, "switched");
+                };
+                go(&OTHER, Way::Closed(Why::Starting));
+                go(&CHOSEN, Way::Bound(a()));
+            }
+        }
     }
 
     #[test]

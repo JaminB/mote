@@ -5,7 +5,7 @@
 // doubtful or shared with another adapter is one of the other three, and all of those are closed.
 
 use super::clock::Moment;
-use super::rules::{ASIDE_CLOSES, MAC_FOLLOW_TUNNEL, PROBES_V4, PROBES_V6};
+use super::rules::{ASIDE_CLOSES, FRESH, MAC_FOLLOW_TUNNEL, PROBES_V4, PROBES_V6};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +118,18 @@ pub enum Verdict {
     Unclear,
 }
 
+/// The newest look as it is decided on, in ages from a clock that counts sleep.
+#[derive(Clone, Copy)]
+pub struct Look<'a> {
+    /// The connection that `judge` was asked about.
+    pub chosen: &'a AdapterId,
+    pub verdict: &'a Verdict,
+    pub age_ms: u64,
+    /// How long looks have said this same thing of it, the adapter with its address and `seen` included: from the
+    /// first of these looks to the newest, never to now. A gap of more than `FRESH` between two starts it again.
+    pub good_ms: u64,
+}
+
 /// Why this computer seems to send through a VPN.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reason {
@@ -156,17 +168,97 @@ impl IfaceNow {
     }
 }
 
+/// The looks of a run, one after another.
+#[derive(Default)]
+pub struct Looks {
+    last: Option<Taken>,
+    /// How often a chosen connection has appeared, and its number (`number`) since then.
+    seen: u64,
+    number: Option<u32>,
+}
+
+struct Taken {
+    chosen: AdapterId,
+    verdict: Verdict,
+    /// The first of those that agree with this one, and this one.
+    since: Moment,
+    at: Moment,
+}
+
+impl Looks {
+    /// `verdict` and `number`: what `judge` and `number` say of this look. `at`: when it was begun.
+    pub fn add(
+        &mut self,
+        chosen: &AdapterId,
+        mut verdict: Verdict,
+        number: Option<u32>,
+        at: Moment,
+    ) {
+        let last = self.last.take().filter(|l| l.chosen == *chosen);
+        if last.is_none() || number.is_none() {
+            self.number = None;
+        }
+        if number.is_some() && number != self.number {
+            self.seen += 1;
+            self.number = number;
+        }
+        match &mut verdict {
+            // it is not there and all goes through it: one of the two is wrong
+            Verdict::Through(_) if number.is_none() => verdict = Verdict::Unclear,
+            Verdict::Through(a) => a.seen = self.seen,
+            _ => {}
+        }
+        let agrees = |l: &Taken| {
+            let near = |ms| ms <= FRESH.as_millis() as u64;
+            l.verdict == verdict && l.at.until(at).is_some_and(near)
+        };
+        let since = last.filter(agrees).map_or(at, |l| l.since);
+        self.last = Some(Taken {
+            chosen: chosen.clone(),
+            verdict,
+            since,
+            at,
+        });
+    }
+
+    /// It was gone since the last look, though no look has shown it.
+    pub fn went(&mut self) {
+        self.number = None;
+    }
+
+    /// `now`: without a time the look is as old as can be.
+    pub fn newest(&self, now: Option<Moment>) -> Option<Look<'_>> {
+        let l = self.last.as_ref()?;
+        Some(Look {
+            chosen: &l.chosen,
+            verdict: &l.verdict,
+            age_ms: now.and_then(|n| l.at.until(n)).unwrap_or(u64::MAX),
+            good_ms: l.since.until(l.at).unwrap_or(0),
+        })
+    }
+}
+
+/// Windows ends the description with ` #2` when another device has the same one.
+fn unnumbered(descr: &str) -> &str {
+    match descr.rsplit_once(" #") {
+        Some((d, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => d,
+        _ => descr,
+    }
+}
+
 /// Does `now` count as the chosen connection? On Windows also one made anew, which has another id: `find` takes that
 /// only when the id itself is nowhere.
 pub fn same(chosen: &AdapterId, now: &IfaceNow, os: Os) -> bool {
     match os {
         Os::Windows => {
             let id = chosen.id.is_some() && chosen.id == now.id;
-            id || (chosen.name == now.name && chosen.descr.is_some() && chosen.descr == now.descr)
+            let descr = |d: &'_ Option<String>| d.as_deref().map(unnumbered).map(str::to_string);
+            let was = descr(&chosen.descr);
+            id || (chosen.name == now.name && was.is_some() && was == descr(&now.descr))
         }
-        // the name is all there is. Another VPN's `tun0` of the same kind counts too, and the docs say so
-        Os::Linux => chosen.name == now.name && chosen.kind == now.kind,
-        Os::Mac => chosen.name == now.name,
+        // there is nothing else. Another VPN's `tun0` of the same kind counts too, and the docs say so; on macOS an
+        // old number may go to an adapter of another kind
+        Os::Linux | Os::Mac => chosen.name == now.name && chosen.kind == now.kind,
     }
 }
 
@@ -187,15 +279,15 @@ fn find<'a>(chosen: &AdapterId, s: &'a Sample, os: Os) -> Option<&'a IfaceNow> {
     }
 }
 
-/// On macOS a tunnel gets a new number at each connect. With one tunnel only, and all going through it, it counts as
-/// the chosen one; with two nobody can tell.
+/// On macOS a tunnel gets a new number at each connect. With only one of the chosen kind, and all going through it, it
+/// counts as the chosen one; with two nobody can tell. A VPN with an address in 100.64.0.0/10 reads as `Mesh`.
 fn the_one_tunnel<'a>(chosen: &AdapterId, s: &'a Sample) -> Option<&'a IfaceNow> {
-    let tunnel = |i: &&IfaceNow| i.kind == Kind::Tunnel && i.up && !i.v4.is_empty();
+    let tunnel = |i: &&IfaceNow| i.kind == chosen.kind && i.up && !i.v4.is_empty();
     let mut all = s.ifaces.iter().filter(tunnel);
     let one = all.next()?;
     let alone = all.next().is_none();
-    (MAC_FOLLOW_TUNNEL && chosen.kind == Kind::Tunnel && alone && carries(one, &V4, s))
-        .then_some(one)
+    let renumbered = matches!(chosen.kind, Kind::Tunnel | Kind::Mesh);
+    (MAC_FOLLOW_TUNNEL && renumbered && alone && carries(one, &V4, s)).then_some(one)
 }
 
 /// Whose way a socket went.
@@ -792,6 +884,150 @@ mod tests {
         (off.up, off.v4) = (false, vec![VPN2]);
         s.ifaces.push(off);
         assert_eq!(on(&s, Os::Mac), Verdict::Gone);
+    }
+
+    #[test]
+    fn mac_follows_a_vpn_that_reads_as_a_mesh() {
+        let mesh = AdapterId {
+            kind: Kind::Mesh,
+            ..vpn(Os::Mac).who()
+        };
+        let mut s = moved();
+        assert_eq!(
+            judge(&mesh, &s, Os::Mac),
+            Verdict::Gone,
+            "a tunnel is not it"
+        );
+        s.ifaces[1].kind = Kind::Mesh;
+        assert_eq!(judge(&mesh, &s, Os::Mac), through(&s.ifaces[1]));
+        // a tunnel beside it is another kind; a second mesh is not
+        s.ifaces.push(iface("utun7", 8, Kind::Tunnel, &[VPN2]));
+        assert_eq!(judge(&mesh, &s, Os::Mac), through(&s.ifaces[1]));
+        s.ifaces[2].kind = Kind::Mesh;
+        assert_eq!(judge(&mesh, &s, Os::Mac), Verdict::Gone);
+    }
+
+    #[test]
+    fn mac_the_old_number_at_another_kind_is_not_it() {
+        let mut s = moved();
+        s.ifaces.push(iface("utun4", 8, Kind::Mesh, &[VPN2]));
+        assert_eq!(on(&s, Os::Mac), through(&s.ifaces[1]));
+        // also when all goes through that one
+        (s.routes, s.tied) = (v4(VPN2, VPN2), v4(VPN2, VPN2));
+        assert_eq!(on(&s, Os::Mac), Verdict::Gone);
+    }
+
+    #[test]
+    fn windows_knows_an_adapter_made_anew_with_a_number() {
+        let anew = |was: &str, now: &str| {
+            let mut s = good(Os::Windows);
+            s.ifaces[1].id = Some("{id-2}".into());
+            s.ifaces[1].descr = Some(now.into());
+            let chosen = AdapterId {
+                descr: Some(was.into()),
+                ..vpn(Os::Windows).who()
+            };
+            judge(&chosen, &s, Os::Windows) == through(&s.ifaces[1])
+        };
+        assert!(anew("Some Tunnel", "Some Tunnel #2") && anew("Some Tunnel #2", "Some Tunnel"));
+        assert!(anew("Some Tunnel #2", "Some Tunnel #13"));
+        for other in [
+            "Other Tunnel #2",
+            "Some Tunnel #",
+            "Some Tunnel #2a",
+            "Some Tunnel 2",
+        ] {
+            assert!(!anew("Some Tunnel", other), "{other}");
+        }
+    }
+
+    // ---- one look after another ----
+
+    const SETTLE: u64 = super::super::rules::SETTLE.as_millis() as u64;
+    const NEAR: u64 = FRESH.as_millis() as u64;
+
+    /// One look of the VPN, up, at this time. -> how old it is `later`, how long it was good, `seen`.
+    fn looked(l: &mut Looks, number: Option<u32>, at: u64, later: u64) -> (u64, u64, u64) {
+        let i = vpn(Os::Linux);
+        l.add(&i.who(), through(&i), number, Moment::at(at));
+        let n = l.newest(Some(Moment::at(at + later))).unwrap();
+        assert!(*n.chosen == i.who());
+        let seen = match n.verdict {
+            Verdict::Through(a) => a.seen,
+            _ => 0,
+        };
+        (n.age_ms, n.good_ms, seen)
+    }
+
+    #[test]
+    fn one_look_never_settles() {
+        let mut l = Looks::default();
+        assert!(l.newest(Some(Moment::at(1))).is_none());
+        assert_eq!(looked(&mut l, Some(7), 1000, SETTLE), (SETTLE, 0, 1));
+        // more of them count from the first to the newest
+        for t in 1..=4 {
+            assert_eq!(
+                looked(&mut l, Some(7), 1000 + t * 1000, 9),
+                (9, t * 1000, 1)
+            );
+        }
+        assert_eq!(l.newest(None).unwrap().age_ms, u64::MAX);
+        assert_eq!(l.newest(Some(Moment::at(0))).unwrap().age_ms, u64::MAX);
+    }
+
+    #[test]
+    fn a_sleep_starts_it_again() {
+        let mut l = Looks::default();
+        looked(&mut l, Some(7), 0, 0);
+        assert_eq!(looked(&mut l, Some(7), NEAR, 0).1, NEAR);
+        assert_eq!(looked(&mut l, Some(7), 2 * NEAR + 1, 0).1, 0);
+        assert_eq!(looked(&mut l, Some(7), 2 * NEAR + 2, 0).1, 1);
+        // and so does a clock that went back
+        assert_eq!(looked(&mut l, Some(7), 5, 0).1, 0);
+    }
+
+    #[test]
+    fn whatever_differs_starts_it_again() {
+        let i = vpn(Os::Linux);
+        let moved = |v4| {
+            Verdict::Through(Adapter {
+                v4,
+                ..adapter(&i, VPN)
+            })
+        };
+        for v in [Verdict::Gone, Verdict::Unclear, aside("home"), moved(VPN2)] {
+            let mut l = Looks::default();
+            looked(&mut l, Some(7), 0, 0);
+            l.add(&i.who(), v, Some(7), Moment::at(1));
+            assert_eq!(l.newest(None).unwrap().good_ms, 0);
+            assert_eq!(looked(&mut l, Some(7), 2, 0), (0, 0, 1), "and back");
+        }
+        let mut l = Looks::default();
+        looked(&mut l, Some(7), 0, 0);
+        let other = wifi().who();
+        l.add(&other, through(&i), Some(7), Moment::at(1));
+        let n = l.newest(None).unwrap();
+        assert!(*n.chosen == other && n.good_ms == 0, "another was chosen");
+        assert!(matches!(n.verdict, Verdict::Through(a) if a.seen == 2));
+    }
+
+    #[test]
+    fn a_new_appearance_is_counted_once() {
+        let mut l = Looks::default();
+        assert_eq!(looked(&mut l, Some(7), 0, 0).2, 1);
+        assert_eq!(looked(&mut l, Some(7), 1, 0).2, 1);
+        assert_eq!(looked(&mut l, Some(8), 2, 0), (0, 0, 2), "another number");
+        l.add(&vpn(Os::Linux).who(), Verdict::Gone, None, Moment::at(3));
+        assert_eq!(looked(&mut l, Some(8), 4, 0), (0, 0, 3), "it was gone");
+        l.went();
+        assert_eq!(
+            looked(&mut l, Some(8), 5, 0),
+            (0, 0, 4),
+            "between two looks"
+        );
+        // through something that is not there
+        assert_eq!(looked(&mut l, None, 6, 0).2, 0);
+        assert!(*l.newest(None).unwrap().verdict == Verdict::Unclear);
     }
 
     #[test]
