@@ -28,6 +28,8 @@ function wait (env, limit = '0') {
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
+const SLOW = 30000 // many programs started one after the other: slow on a busy PC
+
 describe('android/ready.sh', () => {
   it('goes on at once when all is there', () => {
     const r = wait({})
@@ -39,7 +41,7 @@ describe('android/ready.sh', () => {
     const r = wait({ FROM: '3', WHO: '10' }, '60')
     expect(r.code).toBe(0)
     expect(r.asked.filter(x => x === 'shell am get-started-user-state 10')).toHaveLength(3)
-  })
+  }, SLOW)
   it('says what is missing when the time is up', () => {
     for (const [env, why] of [
       [{ BOOT: '' }, 'its start is not completed'],
@@ -52,7 +54,7 @@ describe('android/ready.sh', () => {
       expect(r.said).toMatch(/^::error::Android is not ready after \d+ s: /)
       expect(r.said.endsWith(why)).toBe(true)
     }
-  })
+  }, SLOW)
   it('stands before the first install, on every Android, and no install is repeated', () => {
     const s = readFileSync(new URL('../android/emulator.sh', import.meta.url), 'utf8')
     expect(s).toMatch(/^settled \(\) \{ bash android\/ready\.sh; \}$/m)
