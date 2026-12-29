@@ -1805,7 +1805,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn both_targets_failing_is_written_and_stays_over_a_restart() {
         use super::super::ask::Ask;
-        use super::super::gate::{Place, CAN};
+        use super::super::gate::Place;
         use super::super::record::{self, Record};
         let d = std::env::temp_dir().join(format!("mote-gate-marks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -1825,7 +1825,7 @@ mod tests {
                 dir: Some(d.clone()),
                 mine: true,
             };
-            Gate::start(place.load(1), place, CAN, None, None, &Default::default())
+            Gate::at(place)
         };
         let after = |secs| tokio::time::sleep(Duration::from_secs(secs));
         // one run of the bridge, with sites that say this

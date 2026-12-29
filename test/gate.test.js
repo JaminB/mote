@@ -4,6 +4,9 @@ import { GATE_TEXT, gateOf, gateModel, markOf, whyWords, offerWords, holdSeen, h
 import { PRESETS, shownPresets } from '../js/proxy-presets.js'
 
 const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'vpn-turned', 'vpn-twice', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
+// Read once, while the file is collected: under load a first read can take seconds (a virus scanner), and no test is timed for it.
+const APP = readFileSync('js/app.js', 'utf8')
+const SRC = Object.fromEntries(readdirSync('js').filter(f => f.endsWith('.js')).map(f => [f, readFileSync('js/' + f, 'utf8')]))
 const ALL = { stop: true, vpn: true, proxy: true, ask: false, why: null }
 const VPN = { kind: 'vpn', name: 'Tunnel One', there: true, tie: 'device', v6: true }
 const PROXY = { host: 'proxy.example.org', port: 1080, auth: true, by: 'owner', state: 'ok', check: 'pass', checkedAgo: 312 }
@@ -171,7 +174,7 @@ describe('what may be pressed', () => {
   it('must 1: a key held down presses nothing, and the choice does not begin on a connection', () => {
     for (const key of ['Enter', ' ']) { expect(heldKey({ key, repeat: true })).toBe(true); expect(heldKey({ key, repeat: false })).toBe(false) }
     for (const key of ['Tab', 'a', 'ArrowDown']) expect(heldKey({ key, repeat: true })).toBe(false)
-    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect, \.waitchoose'\)\) \{ ev\.preventDefault\(\)/)
+    const app = APP; expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect, \.waitchoose'\)\) \{ ev\.preventDefault\(\)/)
     expect(app.match(/class: 'gate-sheet'/g)).toHaveLength(3) // the sheets, the proxy's form, and the question about one a plugin suggested
     expect(app).toMatch("querySelector('.gate-sheet [data-k=gate-close]')?.focus()")
   })
@@ -189,7 +192,7 @@ describe('what may be pressed', () => {
     expect(ids(markOf(closed('vpn-turned', { hold: VPN, can: { stop: true } })).acts)).toEqual(['useAgain', 'off']); expect(ids(row(closed('vpn-turned', { hold: VPN, can: { stop: true } }), 'without').acts)).toEqual(['useAgain', 'off'])
     const away = closed('vpn-turned', { hold: VPN, editable: false }); expect(markOf(away).acts).toEqual([]); expect(row(away, 'hold').acts).toEqual([])
     expect(ids(row(closed('vpn-gone'), 'hold').acts)).toEqual([])
-    expect(askBody('go')).toEqual({ body: { stop: false } }); expect(readFileSync('js/app.js', 'utf8')).toMatch("['saveGo', 'useAgain'].includes(id) ? 'go' : id")
+    expect(askBody('go')).toEqual({ body: { stop: false } }); expect(APP).toMatch("['saveGo', 'useAgain'].includes(id) ? 'go' : id")
     // nothing is stopped by hand, yet a press that failed is not taken for done; and one that was done but is turned aside again says so
     expect(wasDone('go', g)).toBe(false); expect(askFailed('go', { gate: g }).text).toBe(GATE_TEXT.notDone); expect(wasDone('go', gate({ way: 'vpn', hold: VPN }))).toBe(true)
     expect(gateDone('go', g)).toBe(whyWords(g)); expect(gateDone('go', gate({ way: 'vpn', hold: VPN }))).toBe('Torrents and plugin requests now connect only through Tunnel One.')
@@ -201,7 +204,7 @@ describe('what may be pressed', () => {
   })
   it('must 2: the second click of a double one does nothing', () => {
     expect([undefined, { detail: 0 }, { detail: 1 }, { detail: 2 }, { detail: 3 }].map(secondClick)).toEqual([false, false, false, true, true])
-    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch('|| secondClick(ev)) return'); expect(app).toMatch("gateAct(r.on ? 'off' : 'vpn', ev)"); expect(app).toMatch('onclick: ev => gateAct(a.id, ev)'); expect(app).toMatch('if (busy || secondClick(ev)) return')
+    const app = APP; expect(app).toMatch('|| secondClick(ev)) return'); expect(app).toMatch("gateAct(r.on ? 'off' : 'vpn', ev)"); expect(app).toMatch('onclick: ev => gateAct(a.id, ev)'); expect(app).toMatch('if (busy || secondClick(ev)) return')
   })
   it('the press takes the connection it named, or lets the owner choose', () => {
     const vpn = name => ({ act: 'vpn', id: 'a1', name })
@@ -578,12 +581,12 @@ describe('whose answer counts, and what is remembered of it', () => {
     vi.stubGlobal('fetch', async (url, init) => init?.method === 'PUT' ? new Promise(resolve => { put = () => resolve(new Response(JSON.stringify(now))) }) : new Response(JSON.stringify(new URL(url).pathname.endsWith('/bridge') ? { gate: raw() } : raw())))
     await bridge.info(); const ask = bridge.askGate('proxy', { host: PROXY.host, port: 1080, user: 'u', pass: 'p' }); await bridge.info(); says({ _gate: { way: 'direct', why: null, n: 1, rev: 1, set: true } }); expect(bridge.gateNow().way).toBe('direct')
     put(); const r = await ask; expect(r.text).toBe(''); expect(gateDone('proxy', r.gate)).toBe('Checking the proxy.'); expect(bridge.gateNow()).toMatchObject({ way: 'closed', why: 'starting', rev: 2 }) // and it counts, overtaken or not
-    expect(readFileSync('js/app.js', 'utf8')).toMatch('toast(gateDone(kind, r.gate))')
+    expect(APP).toMatch('toast(gateDone(kind, r.gate))')
   })
   it('must 1 of the second look: no request waits for another in the browser’s cache, and a stop waits for no other press', async () => {
     const said = []; vi.stubGlobal('fetch', async (url, init) => { said.push([init?.method || 'GET', init?.cache]); return new Response(JSON.stringify(raw())) })
     await bridge.askGate('off'); await bridge.readGate(); await bridge.info(); await bridge.tryProxy({ host: 'proxy.example.org', port: 1 }); expect(said).toEqual([['PUT', 'no-store'], ['GET', 'no-store'], ['GET', 'no-store'], ['POST', 'no-store']])
-    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch('if (mustWait(id, GT) || secondClick(ev)) return'); expect(app).toMatch('if (mustWait(kind, GT)) return')
+    const app = APP; expect(app).toMatch('if (mustWait(id, GT) || secondClick(ev)) return'); expect(app).toMatch('if (mustWait(kind, GT)) return')
     expect(mustWait('stop', { busy: 1 })).toBe(false); expect(mustWait('stop', { busy: 1, stopping: true })).toBe(true) // one stop at a time
     for (const id of ['go', 'off', 'vpn', 'proxy']) { expect(mustWait(id, { busy: 1 })).toBe(true); expect(mustWait(id, { busy: 0 })).toBe(false) }
   })
@@ -606,7 +609,7 @@ describe('proxies that are known', () => {
 
 describe('where it is used', () => {
   it('only a whole answer and the owner\'s press take the mark away', () => {
-    const src = Object.fromEntries(readdirSync('js').filter(f => f.endsWith('.js')).map(f => [f, readFileSync('js/' + f, 'utf8')])); const count = (f, re) => (src[f].match(re) || []).length; const having = re => Object.keys(src).filter(f => re.test(src[f]))
+    const src = SRC; const count = (f, re) => (src[f].match(re) || []).length; const having = re => Object.keys(src).filter(f => re.test(src[f]))
     expect(having(/mote:gate/)).toEqual(['gate.js']); expect(having(/\bGATE_KEY\b/)).toEqual(['bridge.js', 'gate.js']); expect(having(/\bgateMemory\(/)).toEqual(['bridge.js'])
     expect(count('bridge.js', /\bGATE_KEY\b/g)).toBe(2) // the import, and what another tab wrote
     expect(count('bridge.js', /\bgate\.drop\(/g)).toBe(1); expect(count('bridge.js', /\bgate\.hear\(/g)).toBe(1); expect(having(/localStorage\.clear\(/)).toEqual([])
@@ -614,13 +617,13 @@ describe('where it is used', () => {
     const from = src['app.js'].indexOf('function goWithout ('); expect(src['app.js'].slice(from, src['app.js'].indexOf('\n}\n', from))).toMatch(/run: \(\) => \{ engine\.dropGate\(\)/)
   })
   it('nothing in the page asks for a plugin past it, and one place makes the client', () => {
-    const app = readFileSync('js/app.js', 'utf8'); const part = (from, to) => { const i = app.indexOf(from); expect(i, from).toBeGreaterThan(0); return app.slice(i, app.indexOf(to, i)) }
+    const app = APP; const part = (from, to) => { const i = app.indexOf(from); expect(i, from).toBeGreaterThan(0); return app.slice(i, app.indexOf(to, i)) }
     expect(part('function pluginDeps ()', 'lib: {')).toContain('fetch: goDirect }')
     expect(part('function fillPluginImages', '\n}\n')).not.toMatch(/(?<!Plugins\.)\bfetch\(/)
     expect(part('async function repoFetch', '\n}\n')).toContain('await (loop ? fetch : goDirect)(url')
     expect(part('async function repoFetch', '\n}\n')).not.toMatch(/(?<!Plugins\.)\bfetch\(/)
     const files = readdirSync('js').filter(f => f.endsWith('.js'))
-    expect(files.filter(f => readFileSync('js/' + f, 'utf8').includes('new WebTorrent('))).toEqual(['engine.js'])
+    expect(files.filter(f => SRC[f].includes('new WebTorrent('))).toEqual(['engine.js'])
   })
   it('no remote and no plugin code has it', () => {
     const src = f => readFileSync(f, 'utf8')

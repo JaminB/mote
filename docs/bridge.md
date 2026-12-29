@@ -226,7 +226,7 @@ On the **network** tab under **torrent traffic**. It is there only beside a brid
 - Mote uses IPv4 only while it holds to a VPN. A VPN that carries IPv6 only cannot be chosen.
 - If Mote finds no name server through the VPN, it says so: trackers with names are then not asked, so fewer torrents start.
 - **start again now** appears when the bridge has to start again to hold to the VPN. It does so by itself after a while too.
-- Some VPN programs let chosen programs skip the VPN. If yours does that with Mote, torrents stop, and others may have seen this computer's own address. It does not go on by itself while the VPN stays on: take Mote off that list in the VPN program, then press **use the VPN again**.
+- Some VPN programs let chosen programs skip the VPN. If yours does that with Mote, torrents stop, and others may have seen this computer's own address. It does not go on by itself while the VPN stays on, and from the second time on not at all: take Mote off that list in the VPN program, then press **use the VPN again**.
 - If two connections have the same address, Mote cannot tell them apart and stops. Turn one of them off.
 - If the bridge stops for a reason the page does not know, reload the page. **turn off** is there too; torrents then use your normal connection.
 - Mote cannot check what the VPN does with your traffic.
@@ -255,6 +255,24 @@ Only a browser on the bridge's own computer can change either. Another device se
 - **stream health**: on by default; applies at once. To judge how well a torrent would stream, the bridge asks up to 7 public trackers from its own list, plus up to 2 of the torrent's own, how many people share it. Those trackers see your computer's address and which torrents were asked about, including torrents you only looked at and never played. A private torrent the bridge holds is never asked about (one it does not hold cannot be known to be private). **check again** on an item's page also asks the DHT for its peers for 2 seconds, without announcing you; the DHT nodes it asks still see your computer's address and which torrent it is, as for any lookup. Off: nothing is asked, and no health is shown. See [Privacy](privacy.md#the-bridge).
 - **local peer discovery**: finds peers on your network. With incoming connections on, it also announces your running torrents to it. Applies at restart.
 - **peers per torrent**: 5 to 500. Empty is the default, 250 (on macOS, Linux and Android it may be held lower by the system's open-file limit; the field then shows the number in effect). Applies at restart.
+
+### Holding to a VPN
+
+From bridge 0.11 (not released yet, and switched off until it was tried with a real VPN) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows, macOS and Linux. When that VPN is not there, or the computer sends past it, all of it stops. It opens again a few seconds after the VPN is back; a tracker may be asked again only after a minute. It stays set after a restart and an update. Turning it on or off, or choosing another VPN, starts the bridge again by itself.
+
+What to know:
+
+- It reaches IPv4 peers only, and nobody can connect in. A VPN with IPv6 only cannot be chosen.
+- Names of trackers are asked through the VPN only. If no name server answers there, those trackers are not asked, and fewer torrents start.
+- A VPN that is connected but carries nothing looks like one that works. A VPN on your router cannot be seen, so it cannot be held to.
+- On Linux another VPN whose connection has the same name and kind counts as the same one. On macOS a single tunnel that carries everything counts as the chosen one, since the system gives it a new name each time.
+- If your VPN program sends some programs past its tunnel ("split tunnelling"), keep Mote out of that list. Mote notices it when a connection to a peer or a plugin's site has gone out that way, and stops, so your own address may have been seen a few times. It does not notice it for trackers whose address starts with `http`. It then stays stopped until the VPN has been off and on again or you press **use the VPN again**; from the second time on, only until you do. When the bridge starts again (after an update or a reboot), it tries once more by itself.
+- For some connections Mote cannot tell whether they are a VPN: Windows' own VPNs look the same as an internet connection that this computer dials. You choose those yourself.
+- With two VPNs on at once that gave this computer the same address, all stays stopped until one of them is off.
+- It is not on Android, where the system has its own setting ("block connections without VPN"), and not on a Linux older than 5.7.
+- Updates, the public tracker list, your other Motes and devices at home go on over your normal connection.
+
+It has been run only in tests, with adapters made for them: never with a real VPN program.
 
 ### Sending and incoming
 

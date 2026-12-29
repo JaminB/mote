@@ -214,13 +214,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the bridge's own install id from its list), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. A fifth kind is the gate's record
-   (`egress/record.rs`; `PUT /gate` writes the stop, "off" and a proxy, and only for a page on this computer: `own_computer` in `egress/ask.rs`; a proxy only once
-   the bridge itself has tried it out, `prove` / `may_be_stored`; the watch over it adds what its checks found, in memory at once (`learned`) and then in the file, `mark`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
+   (`egress/record.rs`; `PUT /gate` writes the stop, "off", a proxy and a VPN, and only for a page on this computer: `own_computer` in `egress/ask.rs`; a proxy only once
+   the bridge itself has tried it out, `prove` / `may_be_stored`; the watch over it adds what its checks found, in memory at once (`learned`) and then in the file, `mark`; a VPN only one that this run has offered and that carries everything at that moment, `hold` / `take_hold`; of two choices the one pressed later counts), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
    the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json` (on Windows both have the directory's own rights), with the empty
    `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, is gone
    or holds nothing while `gate.held` stands means closed, never direct. A stop over a hold that could not be written there is an empty `gate.stop`. It is read before the engine's session is made, and that
    session has its way out from the gate alone (`session_options`, `egress/gate.rs`). A bridge without the lock, or with `--no-cache`,
-   obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else. The login is in no answer, no error and no log line.
+   obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else; and `<data>/dht.held`, which holds a hash of the VPN the DHT table was last used behind (never its name), so that another node id is made when that changes (`dht_as_held` in `lib.rs`). The login is in no answer, no error and no log line.
    A sixth is the book of what other Motes asked this one to download (`wants.rs`, #280), `<data>/wants.json`, owner-only: per request the
    pair, the hash, a name, the size it expects, file numbers, the time, the state and whether the owner said yes (one that was taken back stays a day, for the owner only), and per torrent and file whose the bytes are; never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
    are off, off and none in every file without them. They, and every change to a request (`/wants`), are taken only from this bridge's own computer (`own_computer`).
@@ -342,7 +342,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    contract is `bridge/API.md`; change it with the code. A new place that opens a socket, looks a name up, makes an HTTP client
    or starts a program needs a row in the tables of `egress/sources.rs`, with whose traffic it is; code under `bridge/src/net/` never gets one.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `already` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `parse_ask` / `own_computer` in `egress/ask.rs`, `press` / `carry_out` / `write` / `keep` / `reread` / `look_again` / `turn` / `run` / `by` / `learned` / `marked` / `with_marks_of` / `prove` / `tried` in `egress/gate.rs`, `Watch` / `find` / `may_be_stored` in `egress/proxied.rs`, `public_name` / `decide_trackers_by_form` in `netguard.rs`, `may` / `port_allowed` / `checked` in `egress/stream.rs`, the networks' `source_ok` / `folder_ok` / `name_ok` / `query_ok` / `size_ok` in `net/rules.rs`, `Item::make` / `Item::parse` / `begins_right` in `net/item.rs`, `Asker::parse` / `Handles::get` in `net/handles.rs`, `parse` in `net/settings.rs`, `NetGate::end` in `net/driver.rs`, `can_read` in `net/layer.rs`, `body` / `item_ask` / `document` in `net/api.rs`, `judge` / `same` in `egress/watch.rs`, `shape` / `asks` / `possible` in `hello.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `already` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `parse_ask` / `own_computer` in `egress/ask.rs`, `press` / `carry_out` / `asked` / `keep` / `reread` / `look_again` / `turn` / `run` / `by` / `learned` / `marked` / `with_marks_of` / `prove` / `tried` in `egress/gate.rs`, `Watch` / `find` / `may_be_stored` in `egress/proxied.rs`, `public_name` / `decide_trackers_by_form` in `netguard.rs`, `may` / `port_allowed` / `checked` in `egress/stream.rs`, the networks' `source_ok` / `folder_ok` / `name_ok` / `query_ok` / `size_ok` in `net/rules.rs`, `Item::make` / `Item::parse` / `begins_right` in `net/item.rs`, `Asker::parse` / `Handles::get` in `net/handles.rs`, `parse` in `net/settings.rs`, `NetGate::end` in `net/driver.rs`, `can_read` in `net/layer.rs`, `body` / `item_ask` / `document` in `net/api.rs`, `hold` / `may_hold` / `may_proxy` / `take_hold` / `carries` / `sent` in `egress/gate.rs`, `from` / `here` in `egress/bound.rs`, `answer` / `records` / `question` / `order` in `egress/dns.rs`, `dht_as_held` in `lib.rs`, `judge` / `same` / `offer` / `likely` and `Looks`' `add` / `turned` / `forgive` in `egress/watch.rs`, the `kind` of `egress/sample_*.rs`, `shape` / `asks` / `possible` in `hello.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -679,13 +679,15 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 through the proxy? `TARGETS`, and what counts as failed or unknown; tested), sample_*.rs (the look itself, per system: the adapters,
                 which way a socket connected to `PROBES` would leave, and being told of a change; it sends nothing), tie.rs (a socket tied to an
                 adapter; tested on loopback), proxied.rs (the watch over the proxy: greetings, pauses, tampering checks; trying one out
-                before it is stored; tested against `testkit` in paused time), the others hold a comment that says what comes there
+                before it is stored; tested against `testkit` in paused time), bound.rs (the watch over the chosen VPN, and the gate's own sockets tied to it), dns.rs (names under a
+                VPN hold, asked through it and never of the system; tested)
                 net/ networks beside BitTorrent (#293), the feature `networks`: layer.rs does the work for all of them (sign-in, searches,
                 lists, items, the one place that fetches their files, waiting reads), api.rs the routes and where the rest of the bridge asks
                 it, driver.rs the trait and all that a driver gets, facts.rs what a network is and which endings may be fetched, rules.rs the limits on what strangers send,
                 handles.rs, id.rs, item.rs (`<cache>/<id>/item.json`), ranges.rs, settings.rs, registry.rs (one line each); drivers/ one
-                directory each, `example` for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
-                testnet.rs the scripted server behind `example`, in tests and with the feature `test-drivers` only
+                directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
+                testnet.rs the scripted servers behind `example` and `shelf`, in tests and with the feature `test-drivers` only; testnet_bridge.rs a whole bridge
+                around a driver, asked over its routes (tests off Windows)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 egress/names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
@@ -781,6 +783,7 @@ scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/app-release.mjs   the app's version code and the signed note about its newest version (tested; android-release.yml)
 scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)
+scripts/driver-alone.mjs fails a pull request that brings a network's driver and changes more in bridge/src/net/ than that driver and its own lines in the two lists (tested; CI)
 scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library, which Google Play forbids, and is in every released desktop program, or no installed bridge could update again (tested; CI)
 scripts/play-clean.mjs   the app's own updater is not in the built Google Play version, and is in the one from GitHub (tested; CI)
 scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
@@ -962,6 +965,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
 
+* **Held to a VPN** (`egress/bound.rs`, `dns.rs`, `gate.rs`): never run with a real VPN, and switched off until then (`HOLD`). Run in tests, and on a Linux
+  runner with an adapter where nobody answers, so open TCP connections at a drop were not. What cannot be closed: another program can turn a tied connection
+  round (split tunnelling by program). That is seen only once the connection, or a plugin's request, has gone out; then the gate stays closed until the VPN was gone and is back,
+  the owner goes on or chooses it again, or the bridge starts anew; from the second time in a run on only the owner or a new start opens it. A plugin's request is
+  compared only when an answer came, the engine's requests to `http` trackers never. What is a VPN is a guess: PPP, phone cards, and Ethernet or Wi-Fi adapters that
+  Windows does not call hardware and whose description names no tunnel are "cannot tell".
 * **Torrents through a SOCKS5 proxy** (`egress/proxied.rs`, `gate.rs`): run in tests only, against the fake proxy of `socks.rs` on
   127.0.0.1, with the engine and the real HTTP client; never against a real proxy, and whether the five built-in `http` trackers answer was not
   tried. The page's form was not run against a bridge with a real proxy either. What cannot be closed: a proxy on this computer or in the home network looks names up from there,
