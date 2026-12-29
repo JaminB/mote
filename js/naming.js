@@ -304,7 +304,7 @@ const FORMAT_TAG = /\b(?:mp3|flac|aac|m4a|ogg|opus|alac|lossless|\d{3}\s?kbps|v0
 const YEAR_RANGE = /(?:19|20)\d{2}\s*[-–]\s*(?:(?:19|20)?\d{2})\b/
 // a word like "Collection" marks a wrapper only beside brackets, a year range or a format: "The Singles" is a band.
 // A bare "Albums" is one only under another folder, which is then the artist's.
-function isWrapper (d, inner = false) {
+export function isWrapper (d, inner = false) {
   const t = unbracket(cleanName(d))
   return WRAP_RX.test(d) || FORMAT_DIR.test(d) || !t ||
     (WRAP_WORD.test(d) && (/[[(]/.test(d) || YEAR_RANGE.test(d) || FORMAT_TAG.test(d))) ||

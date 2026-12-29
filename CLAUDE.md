@@ -513,6 +513,8 @@ js/netitem.js   library items that are no torrent (`nw`): what an item is fetche
                 library of 0.10.2, `test/old-page.js`)
 js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), every sentence made from them, a manifest's
                 networks in the dialog, which networks appear, a network's last plugin leaving, those left on at a bridge that did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
+js/copies.js    the rows of a network search as albums and songs: which copy is which person's, its quality from the file's own facts, the order
+                they are picked in, the words for why (pure; nothing shows it yet) (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,
                 net rows; over given functions, so tested with `test/network-bridge.js`, a scripted stand-in of the bridge's layer (tested)
 js/plugin-proxy.js  `mote.proxy` for plugins: who may have free proxies tried or suggest one and when, what the plugin is told, the dialog's words (tested)
