@@ -96,7 +96,7 @@ Its items also appear in your own sections, marked with that library's name. The
 
 Opening or playing an item adds it to your library, and **this computer fetches it from peers itself**: nothing is copied from the other Mote, unless you turn on playing from your other Motes (below). **warm** and **keep** on such an item's page (marked **on** and that library's name) add it to your library too, and fetch it whole to this computer ([Keep files on disk](files.md#keep-files-on-disk)). Items that only a linked library has are not looked up online, get no [stream health](playing.md#stream-health) and are not shown to plugins until you open or add them.
 
-When the other Mote cannot be reached, its page says it is not answering, with **try again**. It may be off, on another network, or have a new address. If its address changed, make a new link there under **sharing**, or, for one connected from **nearby**, open **nearby**: it is found again by itself. If neither helps, see [VPNs, kill switches and Tailscale](troubleshooting.md#vpns-kill-switches-and-tailscale).
+When the other Mote cannot be reached, its page says it is not answering, with **try again**. It may be off, on another network, or have a new address. If its address changed, make a new link there under **sharing**, or, for one connected from **nearby**, open **nearby**: it is found again by itself. From away it needs Tailscale on both, see [Reaching this Mote from away](troubleshooting.md#reaching-this-mote-from-away). If neither helps, see [VPNs, kill switches and Tailscale](troubleshooting.md#vpns-kill-switches-and-tailscale).
 
 ## Play from your other Motes
 
