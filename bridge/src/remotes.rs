@@ -850,6 +850,54 @@ async fn sealed_once(
     Ok(plain)
 }
 
+/// One sealed request to download something there (`want_ask.rs`), the way the pair's list goes. `sealed` makes one
+/// for each address, since a counter counts once. -> the request that was answered, the status and the answer as sent.
+pub async fn send_want(
+    scope: Scope,
+    h: &crate::nearby::Host,
+    tailscale: Option<bool>,
+    sealed: impl Fn() -> Option<(crate::wants::Request, Vec<u8>)>,
+    within: Duration,
+) -> Result<(crate::wants::Request, u16, Vec<u8>), RelayErr> {
+    use crate::nearby::{hex, SEAL_EXTRA};
+    let ask = |ip| {
+        let made = sealed();
+        async move {
+            if !dest_allowed(scope, ip, h.port) {
+                return Err(RelayErr::Blocked);
+            }
+            let (r, body) = made.ok_or(RelayErr::Unreachable)?;
+            let url = format!(
+                "http://{ip}:{}/pair/{}/want?e={}&c={}&n={}&m={}",
+                h.port,
+                h.pid,
+                hex(&r.epoch),
+                r.counter,
+                hex(&r.nonce),
+                hex(&r.tag(&h.secret)),
+            );
+            let mut res = client()?
+                .post(url)
+                .header("content-type", "application/octet-stream")
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| transport(&e))?;
+            let status = res.status().as_u16();
+            let mut out = Vec::new();
+            while let Some(c) = res.chunk().await.map_err(|e| transport(&e))? {
+                if out.len() + c.len() > crate::wants::ANSWER_MAX + SEAL_EXTRA {
+                    return Err(RelayErr::BadAnswer);
+                }
+                out.extend_from_slice(&c);
+            }
+            Ok((r, status, out))
+        }
+    };
+    let ((r, status, out), _) = first_of(&attempts(h.ip, h.alt, tailscale), within, ask).await?;
+    Ok((r, status, out))
+}
+
 /// The first address of a kind a bridge gives for itself (`addrs` in its list, the first 4).
 fn said(list: &[u8], kind: impl Fn(Ipv4Addr) -> bool) -> Option<Ipv4Addr> {
     let v: Value = serde_json::from_slice(list).ok()?;

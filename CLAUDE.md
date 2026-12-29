@@ -701,6 +701,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 (tested in process on 127.0.0.1; tests never broadcast)
                 wants.rs what other Motes asked this one to download: the wire, the book and its states, wants.json (tested)
                 want_host.rs the door for such a request (`POST /pair/{pid}/want`), and the one place that keeps the book and saves it
+                want_ask.rs asking another Mote to download there: sealed, only where its list said `fetch`, its book checked before the page gets it (tested on 127.0.0.1)
                 steady.rs sharing and the UDP port come up by themselves: when to try again, what to log, `waiting` (tested)
                 playlink.rs play links: a code that makes one device a pair that may play; both sides' protocol (tested)
                 meet.rs the meeting point: which STUN request is answered, to whom, how often, `/bridge`'s `meet` (tested)

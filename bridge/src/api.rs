@@ -36,6 +36,8 @@
 //!   POST   /{token}/remotes/play          open another bridge's play link (playlink.rs)
 //!   PUT|DELETE /{token}/remotes/{id}      rename, forget
 //!   GET    /{token}/remotes/{id}/list     that bridge's list, asked for and checked
+//!   GET|POST /{token}/remotes/{id}/wants  what this bridge asked that one to download; ask it for more
+//!   DELETE /{token}/remotes/{id}/wants/{rid}  take a request back
 //!   GET|PUT /{token}/nearby               bridges nearby: visibility, requests, who is allowed (nearby.rs)
 //!   POST   /{token}/nearby/search         look for bridges on this network
 //!   POST   /{token}/nearby/ask            ask one that was found; DELETE /nearby/ask/{id} stops asking
@@ -244,6 +246,13 @@ pub fn router(app: Arc<App>) -> Router {
                 .layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
         .route("/{token}/remotes/{id}/list", get(remotes_relay_list))
+        .route(
+            "/{token}/remotes/{id}/wants",
+            get(there_look)
+                .post(there_ask)
+                .layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route("/{token}/remotes/{id}/wants/{rid}", delete(there_drop))
         .route(
             "/{token}/nearby",
             get(nearby_get)
@@ -4307,6 +4316,7 @@ async fn remotes_relay_list(
         // what it lends this bridge (`"relay": 1`) and which torrents: memory only
         if let Ok((b, _)) = &r {
             app.pull.note_list_since(&h.id, b, since);
+            app.asker.note_list(&h, b);
         }
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
@@ -4377,6 +4387,60 @@ async fn remotes_relay_list(
         }
         Err(e) => relay_err(e),
     }
+}
+
+/// One request to download on another Mote (`want_ask.rs`), and that Mote's book. A link's bridge has no way to be
+/// asked: 409.
+async fn there(app: &App, id: &str, op: Value) -> Response {
+    use crate::want_ask::Fail;
+    let Some(h) = paired_host(app, id) else {
+        return match remote_of(app, id) {
+            Ok(_) => jerr(
+                StatusCode::CONFLICT,
+                "a bridge known by a link cannot be asked",
+            ),
+            Err(r) => r,
+        };
+    };
+    let lan = crate::remotes::Scope::Lan;
+    match app.asker.ask(lan, &h, on_tailscale(), &op).await {
+        Ok(book) => Json(book).into_response(),
+        Err(Fail::NotAllowed) => jerr(StatusCode::FORBIDDEN, "refused"),
+        Err(Fail::Unreachable) => jerr(StatusCode::BAD_GATEWAY, "unreachable"),
+        Err(Fail::BadAnswer) => jerr(StatusCode::BAD_GATEWAY, "bad answer"),
+        Err(Fail::Busy(w)) => {
+            let v = json!({ "error": "too many requests", "busy": w });
+            (StatusCode::TOO_MANY_REQUESTS, Json(v)).into_response()
+        }
+    }
+}
+
+async fn there_look(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+    there(&app, &id, json!({ "v": 1, "op": "look" })).await
+}
+
+async fn there_ask(State(app): S, Path((_t, id)): Path<(String, String)>, body: Bytes) -> Response {
+    let Some((op, want)) = crate::want_ask::ask_body(&body) else {
+        return jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"hash", "name", "len"?, "files"?}"#,
+        );
+    };
+    // its name and its hash stay on this computer
+    if crate::store::asked::known(&app, &want).private {
+        return jerr(StatusCode::CONFLICT, "private");
+    }
+    there(&app, &id, op).await
+}
+
+async fn there_drop(
+    State(app): S,
+    Path((_t, id, rid)): Path<(String, String, String)>,
+) -> Response {
+    if crate::nearby::unhex::<8>(&rid).is_none() {
+        return jerr(StatusCode::NOT_FOUND, "that request is gone");
+    }
+    there(&app, &id, json!({ "v": 1, "op": "drop", "rid": rid })).await
 }
 
 #[cfg(test)]
@@ -6210,6 +6274,56 @@ mod tests {
         let gone = unpair_now(&app, cell, pid, false);
         assert_eq!(gone.status(), StatusCode::NO_CONTENT);
         assert!(host.read(|w| w.is_empty()), "with the pair");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The page's routes to ask another Mote: which can be asked, and what stays here.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_bridge_that_allowed_this_one_is_asked() {
+        let key = format!("p{}", "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, mut app) = lending_app("there", &key).await;
+        let guest = crate::remotes::NewRemote {
+            ip: Ipv4Addr::LOCALHOST,
+            port: 6683,
+            key,
+            name: "Den".into(),
+            alt: None,
+        };
+        let mut remotes = crate::remotes::Remotes::default();
+        assert!(remotes.put(&guest, "Den", "guest".into(), 1).is_ok());
+        Arc::get_mut(&mut app).unwrap().remotes = Some(Mutex::new(remotes));
+        // this machine's own address: a request to it is refused before a connection
+        let h = crate::want_ask::tests::host_at(6683, [0xab; 32], "p0000009");
+        let cell = app.nearby.as_ref().unwrap();
+        cell.lock().unwrap().data.hosts.push(h.clone());
+        let look = |id: &str| there_look(State(app.clone()), Path((String::new(), id.into())));
+        let info = b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1ee";
+        let id = crate::store::test_support::test_register(&app, info).await;
+        let ask = |hash: String| {
+            let b = json!({ "hash": hash, "name": "A film" }).to_string();
+            there_ask(
+                State(app.clone()),
+                Path((String::new(), "h1".into())),
+                b.into(),
+            )
+        };
+        let said = |r: Response| async {
+            let code = r.status().as_u16();
+            let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            let b = String::from_utf8(b.to_vec()).unwrap();
+            assert!(!b.contains("abab") && !b.contains("p0000009"), "{b}");
+            (code, b)
+        };
+        assert_eq!(said(look("guest").await).await.0, 409);
+        assert_eq!(said(look("nobody").await).await.0, 404);
+        app.asker.note_list(&h, b"{}");
+        assert_eq!(said(look("h1").await).await.0, 403);
+        app.asker.note_list(&h, br#"{"fetch":1}"#);
+        let (code, b) = said(ask(id.info_hash().as_string()).await).await;
+        assert_eq!((code, b.as_str()), (409, r#"{"error":"private"}"#));
+        assert_eq!(said(ask("11".repeat(20)).await).await.0, 502);
+        assert_eq!(said(ask("11".into()).await).await.0, 400);
         let _ = std::fs::remove_dir_all(&d);
     }
 

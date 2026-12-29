@@ -2047,6 +2047,20 @@ When a bridge that allowed this one answers at none of its addresses, this bridg
 once by itself (0.10; while `discover` is on, at most once in 5 minutes, none while another search runs), tries at most
 3 answers with that bridge's `bid` (one from an address), and keeps the address where its sealed list opened. The request that found it
 missing still answers `502`; the next one finds it. For a link nothing is searched: its key is never sent to an address a search found.
+#### `GET`, `POST /{token}/remotes/{id}/wants`, `DELETE /{token}/remotes/{id}/wants/{rid}` (0.11)
+
+What this bridge asked that one to download (`want_ask.rs`). Only for a bridge that allowed this one (`via: "nearby"`) and whose last list
+said `"fetch": 1`; the request goes as its list does, sealed, to the same addresses, and nothing is stored here. The other side is under
+[Downloading for another Mote](#downloading-for-another-mote-011).
+
+- `GET` looks. A look within 2 s gets the last answer again.
+- `POST {"hash", "name", "len"?, "files"?}` (exactly these) asks for a torrent, or for these file numbers of it (at most 64, ascending). `409` `private` for a torrent
+  this bridge knows to be private: nothing is sent.
+- `DELETE` takes a request back.
+
+All three answer that bridge's book, `{"ask", "room", "wants": [...]}` with the lines and states listed there, checked strictly. Else: `403` `refused` (this one may not ask, or no longer),
+`404` no such bridge, `409` one known by a link, `429` with `"busy"` (`open`, `burst`, or `now`: try again), `502` `unreachable` or `bad answer`. All within 10 s.
+
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
 
@@ -2295,7 +2309,7 @@ Sealed: exactly one whole piece (the last one may be short).
 ### Downloading for another Mote (0.11)
 
 `wants.rs`, `want_host.rs`, `store/asked.rs`. A pair whose `fetch` the owner turned on can ask this bridge to download a torrent into its
-cache. No Mote asks yet. The page gives the permission and shows the requests (`js/wants.js`).
+cache. The page gives the permission and shows the requests (`js/wants.js`).
 
 #### `POST /pair/{pid}/want?e=&c=&n=&m=`
 
@@ -2358,7 +2372,7 @@ A pair's list says `"fetch": 1` while it may ask (beside `relay`, outside the et
 #### `GET /{token}/wants`
 
 What other Motes asked for: `{"wait", "new", "wants": [...], "left": [...]}`. `wants` has every request of every pair with the pair's name (`who`); one that its asker took back stays here for a day (`no`, `withdrawn`; the latest 128 of each pair), counts in no limit, is never in the asker's
-own book, and cannot be removed. `left` has the torrents with something
+own book, and cannot be removed. `new` on a request: it began since the owner last looked; `new` beside `wait` counts them. `left` has the torrents with something
 that was asked for by a request no book has any more. `409` where nothing can be asked.
 
 The changes below answer the same, are saved to `wants.json` first, and are taken only from a page on the computer the bridge runs on (else `403`). `404` for an id that is gone.

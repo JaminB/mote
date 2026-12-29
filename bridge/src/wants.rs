@@ -303,6 +303,20 @@ pub enum Why {
     Withdrawn,
 }
 
+/// Every reason its asker can read beside `no`.
+pub const NOS: [&str; 10] = [
+    "refused",
+    "private",
+    "room",
+    "full",
+    "nofiles",
+    "nodetails",
+    "expired",
+    "removed",
+    "cleared",
+    "off",
+];
+
 impl Why {
     pub fn word(self) -> &'static str {
         match self {
@@ -1643,7 +1657,7 @@ impl Wants {
                 json!({ "rid": hex(&l.rid), "pid": l.pid, "who": names(&l.pid), "h": hex(&l.hash.0),
                         "said": l.said, "real": l.real, "len": l.len, "at": l.at, "state": state,
                         "why": why, "done": l.done, "total": l.total, "taken": run && !here,
-                        "here": here })
+                        "here": here, "new": l.fresh })
             })
             .collect();
         let left = |(h, m): (&[u8; 20], &Mark)| {
@@ -3285,7 +3299,10 @@ mod tests {
         w.details(&r, &files(&[(9, 0)]), &room(99));
         w = again(&w);
         assert_eq!(w.counts(), (0, 1));
+        let new = |w: &Wants| w.owners_view(&|_| None)["wants"][0]["new"].clone();
+        assert_eq!(new(&w), true);
         w.seen();
+        assert_eq!(new(&w), false);
         assert_eq!(w.counts(), (0, 0));
     }
 

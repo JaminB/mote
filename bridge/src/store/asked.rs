@@ -1196,6 +1196,20 @@ mod tests {
             panic!("no epoch")
         }
 
+        /// The share listener's routes behind a real connection, for the asking side.
+        async fn door(app: &Arc<App>) -> u16 {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            let a = app.clone();
+            let r =
+                axum::Router::new().fallback(move |u: axum::http::Uri, b: axum::body::Bytes| {
+                    let a = a.clone();
+                    async move { send(&a, &u.to_string(), plain(), b.to_vec()).await }
+                });
+            tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
+            port
+        }
+
         async fn asks(app: &Arc<App>, pid: &str, h: Id20, f: Value) -> Value {
             let mut op = json!({ "v": 1, "op": "ask", "h": hex(h), "n": "said" });
             if !f.is_null() {
@@ -2011,6 +2025,42 @@ mod tests {
             assert_eq!(state(&app, A, id), "fetching");
             assert!(!app.store.entry(&hex(ids[0])).unwrap().cached);
             assert_eq!(have(&app, ids[1]), kb(&[40]));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        /// Both sides of it: `want_ask.rs` asks over a connection, `want_host.rs` answers.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn ask_look_and_drop_go_round() {
+            use crate::{remotes::Scope, want_ask as wa};
+            let (d, app) = app("round", 1 << 30).await;
+            let (_, id) = info_of(&d, &[("a.mkv", vec![1u8; 48 * KB])]);
+            let h = wa::tests::host_at(door(&app).await, [1; 32], A);
+            let me = wa::Asker::default();
+            me.note_list(&h, br#"{"v":1,"torrents":[],"fetch":1}"#);
+            let to = Scope::TestLoopback;
+            let body = json!({ "hash": hex(id), "name": "A film", "files": [0] }).to_string();
+            let (op, _) = wa::ask_body(body.as_bytes()).unwrap();
+            let b = me.ask(to, &h, Some(false), &op).await.unwrap();
+            let l = &b["wants"][0];
+            assert_eq!((&l["n"], &l["h"]), (&json!("A film"), &json!(hex(id))));
+            assert_eq!(l["state"], "line");
+            assert_eq!(b["ask"], false);
+            let look = json!({ "v": 1, "op": "look" });
+            let again = me.ask(to, &h, Some(false), &look).await.unwrap();
+            assert_eq!(again, b, "the answer just had");
+            let op = json!({ "v": 1, "op": "drop", "rid": l["rid"] });
+            let b = me.ask(to, &h, Some(false), &op).await.unwrap();
+            assert_eq!(b["wants"], json!([]));
+            // no longer allowed there
+            {
+                let mut n = app.nearby.as_ref().unwrap().lock().unwrap();
+                let off = PairChange::Fetch(false);
+                n.set_fetch(A, off, |_| Ok::<_, ()>(())).unwrap();
+            }
+            assert_eq!(
+                me.ask(to, &h, Some(false), &op).await,
+                Err(wa::Fail::NotAllowed)
+            );
             let _ = std::fs::remove_dir_all(&d);
         }
 
