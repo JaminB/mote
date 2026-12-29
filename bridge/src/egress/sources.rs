@@ -85,6 +85,12 @@ const MAY_NETWORK: &[Row] = &[
         "the share listener and UDP 6683; `POST /fetch`, a plugin's",
     ),
     (
+        "egress/proxied.rs",
+        &["TcpStream", "names::lookup"],
+        "-",
+        "the watch over the proxy: to the proxy alone, and its own name",
+    ),
+    (
         "fetch.rs",
         &["Client", "names::lookup"],
         "P, U",
