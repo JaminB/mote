@@ -350,6 +350,23 @@ async fn a_bridge_that_starts_again_and_again_makes_three_names_and_waits() {
         (3, &json!("too-many-names"))
     );
 
+    // times to come, of a clock that was set back, are now: once, not at each start
+    k.beat.abort();
+    k.net.stop();
+    let mut v = file(&k);
+    let far = made[0].as_u64().unwrap() + 1_000_000;
+    v["made"] = json!([far, far, far]);
+    super::settings::save(&k.dir.join("data"), "example", &v).unwrap();
+    k.net = start(&k);
+    k.beat = beating(&k.net, &k.starved);
+    k.state("refused").await;
+    let then = now(&k)["retryAt"].clone();
+    assert!(then.as_u64().unwrap() < far);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    restart(&mut k);
+    k.state("refused").await;
+    assert_eq!(now(&k)["retryAt"], then);
+
     // once there may be one it goes on by itself
     k.beat.abort();
     k.net.stop();

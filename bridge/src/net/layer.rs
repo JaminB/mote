@@ -768,20 +768,24 @@ impl Net {
         if f.account == super::facts::AccountKind::None {
             return Ok(None);
         }
-        {
+        let (now, at) = {
             let mut st = self.st();
             let who = &mut st.nets[n].who;
             if let Some(l) = who.login() {
                 return Ok(Some(l));
             }
             let (now, at) = (unix(), who.next_name(unix()));
-            if at > now {
-                return Err(("too-many-names", Some(at)));
+            if at <= now {
+                who.count_name(now);
             }
-            who.count_name(now);
-        }
+            (now, at)
+        };
+        // also when there may be none: times that a clock set back has moved must not move again at the next start
         let me = self.clone();
         let saved = tokio::task::spawn_blocking(move || me.save_settings(n)).await;
+        if at > now {
+            return Err(("too-many-names", Some(at)));
+        }
         let no = ("no-name", None);
         let form = f.name_form.as_ref().filter(|_| saved.unwrap_or(false));
         let pass = super::account::password().ok_or(no)?;
