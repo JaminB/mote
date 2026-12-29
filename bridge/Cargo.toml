@@ -82,8 +82,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 # same commit. So does librqbit-dualstack-sockets, which makes every socket of the engine: the patch gives it a way out
 # that can be shut (`WayOut`), and lets the engine send nothing while it is. Both lines name one commit. Drop this when a published librqbit has it.
 [patch.crates-io]
-librqbit = { git = "https://github.com/JaminB/rqbit", rev = "b1f73a8085b6411e622297fc03350e4a02bc4d15" }
-librqbit-dualstack-sockets = { git = "https://github.com/JaminB/rqbit", rev = "b1f73a8085b6411e622297fc03350e4a02bc4d15" }
+librqbit = { git = "https://github.com/JaminB/rqbit", rev = "d37df14d8209551eea441d756a9b231963a98c0f" }
+librqbit-dualstack-sockets = { git = "https://github.com/JaminB/rqbit", rev = "d37df14d8209551eea441d756a9b231963a98c0f" }
 
 # The library in Mote's Android app: the same lock file and the same librqbit. A plain `cargo build` here leaves it out.
 [workspace]
