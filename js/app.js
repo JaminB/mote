@@ -700,7 +700,7 @@ function lineFocus (L, { at, onLine = false }) {
 
 /* ---- asking another Mote to download something there (js/there.js decides and words it) ---- */
 // books: what each said last, by its id; at: when it was asked; none of it is stored
-const TH = { books: new Map(), at: new Map(), busy: new Set(), n: 0, got: new Map() }
+const TH = { books: new Map(), at: new Map(), busy: new Set(), n: 0, got: new Map(), moved: -Infinity } // moved: when a row of the list last did
 const thereMotes = () => engine.mode === 'bridge' ? askable({ here: C.state?.remotes?.asks === true, remotes: R.list, listings: R.listings, status: R.status, books: TH.books }) : []
 const entryAt = hh => lib.get(hh) || merged().byHash?.get(hh)
 // refs: as pressDisk's
@@ -759,8 +759,9 @@ function drawThereLine (L, motes, offered) {
     return !at || (at.state === 'no' && Date.now() - at.at * 1000 > DAY) ? [] : [{ m, ...askedWords(at, m.name) }].map(x => ({ ...x, words: namedWords(x.words, m.name, motes.length > 1) }))
   })
   const note = offered ? askNoteNow(motes) : ''
-  const sig = JSON.stringify([rows.map(r => [r.m.id, r.words, r.press, r.m.reach]), note])
-  if (sig === L.thereSig) return
+  // the words change every few seconds: the buttons stay, so a press on its way is not lost
+  const sig = JSON.stringify([rows.map(r => [r.m.id, r.press, r.m.reach]), note])
+  if (sig === L.thereSig) return rows.forEach((r, n) => setText(L.there.children[n].firstChild, r.words))
   L.thereSig = sig
   const fk = L.there.contains(document.activeElement) ? document.activeElement.dataset.k : null
   L.there.replaceChildren(...rows.map(({ m, words, press }) => h('p', {}, h('span', {}, words),
@@ -782,14 +783,18 @@ function openThere (btn, L) {
 function thereList (id) {
   const m = thereMotes().find(x => x.id === id)
   if (!m?.book || (!m.book.lines.length && !m.room)) return null
-  return h('section', { class: 'dsec', id: 'asked-there', data: { id } }, h('h2', {}, THERE_TEXT.title), h('div', { class: 'thereb' }, thereRows(m)))
+  const box = h('section', { class: 'dsec', id: 'asked-there' }, h('h2', {}, THERE_TEXT.title), h('div', { class: 'thereb' }, thereRows(m)))
+  box.sig = thereSig(m)
+  return box
 }
+// what a row is made of, without the words that change every few seconds
+const thereSig = m => JSON.stringify([m.reach, m.room, m.book.lines.map(l => { const w = askedWords(l, m.name); return [l.rid, l.name, w.press, w.fraction !== null] })])
 function thereRows (m) {
   return [m.room && h('p', { class: 'small' }, THERE_TEXT.left(m.room)),
     m.book.lines.length > 0 && h('div', { class: 'list' }, m.book.lines.map(l => {
       const { words, press, fraction } = askedWords(l, m.name)
       const name = l.name || nameOf(l.hash) || WANT_TEXT.noName
-      const run = () => changeThere(m, [() => press === 'back' ? engine.remotes.takeBack(m.id, l.rid) : engine.remotes.ask(m.id, { hash: l.hash, name, ...(l.files && { files: l.files }) })], press === 'back' ? THERE_TEXT.back : THERE_TEXT.asked(m.name))
+      const run = () => pressOk(TH.moved, performance.now()) && changeThere(m, [() => press === 'back' ? engine.remotes.takeBack(m.id, l.rid) : engine.remotes.ask(m.id, { hash: l.hash, name, ...(l.files && { files: l.files }) })], press === 'back' ? THERE_TEXT.back : THERE_TEXT.asked(m.name))
       return h('div', { class: 'row want' },
         h('div', { class: 'rmain' }, lib.has(l.hash) ? h('a', { class: 'rt', href: href.torrent(l.hash) }, name) : h('span', { class: 'rt' }, name),
           h('div', { class: 'rs' }, h('span', {}, whenLine({ who: '', at: l.at }, words))),
@@ -805,8 +810,16 @@ function drawThereList () {
   const m = thereMotes().find(x => x.id === r.id)
   if (!box !== !thereList(r.id)) return showRemote({ quiet: true })
   if (!box) return
-  const sig = JSON.stringify([m.reach, m.room, m.book.lines])
-  if (sig === box.sig) return
+  const rows = m.book.lines.map(l => askedWords(l, m.name))
+  const sig = thereSig(m)
+  if (sig === box.sig) {
+    box.querySelectorAll('.row').forEach((el, n) => {
+      setText(el.querySelector('.rs span'), whenLine({ who: '', at: m.book.lines[n].at }, rows[n].words))
+      if (rows[n].fraction !== null) el.querySelector('.meter i').style.width = (rows[n].fraction * 100).toFixed(1) + '%'
+    })
+    return
+  }
+  TH.moved = performance.now()
   box.sig = sig
   const fk = box.contains(document.activeElement) ? document.activeElement.dataset.k : null
   box.querySelector('.thereb').replaceChildren(...thereRows(m).filter(Boolean))
