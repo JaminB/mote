@@ -52,7 +52,11 @@ fn route(add: bool, prefix: &str, i: &Info, metric: u32, scoped: bool) {
     let verb = if add { "add" } else { "delete" };
     sh(&if cfg!(windows) {
         let m = if add { format!("metric={metric} ") } else { String::new() };
-        format!("netsh interface {} {verb} route {prefix} interface={} {m}store=active", if six { "ipv6" } else { "ipv4" }, i.index)
+        format!(
+            "netsh interface {} {verb} route {prefix} interface={} {m}store=active",
+            if six { "ipv6" } else { "ipv4" },
+            i.index
+        )
     } else if cfg!(target_os = "macos") {
         let s = if scoped { format!("-ifscope {}", i.name) } else { String::new() };
         format!("route -n {verb} {} {prefix} -interface {} {s}", if six { "-inet6" } else { "-inet" }, i.name)
@@ -68,7 +72,11 @@ fn defaults(add: bool, i: &Info) {
 }
 fn up(on: bool, i: &Info) {
     sh(&if cfg!(windows) {
-        format!("netsh interface set interface name=\"{}\" admin={}", i.name, if on { "enabled" } else { "disabled" })
+        format!(
+            "netsh interface set interface name=\"{}\" admin={}",
+            i.name,
+            if on { "enabled" } else { "disabled" }
+        )
     } else if cfg!(target_os = "macos") {
         format!("ifconfig {} {}", i.name, if on { "up" } else { "down" })
     } else {
@@ -111,7 +119,13 @@ async fn both(lab0_v6: bool) -> (Tun, Tun) {
 /// Whose address is it? The runner's own is not printed.
 fn whose(a: IpAddr) -> String {
     let a = a.to_canonical();
-    let n = [(IpAddr::from(L0), "lab0"), (IpAddr::from(L0B), "lab0"), (L1.into(), "lab1"), (six(0).into(), "lab0"), (six(1).into(), "lab1")];
+    let n = [
+        (IpAddr::from(L0), "lab0"),
+        (IpAddr::from(L0B), "lab0"),
+        (L1.into(), "lab1"),
+        (six(0).into(), "lab0"),
+        (six(1).into(), "lab1"),
+    ];
     match n.iter().find(|x| x.0 == a) {
         Some(x) => x.1.into(),
         None if a.is_unspecified() => "any".into(),
@@ -132,8 +146,18 @@ impl Line<'_> {
     fn print(&self, result: &str, port: u16, since: u128) {
         println!(
             "R|{}|{}|{:?}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}",
-            self.scene, self.step, self.fam, self.tie, self.what, self.to, result,
-            seen("lab0", port, since), seen("lab1", port, since), port, since, now()
+            self.scene,
+            self.step,
+            self.fam,
+            self.tie,
+            self.what,
+            self.to,
+            result,
+            seen("lab0", port, since),
+            seen("lab1", port, since),
+            port,
+            since,
+            now()
         );
     }
 }
@@ -276,7 +300,14 @@ async fn outgoing(scene: &str, i: &Info) {
     for fam in FAMS {
         for tie in ties(fam) {
             for to in ["one", "two"] {
-                let l = |what| Line { scene, step: "", fam, tie, what, to };
+                let l = |what| Line {
+                    scene,
+                    step: "",
+                    fam,
+                    tie,
+                    what,
+                    to,
+                };
                 tokio::join!(try_connect(l("TCP connect"), i), try_udp(l("UDP send"), i));
             }
         }
@@ -293,10 +324,21 @@ async fn near(i: &Info) {
     });
     for fam in [Fam::V4, Fam::Mapped] {
         for tie in ties(fam).into_iter().chain([Tie::Group]) {
-            let l = |what, to| Line { scene: "near", step: "", fam, tie, what, to };
+            let l = |what, to| Line {
+                scene: "near",
+                step: "",
+                fam,
+                tie,
+                what,
+                to,
+            };
             let (t, p) = (now(), port());
             let r = match socket(fam, false, tie, i, Some(0)).and_then(|s| UdpSocket::from_std(s.into())) {
-                Ok(s) => say(&s.send_to(b"x", SocketAddr::new(on_wire(fam, Ipv4Addr::new(239, 192, 152, 143).into()), p)).await, |_| "sent".into()),
+                Ok(s) => say(
+                    &s.send_to(b"x", SocketAddr::new(on_wire(fam, Ipv4Addr::new(239, 192, 152, 143).into()), p))
+                        .await,
+                    |_| "sent".into(),
+                ),
                 Err(e) => format!("socket: {e}"),
             };
             sleep(MS(300)).await;
@@ -323,7 +365,14 @@ async fn odd(tie: Tie) {
         });
         println!("# {} by name: {}; labx by name: {}", i.name, sys::by_name(&i.name), sys::by_name("labx"));
     }
-    let l = |step, what| Line { scene, step, fam: Fam::V4, tie, what, to: "two" };
+    let l = |step, what| Line {
+        scene,
+        step,
+        fam: Fam::V4,
+        tie,
+        what,
+        to: "two",
+    };
     send(&old, l("renamed", "open UDP: send"), port()).await;
     try_udp(l("renamed", "new UDP send"), &i).await;
     zero.gone().await;
@@ -365,17 +414,33 @@ async fn readdress(tie: Tie) {
     let old = UdpSocket::from_std(socket(Fam::V4, false, tie, &i, Some(0)).unwrap().into()).unwrap();
     let (ls, lu) = listeners(Fam::V4, tie, &i).unwrap();
     if cfg!(windows) {
-        sh(&format!("netsh interface ipv4 set address name={} static {L0B} 255.255.255.0 store=active", i.index));
+        sh(&format!(
+            "netsh interface ipv4 set address name={} static {L0B} 255.255.255.0 store=active",
+            i.index
+        ));
     } else if cfg!(target_os = "macos") {
-        sh(&format!("ifconfig {0} inet {L0B} {L0B} netmask 255.255.255.0 alias; ifconfig {0} inet {L0} delete; ifconfig {0}", i.name));
+        sh(&format!(
+            "ifconfig {0} inet {L0B} {L0B} netmask 255.255.255.0 alias; ifconfig {0} inet {L0} delete; ifconfig {0}",
+            i.name
+        ));
     } else {
-        sh(&format!("ip addr add {L0B}/24 dev {0}; ip addr del {L0}/24 dev {0}; ip -br addr show {0}", i.name));
+        sh(&format!(
+            "ip addr add {L0B}/24 dev {0}; ip addr del {L0}/24 dev {0}; ip -br addr show {0}",
+            i.name
+        ));
     }
     sleep(MS(4000)).await;
     defaults(true, &i);
     sleep(MS(500)).await;
     for step in ["old address kept", "told the new address"] {
-        let l = |what, to| Line { scene, step, fam: Fam::V4, tie, what, to };
+        let l = |what, to| Line {
+            scene,
+            step,
+            fam: Fam::V4,
+            tie,
+            what,
+            to,
+        };
         for (to, p, s) in &mut open {
             let t = now();
             let w = s.write_all(b"hello").await;
@@ -400,14 +465,29 @@ async fn incoming(scene: &str, zero: &Tun, one: &Tun) {
             let (s, u) = match listeners(fam, tie, &zero.info) {
                 Ok(x) => x,
                 Err(e) => {
-                    Line { scene, step: "", fam, tie, what: "TCP listen", to: "" }.print(&format!("socket: {e}"), 0, now());
+                    Line {
+                        scene,
+                        step: "",
+                        fam,
+                        tie,
+                        what: "TCP listen",
+                        to: "",
+                    }
+                    .print(&format!("socket: {e}"), 0, now());
                     continue;
                 }
             };
             let a0: IpAddr = if fam == Fam::V6 { six(0).into() } else { L0.into() };
             let a1: IpAddr = if fam == Fam::V6 { six(1).into() } else { L1.into() };
             for to in ["one", "two"] {
-                let l = |what| Line { scene, step: "", fam, tie, what, to };
+                let l = |what| Line {
+                    scene,
+                    step: "",
+                    fam,
+                    tie,
+                    what,
+                    to,
+                };
                 call_in(l("TCP in by lab0 to lab0"), &s, &u, zero, a0).await;
                 call_in(l("TCP in by lab1 to lab1"), &s, &u, one, a1).await;
                 call_in(l("TCP in by lab1 to lab0's address"), &s, &u, one, a0).await;
@@ -427,8 +507,15 @@ async fn life(tie: Tie) {
         for to in ["one", "two"] {
             let (t, p) = (now(), port());
             let r = connect(fam, tie, &i, SocketAddr::new(dst(fam, to), p)).await;
-            Line { scene, step: "0 start", fam, tie, what: "TCP connect", to }
-                .print(&say(&r, |s| format!("connected from {}", whose(s.local_addr().unwrap().ip()))), p, t);
+            Line {
+                scene,
+                step: "0 start",
+                fam,
+                tie,
+                what: "TCP connect",
+                to,
+            }
+            .print(&say(&r, |s| format!("connected from {}", whose(s.local_addr().unwrap().ip()))), p, t);
             if let Ok(s) = r {
                 open.push((fam, to, p, s));
             }
@@ -448,19 +535,17 @@ async fn life(tie: Tie) {
                 defaults(true, &i);
             }
             "4 gone" => zero.take().unwrap().gone().await,
-            "5 back, other address" => {
-                match Tun::new("lab0", &lab(0, true), L0B, Some(six(0))).await {
-                    Ok(z) => {
-                        println!("# index was {}, is {}", i.index, z.info.index);
-                        defaults(true, &z.info);
-                        zero = Some(z);
-                    }
-                    Err(e) => {
-                        println!("# lab0 did not come back: {e}");
-                        break;
-                    }
+            "5 back, other address" => match Tun::new("lab0", &lab(0, true), L0B, Some(six(0))).await {
+                Ok(z) => {
+                    println!("# index was {}, is {}", i.index, z.info.index);
+                    defaults(true, &z.info);
+                    zero = Some(z);
                 }
-            }
+                Err(e) => {
+                    println!("# lab0 did not come back: {e}");
+                    break;
+                }
+            },
             "6 told the new index" => {
                 i = zero.as_ref().unwrap().info.clone();
                 for (fam, s) in &udp {
@@ -474,7 +559,14 @@ async fn life(tie: Tie) {
         if step == "2 off" || step == "5 back, other address" {
             table(step);
         }
-        let l = |fam, what, to| Line { scene, step, fam, tie, what, to };
+        let l = |fam, what, to| Line {
+            scene,
+            step,
+            fam,
+            tie,
+            what,
+            to,
+        };
         for (fam, to, p, s) in &mut open {
             let t = now();
             let w = s.write_all(b"hello").await;
@@ -512,7 +604,13 @@ async fn best() {
     let names = [(zero.info.index, "lab0"), (one.info.index, "lab1")];
     let name = |i: u32| names.iter().find(|n| n.0 == i).map_or("own adapter", |n| n.1);
     let ask = |step: &str| {
-        for a in [dst(Fam::V4, "one"), dst(Fam::V4, "two"), dst(Fam::V6, "one"), dst(Fam::V6, "two"), "1.1.1.1".parse().unwrap()] {
+        for a in [
+            dst(Fam::V4, "one"),
+            dst(Fam::V4, "two"),
+            dst(Fam::V6, "one"),
+            dst(Fam::V6, "two"),
+            "1.1.1.1".parse().unwrap(),
+        ] {
             let mut s = format!("B|{step}|{a}");
             for (n, f) in sys::ways() {
                 let t = std::time::Instant::now();
@@ -598,7 +696,10 @@ async fn names() {
             sh(&if cfg!(windows) {
                 format!("netsh interface ipv4 set dnsservers name={} static 203.0.113.53 validate=no", zero.info.index)
             } else {
-                format!("resolvectl dns {0} 203.0.113.53 && resolvectl domain {0} '~.' && resolvectl status {0}", zero.info.name)
+                format!(
+                    "resolvectl dns {0} 203.0.113.53 && resolvectl domain {0} '~.' && resolvectl status {0}",
+                    zero.info.name
+                )
             });
             sleep(MS(500)).await;
         }
@@ -610,7 +711,14 @@ async fn names() {
         let name = format!("gate-lab-{}-{}.example.com", step, now());
         let t = now();
         let r = timeout(MS(12000), tokio::net::lookup_host((name.as_str(), 80))).await;
-        println!("D|{name}|{step}|{}|{} ms", match r { Ok(r) => say(&r.map(|x| x.count()), |n| format!("{n} addresses")), Err(_) => "no answer".into() }, now() - t);
+        println!(
+            "D|{name}|{step}|{}|{} ms",
+            match r {
+                Ok(r) => say(&r.map(|x| x.count()), |n| format!("{n} addresses")),
+                Err(_) => "no answer".into(),
+            },
+            now() - t
+        );
         println!("D|packets to port 53 seen: lab0 {}, lab1 {}", seen("lab0", 53, t), seen("lab1", 53, t));
     }
 }
@@ -618,7 +726,32 @@ async fn names() {
 #[tokio::main]
 async fn main() {
     let what = std::env::args().nth(1).unwrap();
-    let list = ["tie", "in", "noroute", "nov6", "best", "dns", "life-addr", "life-if", "life-ifaddr", "life-dev", "life-none", "near", "odd-if", "odd-dev", "address-addr", "address-if", "address-ifaddr", "engine-none", "engine-life", "engine-number", "engine-off", "engine-none-v6", "engine-life-v6", "engine-off-v6"];
+    let list = [
+        "tie",
+        "in",
+        "noroute",
+        "nov6",
+        "best",
+        "dns",
+        "life-addr",
+        "life-if",
+        "life-ifaddr",
+        "life-dev",
+        "life-none",
+        "near",
+        "odd-if",
+        "odd-dev",
+        "address-addr",
+        "address-if",
+        "address-ifaddr",
+        "engine-none",
+        "engine-life",
+        "engine-number",
+        "engine-off",
+        "engine-none-v6",
+        "engine-life-v6",
+        "engine-off-v6",
+    ];
     let n = list.iter().position(|l| *l == what).expect("which?") as u16;
     PORT.store(20001 + n * 1000, Ordering::Relaxed);
     println!("# ==== {what}");

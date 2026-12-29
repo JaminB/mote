@@ -21,7 +21,9 @@ pub fn now() -> u128 {
 pub fn seen(label: &str, port: u16, since: u128) -> String {
     let log = LOG.lock().unwrap();
     let hit = |rst: bool| {
-        log.iter().filter(|r| r.label == label && r.dst.port() == port && r.t >= since && (r.flags & RST != 0) == rst).count()
+        log.iter()
+            .filter(|r| r.label == label && r.dst.port() == port && r.t >= since && (r.flags & RST != 0) == rst)
+            .count()
     };
     match (hit(false), hit(true)) {
         (n, 0) => n.to_string(),
@@ -208,7 +210,12 @@ impl Tun {
             b = b.wintun_file(std::env::var("WINTUN").unwrap_or("wintun.dll".into()));
         }
         let dev = Arc::new(b.build_async()?);
-        let info = Info { name: dev.name()?, index: dev.if_index()?, v4, v6 };
+        let info = Info {
+            name: dev.name()?,
+            index: dev.if_index()?,
+            v4,
+            v6,
+        };
         let d = dev.clone();
         let task = tokio::spawn(async move {
             let mut buf = vec![0u8; 65536];
@@ -219,7 +226,13 @@ impl Tun {
                         fails = 0;
                         if let Some((proto, src, dst, l4)) = parse(&buf[..n]) {
                             let flags = if proto == 6 { l4[13] } else { 0 };
-                            LOG.lock().unwrap().push(Rec { t: now(), label, src, dst, flags });
+                            LOG.lock().unwrap().push(Rec {
+                                t: now(),
+                                label,
+                                src,
+                                dst,
+                                flags,
+                            });
                         }
                         if let Some(r) = answer(&buf[..n]) {
                             let _ = d.send(&r).await;

@@ -41,7 +41,11 @@ mod os {
 
     fn set(s: &Socket, level: i32, name: i32, v: u32) -> io::Result<()> {
         let r = unsafe { setsockopt(s.as_raw_socket() as usize, level, name, &v as *const u32 as *const u8, 4) };
-        if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
     pub fn tie_v4(s: &Socket, i: &Info, swapped: bool) -> io::Result<()> {
         set(s, IPPROTO_IP as i32, IP_UNICAST_IF, if swapped { i.index } else { i.index.to_be() })
@@ -73,7 +77,10 @@ mod os {
             let r = ConvertInterfaceAliasToLuid(wide.as_ptr(), &mut luid);
             ConvertInterfaceLuidToIndex(&luid, &mut i);
             let c = std::ffi::CString::new(name).unwrap();
-            format!("ConvertInterfaceAliasToLuid: error {r}, index {i}; if_nametoindex: {}", if_nametoindex(c.as_ptr() as *const u8))
+            format!(
+                "ConvertInterfaceAliasToLuid: error {r}, index {i}; if_nametoindex: {}",
+                if_nametoindex(c.as_ptr() as *const u8)
+            )
         }
     }
     pub fn ways() -> Vec<(&'static str, fn(IpAddr) -> io::Result<u32>)> {
