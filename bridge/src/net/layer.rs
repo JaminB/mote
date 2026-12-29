@@ -6,6 +6,7 @@ use super::facts::{ending, largest, sound, Can, Facts};
 use super::handles::{random, Asker, Handles, Thing, What};
 use super::id::Listed;
 use super::item::{self, Bad, Item};
+use super::registry::ANY;
 use super::rules::{folder_ok, name_ok, query_ok, size_ok, source_ok, FOLDER_FILES, RAW_BYTES};
 use super::Remote;
 use crate::cache::Mode;
@@ -76,6 +77,9 @@ pub struct Net {
     /// Time that a test let pass.
     #[cfg(test)]
     pub ahead: std::sync::atomic::AtomicU64,
+    /// Without a network too, the work itself is asked: a test compares the two.
+    #[cfg(test)]
+    pub long_way: std::sync::atomic::AtomicBool,
 }
 
 pub struct Places {
@@ -258,7 +262,7 @@ fn unix() -> u64 {
 impl Net {
     pub fn new(slots: Vec<Slot>, gate: Gate, places: Places) -> Arc<Net> {
         let mut st = State::default();
-        for s in &slots {
+        for s in slots.iter().filter(|_| ANY) {
             let (on, note) = places.data.as_ref().map_or((false, None), |d| {
                 super::settings::load(d, s.driver.facts().id)
             });
@@ -284,6 +288,8 @@ impl Net {
             clock: Instant::now(),
             #[cfg(test)]
             ahead: Default::default(),
+            #[cfg(test)]
+            long_way: Default::default(),
         })
     }
 
@@ -296,17 +302,34 @@ impl Net {
         let ms = ms + self.ahead.load(std::sync::atomic::Ordering::Relaxed);
         ms
     }
+    /// Is there a network at all? Every way into a network's work asks this first and answers by itself when there is none, as the
+    /// work behind it would (`none_tests`).
+    pub fn any(&self) -> bool {
+        #[cfg(test)]
+        if self.long_way.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        ANY && !self.slots.is_empty()
+    }
+    /// How many networks: known to the compiler when none is built in.
+    fn count(&self) -> usize {
+        if ANY {
+            self.slots.len()
+        } else {
+            0
+        }
+    }
     pub fn facts(&self, n: usize) -> &'static Facts {
         self.slots[n].driver.facts()
     }
     pub fn slot_of(&self, id: &str) -> Option<usize> {
-        self.slots.iter().position(|s| s.driver.facts().id == id)
+        (0..self.count()).find(|n| self.facts(*n).id == id)
     }
     pub fn ids(&self) -> Vec<&'static str> {
-        self.slots.iter().map(|s| s.driver.facts().id).collect()
+        (0..self.count()).map(|n| self.facts(n).id).collect()
     }
     pub fn drivers(&self) -> Value {
-        let all: Vec<&Facts> = (0..self.slots.len()).map(|n| self.facts(n)).collect();
+        let all: Vec<&Facts> = (0..self.count()).map(|n| self.facts(n)).collect();
         json!({ "drivers": all })
     }
     /// Until something may have to begin or end.
@@ -338,7 +361,7 @@ impl Net {
     pub fn json(&self) -> Value {
         let (open, via) = self.gate.streams(Purpose::Net);
         let st = self.st();
-        let nets: Vec<Value> = (0..self.slots.len())
+        let nets: Vec<Value> = (0..self.count())
             .map(|n| {
                 let x = &st.nets[n];
                 let (state, why) = self.state_word(n, x, open);
@@ -471,7 +494,7 @@ impl Net {
         let (open, _) = self.gate.streams(Purpose::Net);
         let (now, t) = (self.ms(), unix());
         let mut st = self.st();
-        for n in 0..self.slots.len() {
+        for n in 0..self.count() {
             let x = &st.nets[n];
             let (word, _) = self.state_word(n, x, open);
             if !open && (x.run.is_some() || x.signed != Signed::Out) {
@@ -689,6 +712,20 @@ impl Net {
         limit: usize,
         wait: Duration,
     ) -> Result<Value, No> {
+        if !self.any() {
+            return Err(No::new(404, "unknown"));
+        }
+        let rows: BoxFut<_> = Box::pin(self.rows(sid, after, limit, wait));
+        rows.await
+    }
+
+    async fn rows(
+        &self,
+        sid: &str,
+        after: usize,
+        limit: usize,
+        wait: Duration,
+    ) -> Result<Value, No> {
         let until = tokio::time::Instant::now() + wait;
         loop {
             let mut says = {
@@ -801,6 +838,19 @@ impl Net {
         at: Result<&str, usize>,
         after: Option<&str>,
     ) -> Result<Value, No> {
+        if !self.any() {
+            return Err(No::new(404, "unknown"));
+        }
+        let page: BoxFut<_> = Box::pin(self.page(who, at, after));
+        page.await
+    }
+
+    async fn page(
+        self: &Arc<Self>,
+        who: Asker,
+        at: Result<&str, usize>,
+        after: Option<&str>,
+    ) -> Result<Value, No> {
         let unknown = No::new(404, "unknown");
         let (n, place) = match at {
             Err(n) if !self.slots[n].driver.top() => return Err(No::new(400, "no-top")),
@@ -889,6 +939,22 @@ impl Net {
         if mode != Mode::Stream && self.places.data.is_none() {
             return Err(No::new(409, "cache-off"));
         }
+        if !self.any() {
+            return Err(match ask {
+                Ask::Document { .. } => No::new(404, "no-driver"),
+                Ask::Handles { size, .. } => fits(size).err().unwrap_or(No::new(404, "unknown")),
+            });
+        }
+        let made: BoxFut<_> = Box::pin(self.item_of(ask, mode, fits));
+        made.await
+    }
+
+    async fn item_of(
+        self: &Arc<Self>,
+        ask: Ask,
+        mode: Mode,
+        fits: impl Fn(u64) -> Result<(), No>,
+    ) -> Result<Value, No> {
         let (h, select) = match ask {
             Ask::Document {
                 h,
@@ -1514,7 +1580,7 @@ impl Net {
     /// Begins and ends transfers, by what is wanted now.
     fn fetch(self: &Arc<Self>, st: &mut State, open: bool, around: &Around) {
         let now = self.ms();
-        let ready: Vec<bool> = (0..self.slots.len())
+        let ready: Vec<bool> = (0..self.count())
             .map(|n| self.state_word(n, &st.nets[n], open).0 == "ready")
             .collect();
         let mut of: HashMap<(usize, String), usize> = HashMap::new();
@@ -1859,7 +1925,7 @@ impl Net {
     pub fn stop(&self) {
         {
             let mut st = self.st();
-            for n in 0..self.slots.len() {
+            for n in 0..self.count() {
                 self.end(&mut st, n);
             }
         }

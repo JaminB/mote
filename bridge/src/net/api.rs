@@ -53,12 +53,15 @@ pub fn join(to: Router<Arc<App>>, app: &Arc<App>) -> Router<Arc<App>> {
         .layer(from_fn_with_state(app.clone(), of_item))
 }
 
-/// Ticks each second, and at once when something changed. The gate's change is one of them, so nothing waits for a timer to end.
-pub async fn run(app: Arc<App>) {
-    // a bridge without a driver has nothing to look after
-    if app.net.ids().is_empty() {
-        return;
+/// A bridge without a network has nothing to look after.
+pub fn follow(app: &Arc<App>) {
+    if app.net.any() {
+        tokio::spawn(run(app.clone()));
     }
+}
+
+/// Ticks each second, and at once when something changed. The gate's change is one of them, so nothing waits for a timer to end.
+pub(super) async fn run(app: Arc<App>) {
     let mut gate = app.gate.state();
     loop {
         tokio::select! {
