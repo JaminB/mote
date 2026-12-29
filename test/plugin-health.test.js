@@ -82,6 +82,16 @@ describe('mote.health.check: what a plugin is told', () => {
     expect(pluginView(A, null, K.NEED_DEFAULT)).toEqual({ h: A, score: null, band: null, seeders: null, leechers: null, age: null })
   })
 
+  it('leaves out an item that is no torrent, without a word and without asking', async () => {
+    const deps = fakeDeps()
+    deps.lib.items.set(L, { h: L, n: 'An Album', net: 'example', nw: { n: 'example' } })
+    deps.healthFacts = { [A]: fresh(5, 1) }
+    await started({ permissions: ['search', 'health', 'library.read'] }, deps)
+    expect((await run.call('check', [L, A])).map(r => r.h)).toEqual([A])
+    expect(await run.call('check', [L])).toEqual([])
+    expect(deps.calls.filter(c => c[0] === 'health')).toEqual([['health', [A]]])
+  })
+
   it('reads a library item\'s own need only for a plugin that may read the library', async () => {
     const big = { h: L, n: 'Night Harbor', files: [{ p: 'Night Harbor.mkv', l: 30e9, m: { kind: 'video', dur: 7200 } }] }
     const facts = fresh(30, 2, 2)
