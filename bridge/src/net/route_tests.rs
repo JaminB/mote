@@ -1156,13 +1156,6 @@ async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
     );
     let r = b.own("PUT", &format!("/net/shared/{OTHER}"), yes).await;
     assert_eq!(r.no(), (404, "unknown".into()));
-    // "off" holds, also with a word on sharing that has nothing to do
-    b.app.net.turn(0, true);
-    let r = b
-        .ask("PUT", "/net/example", r#"{"on":false,"share":false}"#)
-        .await;
-    assert_eq!((r.code, r.json()["on"].clone()), (200, json!(false)));
-
     // a torrent with a tracker of its own, and what another Mote asked for while its book cannot be read
     let own = |t: Vec<String>| {
         let mut i = b.app.store.index.lock().unwrap();
@@ -1237,4 +1230,11 @@ async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
         b.fake.asked.lock().unwrap().is_empty(),
         "nothing was sent to anybody"
     );
+
+    // "off" holds, also with a word on sharing that has nothing to do
+    b.app.net.turn(0, true);
+    let r = b
+        .ask("PUT", "/net/example", r#"{"on":false,"share":false}"#)
+        .await;
+    assert_eq!((r.code, r.json()["on"].clone()), (200, json!(false)));
 }
