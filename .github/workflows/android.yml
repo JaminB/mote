@@ -1,9 +1,11 @@
 name: Android
 
 # Only when something the app is made of changes: its own code, the bridge inside it, the page inside it.
+# The emulators take 20 minutes, so a pull request waits for them only when it changes the app's own code. What the page and the
+# bridge change is tried on them on main, after the merge: look there before a release (or start this by hand).
 on:
   push:
-    branches: ['android-**']
+    branches: [main, 'android-**']
     paths: &parts
       - 'android/**'
       - 'bridge/**'
@@ -27,20 +29,33 @@ on:
 
 concurrency:
   group: android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }} # on main one run ends, and the newest waits
 
 permissions:
   contents: read
 
 jobs:
   # The bridge as the library the app loads. have: 'yes' | 'no' (no android/bridge-jni in this branch yet).
+  # phone: 'yes' | 'no' (a pull request that leaves the app's own code alone).
   native:
     name: Bridge library
     runs-on: ubuntu-24.04
     outputs:
       have: ${{ steps.look.outputs.have }}
+      phone: ${{ steps.phone.outputs.phone }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # a pull request is checked out as its merge: the first parent is main
+      - id: phone
+        run: |
+          phone=yes
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only HEAD^1 HEAD > changed.txt
+            grep -qE '^(android/|test/fixtures/android/|\.github/workflows/android)' changed.txt || phone=no
+            rm changed.txt
+          fi
+          echo "phone=$phone" | tee -a "$GITHUB_OUTPUT"
       - id: look
         run: if [ -f android/bridge-jni/Cargo.toml ]; then echo have=yes; else echo have=no; fi >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
@@ -159,6 +174,7 @@ jobs:
   emulator:
     name: On an emulator (API ${{ matrix.api }})
     needs: native
+    if: needs.native.outputs.phone == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -235,7 +251,7 @@ jobs:
   playing:
     name: Films on an emulator
     needs: native
-    if: needs.native.outputs.have == 'yes'
+    if: needs.native.outputs.have == 'yes' && needs.native.outputs.phone == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
