@@ -406,24 +406,25 @@ const askInfo = withGate('/bridge')
 export const info = () => askInfo()
 /**
  * A change of the gate. kind, more: as in gate.js askBody (what cannot be sent is not: its words come back). What the bridge answers is the gate from then on; when it does not do it, or says
- * nothing, the gate is read afresh, so that nobody has to guess. -> { text, unsaved }: '' when it was done (gate.js askFailed).
+ * nothing, the gate is read afresh, so that nobody has to guess. -> { text, unsaved, gate }: '' when it was done (gate.js askFailed), and the gate that says so.
  */
 export async function askGate (kind, more) {
-  const { body, error } = askBody(kind, more); if (error) return { text: error, unsaved: false }
+  const { body, error } = askBody(kind, more); if (error) return { text: error, unsaved: false, gate: null }
   const was = watch.now()
   const mine = connection; const take = watch.begin()
   const heard = got => { if (mine === connection) { hearGate(got); take(got) } return got }
   try {
     const got = await call('/gate', { ...json(body), ...(kind === 'proxy' && { signal: AbortSignal.timeout(TRY_MS) }) })
-    if (!wasDone(kind, gateOf({ gate: got }), more)) throw new Error('') // an answer that does not say it was done is no better than none
-    heard(got); return { text: '', unsaved: false }
+    const gate = gateOf({ gate: got })
+    if (!wasDone(kind, gate, more)) throw new Error('') // an answer that does not say it was done is no better than none
+    heard(got); return { text: '', unsaved: false, gate }
   } catch (e) {
     const tried = saidIn(e); const code = tried.error
     const again = watch.begin(); let got = null
     try { got = await call('/gate'); if (mine === connection) { hearGate(got); again(got) } } catch { /* it does not answer */ }
-    const r = askFailed(kind, { code, gate: gateOf({ gate: got }), was, more, tried })
+    const gate = gateOf({ gate: got }); const r = askFailed(kind, { code, gate, was, more, tried })
     if (r.unsaved && mine === connection) watch.unsaved()
-    return r
+    return { ...r, gate }
   }
 }
 /** Tries a proxy out and changes nothing. more: as in askBody('proxy'). -> { ok, text } */

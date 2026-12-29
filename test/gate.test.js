@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, holdPress, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
+import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
 import { PRESETS, shownPresets } from '../js/proxy-presets.js'
 
 const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
@@ -31,7 +31,7 @@ describe('what the bridge says of its gate', () => {
     expect(g).toMatchObject({ can: { stop: false, vpn: false, proxy: false }, editable: false, stop: false, hint: false, proxy: null, offer: [{ id: 'a2', name: 'Two', kind: '', usable: true }] })
     expect(gate().offer).toEqual([{ id: 'a1', name: 'Tunnel One', kind: 'tunnel', usable: true }])
     expect(g.hold.name).toHaveLength(80); expect(g.hold.name).not.toMatch(/[\u202e\n]/)
-    expect(gate({ offer: 'all', hold: { kind: 'other' }, proxy: [] })).toMatchObject({ offer: null, hold: null, proxy: null })
+    expect(gate({ offer: 'all', hold: { kind: 7 }, proxy: [] })).toMatchObject({ offer: null, hold: null, proxy: null })
     expect(gate({ offer: Array.from({ length: 99 }, (_, i) => ({ id: 'a' + i, name: 'n' })) }).offer).toHaveLength(16)
     expect(gate({ proxy: { ...PROXY, user: 'u', pass: 'p', by: 'somebody', check: 'fine', checkedAgo: -1 } }).proxy).toEqual({ host: PROXY.host, port: 1080, auth: true, by: null, caught: null, maybeLogin: false, check: 'never', checkedAgo: null })
     expect(gate({ proxy: { ...PROXY, by: 'plugin:org.example.one' } }).proxy.by).toBe('plugin:org.example.one')
@@ -162,7 +162,7 @@ describe('what may be pressed', () => {
     expect(row(closed('stopped', { hold: VPN }), 'hold').text).toMatch('only through Tunnel One')
     expect(row(gate({ way: 'vpn', hold: { ...VPN, v6: false } }), 'hold').text).toMatch(GATE_TEXT.noV6)
     expect(row(gate({ way: 'proxy', proxy: PROXY }), 'hold')).toMatchObject({ on: false, locked: true, text: GATE_TEXT.holdProxy })
-    expect(row(closed('unreadable', { hold: null }), 'hold')).toMatchObject({ on: true, locked: false, text: whyWords(closed('unreadable')) + ' ' + GATE_TEXT.offSays })
+    expect(row(closed('unreadable', { hold: null }), 'hold')).toMatchObject({ on: true, locked: false, text: whyWords(closed('unreadable')) + ' ' + GATE_TEXT.offUnread })
   })
   it('a press on it: one VPN is held to at once, anything else is chosen', () => {
     const offer = (...kinds) => ({ offer: kinds.map((kind, i) => ({ id: 'a' + (i + 1), name: 'N' + i, kind })) })
@@ -170,6 +170,28 @@ describe('what may be pressed', () => {
     for (const o of [offer(), offer('wired'), offer('tunnel', 'tunnel'), offer('tunnel', 'wifi'), { offer: undefined }]) expect(holdPress(gate(o))).toEqual({ act: 'set' })
     for (const g of [gate({ way: 'vpn', hold: VPN }), closed('unreadable'), closed('stopped', { hold: VPN })]) expect(holdPress(g)).toEqual({ act: 'off' })
     for (const g of [null, gate({ editable: false }), gate({ can: { stop: true } }), gate({ way: 'proxy', proxy: PROXY }), closed('proxy-down'), shownGate(gate(), false)]) expect(holdPress(g)).toBeNull()
+  })
+  it('must 1: a key held down presses nothing, and the choice does not begin on a connection', () => {
+    for (const key of ['Enter', ' ']) { expect(heldKey({ key, repeat: true })).toBe(true); expect(heldKey({ key, repeat: false })).toBe(false) }
+    for (const key of ['Tab', 'a', 'ArrowDown']) expect(heldKey({ key, repeat: true })).toBe(false)
+    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet'\)\) \{ ev\.preventDefault\(\)/)
+    expect(app.match(/class: 'gate-sheet'/g)).toHaveLength(2) // the sheets, and the proxy's form
+    expect(app).toMatch("querySelector('.gate-sheet [data-k=gate-close]')?.focus()")
+  })
+  it('must 1: a hold to what looks like the normal connection goes on saying so', () => {
+    const g = kind => gate({ way: 'vpn', hold: { ...VPN, name: 'Home', kind } })
+    for (const kind of ['wired', 'wifi', 'other']) for (const t of [row(g(kind), 'hold').text, markOf(g(kind)).text]) expect(t).toMatch(GATE_TEXT.ordinary)
+    for (const kind of ['tunnel', 'vpn']) for (const t of [row(g(kind), 'hold').text, markOf(g(kind)).text]) expect(t).not.toMatch(GATE_TEXT.ordinary)
+  })
+  it('must 2: the second click of a double one does nothing', () => {
+    expect([undefined, { detail: 0 }, { detail: 1 }, { detail: 2 }, { detail: 3 }].map(secondClick)).toEqual([false, false, false, true, true])
+    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch('if (GT.busy || secondClick(ev)) return'); expect(app).toMatch("gateAct(r.on ? 'off' : 'vpn', ev)"); expect(app).toMatch('onclick: ev => gateAct(a.id, ev)'); expect(app).toMatch('if (busy || secondClick(ev)) return')
+  })
+  it('the press takes the connection it named, or lets the owner choose', () => {
+    const vpn = name => ({ act: 'vpn', id: 'a1', name })
+    expect(holdAfter(vpn('One'), vpn('One'))).toEqual(vpn('One')); expect(holdAfter({ act: 'set' }, vpn('One'))).toEqual(vpn('One'))
+    expect(holdAfter(vpn('One'), vpn('Two'))).toEqual({ act: 'set' }); expect(holdAfter(vpn('One'), { act: 'set' })).toEqual({ act: 'set' })
+    expect(holdAfter(vpn('One'), { act: 'off' })).toBeNull(); expect(holdAfter(vpn('One'), null)).toBeNull() // held by another tab meanwhile: not turned off
   })
   it('the choice: what each connection looks like, and which cannot be', () => {
     const c = choiceOf(gate({ offer: [{ id: 'a1', name: 'One', kind: 'tunnel' }, { id: 'a2', name: 'Home', kind: 'wired' }, { id: 'a3', name: 'Six', kind: 'tunnel', usable: false }] }))
@@ -185,6 +207,18 @@ describe('what may be pressed', () => {
   it('a VPN and a proxy: one or the other', () => {
     expect(row(gate({ way: 'vpn', hold: VPN }), 'proxy')).toMatchObject({ text: GATE_TEXT.proxyHold, acts: [] })
     expect(row(closed('stopped', { hold: VPN }), 'proxy').acts).toEqual([])
+  })
+  it('while a proxy is being tried its row says so, and no other can be set', () => {
+    for (const more of [{}, { way: 'proxy', proxy: PROXY }]) { const x = row(gate({ ...more, trying: true }), 'proxy'); expect(x.text).toMatch(GATE_TEXT.proxyStill); expect(ids(x.acts)).not.toContain('proxy') }
+    expect(row(gate({ trying: 'yes' }), 'proxy').text).not.toMatch(GATE_TEXT.proxyStill); expect(ids(row(gate({ trying: true }), 'stop').acts)).toEqual(['stop'])
+    expect(row(gate({ trying: true }), 'proxy').acts).toEqual([{ id: 'off', label: GATE_TEXT.callOff }]) // the bridge then stores nothing
+  })
+  it('one that was caught is never called not caught, also while all is stopped by hand', () => {
+    for (const state of ['suspect', 'tampered']) for (const check of ['pass', 'never', 'unknown']) for (const g of [closed('stopped', { proxy: { ...PROXY, state, check } }), gate({ way: 'proxy', proxy: { ...PROXY, state, check } })]) { const t = row(g, 'proxy').text; expect(t).toMatch('Its last check failed'); expect(t).not.toMatch(/Not c/) }
+  })
+  it('the bridge’s own word for a caught one counts too', () => { expect(gate({ proxy: { ...PROXY, state: 'unproven', check: 'caught' } }).proxy.caught).toBe('tampered') })
+  it('changing from one to the other: how to do it without a gap', () => {
+    for (const t of [row(gate({ way: 'vpn', hold: VPN }), 'proxy').text, row(gate({ way: 'proxy', proxy: PROXY }), 'hold').text]) expect(t).toMatch('without a gap: stop all torrent traffic')
   })
   it('a proxy that was caught: at one site or at both, and it can be checked again', () => {
     const at = state => closed('proxy-tampered', { proxy: { ...PROXY, state } })
@@ -233,6 +267,15 @@ describe('the stop by hand, as the page shows it', () => {
     }
     expect(closedNow(shownGate(closed('stopped'), false))).toEqual({ word: 'not known', text: GATE_TEXT.notKnown, own: false, known: false }); expect(closedNow(shownGate(gate(), false))).toBeNull()
   })
+  it('a stop or a go on that could not be saved: nobody is told what the next start surely does with a stop, and go on can be saved again', () => {
+    expect(GATE_TEXT.stoppedOnce).not.toMatch(/they go on\b|until the bridge/)
+    const g = gate({ saved: false }); expect(row(g, 'stop')).toMatchObject({ text: GATE_TEXT.goOnce, acts: [{ id: 'saveGo', label: GATE_TEXT.saveAgain }, { id: 'stop' }] }); expect(gateDone('go', g)).toBe(GATE_TEXT.goOnce)
+    expect(ids(row(gate({ saved: true }), 'stop').acts)).toEqual(['stop']); expect(gateDone('go', gate({ saved: true }))).toBe(GATE_TEXT.nowOn)
+  })
+  it('turning it off out of a record that cannot be read gives up a stop as well, and says so', () => {
+    expect(offWords(closed('unreadable'))).toMatch('also if you had stopped them'); expect(offWords(closed('vpn-gone'))).toBe(GATE_TEXT.offSays); expect(offWords(null)).toBe(GATE_TEXT.offSays)
+    expect(row(closed('unreadable', { can: { stop: true }, hold: null }), 'without').text).toBe(GATE_TEXT.offUnread)
+  })
   it('what was said of a change that failed goes with the gate it was said of', () => {
     const said = { text: 'x', of: gateKey(gate()) }; expect(stillSaid(said, gate())).toBe('x'); expect(stillSaid(said, gate({ way: 'proxy', proxy: { ...PROXY, checkedAgo: 9 } }))).toBe('')
     for (const g of [closed('stopped'), gate({ rev: 2 }), null]) expect(stillSaid(said, g)).toBe(''); expect(stillSaid(null, gate())).toBe('')
@@ -253,14 +296,14 @@ describe('the stop by hand, as the page shows it', () => {
   it('a VPN or a proxy that was asked for: another gate than before has to say so', () => {
     const was = gate(); const to = { host: 'Proxy.example.org', port: '1080', user: 'u' }; const now = gate({ rev: 2, way: 'closed', why: 'starting', proxy: { ...PROXY, state: 'unproven' } })
     expect(wasDone('proxy', now, to)).toBe(true); for (const more of [{ port: '1' }, { host: 'x' }, { user: '' }]) expect(wasDone('proxy', now, { ...to, ...more })).toBe(false)
-    expect(askFailed('proxy', { gate: now, was, more: to }).text).toBe(''); expect(askFailed('proxy', { gate: now, was: now, more: to }).text).toBe(GATE_TEXT.notDone); expect(askFailed('proxy', { gate: now, was, more: to, code: 'busy' }).text).toBe(GATE_TEXT.busy)
+    expect(askFailed('proxy', { gate: now, was, more: to }).text).toBe(''); expect(askFailed('proxy', { gate: now, was: now, more: to }).text).toBe(GATE_TEXT.unsureProxy); expect(askFailed('proxy', { more: to }).text).toBe(GATE_TEXT.unsureProxy); expect(askFailed('proxy', { gate: now, was, more: to, code: 'busy' }).text).toBe(GATE_TEXT.busy)
     const vpn = gate({ rev: 2, way: 'vpn', hold: VPN }); expect(wasDone('vpn', vpn, { name: 'Tunnel One' })).toBe(true); expect(wasDone('vpn', vpn, { name: 'Two' })).toBe(false); expect(wasDone('vpn', was, { name: 'Tunnel One' })).toBe(false)
     expect(wasDone('check', now)).toBe(true); expect(wasDone('check', was)).toBe(false)
-    for (const [code, k] of [['ipv6-only', 'noV4'], ['not-offered', 'notOffered'], ['vpn-off', 'vpnOff'], ['hold-and-proxy', 'either'], ['no-proxy', 'noProxy'], ['bad-body', 'badBody']]) expect(askFailed('vpn', { code, gate: vpn, was, more: { name: 'Tunnel One' } }).text).toBe(GATE_TEXT[k])
+    for (const [code, k] of [['ipv6-only', 'noV4'], ['not-offered', 'notOffered'], ['vpn-off', 'vpnOff'], ['hold-and-proxy', 'either'], ['no-proxy', 'noProxy'], ['overtaken', 'overtaken'], ['bad-body', 'badBody']]) expect(askFailed('vpn', { code, gate: vpn, was, more: { name: 'Tunnel One' } }).text).toBe(GATE_TEXT[k])
   })
   it('what is said when it was done', () => {
-    expect([gateDone('stop', closed('stopped')), gateDone('go', gate()), gateDone('off', gate()), gateDone('vpn', gate({ way: 'vpn', hold: VPN })), gateDone('proxy', closed('starting', { proxy: PROXY }))])
-      .toEqual([GATE_TEXT.nowStopped, GATE_TEXT.nowOn, GATE_TEXT.holdOff, 'Torrents and plugin requests now connect only through Tunnel One.', 'Checking the proxy.'])
+    expect([gateDone('stop', closed('stopped')), gateDone('go', gate()), gateDone('off', gate()), gateDone('vpn', gate({ way: 'vpn', hold: VPN })), gateDone('proxy', closed('starting', { proxy: PROXY })), gateDone('check', closed('proxy-tampered')), gateDone('proxy', closed('proxy-tampered'))])
+      .toEqual([GATE_TEXT.nowStopped, GATE_TEXT.nowOn, GATE_TEXT.holdOff, 'Torrents and plugin requests now connect only through Tunnel One.', 'Checking the proxy.', GATE_TEXT.checking, GATE_TEXT.checking]) // the check has only begun: the old verdict is no answer
   })
   it('a change that failed: what stands is said, never what was hoped for', () => {
     const open = gate(); const stopped = closed('stopped')
@@ -434,9 +477,9 @@ describe('whose answer counts, and what is remembered of it', () => {
   it('a change: the bridge’s answer is the gate from then on; without one it is read afresh', async () => {
     const said = []; const reply = { put: [200, raw({ rev: 2, way: 'closed', why: 'stopped', stop: true })], get: [200, raw()] }
     vi.stubGlobal('fetch', async (url, init) => { const put = init?.method === 'PUT'; said.push((put ? 'PUT ' + init.body : 'GET') + ' ' + new URL(url).pathname.split('/').pop()); const [status, x] = reply[put ? 'put' : 'get']; if (!status) throw new TypeError('gone'); return new Response(JSON.stringify(x), { status }) })
-    expect(await bridge.askGate('stop')).toEqual({ text: '', unsaved: false }); expect(said).toEqual(['PUT {"stop":true} gate']); expect([bridge.held(), bridge.gateNow().stop]).toEqual([true, true])
+    expect(await bridge.askGate('stop')).toMatchObject({ text: '', unsaved: false, gate: { stop: true } }); expect(said).toEqual(['PUT {"stop":true} gate']); expect([bridge.held(), bridge.gateNow().stop]).toEqual([true, true])
     reply.put = [500, { error: 'not-saved' }]; reply.get = [200, raw({ rev: 3 })]
-    expect(await bridge.askGate('stop')).toEqual({ text: GATE_TEXT.notSaved, unsaved: false }); expect(said.slice(1)).toEqual(['PUT {"stop":true} gate', 'GET gate']); expect([bridge.held(), bridge.gateNow().stop]).toEqual([false, false])
+    expect(await bridge.askGate('stop')).toMatchObject({ text: GATE_TEXT.notSaved, unsaved: false }); expect(said.slice(1)).toEqual(['PUT {"stop":true} gate', 'GET gate']); expect([bridge.held(), bridge.gateNow().stop]).toEqual([false, false])
     reply.put = [502, 'oops']; reply.get = [0]; expect((await bridge.askGate('go')).text).toBe(GATE_TEXT.unsure); expect(bridge.gateNow().rev).toBe(3)
     reply.put = [0]; expect((await bridge.askGate('stop')).text).toBe(GATE_TEXT.unsureStop)
   })
@@ -451,7 +494,7 @@ describe('whose answer counts, and what is remembered of it', () => {
   })
   it('a go on that fails too leaves the stop that could not be saved called that', async () => {
     let put; let get; vi.stubGlobal('fetch', async (url, init) => { const [status, x] = init?.method === 'PUT' ? put : get; return new Response(JSON.stringify(x), { status }) })
-    put = [500, { error: 'not-saved' }]; get = [200, STOPPED()]; expect(await bridge.askGate('stop')).toEqual({ text: GATE_TEXT.stoppedOnce, unsaved: true })
+    put = [500, { error: 'not-saved' }]; get = [200, STOPPED()]; expect(await bridge.askGate('stop')).toMatchObject({ text: GATE_TEXT.stoppedOnce, unsaved: true })
     expect((await bridge.askGate('go')).text).toBe(GATE_TEXT.notSaved); expect(gateModel(bridge.gateNow()).rows.find(r => r.k === 'stop').text).toBe(GATE_TEXT.stoppedOnce)
   })
   it('a 200 that does not say it was done is not believed', async () => {
@@ -475,6 +518,13 @@ describe('whose answer counts, and what is remembered of it', () => {
     reply = [429, { error: 'busy' }]; expect(await bridge.tryProxy(to)).toEqual({ ok: false, text: GATE_TEXT.busy })
     reply = [422, { error: 'not-stored', answers: 'yes', login: 'refused', check: 'unknown' }]; expect((await bridge.askGate('proxy', to)).text).toBe('The proxy did not take this login. ' + GATE_TEXT.notUsed); expect(said.at(-2)).toEqual(['PUT', 'gate', body])
     reply = [200, raw({ rev: 2, way: 'closed', why: 'starting', proxy: { ...PROXY, state: 'unproven' } })]; expect((await bridge.askGate('proxy', to)).text).toBe(''); expect(bridge.held()).toBe(true); expect(JSON.stringify(bridge.gateNow())).not.toMatch('pw')
+  })
+  it('must 3: what is said comes from the change’s own answer, also when the page asked for the gate meanwhile', async () => {
+    let put; const now = raw({ rev: 2, way: 'closed', why: 'starting', proxy: { ...PROXY, state: 'unproven' } })
+    vi.stubGlobal('fetch', async (url, init) => init?.method === 'PUT' ? new Promise(resolve => { put = () => resolve(new Response(JSON.stringify(now))) }) : new Response(JSON.stringify(new URL(url).pathname.endsWith('/bridge') ? { gate: raw() } : raw())))
+    await bridge.info(); const ask = bridge.askGate('proxy', { host: PROXY.host, port: 1080, user: 'u', pass: 'p' }); await bridge.info(); says({ _gate: { way: 'direct', why: null, n: 1, rev: 1, set: true } }); expect(bridge.gateNow().way).toBe('direct')
+    put(); const r = await ask; expect(r.text).toBe(''); expect(gateDone('proxy', r.gate)).toBe('Checking the proxy.'); expect(bridge.gateNow()).toMatchObject({ way: 'closed', why: 'starting', rev: 2 }) // and it counts, overtaken or not
+    expect(readFileSync('js/app.js', 'utf8')).toMatch('toast(gateDone(kind, r.gate))')
   })
   it('which connections there are comes from /gate alone, and stays until it is read again', async () => {
     answer = raw(); await bridge.readGate(); expect(bridge.gateNow().offer).toHaveLength(1)

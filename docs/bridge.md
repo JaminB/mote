@@ -180,7 +180,7 @@ From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab unde
 - **stop all** beside **fetching now** is something else: it pauses what is being fetched, and the next film you play fetches again. **resume all**, and pause or resume of a file, never lift the stop. What you had paused is still paused after **go on**.
 - A browser that has seen the stop starts no torrents itself either while the bridge is away. It says so at the top of the page, with **use Mote without it** for that browser alone.
 - Only a browser on the bridge's own computer can stop or go on. Another device sees that it is stopped.
-- If the bridge cannot save the stop, the page says so: torrents are then stopped until the bridge restarts.
+- If the bridge cannot save the stop, the page says so. Torrents are stopped, but look again after a restart of the bridge whether they still are. If it cannot save that you pressed **go on**, they go on now and are stopped again after a restart; **save it again** tries once more.
 - While the bridge does not answer, the header says **not known** in the place of **stopped**.
 - On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
 - If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
@@ -199,10 +199,10 @@ On the **network** tab under **torrent traffic**. It is there only beside a brid
 
 ### Torrents through a proxy
 
-Also under **torrent traffic**, and only beside a bridge that can do it. A VPN or a proxy, not both: turn one off to use the other.
+Also under **torrent traffic**, and only beside a bridge that can do it. A VPN or a proxy, not both. To change from one to the other with nothing sent over your normal connection in between: **stop all torrent traffic**, turn the one off, set the other, then **go on**.
 
 - **set a proxy** takes the address and port of a SOCKS5 proxy, and a name and password if it wants a login. Where your provider gives a numeric address, use that: the name of a proxy is looked up over your normal connection.
-- **use it** tries the proxy first, which can take 45 seconds. It is used only if it answers, takes the login, and is not caught opening https connections. **only test it** does the same and changes nothing.
+- **use it** tries the proxy first, which can take 45 seconds. It is used only if it answers, takes the login, and is not caught opening https connections. Closing the form does not end the try; the page says how it ended. **only test it** does the same and changes nothing.
 - For the check the bridge connects to `mote.watch` and `one.one.one.one` through the proxy. "Not caught tampering" is all that says: whoever runs the proxy still sees what passes, and SOCKS5 does not encrypt.
 - If a later check fails, torrents stop. **check again** asks once more; **choose another** and **turn off** are beside it. The cause may also be a network or a program on the way.
 - The bridge keeps the login and never gives it back. The page forgets the password as soon as it is sent, so type it again to try again or to change the proxy. After **turn off** the bridge no longer keeps the login.
