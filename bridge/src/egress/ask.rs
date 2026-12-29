@@ -39,7 +39,7 @@ pub enum No {
     /// already, and `Off` is the way out.
     Unreadable,
     NotSaved,
-    /// "Off" came while the proxy was being tried out, and is the owner's last word.
+    /// It would open, and a stop was pressed after it; or it is a proxy, and "off" was. The later word counts.
     Overtaken,
 }
 

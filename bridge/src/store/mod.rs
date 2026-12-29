@@ -2521,12 +2521,14 @@ mod tests {
         let code = |n: &str| &all.iter().find(|(f, ..)| f == n).unwrap().2;
         let run = body_of(code("lib.rs"), "asyncfnrun(");
         for want in [
-            "letprobe=||probe_port(port,ifresume.is_some(){5}else{1});",
-            "letclash=settings::port_clash(port,api_port,share_port);",
-            "letwhy=may_listen(clash,gate.closed(),probe).await;",
+            "letwhy=matchsettings::port_clash(port,api_port,share_port){",
+            "None=>probe_port(port,ifresume.is_some(){5}else{1}).await,",
         ] {
             assert!(run.contains(want), "{want} in run()");
         }
+        // the probe never listens: the gate may be closed
+        let probe = body_of(code("lib.rs"), "fnport_free(");
+        assert!(!probe.contains("TcpListener") && !probe.contains(".listen("));
         let info = body_of(code("api.rs"), "fninfo_json(");
         assert!(info.contains("incoming_json(running.incoming,app.session.listen_addr(),"));
         let reached = "peers::sample(&app.session,app.incoming_reached";

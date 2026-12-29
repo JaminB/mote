@@ -1211,19 +1211,22 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     let Some(ask) = parse_ask(&body) else {
         return jerr(StatusCode::BAD_REQUEST, "bad-body");
     };
+    // the pages a new pairing shuts out still have the old token for a moment; they may stop, and open nothing
+    let shut_out =
+        |app: &App, ask: &Ask| *ask != Ask::Stop(true) && app.next_token.lock().unwrap().is_some();
+    if shut_out(&app, &ask) {
+        return jerr(StatusCode::CONFLICT, "pairing");
+    }
+    // numbered here: what follows may start and end in another order
+    let n = app.gate.press(&ask);
     // a task of its own: a page that closes does not end it halfway, neither the writing nor the try of a proxy
     let done = tokio::spawn(async move {
-        // the pages a new pairing shuts out still have the old token for a moment; they may stop, and open nothing
-        let shut_out = || ask != Ask::Stop(true) && app.next_token.lock().unwrap().is_some();
-        if shut_out() {
-            return jerr(StatusCode::CONFLICT, "pairing");
-        }
         let mut trying = None;
         if let Ask::Proxy(p) = &ask {
             if !app.gate.keeps() {
                 return jerr(StatusCode::CONFLICT, No::NotHere.word());
             }
-            let on = trying.insert(app.gate.trying());
+            trying = Some(app.gate.trying());
             // the way that holds stays as it is until this one has shown what it is
             match app.gate.prove(p, &crate::own_ports(&app)).await {
                 None => return jerr(StatusCode::TOO_MANY_REQUESTS, "busy"),
@@ -1234,16 +1237,13 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
                 }
                 Some(_) => {}
             }
-            if shut_out() {
+            if shut_out(&app, &ask) {
                 return jerr(StatusCode::CONFLICT, "pairing");
-            }
-            if on.overtaken() {
-                return jerr(StatusCode::CONFLICT, No::Overtaken.word());
             }
         }
         let gate = app.gate.clone();
         // it writes a file
-        let done = tokio::task::spawn_blocking(move || gate.change(&ask)).await;
+        let done = tokio::task::spawn_blocking(move || gate.carry_out(&ask, n)).await;
         drop(trying);
         match done.unwrap_or(Err(No::NotSaved)) {
             Ok(()) => Json(app.gate.full(own)).into_response(),
@@ -5607,9 +5607,9 @@ mod tests {
     fn only_the_gates_route_changes_it() {
         let code: String = include_str!("api.rs").split_whitespace().collect();
         let code = code.split("modtests{").next().unwrap();
-        assert_eq!(code.matches("gate.change(").count(), 1);
+        assert_eq!(code.matches("gate.carry_out(").count(), 1);
         let at = code.find("asyncfngate_put(").unwrap();
-        let body = &code[at..code.find("gate.change(").unwrap()];
+        let body = &code[at..code.find("gate.press(").unwrap()];
         assert!(body.contains("if!own{returnjerr(StatusCode::FORBIDDEN"));
         for other in [
             include_str!("lib.rs"),
@@ -5617,7 +5617,9 @@ mod tests {
             include_str!("hello.rs"),
         ] {
             let other: String = other.split_whitespace().collect();
-            assert!(!other.contains(".change(&crate::egress") && !other.contains("gate.change("));
+            assert!(
+                !other.contains(".change(&crate::egress") && !other.contains("gate.carry_out(")
+            );
         }
         // each message of the stream has it, the first too
         assert!(code.contains(r#"out.insert("_gate".into(),app.gate.short());"#));

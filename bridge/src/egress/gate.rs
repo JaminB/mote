@@ -92,8 +92,6 @@ struct Inner {
     again: Arc<tokio::sync::Notify>,
     /// When a proxy was tried out last.
     tries: tokio::sync::Mutex<Vec<super::clock::Moment>>,
-    /// How often the owner said "off".
-    offs: AtomicU64,
 }
 
 /// So many proxies may be tried out in a minute.
@@ -125,14 +123,27 @@ struct Now {
     witness: bool,
     /// Stops that were pressed and wait for the file. Each holds already, whatever the change before it ends with.
     stops: usize,
+    /// How many times the owner asked for something, and which of them was the last stop.
+    presses: u64,
+    last_stop: u64,
+    last_off: u64,
+    /// A stop was pressed while the record could not be read: it is written once that can be.
+    owed: bool,
+    /// This run has read that nothing was ever set.
+    none: bool,
 }
 
 impl Now {
-    /// What counts: the record, or the stop that is about to be written into it.
+    /// Is what counts on the disk?
+    fn safe(&self) -> bool {
+        self.saved && self.counts() == self.record
+    }
+
+    /// What counts: the record, or the stop that is still to be written into it.
     fn counts(&self) -> Loaded {
         match &self.record {
             Loaded::Unreadable(_) => self.record.clone(),
-            r if self.stops == 0 => r.clone(),
+            r if self.stops == 0 && !self.owed => r.clone(),
             r => Loaded::Set(Record {
                 stop: true,
                 hold: match r {
@@ -146,22 +157,12 @@ impl Now {
 
 /// A proxy is being tried out, to be stored if it is good: said to every page for as long as this is held. The page that
 /// asked may be gone.
-pub struct Trying {
-    gate: Gate,
-    offs: u64,
-}
-
-impl Trying {
-    /// Did the owner say "off" meanwhile? Then that is the last word, and nothing is stored.
-    pub fn overtaken(&self) -> bool {
-        self.gate.0.offs.load(Ordering::SeqCst) != self.offs
-    }
-}
+pub struct Trying(Gate);
 
 impl Drop for Trying {
     fn drop(&mut self) {
-        let mut now = self.gate.0.now.lock().unwrap();
-        self.gate.show(&mut now, |now| now.trying -= 1);
+        let mut now = self.0 .0.now.lock().unwrap();
+        self.0.show(&mut now, |now| now.trying -= 1);
     }
 }
 
@@ -278,12 +279,12 @@ impl Gate {
                 ask: false,
             })),
             tries: Default::default(),
-            offs: AtomicU64::new(0),
             proxies: AtomicU64::new(1),
             used: AtomicBool::new(false),
             again: Default::default(),
             now: Mutex::new(Now {
                 held: holds(&loaded),
+                none: loaded == Loaded::None,
                 record: loaded,
                 proxy: None,
                 rev: 1,
@@ -291,6 +292,10 @@ impl Gate {
                 trying: 0,
                 witness: false,
                 stops: 0,
+                presses: 0,
+                last_stop: 0,
+                last_off: 0,
+                owed: false,
             }),
             file: Mutex::new(()),
             told: AtomicBool::new(told),
@@ -355,7 +360,7 @@ impl Gate {
         let new = marked(&self.0.now.lock().unwrap());
         if let Some(r) = new {
             // it counts here whether the disk takes it or not
-            let _ = self.keep(dir, r, true);
+            let _ = self.keep(dir, r, true, 0);
         }
     }
 
@@ -376,10 +381,7 @@ impl Gate {
     pub fn trying(&self) -> Trying {
         let mut now = self.0.now.lock().unwrap();
         self.show(&mut now, |now| now.trying += 1);
-        Trying {
-            gate: self.clone(),
-            offs: self.0.offs.load(Ordering::SeqCst),
-        }
+        Trying(self.clone())
     }
 
     /// Does this run write the record?
@@ -403,11 +405,36 @@ impl Gate {
     fn reread(&self, got: Loaded) {
         let mut now = self.0.now.lock().unwrap();
         // gone is not "off": only where a bad moment was all there ever was does it say that nothing is set
-        let bad_moment = now.record == Loaded::Unreadable(Bad::ReadFailed) && !now.held;
+        let bad_moment = !now.held
+            && match now.record {
+                Loaded::Unreadable(Bad::ReadFailed) => true,
+                // the bridge that writes here had a stop that it could not save, and has lifted it
+                Loaded::Unreadable(Bad::Lost) => now.none && !self.0.place.mine,
+                _ => false,
+            };
         if got == Loaded::None && !bad_moment {
             return;
         }
         self.set(&mut now, got);
+    }
+
+    /// Reads the record again where that is needed. It reads and may write files.
+    fn look_again(&self) {
+        let _file = self.file();
+        // asked under the lock: the owner may have set it meanwhile
+        let (true, Some(dir)) = (self.rereads(), &self.0.place.dir) else {
+            return;
+        };
+        self.reread(record::read(dir));
+        let (owed, counts) = {
+            let now = self.0.now.lock().unwrap();
+            (now.owed, now.counts())
+        };
+        if let (true, Loaded::Set(r)) = (owed, counts) {
+            // a failure is logged, and the stop counts all the same
+            let _ = self.keep(dir, r, true, 0);
+            self.0.now.lock().unwrap().owed = false;
+        }
     }
 
     fn set(&self, now: &mut Now, record: Loaded) {
@@ -419,6 +446,7 @@ impl Gate {
                 (Some(new), Some(old)) => new.is(&old.proxy),
                 (new, old) => new.is_none() && old.is_none(),
             };
+            now.none |= record == Loaded::None;
             now.record = record;
             match same {
                 true => self.turn(now),
@@ -447,7 +475,7 @@ impl Gate {
             (
                 self.now().n,
                 now.counts(),
-                now.saved,
+                now.safe(),
                 now.proxy.map(|t| t.checks),
                 words(now),
                 now.trying > 0,
@@ -467,35 +495,61 @@ impl Gate {
         self.0.place.dir.as_deref().filter(|_| self.0.place.mine)
     }
 
-    /// What the owner asked for, on the disk when this returns `Ok`. It writes a file: not on the runtime's threads.
-    pub fn change(&self, ask: &Ask) -> Result<(), No> {
-        // a stop holds before it waits for the file, which a slow disk may keep for long
-        let stop = *ask == Ask::Stop(true) && self.own().is_some();
-        let waits = |more: bool| {
-            let mut now = self.0.now.lock().unwrap();
+    /// The owner asks. The number says when, and goes into `carry_out`: which thread gets the file first says nothing
+    /// of that. A stop holds from here on, before it waits for a file that a slow disk may keep for long.
+    pub fn press(&self, ask: &Ask) -> u64 {
+        let mut now = self.0.now.lock().unwrap();
+        now.presses += 1;
+        let n = now.presses;
+        if *ask == Ask::Off {
+            now.last_off = n;
+        }
+        if *ask == Ask::Stop(true) && self.own().is_some() {
+            now.last_stop = n;
             self.show(&mut now, |now| {
-                now.stops = if more { now.stops + 1 } else { now.stops - 1 };
+                now.stops += 1;
                 self.turn(now);
             });
-        };
-        if stop {
-            waits(true);
         }
-        let done = self.write(ask);
-        if stop {
-            waits(false);
+        n
+    }
+
+    /// What was asked for as number `n`, on the disk when this returns `Ok`; once for each `press`. It writes a file:
+    /// not on the runtime's threads.
+    pub fn carry_out(&self, ask: &Ask, n: u64) -> Result<(), No> {
+        let done = self.write(ask, n);
+        if *ask == Ask::Stop(true) && self.own().is_some() {
+            let mut now = self.0.now.lock().unwrap();
+            self.show(&mut now, |now| {
+                now.stops -= 1;
+                self.turn(now);
+            });
         }
         done
     }
 
-    fn write(&self, ask: &Ask) -> Result<(), No> {
+    fn write(&self, ask: &Ask, n: u64) -> Result<(), No> {
         let _file = self.file();
         let dir = self.own().ok_or(No::NotHere)?;
-        if *ask == Ask::Off {
-            self.0.offs.fetch_add(1, Ordering::SeqCst);
+        let failed = Loaded::Unreadable(Bad::ReadFailed);
+        if *ask == Ask::Stop(true) && self.0.now.lock().unwrap().record == failed {
+            // it may be readable again by now
+            self.reread(record::read(dir));
         }
         let (was, witness) = {
-            let now = self.0.now.lock().unwrap();
+            let mut now = self.0.now.lock().unwrap();
+            let after = match ask {
+                Ask::Stop(true) | Ask::Told => 0,
+                // it opens nothing under a stop, and is kept there
+                Ask::Proxy(_) => now.last_off,
+                _ => now.last_stop,
+            };
+            if n < after {
+                return Err(No::Overtaken);
+            }
+            if let (Ask::Stop(stop), true) = (ask, now.record == failed) {
+                now.owed = *stop;
+            }
             (now.record.clone(), now.witness)
         };
         let new = match (ask, &was) {
@@ -533,7 +587,13 @@ impl Gate {
                 hold: Hold::Proxy(with_marks_of(p, l)),
             },
         };
-        self.keep(dir, new, *ask == Ask::Stop(true))?;
+        // a stop pressed after a proxy keeps it closed and takes nothing from it
+        let n = if matches!(ask, Ask::Proxy(_)) {
+            u64::MAX
+        } else {
+            n
+        };
+        self.keep(dir, new, *ask == Ask::Stop(true), n)?;
         if matches!(ask, Ask::Proxy(_)) {
             // it proves itself from the start; one that was caught before is asked again without a press
             let mut now = self.0.now.lock().unwrap();
@@ -543,11 +603,15 @@ impl Gate {
     }
 
     /// With `file` held. `closes`: it counts before it is written, and still does if that fails. Anything else
-    /// counts only once it is written, or where the disk holds back nothing that it would lift.
-    fn keep(&self, dir: &std::path::Path, new: Record, closes: bool) -> Result<(), No> {
+    /// counts only once it is written, or where the disk holds back nothing that it would lift, and not if a stop
+    /// was pressed after it (`n`: when it was).
+    fn keep(&self, dir: &std::path::Path, new: Record, closes: bool, n: u64) -> Result<(), No> {
         let now = || self.0.now.lock().unwrap();
         if closes {
-            self.set(&mut now(), Loaded::Set(new.clone()));
+            let mut now = now();
+            let new = Loaded::Set(new.clone());
+            self.show(&mut now, |now| now.saved &= now.record == new);
+            self.set(&mut now, new);
         }
         let mut saved = true;
         if let Err(e) = record::save(dir, &new) {
@@ -571,9 +635,15 @@ impl Gate {
         }
         let mut now = now();
         now.witness &= !saved;
+        if !closes && n < now.last_stop {
+            // that stop waits for the file, and writes over this
+            now.saved = false;
+            return Err(No::Overtaken);
+        }
         self.show(&mut now, |now| now.saved = saved);
         if !closes {
             self.0.pressed.store(true, Ordering::SeqCst);
+            now.owed = false;
             self.set(&mut now, Loaded::Set(new));
         }
         Ok(())
@@ -616,7 +686,7 @@ impl Gate {
         v["can"] =
             json!({ "stop": true, "vpn": false, "proxy": true, "ask": false, "why": android });
         v["editable"] = json!(own && keeps);
-        v["saved"] = json!(now.saved);
+        v["saved"] = json!(now.safe());
         v["names"] = json!(if v["proxy"].is_null() {
             "system"
         } else {
@@ -895,14 +965,7 @@ pub async fn follow(app: Arc<crate::App>, resumed: bool) {
             _ = tick.tick() => {
                 if gate.rereads() {
                     let gate = gate.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let _file = gate.file();
-                        // asked again under the lock: the owner may have set it meanwhile
-                        if let (true, Some(d)) = (gate.rereads(), &gate.0.place.dir) {
-                            gate.reread(record::read(d));
-                        }
-                    })
-                    .await;
+                    let _ = tokio::task::spawn_blocking(move || gate.look_again()).await;
                 }
             }
         }
@@ -972,6 +1035,10 @@ impl Gate {
 
     pub fn made(&self) -> Made {
         self.0.made.clone()
+    }
+
+    pub fn change(&self, ask: &Ask) -> Result<(), No> {
+        self.carry_out(ask, self.press(ask))
     }
 
     /// The owner's stop, set or lifted.
@@ -1771,6 +1838,7 @@ mod tests {
         g.change(&Ask::Stop(true)).unwrap();
         g.change(&Ask::Stop(false)).unwrap();
         let file = g.file();
+        let begun = g.press(&Ask::Stop(false));
         let (g2, soon) = (g.clone(), std::time::Instant::now());
         let stop = std::thread::spawn(move || g2.change(&Ask::Stop(true)));
         while !g.closed() {
@@ -1778,19 +1846,117 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(!g.made().way_out.is_open());
+        assert_eq!(g.full(true)["saved"], false, "not yet");
         // a change that was begun before the stop comes to its end now
         let r = Record {
             stop: false,
             hold: Hold::Off,
         };
-        g.keep(&d.0, r, false).unwrap();
+        assert_eq!(g.keep(&d.0, r, false, begun), Err(No::Overtaken));
         assert!(g.closed() && !g.made().way_out.is_open());
         drop(file);
         stop.join().unwrap().unwrap();
-        assert!(g.closed() && at(&d).closed());
+        assert!(g.closed() && at(&d).closed() && g.full(true)["saved"] == true);
         // and the owner's next word counts
         g.change(&Ask::Stop(false)).unwrap();
         assert!(!g.closed() && !at(&d).closed());
+    }
+
+    #[test]
+    fn what_opens_does_nothing_once_a_later_stop_was_carried_out() {
+        let d = Tmp::new("order");
+        let g = at(&d);
+        g.change(&Ask::Stop(true)).unwrap();
+        for ask in [Ask::Stop(false), Ask::Off] {
+            let early = g.press(&ask);
+            g.change(&Ask::Stop(true)).unwrap();
+            assert_eq!(g.carry_out(&ask, early), Err(No::Overtaken));
+            assert!(g.closed() && g.full(true)["stop"] == true);
+            assert!(record::read(&d.0) == set(true, Hold::Off));
+        }
+        // the first stop of all, where "go on" needs no file
+        let d = Tmp::new("order-none");
+        let g = at(&d);
+        let early = g.press(&Ask::Stop(false));
+        g.change(&Ask::Stop(true)).unwrap();
+        assert_eq!(g.carry_out(&Ask::Stop(false), early), Err(No::Overtaken));
+        assert!(g.closed() && at(&d).closed());
+        // pressed after it, it opens
+        g.change(&Ask::Stop(false)).unwrap();
+        assert!(!g.closed() && !at(&d).closed());
+    }
+
+    #[test]
+    fn a_stop_pressed_while_the_record_cannot_be_read_counts_and_is_saved_then() {
+        let file = |d: &Tmp| d.0.join("gate.json");
+        let unread = |name: &str| {
+            let d = Tmp::new(name);
+            // there, and no file: nothing can be read
+            std::fs::create_dir(file(&d)).unwrap();
+            let g = at(&d);
+            assert!(why(&g) == Some(Why::Unreadable));
+            (d, g)
+        };
+        let (d, g) = unread("owed");
+        assert_eq!(g.change(&Ask::Stop(true)), Err(No::Unreadable));
+        g.look_again();
+        assert!(why(&g) == Some(Why::Unreadable));
+        std::fs::remove_dir(file(&d)).unwrap();
+        g.look_again();
+        assert!(why(&g) == Some(Why::Stopped) && g.full(true)["saved"] == true);
+        assert!(record::read(&d.0) == set(true, Hold::Off));
+        // the last word counts, also when it could not be done
+        let (d, g) = unread("owed-go");
+        for stop in [true, false] {
+            assert_eq!(g.change(&Ask::Stop(stop)), Err(No::Unreadable));
+        }
+        std::fs::remove_dir(file(&d)).unwrap();
+        g.look_again();
+        assert!(why(&g) != Some(Why::Stopped) && record::read(&d.0) == Loaded::None);
+        // readable again at the press itself
+        let (d, g) = unread("owed-now");
+        std::fs::remove_dir(file(&d)).unwrap();
+        g.change(&Ask::Stop(true)).unwrap();
+        assert!(why(&g) == Some(Why::Stopped));
+        assert!(record::read(&d.0) == set(true, Hold::Off));
+    }
+
+    /// The first bridge's stop could not be saved but for its witness, and was lifted.
+    #[test]
+    fn a_second_bridge_follows_an_unsaved_stop_there_and_back() {
+        let d = Tmp::new("second-back");
+        let second = |d: &Tmp| {
+            let place = Place {
+                dir: Some(d.0.clone()),
+                mine: false,
+            };
+            Gate::start(place.load(1), place, CAN, None, None, &Settings::default())
+        };
+        let witness = d.0.join("gate.held");
+        let g = second(&d);
+        assert!(!g.closed());
+        std::fs::write(&witness, b"").unwrap();
+        g.look_again();
+        assert!(why(&g) == Some(Why::Unreadable));
+        // one that never read "nothing" does not know what the witness stood for
+        let late = second(&d);
+        std::fs::remove_file(&witness).unwrap();
+        for g in [&g, &late] {
+            g.look_again();
+        }
+        assert!(!g.closed() && late.closed());
+        // nor one that has seen a hold
+        let r = Record {
+            stop: true,
+            hold: Hold::Off,
+        };
+        record::save(&d.0, &r).unwrap();
+        g.look_again();
+        std::fs::remove_file(d.0.join("gate.json")).unwrap();
+        g.look_again();
+        std::fs::remove_file(&witness).unwrap();
+        g.look_again();
+        assert!(g.closed());
     }
 
     #[test]
@@ -1880,16 +2046,16 @@ mod tests {
         g.change(&Ask::Off).unwrap();
         assert_eq!(now(), first);
         g.change(&Ask::Stop(true)).unwrap();
-        assert_eq!(now(), (first.0 + 1, first.1 + 1));
+        assert_eq!(now(), (first.0 + 1, first.1 + 2), "stopped, then saved");
         g.change(&Ask::Stop(true)).unwrap();
-        assert_eq!(now(), (first.0 + 1, first.1 + 1), "nothing new");
+        assert_eq!(now(), (first.0 + 1, first.1 + 2), "nothing new");
         // the hold beneath the stop
         let r = Record {
             stop: true,
             hold: proxy(),
         };
         g.set(&mut g.0.now.lock().unwrap(), Loaded::Set(r));
-        assert_eq!(now(), (first.0 + 1, first.1 + 2));
+        assert_eq!(now(), (first.0 + 1, first.1 + 3));
     }
 
     use crate::egress::socks::testkit::{FakeProxy, Heard, Manners};
@@ -2141,11 +2307,38 @@ mod tests {
         assert!(!none);
         let one = g.trying();
         assert_eq!(said(), (true, first + 1));
-        assert!(!one.overtaken());
-        g.change(&Ask::Off).unwrap();
-        assert!(one.overtaken());
         drop(one);
         assert_eq!(said(), (false, first + 2));
-        assert!(!g.trying().overtaken(), "one from before does not count");
+
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        let ask = Ask::Proxy(p);
+        let early = g.press(&ask);
+        g.change(&Ask::Off).unwrap();
+        assert_eq!(g.carry_out(&ask, early), Err(No::Overtaken));
+        assert!(!g.proxied() && !at(&d).closed());
+        // "off" waits for the file still: it was pressed all the same
+        let early = g.press(&ask);
+        let off = g.press(&Ask::Off);
+        assert_eq!(g.carry_out(&ask, early), Err(No::Overtaken));
+        g.carry_out(&Ask::Off, off).unwrap();
+        // a stop pressed after it, carried out before it or after: the proxy is there, and closed
+        for stop_first in [true, false] {
+            let d = Tmp::new("trying-stop");
+            let g = at(&d);
+            let (one, two) = (g.press(&ask), g.press(&Ask::Stop(true)));
+            if stop_first {
+                g.carry_out(&Ask::Stop(true), two).unwrap();
+            }
+            g.carry_out(&ask, one).unwrap();
+            assert_eq!(why(&g), Some(Why::Stopped));
+            if !stop_first {
+                g.carry_out(&Ask::Stop(true), two).unwrap();
+            }
+            assert!(why(&g) == Some(Why::Stopped) && g.full(true)["saved"] == true);
+            assert!(record::read(&d.0) == set(true, proxy()));
+        }
+        // and pressed after "off" it counts
+        g.change(&ask).unwrap();
+        assert!(g.proxied());
     }
 }

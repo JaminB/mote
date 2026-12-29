@@ -1467,7 +1467,7 @@ owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge m
 `unsupported`, `starting` (a proxy is not proved yet), `proxy-down`, `proxy-refused` (it does not take the login), `proxy-tampered`, and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
 under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold`, `proxy` (but for `checkedAgo`), `trying` or `saved`, and when a round of checks
 of the proxy has ended, whatever it found. `saved`: `false`
-while what stands in this run could not be written, so that the next start will not know it. `set`: `false` when the owner never
+while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
 `"android"` there. `hint`: the advice has not been answered.
 
@@ -1507,14 +1507,16 @@ It answers with `GET /gate`'s body. Every answer of `/gate` and `/gate/test` has
 loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
 this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
-that cannot be read), `not-yet` (a VPN), `no-proxy` (nothing to check again: none is set, or all is stopped by hand), `overtaken` (`{"off": true}` came while the
-proxy was tried out: nothing is stored), `pairing` (anything but the stop between a [new
+that cannot be read; one that only failed to be read for a moment is read again every 30 s, and the stop then counts and is saved),
+`overtaken` (it would have opened, and a stop was pressed after it, or it was a proxy, and `{"off": true}` came after it, also while it was tried out: nothing
+was done), `not-yet` (a VPN), `no-proxy` (nothing to check again: none is set, or all is stopped by hand), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped all the same (`saved` is `false`; the same body again tries to write it).
 The next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
 the empty `gate.held` could be written: then the stop ends with this run. Over a proxy `gate.held` stands already, so there the stop goes
 into an empty `gate.stop`: that is as good as written (`200`, `saved` is `true`, the next start says `stopped`). After any other body nothing was opened. Going on needs no
 writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
-if `gate.held` could not be taken away, so that this run is open and the next start is not.
+if `gate.held` could not be taken away, so that this run is open and the next start is not. With a full disk, free space first: until
+something can be written, a start that finds that file stays closed. Changes count in the order in which they arrived.
 Errors are `{"error": "<word>"}`.
 
 **A proxy.** `host`: an IPv4 address or a name of plain letters, no IPv6 address; `user` and `pass`: both (1 to 255 bytes each) or neither; `by`: `owner` or
