@@ -1466,7 +1466,7 @@ owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge m
 `starting` (nothing certain yet; it opens by itself), `vpn-gone` (the chosen connection is not there), `vpn-aside` (it is, but the
 system sends another way), `unsupported` (a VPN is set, and this system cannot hold to one), and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
 under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
-while what stands in this run could not be written, so that the next start will not know it. `set`: `false` when the owner never
+while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
 why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7), and everywhere until
 this was tried with a real VPN (`HOLD` in `bound.rs`). `hint`: the advice has not been answered.
@@ -1501,13 +1501,15 @@ It answers with `GET /gate`'s body. Only a page on this computer may change it: 
 loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
 this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
-that cannot be read), `not-yet` (a proxy, or a VPN where `can.vpn` is false), `not-offered` (no such id in this run),
-`vpn-off` (it does not carry everything now), `ipv6-only`, `hold-and-proxy` (one or the other), `pairing` (anything but the stop between a [new
+that cannot be read; one that only failed to be read for a moment is read again every 30 s, and the stop then counts and is saved),
+`overtaken` (it would have opened, and a stop was pressed after it: nothing was done), `not-yet` (a proxy, or a VPN where `can.vpn` is false),
+`not-offered` (no such id in this run), `vpn-off` (it does not carry everything now), `ipv6-only`, `hold-and-proxy` (one or the other), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` and `{"vpn": ...}` it is so all the same (`saved` is `false`; the same body again tries to write it).
 After a stop the next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
 the empty `gate.held` could be written: then the stop ends with this run, as a VPN's hold that was not saved does. After any other body nothing was opened. Going on needs no
 writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
-if `gate.held` could not be taken away, so that this run is open and the next start is not.
+if `gate.held` could not be taken away, so that this run is open and the next start is not. With a full disk, free space first: until
+something can be written, a start that finds that file stays closed. Changes count in the order in which they arrived.
 Errors are `{"error": "<word>"}`.
 
 **Holding to a VPN** (`bound.rs`, `watch.rs`, `dns.rs`; Windows, macOS, Linux). Every socket for torrents and plugins is tied to that connection by the system and

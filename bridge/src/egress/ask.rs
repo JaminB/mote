@@ -43,6 +43,8 @@ pub enum No {
     Ipv6Only,
     /// One or the other.
     HoldAndProxy,
+    /// It would open, and a stop was pressed after it.
+    Overtaken,
 }
 
 impl No {
@@ -56,6 +58,7 @@ impl No {
             No::VpnOff => "vpn-off",
             No::Ipv6Only => "ipv6-only",
             No::HoldAndProxy => "hold-and-proxy",
+            No::Overtaken => "overtaken",
         }
     }
 }

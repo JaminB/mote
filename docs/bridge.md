@@ -180,7 +180,9 @@ From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab unde
 - **stop all** beside **fetching now** is something else: it pauses what is being fetched, and the next film you play fetches again. **resume all**, and pause or resume of a file, never lift the stop. What you had paused is still paused after **go on**.
 - A browser that has seen the stop starts no torrents itself either while the bridge is away. It says so at the top of the page, with **use Mote without it** for that browser alone.
 - Only a browser on the bridge's own computer can stop or go on. Another device sees that it is stopped.
-- If the bridge cannot save the stop, the page says so: torrents are then stopped until the bridge restarts.
+- If the bridge cannot save the stop, the page says so. Torrents are stopped all the same. After a restart they are usually still stopped, and the bridge then says that it could not read what was set; look there. If it cannot save that you pressed **go on**, they go on now and are stopped again after a restart. With a full disk, free space first: until then nothing you change here lasts.
+- If the bridge cannot read what was set, it stops too.
+- A second bridge on the same folders follows within a few seconds. A bridge started with another `--data-dir` has a stop of its own, and [a bridge before 0.11 knows none](troubleshooting.md#going-back-to-an-older-bridge).
 - While the bridge does not answer, the header says **not known** in the place of **stopped**.
 - On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
 - If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
@@ -192,12 +194,6 @@ From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab unde
 - **stream health**: on by default; applies at once. To judge how well a torrent would stream, the bridge asks up to 7 public trackers from its own list, plus up to 2 of the torrent's own, how many people share it. Those trackers see your computer's address and which torrents were asked about, including torrents you only looked at and never played. A private torrent the bridge holds is never asked about (one it does not hold cannot be known to be private). **check again** on an item's page also asks the DHT for its peers for 2 seconds, without announcing you; the DHT nodes it asks still see your computer's address and which torrent it is, as for any lookup. Off: nothing is asked, and no health is shown. See [Privacy](privacy.md#the-bridge).
 - **local peer discovery**: finds peers on your network. With incoming connections on, it also announces your running torrents to it. Applies at restart.
 - **peers per torrent**: 5 to 500. Empty is the default, 250 (on macOS, Linux and Android it may be held lower by the system's open-file limit; the field then shows the number in effect). Applies at restart.
-
-### Stopping all torrent traffic
-
-From bridge 0.11 (not released yet) one stop holds everything the bridge would send for torrents and plugins: trackers, the DHT, peers, stream health and **plugin requests**. It stays until you go on, also after a restart and after an update, and **resume all** does not lift it. It can be set and lifted only in a browser on the bridge's own computer; other paired devices see it. What was already downloaded still plays. Updates, the public tracker list, your other Motes and devices at home go on.
-
-If the bridge cannot read what was set, it stops too. If it could not save your stop (a full disk, say), it says so and is stopped all the same; it then starts stopped the next time too, unless nothing at all could be written. A second bridge on the same folders follows within a few seconds. A bridge started with another `--data-dir` has a stop of its own, and [a bridge before 0.11 knows none](troubleshooting.md#going-back-to-an-older-bridge). It has been run only in tests so far.
 
 ### Holding to a VPN
 
