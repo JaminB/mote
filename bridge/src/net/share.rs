@@ -338,16 +338,14 @@ impl Left {
             },
             _ => None,
         };
-        let left = v.get("left")?.as_array()?;
-        let left = left.iter().filter(|_| left.len() <= LEFT_MOST);
+        let left = v.get("left")?.as_array().filter(|l| l.len() <= LEFT_MOST)?;
         let key = match v.get("key")? {
             Value::Null => None,
             k => Some(unhex(k.as_str()?)?),
         };
-        let all: BTreeSet<Entry> = left.map(one).collect::<Option<_>>()?;
+        let all: BTreeSet<Entry> = left.iter().map(one).collect::<Option<_>>()?;
         let marks = all.iter().any(|e| matches!(e, Entry::Mark(_)));
-        (v.get("left")?.as_array()?.len() == all.len() && (key.is_some() || !marks))
-            .then_some(Left { key, all })
+        (left.len() == all.len() && (key.is_some() || !marks)).then_some(Left { key, all })
     }
 }
 
@@ -405,7 +403,7 @@ impl List {
         fits: &mut dyn FnMut(&Path, &str, u64) -> bool,
     ) -> List {
         let mut l = List::default();
-        let (mut taken, mut folders) = (BTreeSet::new(), BTreeSet::new());
+        let (mut taken, mut folders) = (HashMap::new(), BTreeSet::new());
         for t in things {
             let n = named.get(&t.h).filter(|_| !t.private);
             let out = left
@@ -446,12 +444,16 @@ impl List {
                         t => cut(t, NAME_BYTES - AGAIN - e.len() - 1).to_string(),
                     };
                     let mut name = format!("{folder}\\{title}.{e}");
-                    let mut again = 2;
+                    // where the next of this name begins to count: thousands may have one
+                    let mut again = *taken.get(&name.to_lowercase()).unwrap_or(&2);
+                    let first = name.to_lowercase();
                     // two that differ in case only are one name for some
-                    while !taken.insert(name.to_lowercase()) {
+                    while taken.contains_key(&name.to_lowercase()) {
                         name = format!("{folder}\\{title} ({again}).{e}");
                         again += 1;
                     }
+                    taken.insert(name.to_lowercase(), 2);
+                    taken.insert(first, again);
                     (folder, name)
                 });
                 if let (Ok(()), Some((folder, name))) = (state, &name) {
