@@ -174,7 +174,7 @@ export function gateOf (info) {
   const offer = Array.isArray(g.offer) ? g.offer.filter(o => isObj(o) && idOk(o.id) && nameOf(o.name)).slice(0, 16).map(o => ({ id: o.id, name: nameOf(o.name), kind: typeof o.kind === 'string' ? o.kind : '', usable: o.usable !== false })) : null // only /gate looks which connections there are
   const r = g.remind
   return {
-    can: { stop: can('stop'), vpn: can('vpn'), proxy: can('proxy'), android: g.can.why === 'android', ...(g.can.look === false && { look: false }) },
+    can: { stop: can('stop'), vpn: can('vpn'), proxy: can('proxy'), ...(g.can.test === true && { test: true }), android: g.can.why === 'android', ...(g.can.look === false && { look: false }) },
     ...(isObj(r) && { remind: { age: count(r.age), n: count(r.n), never: typeof r.never === 'boolean' ? r.never : null } }),
     editable: g.editable === true,
     rev: count(g.rev),
@@ -454,7 +454,7 @@ export const codeWords = code => CODES.has(code) ? GATE_TEXT[CODES.get(code)] : 
 /**
  * Does the gate g say that it was done? kind, more: as in askBody ('vpn' with the name of what was chosen).
  */
-export const wasDone = (kind, g, { name, host, port, user } = {}) => !!g && (({
+export const wasDone = (kind, g, { name, host, port, user, by = 'owner' } = {}) => !!g && (({
   stop: () => g.stop,
   go: () => !g.stop && g.why !== 'vpn-turned', // it also lets the VPN be used again
   off: () => !held(g) && g.why !== 'choose', // nothing is held while the choice is open: it must be gone too
@@ -463,7 +463,7 @@ export const wasDone = (kind, g, { name, host, port, user } = {}) => !!g && (({
   again: () => g.remind?.never === false,
   check: () => !!g.proxy,
   vpn: () => !!g.hold && g.hold.name === nameOf(name),
-  proxy: () => !!g.proxy && g.proxy.host.toLowerCase() === String(host).trim().toLowerCase() && g.proxy.port === +port && g.proxy.auth === !!user
+  proxy: () => !!g.proxy && g.proxy.host.toLowerCase() === String(host).trim().toLowerCase() && g.proxy.port === +port && g.proxy.auth === !!user && (by === 'owner' || g.proxy.by === by)
 })[kind]?.() ?? false)
 const SETS = ['vpn', 'proxy', 'check'] // the gate may have looked the same before: only one with another number says that it was done
 /**
@@ -496,10 +496,10 @@ export function proxyHostOk (host) {
 }
 const loginOk = s => bytes(s) <= 255 && !/\p{Cc}/u.test(s)
 /**
- * What the page sends. kind: 'stop', 'go', 'off', 'hint', 'never' and 'again' (the reminder), 'check' (the proxy again), 'vpn' ({ id }: one the bridge offered) or 'proxy' ({ host, port, user, pass }).
+ * What the page sends. kind: 'stop', 'go', 'off', 'hint', 'never' and 'again' (the reminder), 'check' (the proxy again), 'vpn' ({ id }: one the bridge offered) or 'proxy' ({ host, port, user, pass }; by: 'plugin:<id>' when a plugin suggested it).
  * -> { body } or { error }: words for the person who typed it. Neither the error nor anything else repeats a login.
  */
-export function askBody (kind, { id, host, port, user = '', pass = '' } = {}) {
+export function askBody (kind, { id, host, port, user = '', pass = '', by = 'owner' } = {}) {
   if (kind === 'stop') return { body: { stop: true } }
   if (kind === 'go') return { body: { stop: false } }
   if (kind === 'off') return { body: { off: true } }
@@ -514,7 +514,7 @@ export function askBody (kind, { id, host, port, user = '', pass = '' } = {}) {
   if (!portOk(n)) return { error: 'The port is a number from 1 to 65535.' }
   if (typeof user !== 'string' || typeof pass !== 'string' || !loginOk(user) || !loginOk(pass)) return { error: 'The name or password is too long, or holds a character that cannot be sent.' }
   if (!user !== !pass) return { error: 'A login has both a name and a password.' }
-  const body = { proxy: { host: at, port: n, ...(user && { user, pass }) }, by: 'owner' }
+  const body = { proxy: { host: at, port: n, ...(user && { user, pass }) }, by }
   return bytes(JSON.stringify(body)) > MAX_BODY ? { error: 'The name or password is too long, or holds a character that cannot be sent.' } : { body }
 }
 

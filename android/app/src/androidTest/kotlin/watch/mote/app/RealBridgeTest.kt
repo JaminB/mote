@@ -1,6 +1,8 @@
 package watch.mote.app
 
 import android.content.Intent
+import android.system.ErrnoException
+import android.system.OsConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,12 +18,50 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+
+private const val TAKEN = "another could listen there"
+
+/** Asks a port again and again, as another app could: does somebody listen, and can it be taken? With the time and Android's own words. */
+private class Knocks(port: Int) {
+  val free = CopyOnWriteArrayList<String>()
+
+  /** Somebody listened, and the connection was cut before it was whole: not a free port. */
+  val cut = CopyOnWriteArrayList<String>()
+  @Volatile var tries = 0
+    private set
+  private val since = System.nanoTime()
+  private val end = AtomicBoolean()
+  private val at = InetSocketAddress("127.0.0.1", port)
+  private val knocking = thread {
+    while (!end.get()) {
+      try { Socket().use { it.connect(at, 5000) } } catch (e: ConnectException) {
+        // Android says ConnectException for every reason; only the number tells them apart. One that is not known counts as free.
+        val why = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<ErrnoException>().firstOrNull()?.errno
+        (if (why == OsConstants.ECONNRESET) cut else free).add(said(e.toString()))
+      } catch (_: IOException) {}
+      // reuseAddress: else connections that just ended would hide a free port
+      try { ServerSocket().use { it.reuseAddress = true; it.bind(at) }; free.add(said(TAKEN)) } catch (_: IOException) {}
+      tries++
+      Thread.sleep(1)
+    }
+  }
+
+  private fun said(what: String) = "after ${(System.nanoTime() - since) / 1_000_000} ms, try ${tries + 1}: $what"
+
+  fun end() {
+    end.set(true)
+    knocking.join()
+  }
+
+  override fun toString() = "$tries tries; free ${free.take(5)}; cut ${cut.take(5)}"
+}
 
 /** The page with the real bridge inside the app. No torrent and no tracker: only what the two say to each other. */
 @RunWith(AndroidJUnit4::class)
@@ -68,27 +108,33 @@ class RealBridgeTest : OnScreen() {
     assertEquals(403, ask(token(), "https://example.org"))
   }
 
+  // else the test below would prove nothing
+  @Test fun knockingFindsAPortThatIsFreeForAMoment() {
+    val at = InetSocketAddress("127.0.0.1", 0)
+    val old = ServerSocket().apply { bind(at, 1024) } // nobody takes the knocks out of it
+    val knocks = Knocks(old.localPort)
+    Thread.sleep(200)
+    assertTrue("$knocks", knocks.free.isEmpty())
+    old.close()
+    Thread.sleep(200)
+    knocks.end()
+    assertTrue("$knocks", knocks.free.any { "ECONNREFUSED" in it })
+    assertTrue("$knocks", knocks.free.any { it.endsWith(TAKEN) })
+  }
+
   @Test fun aRestartFromThePageKeepsIt() {
     connected()
     val before = token()
     val port = now("moteHost.port").toInt()
-    val end = AtomicBoolean()
-    val tries = AtomicInteger()
-    val refused = AtomicInteger()
-    // the port is never free meanwhile: another app could take it and pose as the bridge
-    val knocking = thread {
-      while (!end.get()) {
-        try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 5000) } } catch (_: ConnectException) { refused.incrementAndGet() } catch (_: IOException) {}
-        tries.incrementAndGet()
-        Thread.sleep(1)
-      }
-    }
+    val knocks = Knocks(port)
     assertEquals("\"asked\"", later("fetch(`http://127.0.0.1:\${moteHost.port}/\${moteHost.token}/restart`, { method: 'POST' }).then(r => r.ok ? 'asked' : r.status)"))
     Thread.sleep(6000)
-    end.set(true)
-    knocking.join()
-    assertTrue("only $tries tries", tries.get() > 100)
-    assertEquals("refused, of $tries tries", 0, refused.get())
+    knocks.end()
+    assertTrue("only $knocks", knocks.tries > 100)
+    // never free meanwhile: another app could take it and pose as the bridge
+    assertTrue("the port was free: $knocks", knocks.free.isEmpty())
+    // The old listener closes when the next one stands, and the system cuts what still waited in it. One knock at a time: one at most.
+    assertTrue("cut more than once: $knocks", knocks.cut.size <= 1)
     connected()
     assertEquals(before, token())
     assertEquals(200, ask(before, Page.ORIGIN))

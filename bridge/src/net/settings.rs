@@ -34,14 +34,19 @@ fn unread(why: std::io::ErrorKind) -> Loaded {
     }
 }
 
-/// At a start.
+/// At a start, and again when it could not be read then.
 pub fn load(data: &Path, f: &Facts) -> Loaded {
     // one that a crash left: it may hold a password, and nothing reads it
     let _ = std::fs::remove_file(data.join(file(f.id) + ".tmp"));
-    match mark(data, f.id).symlink_metadata() {
+    load_by(data, f, mark(data, f.id).symlink_metadata().map(|_| ()))
+}
+
+/// `marked`: what looking for the mark came to. While nobody can tell, the login is not used.
+fn load_by(data: &Path, f: &Facts, marked: std::io::Result<()>) -> Loaded {
+    match marked {
         Err(e) if e.kind() == NotFound => return read(data, f),
         Err(e) => return unread(e.kind()),
-        Ok(_) => {}
+        Ok(()) => {}
     }
     let mut who = read(data, f).who;
     who.forget();
@@ -194,6 +199,15 @@ mod tests {
         assert_eq!(names(&d), ["net-example.json"]);
         let left = std::fs::read_to_string(d.join("net-example.json")).unwrap();
         assert!(!left.contains("a-test-word") && left.contains("\"made\":[7]"));
+        // nobody can tell whether there is one: as if the file could not be read, and nothing is touched
+        marked();
+        let l = load_by(
+            &d,
+            facts(),
+            Err(std::io::ErrorKind::PermissionDenied.into()),
+        );
+        assert!(l.unread && !l.on && l.who.current().is_none());
+        assert_eq!(names(&d).len(), 3);
         // a newer account beside an old mark is the owner's: the mark goes with the save
         marked();
         save(&d, "example", &was).unwrap();

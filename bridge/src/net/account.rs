@@ -163,7 +163,7 @@ impl Who {
     }
 
     /// The owner chose this one. `made`: its password was made here, and is not used when this name has one already. -> what was
-    /// tried before, for `unchoose`; `None`: too many wait for an answer.
+    /// tried before, for `unchoose`; `None`: too many of those wait for an answer.
     pub fn choose(&mut self, mut a: Account, made: bool) -> Option<Vec<Try>> {
         let before = self.next.clone();
         self.next.retain(|t| t.made);
@@ -178,7 +178,8 @@ impl Who {
                 }
             }
         }
-        if self.next.len() >= WAITING {
+        // the others are in no file while they wait
+        if made && self.next.len() >= WAITING {
             self.next = before;
             return None;
         }
@@ -838,6 +839,14 @@ mod tests {
         assert!(w.choose(kept("example-more", "a-word"), true).is_none());
         assert!(w.choose(kept("example-0", "a-word"), true).is_some());
         assert_eq!(w.next.len(), WAITING);
+        // one that is typed or for this run is let through, and once it is taken nothing waits
+        for a in [one(Kind::Own, "example-name"), one(Kind::Fresh, "")] {
+            assert!(w.choose(a, false).is_some());
+            assert_eq!(w.file(true)["next"].as_array().unwrap().len(), WAITING);
+            assert!(w.choose(kept("example-more", "a-word"), true).is_none());
+        }
+        assert!(w.choose(one(Kind::Own, "example-name"), false).is_some() && w.accepted());
+        assert!(w.choose(kept("example-more", "a-word"), true).is_some());
     }
 
     #[test]

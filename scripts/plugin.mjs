@@ -26,9 +26,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join, resolve, basename, relative, sep } from 'node:path'
 import { readZip } from '../js/plugin-zip.js'
 import { fromZip } from '../js/plugin-package.js'
-import { newNameProblems, unmarkedKeys } from '../js/plugin-manifest.js'
+import { API_LEVEL, newNameProblems, unmarkedKeys } from '../js/plugin-manifest.js'
 import { pacesOf } from '../js/visual-scene.js'
-import { listRepo, assemble, INDEX_FILE } from '../js/plugin-repo.js'
+import { listRepo, assemble } from '../js/plugin-repo.js'
+import { NOT_LISTED_YET, indexProblems } from './plugin-index.mjs'
 import { checkFixture, runFixture } from '../js/source-fixture.js'
 import { createSource } from '../js/source-run.js'
 import { checkRequest, send } from '../js/plugin-net.js'
@@ -141,11 +142,15 @@ async function validateRepo () {
     if (p.errors.length) { problems.push(`${p.id}: ${p.errors.join('; ')}`); continue }
     problems.push(...(await validateDir(join(repoRoot, p.path))).problems)
   }
-  // every plugin directory is listed, so the repository offers what it holds
-  for (const d of await readdir(join(repoRoot, 'plugins'))) {
-    if (!(await stat(join(repoRoot, 'plugins', d))).isDirectory()) continue
-    if (!listed.has('plugins/' + d)) problems.push(`plugins/${d} is not listed in ${INDEX_FILE}`)
-  }
+  // every plugin directory is listed, or says that it is not yet; one that waits is checked by its own tests
+  const dirs = []
+  for (const d of await readdir(join(repoRoot, 'plugins'))) if ((await stat(join(repoRoot, 'plugins', d))).isDirectory()) dirs.push(d)
+  const waits = repoRoot === root ? NOT_LISTED_YET : {}
+  const needs = {}
+  for (const d of dirs) if (Object.hasOwn(waits, d)) needs[d] = JSON.parse((await readPlain(repoRoot, join(repoRoot, 'plugins', d, 'plugin.json'))).toString('utf8')).api
+  const index = indexProblems(dirs, listed, waits, needs, API_LEVEL)
+  for (const n of index.notes) console.log(n)
+  problems.push(...index.problems)
   return problems
 }
 

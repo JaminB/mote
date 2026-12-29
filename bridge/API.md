@@ -1328,7 +1328,8 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null`, `via` (`direct`, `vpn`, `proxy`, `closed`) and
 `account` (`null`, or `kind`, `user` and `accepted`: did the network take it yet), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
 `null`. `whyUser` is the name that was refused or got no answer, or `null`: after a new login was refused, `account` is the one before it again.
-`share.saved` is `false` while the settings could not be read or written. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
+`share.saved` is `false` while the settings could not be read or written. "Off" that could not be saved is
+tried again every 10 s; a bridge that ends before that signs in again at its next start. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
 `no-name` (no made-up name was taken, or its time could not be written down) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`; the others wait for somebody to press.
 
 **The login.** Only a page on the bridge's own computer sets, shows or forgets one, as with [the gate](#the-gate): `403` `not-this-computer` for any other. The body has always `kind` and `share`
@@ -1343,7 +1344,7 @@ State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed
 `400` `kind`, `share`, `user` (not of the form the network takes), `pass` (empty, over 128 bytes, or with a control character), `make`, `key`. `409` `stopped` while the gate is closed or everything goes through a VPN or a proxy,
 also when that comes between the request and the first use of the login: then nothing was sent, and the bridge holds nothing of it. `500` `not-saved`: a password that the bridge makes is
 written down before it is sent, and when that fails it is not used. The same word for any login while the file with the one before cannot be read: nothing is written over what was not read. The same word when the gate closed in between and that password could not be taken out of the file again. `429` with `Retry-After` after 5 sign-ins in 10 minutes or 20 in a day.
-`409` `too-many-waiting` when 8 made passwords wait for an answer (below).
+`409` `too-many-waiting` for one more made password while 8 wait for an answer (below). The ways out: `signin` until one is answered, `make` again for a name that waits, any other login that is taken, or forgetting them all.
 
 A typed login is written once the network took it. Until then the account before it stays in the file, and is there again when the new one is refused. A made password is written before, as not yet taken: a
 bridge that ended in between tries that same login again and makes no second name. While the network has neither taken nor refused it, it stays in the file beside whatever is tried after it, and is there again
