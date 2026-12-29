@@ -50,7 +50,7 @@ pub(super) async fn test_session(d: &Path, init: Option<usize>) -> Arc<librqbit:
 
 /// Writes the files into `out` and makes their info dict (16 KiB pieces; several are torrent
 /// `t`, whose files librqbit keeps straight in the output folder, as the bridge's own).
-pub(super) fn test_torrent(out: &Path, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+pub(crate) fn test_torrent(out: &Path, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     test_torrent_of(out, files, 16384)
 }
 
@@ -201,6 +201,7 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         next_token: Default::default(),
         level: tokio::sync::watch::Sender::new(downloads::Level::default()),
         pressure: Default::default(),
+        gate: egress::Gate::direct(&Default::default()),
         quiet: AtomicBool::new(false),
         stops: Default::default(),
         stop_resolves: Default::default(),

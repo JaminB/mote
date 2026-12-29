@@ -1014,6 +1014,10 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                         return Err(Fail::Busy(why.into()));
                     }
                 }
+                // the engine would only wait for its way out
+                if app.gate.closed() {
+                    return Err(stopped(background));
+                }
                 let name = m.name.clone().unwrap_or_default();
                 // A magnet with no trackers at all (a plugin's): the metadata is asked of the public
                 // list too, waiting for it only while none of it is known usable. One with
@@ -1125,11 +1129,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     // Stop all sets `quiet`, then sweeps the loaded torrents under this lock: a resolve that ended
     // just before must not register behind it.
     if resolved {
-        may_register(
-            background,
-            app.quiet.load(Ordering::SeqCst),
-            stop.as_mut().enable(),
-        )?;
+        may_register(background, app.stopped(), stop.as_mut().enable())?;
     }
     let a = app.clone();
     to_end(g, async move {

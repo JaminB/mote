@@ -2434,6 +2434,14 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                trackers.json.tmp then renamed); read strictly, every entry checked again; one that
                                is not the bridge's own is renamed trackers.json.unusable-<time>. None in a temporary run
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
+<data>/gate.json               what the owner asked of the gate (0.11.0): {"v":1,…}, a stop, a VPN's connection or a proxy with
+                               its login; owner-only (as pairing.json; on Windows it has the directory's rights). Only
+                               there once something was asked. Read before the engine starts, and while it says stop, or
+                               cannot be read, nothing goes out for torrents. One that is no record is renamed
+                               gate.json.unusable-<time> and torrents stay stopped; one of a newer bridge, or that could
+                               not be read, stays, and is read again every 30 s. A bridge that did not get the lock, and
+                               one with --no-cache, obey the record of the directory they would have used and never write it
+<data>/gate.held               empty; there while gate.json holds something. gate.json gone with this still here is closed
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
                                dht.json.tmp.<pid> then renamed); none in a temporary run. One that is not JSON is
                                set aside as dht.json.unusable-<time> and the table starts empty; one that cannot be

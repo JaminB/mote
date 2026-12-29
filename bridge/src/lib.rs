@@ -228,7 +228,9 @@ pub(crate) struct App {
     /// so a background resolve in flight can stop the moment a stream starts.
     pub level: tokio::sync::watch::Sender<downloads::Level>,
     pub pressure: Mutex<downloads::Pressure>,
-    /// Stop all: background resolves and peeks wait until resume all (memory only).
+    /// The way out for torrents and plugins, or that there is none (`egress`).
+    pub gate: egress::Gate,
+    /// Stop all: background resolves and peeks wait until resume all (memory only). Read with the gate: `stopped`.
     pub quiet: AtomicBool,
     /// Counts stop alls, so a resume all that waited (tracker checks) never undoes a newer one.
     pub stops: std::sync::atomic::AtomicU64,
@@ -248,6 +250,14 @@ pub(crate) struct App {
     pub peer_ids: std::hash::RandomState,
     /// Stream health (`POST /health`): the scrape client, holding the setting `health` (`on`).
     pub health: Arc<healthnet::Health>,
+}
+
+impl App {
+    /// Does background work wait: after stop all, or while the gate is closed? That is all the gate holds in here: the
+    /// engine itself sends nothing then, and nothing is written into the index.
+    pub fn stopped(&self) -> bool {
+        self.quiet.load(std::sync::atomic::Ordering::SeqCst) || self.gate.closed()
+    }
 }
 
 impl App {
@@ -783,7 +793,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     if app_only(host).is_none() {
         sweep_stale(&tmp);
     }
-    let (dirs, persistent, limit, lock, held_by) =
+    let (dirs, persistent, limit, lock, held_by, record) =
         choose_dirs(&tmp, &flags, app_only(host).is_some()).await?;
     held.lock = lock;
     // a log only in our own data directory, like dht.json: none in a temporary run (and never in the
@@ -917,11 +927,21 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         log::line(level, &l);
     }
     let dht_file = dht_state(&dirs.data, persistent, api::now());
+    // before the session, whose torrents would otherwise run until somebody read what the owner asked for
+    let place = egress::Place {
+        dir: record,
+        mine: persistent,
+    };
+    let gate = egress::Gate::start(place.load(api::now()), place, egress::CAN, None, &s);
+    if gate.closed() {
+        log::line(log::Level::Warn, egress::said(&gate.now().way));
+    }
     let (session, fallback) = start_session(
         (&dirs.engine, &dirs.cache),
         persistent,
         dht_file,
         &s,
+        gate.engine(),
         peers,
         listen,
     )
@@ -1034,6 +1054,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         next_token: Mutex::new(None),
         level: tokio::sync::watch::Sender::new(downloads::Level::default()),
         pressure: Mutex::default(),
+        gate,
         quiet: AtomicBool::new(false),
         stops: Default::default(),
         stop_resolves: tokio::sync::Notify::new(),
@@ -1047,6 +1068,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         peer_ids: std::hash::RandomState::new(),
         health: Arc::new(healthnet::Health::public(s.health)),
     });
+    tokio::spawn(egress::follow(app.clone(), resume.is_some()));
     tokio::spawn(store::follow_lenders(app.clone()));
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)
@@ -1327,12 +1349,23 @@ async fn listen_on(at: SocketAddr, shared: bool) -> std::io::Result<tokio::net::
 
 /// Directories, whether they persist, the cache limit, and the lock that keeps a second
 /// bridge out of them (a second bridge falls back to a private temp dir; `hosted`, in an app, it is an
-/// error).
+/// error). Last: whose record of the gate counts, `record_dir` or the directory this bridge did not get.
+#[allow(clippy::type_complexity)] // read once, in `run`
 async fn choose_dirs(
     tmp: &Path,
     flags: &Flags,
     hosted: bool,
-) -> Result<(paths::Dirs, bool, u64, Option<std::fs::File>, Option<u32>), String> {
+) -> Result<
+    (
+        paths::Dirs,
+        bool,
+        u64,
+        Option<std::fs::File>,
+        Option<u32>,
+        Option<PathBuf>,
+    ),
+    String,
+> {
     let limit = match &flags.cache_limit {
         Some(s) => paths::parse_size(s).ok_or(format!("--cache-limit: cannot read {s:?}"))?,
         None => cache::DEFAULT_CACHE_LIMIT,
@@ -1355,7 +1388,8 @@ async fn choose_dirs(
     if flags.no_cache {
         let d = temp();
         make(&d)?;
-        return Ok((d, false, u64::MAX, None, None));
+        let record = record_dir(&paths::Env::current(), &flags.dirs);
+        return Ok((d, false, u64::MAX, None, None, record));
     }
     let mut dirs = paths::resolve_dirs(&paths::Env::current(), &flags.dirs)?;
     if hosted && !PROGRAM {
@@ -1399,13 +1433,27 @@ async fn choose_dirs(
         );
         let d = temp();
         make(&d)?;
-        return Ok((d, false, u64::MAX, None, held_by));
+        return Ok((d, false, u64::MAX, None, held_by, Some(dirs.data)));
     }
     let _ = std::fs::write(
         dirs.data.join(paths::PID_FILE),
         std::process::id().to_string(),
     );
-    Ok((dirs, true, limit, Some(lock), None))
+    let record = Some(dirs.data.clone());
+    Ok((dirs, true, limit, Some(lock), None, record))
+}
+
+/// The directory whose record of the gate a run without a cache obeys: the one it would have used. `None` when the usual
+/// one was never made. One that was named and is not there may be a drive that is away: its record cannot be read then.
+fn record_dir(env: &paths::Env, flags: &paths::DirFlags) -> Option<PathBuf> {
+    if let Some(d) = &flags.data {
+        return Some(d.clone());
+    }
+    let d = paths::resolve_dirs(env, &paths::DirFlags::default())
+        .ok()?
+        .data;
+    let never = matches!(std::fs::metadata(&d), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    (!never).then_some(d)
 }
 
 /// The DHT routing table librqbit keeps between starts (`<data>/dht.json`, dumped every 60 s), so
@@ -1848,11 +1896,13 @@ fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64, reserve: u64) 
     })
 }
 
-/// The session's options, from the settings in effect at start. `dht_file`: the DHT table to keep,
+/// The session's options, from the settings in effect at start and what the gate makes of them (`made`; the session has
+/// its handle from here alone). `dht_file`: the DHT table to keep,
 /// if any (`dht_state`, and `None` for a start without it). `peers`: peers per torrent
 /// (`peer_limit`). `listen`: `listen_opts`, or `None` (outbound only).
 fn session_options(
     s: &settings::Settings,
+    made: &egress::Made,
     engine_dir: &Path,
     persist: bool,
     dht_file: Option<PathBuf>,
@@ -1860,17 +1910,21 @@ fn session_options(
     listen: Option<ListenerOptions>,
 ) -> SessionOptions {
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
+    let opts = &made.opts;
+    let listen = listen.filter(|_| opts.listen);
     SessionOptions {
+        way_out: Some(made.way_out.clone()),
+        ipv4_only: opts.ipv4_only,
         // The DHT state only in our own data directory (`dht_state`): nothing outside our
         // directories, and two bridges with their own data directories can run side by side.
-        dht: s.dht.then(|| DhtSessionConfig {
+        dht: opts.dht.then(|| DhtSessionConfig {
             persistence: dht_file.map(|f| DhtPersistenceConfig {
                 config_filename: Some(f),
                 dump_interval: None,
             }),
             ..Default::default()
         }),
-        disable_local_service_discovery: !s.local_discovery,
+        disable_local_service_discovery: !opts.lsd,
         disable_upload: !s.upload,
         peer_limit: Some(peers),
         // TCP only, no proxy, as librqbit's default; a shorter connect timeout.
@@ -1903,10 +1957,11 @@ async fn start_session(
     persistent: bool,
     dht_file: Option<PathBuf>,
     s: &settings::Settings,
+    made: &egress::Made,
     peers: usize,
     listen: Option<ListenerOptions>,
 ) -> Result<(Arc<Session>, Option<String>), String> {
-    let kept = dht_file.is_some() && s.dht;
+    let kept = dht_file.is_some() && made.opts.dht;
     let port = listen.as_ref().map(|o| o.listen_addr.port());
     start_with(
         persistent,
@@ -1915,6 +1970,7 @@ async fn start_session(
         |t: Try| {
             let o = session_options(
                 s,
+                made,
                 engine_dir,
                 persistent,
                 dht_file.clone().filter(|_| t.dht),
@@ -2644,7 +2700,15 @@ mod tests {
             let lo = listen_opts(&s, IpAddr::from([127, 0, 0, 1])).unwrap();
             assert_eq!(lo.listen_addr, SocketAddr::from(([127, 0, 0, 1], want)));
             // and the session gets exactly that
-            let so = session_options(&s, Path::new("c"), true, None, 250, Some(o.clone()));
+            let so = session_options(
+                &s,
+                &direct(&s),
+                Path::new("c"),
+                true,
+                None,
+                250,
+                Some(o.clone()),
+            );
             let l = so.listen.expect("listening");
             assert_eq!(l.listen_addr, o.listen_addr);
             assert!(matches!(l.mode, ListenerMode::TcpOnly));
@@ -2717,7 +2781,7 @@ mod tests {
             ..Default::default()
         };
         let listen = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
-        let (session, said) = start_session((&d, &d), false, None, &s, 50, listen)
+        let (session, said) = start_session((&d, &d), false, None, &s, &direct(&s), 50, listen)
             .await
             .unwrap();
         assert_eq!(said, None);
@@ -2768,7 +2832,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("session.json"), br#"{"torrents":{}}"#).unwrap();
         let listen = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
-        let (session, said) = start_session((&d, &d), true, None, &s, 50, listen)
+        let (session, said) = start_session((&d, &d), true, None, &s, &direct(&s), 50, listen)
             .await
             .unwrap();
         assert_eq!(session.listen_addr(), None, "outbound only");
@@ -2891,7 +2955,7 @@ mod tests {
             )
         };
         let s = settings::Settings::default();
-        let o = session_options(&s, Path::new("c"), true, None, 250, None);
+        let o = session_options(&s, &direct(&s), Path::new("c"), true, None, 250, None);
         assert_eq!(o.runtime_worker_threads, Some(BLOCKING_PERMITS));
         assert_eq!(o.concurrent_init_limit, Some(INIT_LIMIT));
         assert!(o.listen.is_none(), "none by default");
@@ -2903,6 +2967,7 @@ mod tests {
         // A temporary run keeps nothing; a kept DHT table only when given.
         let t = session_options(
             &s,
+            &direct(&s),
             Path::new("c"),
             false,
             Some(PathBuf::from("d/dht.json")),
@@ -3084,7 +3149,7 @@ mod tests {
             }
         );
         for peers in [5, 128, 250, 500] {
-            let o = session_options(&s, Path::new("c"), true, None, peers, None);
+            let o = session_options(&s, &direct(&s), Path::new("c"), true, None, peers, None);
             assert_eq!(o.peer_limit, Some(peers));
             let c = o.connect.expect("connect options");
             assert!(c.enable_tcp && c.proxy_url.is_none());
@@ -3093,12 +3158,106 @@ mod tests {
         }
     }
 
+    fn flags_in(d: &Path, no_cache: bool) -> Flags {
+        Flags {
+            dirs: paths::DirFlags {
+                data: Some(d.join("data")),
+                cache: Some(d.join("cache")),
+                keep: Some(d.join("keep")),
+            },
+            no_cache,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn every_run_obeys_the_record_of_its_own_installation() {
+        let d = std::env::temp_dir().join(format!("mote-record-of-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let tmp = d.join("tmp");
+        let of = async |place: &str, no_cache: bool| {
+            let flags = flags_in(&d.join(place), no_cache);
+            let (dirs, mine, _, lock, _, record) = choose_dirs(&tmp, &flags, false).await.unwrap();
+            assert_eq!(mine, record.as_ref() == Some(&dirs.data));
+            (mine, record, lock)
+        };
+        let one = Some(d.join("one").join("data"));
+        let first = of("one", false).await;
+        assert_eq!((first.0, &first.1), (true, &one));
+        // a second bridge there could not get the lock
+        let second = of("one", false).await;
+        assert_eq!((second.0, second.1), (false, one.clone()));
+        let none = of("one", true).await;
+        assert_eq!((none.0, none.1), (false, one));
+        // another directory is another installation
+        let other = of("two", false).await;
+        assert_eq!((other.0, other.1), (true, Some(d.join("two").join("data"))));
+        drop((first.2, other.2));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_run_without_a_cache_looks_where_an_installation_would_be() {
+        let d = std::env::temp_dir().join(format!("mote-record-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let env = paths::Env {
+            home: Some(d.clone()),
+            vars: Default::default(),
+            ..paths::Env::current()
+        };
+        let none = paths::DirFlags::default();
+        assert_eq!(record_dir(&env, &none), None, "never installed");
+        let usual = paths::resolve_dirs(&env, &none).unwrap().data;
+        std::fs::create_dir_all(&usual).unwrap();
+        assert_eq!(record_dir(&env, &none), Some(usual));
+        // named and not there: a drive that is away is not "nothing was asked for"
+        let named = paths::DirFlags {
+            data: Some(d.join("away")),
+            ..none
+        };
+        let place = egress::Place {
+            dir: record_dir(&env, &named),
+            mine: false,
+        };
+        let g = egress::Gate::start(place.load(1), place, egress::CAN, None, &Default::default());
+        assert!(g.closed());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The engine's options and its handle come from the gate, in one place.
+    #[test]
+    fn session_options_is_the_only_maker() {
+        let all: String = include_str!("lib.rs").split_whitespace().collect();
+        let code = all.split("modtests{").next().unwrap();
+        assert_eq!(code.matches("way_out:").count(), 1);
+        assert!(code.contains("way_out:Some(made.way_out.clone()),ipv4_only:opts.ipv4_only,"));
+        assert_eq!(
+            code.matches("SessionOptions{").count(),
+            2,
+            "it, and what it returns"
+        );
+        for old in ["dht:s.dht", ":!s.local_discovery"] {
+            assert!(!code.contains(old), "{old}");
+        }
+        // the gate is there before the session
+        let at = |what: &str| code.find(what).unwrap_or_else(|| panic!("{what}"));
+        assert!(at("egress::Gate::start(") < at("let(session,fallback)=start_session("));
+    }
+
+    /// What a session is made with when nothing was asked of the gate.
+    fn direct(s: &settings::Settings) -> egress::Made {
+        egress::Gate::direct(s).made()
+    }
+
     /// Whatever the options can make of the network, as one line.
     fn on_the_wire(o: &SessionOptions) -> String {
         let c = o.connect.as_ref().expect("connect options");
         format!(
-            "dht {} at {:?} port {:?}, lsd {}, listen {:?}, tcp {} proxy {}, device {:?}, trackers {} own {}, v4 only {}, \
+            "way {}, dht {} at {:?} port {:?}, lsd {}, listen {:?}, tcp {} proxy {}, device {:?}, trackers {} own {}, v4 only {}, \
              lists {}, id {}, name {:?}, upload {}, limits {:?}",
+            o.way_out
+                .as_ref()
+                .is_some_and(|w| w.is_open() && w.tie() == librqbit::Tie::None),
             o.dht.is_some(),
             o.dht.as_ref().and_then(|d| d.bootstrap_addrs.clone()),
             o.dht.as_ref().and_then(|d| d.port),
@@ -3118,18 +3277,26 @@ mod tests {
         )
     }
 
-    /// Written before the gate made the session's options, and unchanged since.
+    /// Written before the gate made the session's options. Since then only its open handle is new.
     #[test]
     fn direct_is_todays_session() {
         let none = "LimitsConfig { upload_bps: None, download_bps: None }";
         let line = |dht: bool, lsd: bool, listen: &str, up: bool, limits: &str| {
             format!(
-                "dht {dht} at None port None, lsd {lsd}, listen {listen}, tcp true proxy false, device None, trackers \
+                "way true, dht {dht} at None port None, lsd {lsd}, listen {listen}, tcp true proxy false, device None, trackers \
                  true own 0, v4 only false, lists false, id false, name None, upload {up}, limits {limits}"
             )
         };
         let s = settings::Settings::default();
-        let got = on_the_wire(&session_options(&s, Path::new("c"), true, None, 250, None));
+        let got = on_the_wire(&session_options(
+            &s,
+            &direct(&s),
+            Path::new("c"),
+            true,
+            None,
+            250,
+            None,
+        ));
         assert_eq!(got, line(s.dht, s.local_discovery, "None", s.upload, none));
         for (dht, lsd, up) in [
             (true, true, true),
@@ -3146,7 +3313,15 @@ mod tests {
             };
             let at = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
             let port = at.as_ref().expect("incoming").listen_addr;
-            let got = on_the_wire(&session_options(&s, Path::new("c"), true, None, 250, at));
+            let got = on_the_wire(&session_options(
+                &s,
+                &direct(&s),
+                Path::new("c"),
+                true,
+                None,
+                250,
+                at,
+            ));
             let limits = "LimitsConfig { upload_bps: None, download_bps: Some(7) }";
             assert_eq!(got, line(dht, lsd, &format!("Some({port})"), up, limits));
         }
