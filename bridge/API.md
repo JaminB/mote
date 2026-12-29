@@ -1464,7 +1464,8 @@ and a SOCKS5 proxy; a VPN to hold to comes later (`can` says what there is).
 `way`: `direct`, `proxy` or `closed` (later also `vpn`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
 owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge must start again first, and does by itself),
 `unsupported`, `starting` (a proxy is not proved yet), `proxy-down`, `proxy-refused` (it does not take the login), `proxy-tampered`, and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
-under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold`, `proxy` (but for `checkedAgo`) or `saved`. `saved`: `false`
+under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold`, `proxy` (but for `checkedAgo`), `trying` or `saved`, and when a round of checks
+of the proxy has ended, whatever it found. `saved`: `false`
 while what stands in this run could not be written, so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
 `"android"` there. `hint`: the advice has not been answered.
@@ -1477,9 +1478,11 @@ set anything here, `true` also when it is off again or cannot be read. `editable
 ```
 
 `auth`: there is a login; it is never given out. `by`: `owner`, or `plugin:<id>` when a plugin proposed it. `state`: `unproven` (not asked yet, or stopped by
-hand), `ok`, `down`, `refused`, `suspect` (one of the two sites failed the check) or `tampered` (both did). `check`: `pass`, `unknown` (three
+hand), `ok`, `down`, `refused`, `suspect` (one of the two sites failed the check) or `tampered` (both did); the last two also while all is stopped by hand and right after a start. `check`: `caught` (with those two), `pass`, `unknown` (three
 checks in a row came to nothing) or `never`; `checkedAgo`: seconds since one last passed, or `null`. "Not caught tampering" is the most a page may
 say of `pass`. `maybeLogin`: it hangs up where the login is sent, as some do that refuse it.
+
+`trying`: a proxy from a `PUT` is being tried out now, and is stored if it is good, also when the page that sent it is gone.
 
 The short form `{ "way", "why", "n", "rev", "set" }` is `gate` in `GET /state` and `_gate` in every message of `GET /events`, the
 first too. "Fetching now" says `"quiet": true` while the gate is closed, and pausing or resuming files there never lifts it.
@@ -1502,7 +1505,8 @@ tracker list, lists from other Motes, lending to them and devices at home go on;
 It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
 loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
-that cannot be read), `not-yet` (a VPN), `no-proxy` (nothing to check again: none is set, or all is stopped by hand), `pairing` (anything but the stop between a [new
+that cannot be read), `not-yet` (a VPN), `no-proxy` (nothing to check again: none is set, or all is stopped by hand), `overtaken` (`{"off": true}` came while the
+proxy was tried out: nothing is stored), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped for this run only (`saved` is `false`; the same body again tries to write it), after any other nothing was opened.
 Errors are `{"error": "<word>"}`.
 

@@ -80,6 +80,8 @@ struct Inner {
     again: Arc<tokio::sync::Notify>,
     /// When a proxy was tried out last.
     tries: tokio::sync::Mutex<Vec<super::clock::Moment>>,
+    /// How often the owner said "off".
+    offs: AtomicU64,
 }
 
 /// So many proxies may be tried out in a minute.
@@ -102,6 +104,43 @@ struct Now {
     rev: u64,
     /// The record on the disk says what stands here.
     saved: bool,
+    /// So many proxies are being tried out to be stored.
+    trying: usize,
+}
+
+/// A proxy is being tried out, to be stored if it is good: said to every page for as long as this is held. The page that
+/// asked may be gone.
+pub struct Trying {
+    gate: Gate,
+    offs: u64,
+}
+
+impl Trying {
+    /// Did the owner say "off" meanwhile? Then that is the last word, and nothing is stored.
+    pub fn overtaken(&self) -> bool {
+        self.gate.0.offs.load(Ordering::SeqCst) != self.offs
+    }
+}
+
+impl Drop for Trying {
+    fn drop(&mut self) {
+        let mut now = self.gate.0.now.lock().unwrap();
+        self.gate.show(&mut now, |now| now.trying -= 1);
+    }
+}
+
+/// What a page is told of the proxy: how it stands, what the checks said, and whether it may be the login. One that the
+/// record calls caught is that whatever the watch says or does not say: nobody watches while all is stopped, and after
+/// a start nobody has looked yet.
+fn words(now: &Now) -> Option<(&'static str, &'static str, bool)> {
+    let p = proxy_of(&now.record)?;
+    let (state, check, maybe) = now.proxy.unwrap_or(Told::NOTHING).words();
+    let caught = match state {
+        "suspect" | "tampered" => Some(state),
+        _ if p.tampered.is_some() => Some("tampered"),
+        _ => p.suspect.map(|_| "suspect"),
+    };
+    Some(caught.map_or((state, check, maybe), |c| (c, "caught", false)))
 }
 
 fn proxy_of(l: &Loaded) -> Option<&Proxy> {
@@ -202,6 +241,7 @@ impl Gate {
                 proxy: p.clone(),
             })),
             tries: Default::default(),
+            offs: AtomicU64::new(0),
             proxies: AtomicU64::new(1),
             used: AtomicBool::new(false),
             again: Default::default(),
@@ -211,6 +251,7 @@ impl Gate {
                 proxy: None,
                 rev: 1,
                 saved: true,
+                trying: 0,
             }),
             file: Mutex::new(()),
             told: AtomicBool::new(told),
@@ -292,6 +333,16 @@ impl Gate {
         Some(proxied::try_out(&Here::TRY, p, own_ports).await)
     }
 
+    /// From before `prove` until it is stored or refused.
+    pub fn trying(&self) -> Trying {
+        let mut now = self.0.now.lock().unwrap();
+        self.show(&mut now, |now| now.trying += 1);
+        Trying {
+            gate: self.clone(),
+            offs: self.0.offs.load(Ordering::SeqCst),
+        }
+    }
+
     /// Does this run write the record?
     pub fn keeps(&self) -> bool {
         self.own().is_some()
@@ -357,7 +408,9 @@ impl Gate {
                 self.now().n,
                 now.record.clone(),
                 now.saved,
-                now.proxy.map(|t| t.words()),
+                now.proxy.map(|t| t.checks),
+                words(now),
+                now.trying > 0,
             )
         };
         let was = shown(now);
@@ -378,6 +431,9 @@ impl Gate {
     pub fn change(&self, ask: &Ask) -> Result<(), No> {
         let _file = self.file();
         let dir = self.own().ok_or(No::NotHere)?;
+        if *ask == Ask::Off {
+            self.0.offs.fetch_add(1, Ordering::SeqCst);
+        }
         let was = self.0.now.lock().unwrap().record.clone();
         let new = match (ask, &was) {
             (Ask::Vpn(_), _) => return Err(No::NotYet),
@@ -492,9 +548,9 @@ impl Gate {
         } else {
             "proxy"
         });
-        if let Some(p) = v["proxy"].as_object_mut() {
+        v["trying"] = json!(now.trying > 0);
+        if let (Some(p), Some((state, check, maybe))) = (v["proxy"].as_object_mut(), words(&now)) {
             let t = now.proxy.unwrap_or(Told::NOTHING);
-            let (state, check, maybe) = t.words();
             p.insert("state".into(), state.into());
             p.insert("check".into(), check.into());
             p.insert("maybeLogin".into(), maybe.into());
@@ -1794,5 +1850,60 @@ mod tests {
         g.learned(&w, unchecked);
         assert_eq!(rev(), down + 1);
         assert_eq!(g.full(true)["proxy"]["check"], "unknown");
+        // a check has ended and found what the last one did
+        let once_more = Told {
+            checks: 1,
+            ..unchecked
+        };
+        g.learned(&w, once_more);
+        assert_eq!(rev(), down + 2);
+    }
+
+    #[test]
+    fn one_the_record_calls_caught_is_said_to_be_whatever_else_holds() {
+        let Hold::Proxy(p) = proxy() else { panic!() };
+        for (tampered, suspect, word) in [(Some(7), None, "tampered"), (None, Some(1), "suspect")] {
+            let hold = Hold::Proxy(Proxy {
+                tampered,
+                suspect,
+                ..p.clone()
+            });
+            for stop in [false, true] {
+                let g = Gate::with(set(stop, hold.clone()), &Settings::default());
+                let said = || {
+                    let v = g.full(true);
+                    (v["proxy"]["state"].clone(), v["proxy"]["check"].clone())
+                };
+                // nobody has looked yet, or nobody looks
+                assert_eq!(said(), (json!(word), json!("caught")), "stop: {stop}");
+                if !stop {
+                    g.told(ProxyNow::Down);
+                    assert_eq!(said(), (json!(word), json!("caught")));
+                }
+            }
+        }
+        let g = Gate::with(set(false, proxy()), &Settings::default());
+        g.told(ProxyNow::Suspect);
+        assert_eq!(g.full(true)["proxy"]["check"], "caught", "not written yet");
+    }
+
+    #[test]
+    fn a_try_is_said_while_it_runs_and_off_is_the_last_word() {
+        let d = Tmp::new("trying");
+        let g = at(&d);
+        let said = || {
+            let v = g.full(true);
+            (v["trying"].as_bool().unwrap(), v["rev"].as_u64().unwrap())
+        };
+        let (none, first) = said();
+        assert!(!none);
+        let one = g.trying();
+        assert_eq!(said(), (true, first + 1));
+        assert!(!one.overtaken());
+        g.change(&Ask::Off).unwrap();
+        assert!(one.overtaken());
+        drop(one);
+        assert_eq!(said(), (false, first + 2));
+        assert!(!g.trying().overtaken(), "one from before does not count");
     }
 }

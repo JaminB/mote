@@ -39,6 +39,8 @@ pub enum No {
     /// already, and `Off` is the way out.
     Unreadable,
     NotSaved,
+    /// "Off" came while the proxy was being tried out, and is the owner's last word.
+    Overtaken,
 }
 
 impl No {
@@ -49,6 +51,7 @@ impl No {
             No::Proxyless => "no-proxy",
             No::Unreadable => "unreadable",
             No::NotSaved => "not-saved",
+            No::Overtaken => "overtaken",
         }
     }
 }

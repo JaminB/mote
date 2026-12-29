@@ -1208,37 +1208,48 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     let Some(ask) = parse_ask(&body) else {
         return jerr(StatusCode::BAD_REQUEST, "bad-body");
     };
-    // the pages a new pairing shuts out still have the old token for a moment; they may stop, and open nothing
-    let shut_out = || ask != Ask::Stop(true) && app.next_token.lock().unwrap().is_some();
-    if shut_out() {
-        return jerr(StatusCode::CONFLICT, "pairing");
-    }
-    if let Ask::Proxy(p) = &ask {
-        if !app.gate.keeps() {
-            return jerr(StatusCode::CONFLICT, No::NotHere.word());
-        }
-        // the way that holds stays as it is until this one has shown what it is
-        match app.gate.prove(p, &crate::own_ports(&app)).await {
-            None => return jerr(StatusCode::TOO_MANY_REQUESTS, "busy"),
-            Some(t) if !t.may_be_stored() => {
-                let mut v = tried_json(&t);
-                v["error"] = "not-stored".into();
-                return (StatusCode::UNPROCESSABLE_ENTITY, Json(v)).into_response();
-            }
-            Some(_) => {}
-        }
+    // a task of its own: a page that closes does not end it halfway, neither the writing nor the try of a proxy
+    let done = tokio::spawn(async move {
+        // the pages a new pairing shuts out still have the old token for a moment; they may stop, and open nothing
+        let shut_out = || ask != Ask::Stop(true) && app.next_token.lock().unwrap().is_some();
         if shut_out() {
             return jerr(StatusCode::CONFLICT, "pairing");
         }
-    }
-    let gate = app.gate.clone();
-    // on a thread of its own: a page that closes does not end it halfway
-    let done = tokio::task::spawn_blocking(move || gate.change(&ask)).await;
-    match done.unwrap_or(Err(No::NotSaved)) {
-        Ok(()) => Json(app.gate.full(own)).into_response(),
-        Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
-        Err(no) => jerr(StatusCode::CONFLICT, no.word()),
-    }
+        let mut trying = None;
+        if let Ask::Proxy(p) = &ask {
+            if !app.gate.keeps() {
+                return jerr(StatusCode::CONFLICT, No::NotHere.word());
+            }
+            let on = trying.insert(app.gate.trying());
+            // the way that holds stays as it is until this one has shown what it is
+            match app.gate.prove(p, &crate::own_ports(&app)).await {
+                None => return jerr(StatusCode::TOO_MANY_REQUESTS, "busy"),
+                Some(t) if !t.may_be_stored() => {
+                    let mut v = tried_json(&t);
+                    v["error"] = "not-stored".into();
+                    return (StatusCode::UNPROCESSABLE_ENTITY, Json(v)).into_response();
+                }
+                Some(_) => {}
+            }
+            if shut_out() {
+                return jerr(StatusCode::CONFLICT, "pairing");
+            }
+            if on.overtaken() {
+                return jerr(StatusCode::CONFLICT, No::Overtaken.word());
+            }
+        }
+        let gate = app.gate.clone();
+        // it writes a file
+        let done = tokio::task::spawn_blocking(move || gate.change(&ask)).await;
+        drop(trying);
+        match done.unwrap_or(Err(No::NotSaved)) {
+            Ok(()) => Json(app.gate.full(own)).into_response(),
+            Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
+            Err(no) => jerr(StatusCode::CONFLICT, no.word()),
+        }
+    });
+    done.await
+        .unwrap_or_else(|_| jerr(StatusCode::INTERNAL_SERVER_ERROR, No::NotSaved.word()))
 }
 
 fn tried_json(t: &crate::egress::Tried) -> Value {
@@ -5546,8 +5557,30 @@ mod tests {
         for (_, to) in [("", "gate"), ("", "bridge"), ("", "state")] {
             assert_eq!(ask("GET", to, here, String::new()).await.0, 200);
         }
-        // 5, 6, and no more
-        for want in [200, 200, 429] {
+        // 5: the page that asked goes away, and it is stored all the same
+        assert_eq!(
+            ask("PUT", "gate", here, r#"{"off":true}"#.into()).await.0,
+            200
+        );
+        assert!(!app.gate.proxied());
+        let begun = async {
+            while app.gate.full(true)["trying"] == json!(false) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = ask("PUT", "gate", here, with(port, "Tt-pass-7")) => {}
+            () = begun => {}
+        }
+        let stored = async {
+            while !app.gate.proxied() || app.gate.full(true)["trying"] == json!(true) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let wait = std::time::Duration::from_secs(30);
+        assert!(tokio::time::timeout(wait, stored).await.is_ok());
+        // 6, and no more
+        for want in [200, 429] {
             let (code, _) = ask("POST", "gate/test", here, with(port, "Tt-pass-7")).await;
             assert_eq!(code, want);
         }

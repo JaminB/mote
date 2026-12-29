@@ -101,6 +101,8 @@ pub struct Watch {
     again: Option<[bool; 2]>,
     passed: Option<u64>,
     unknown: u32,
+    /// So many rounds of checks have ended, whatever they found.
+    ended: u64,
 }
 
 impl Watch {
@@ -123,6 +125,7 @@ impl Watch {
             again: None,
             passed: None,
             unknown: 0,
+            ended: 0,
         }
     }
 
@@ -278,6 +281,7 @@ impl Watch {
             State::Starting if o == Outcome::Pass || self.due.is_empty() => self.open(),
             _ => {}
         }
+        self.ended += u64::from(self.due.is_empty());
     }
 
     /// The owner's **check again**. Only for one that was caught.
@@ -474,6 +478,8 @@ pub struct Told {
     pub passed: Option<u64>,
     pub cannot_be_checked: bool,
     pub perhaps_the_login: bool,
+    /// Rises when a round of checks has ended: a page that asked for one waits for it, also when nothing else changes.
+    pub checks: u64,
 }
 
 impl Told {
@@ -483,6 +489,7 @@ impl Told {
         passed: None,
         cannot_be_checked: false,
         perhaps_the_login: false,
+        checks: 0,
     };
 
     /// For the page: how it stands, what the checks said, and whether it may be the login that it does not take.
@@ -629,6 +636,7 @@ fn tell(to: &watch::Sender<Told>, w: &Watch, at: Option<SocketAddr>) {
         passed: w.passed(),
         cannot_be_checked: w.cannot_be_checked(),
         perhaps_the_login: w.perhaps_the_login(),
+        checks: w.ended,
     };
     to.send_if_modified(|t| std::mem::replace(t, new) != new);
 }
