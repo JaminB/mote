@@ -466,6 +466,36 @@ pub fn decide_trackers(
     resolved: &std::collections::HashMap<TrackerTarget, Vec<SocketAddr>>,
     is_self: &dyn Fn(&SocketAddr) -> bool,
 ) -> TrackerDecision {
+    decide_by(list, |t| match tracker_target(t) {
+        Err(_) => Some(false),
+        Ok(TrackerTarget::Addr(a)) => Some(tracker_addrs_ok(Some(&[a]), is_self)),
+        Ok(n) => match resolved.get(&n) {
+            Some(a) if !a.is_empty() => Some(tracker_addrs_ok(Some(a), is_self)),
+            _ => None,
+        },
+    })
+}
+
+/// The same behind a proxy, by form alone: the proxy looks the names up, and nobody here may. None over UDP, which a
+/// proxy does not carry. What a name leads to is then in the proxy's network, not in this one.
+pub fn decide_trackers_by_form(
+    list: &[String],
+    is_self: &dyn Fn(&SocketAddr) -> bool,
+) -> TrackerDecision {
+    decide_by(list, |t| match tracker_target(t) {
+        _ if tracker_is_udp(t) => Some(false),
+        Err(_) => Some(false),
+        Ok(TrackerTarget::Addr(a)) => Some(tracker_addrs_ok(Some(&[a]), is_self)),
+        Ok(TrackerTarget::Name(..)) => Some(true),
+    })
+}
+
+pub fn tracker_is_udp(t: &str) -> bool {
+    Url::parse(t.trim()).is_ok_and(|u| u.scheme() == "udp")
+}
+
+/// `usable`: may librqbit have this one now? `None`: its name did not answer.
+fn decide_by(list: &[String], usable: impl Fn(&str) -> Option<bool>) -> TrackerDecision {
     let mut d = TrackerDecision::default();
     let mut unique: Vec<&String> = Vec::new();
     for t in list {
@@ -493,22 +523,13 @@ pub fn decide_trackers(
     }
     for t in unique {
         d.keep.push(t.clone());
-        let usable = match tracker_target(t) {
-            Err(_) => false,
-            Ok(TrackerTarget::Addr(a)) => tracker_addrs_ok(Some(&[a]), is_self),
-            Ok(n) => match resolved.get(&n) {
-                Some(a) if !a.is_empty() => tracker_addrs_ok(Some(a), is_self),
-                _ => {
-                    d.skipped += 1;
-                    d.silent.push(t.clone());
-                    continue;
-                }
-            },
-        };
-        if usable {
-            d.usable.push(t.clone());
-        } else {
-            d.refused += 1;
+        match usable(t) {
+            None => {
+                d.skipped += 1;
+                d.silent.push(t.clone());
+            }
+            Some(true) => d.usable.push(t.clone()),
+            Some(false) => d.refused += 1,
         }
     }
     d

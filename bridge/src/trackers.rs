@@ -11,7 +11,10 @@
 //! later still reaches the private address. See API.md.
 
 pub use crate::netguard::TrackerDecision;
-use crate::netguard::{decide_trackers, local_or_on_link, tracker_target, TrackerTarget};
+use crate::netguard::{
+    decide_trackers, decide_trackers_by_form, local_or_on_link, tracker_is_udp, tracker_target,
+    TrackerTarget,
+};
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
@@ -92,6 +95,9 @@ async fn resolve_in<'a>(
 
 /// One torrent's trackers: which to store and which librqbit may use now.
 pub async fn filter(list: &[String]) -> TrackerDecision {
+    if proxied() {
+        return decide_trackers_by_form(list, &is_self);
+    }
     let resolved = resolve_all([list]).await;
     decide_trackers(list, &resolved, &is_self)
 }
@@ -100,6 +106,10 @@ pub async fn filter(list: &[String]) -> TrackerDecision {
 /// the network answered. `false` when there were names and not one of them answered: the network
 /// is not up (a login start before Wi-Fi or a VPN is), and such a pass must change nothing stored.
 pub async fn filter_many(lists: &[Vec<String>]) -> (Vec<TrackerDecision>, bool) {
+    if proxied() {
+        let by_form = |l: &Vec<String>| decide_trackers_by_form(l, &is_self);
+        return (lists.iter().map(by_form).collect(), true);
+    }
     let resolved = resolve_all(lists.iter().map(Vec::as_slice)).await;
     decide_pass(lists, &resolved, &is_self)
 }
@@ -161,6 +171,16 @@ pub const PUBLIC_MORE: [&str; 6] = [
     "udp://tracker.tryhackx.org:6969/announce",
 ];
 
+/// The public list of a run behind a proxy, which has no UDP: the `http` addresses that five of the trackers above also
+/// have (in the maintained list's own files on 2026-12-28; whether each answers is not known here).
+pub const PUBLIC_WEB: [&str; 5] = [
+    "http://tracker.opentrackr.org:1337/announce",
+    "http://open.tracker.cl:1337/announce",
+    "http://tracker.qu.ax:6969/announce",
+    "http://tracker.dler.org:6969/announce",
+    "http://tracker.bittor.pw:1337/announce",
+];
+
 // The public list is checked as one list (`recheck_trackers`, `learn_for_loads`): never past the
 // cap of one decision, which would drop the rest.
 const _: () = assert!(FALLBACK.len() + PUBLIC_MORE.len() <= crate::netguard::MAX_TRACKERS);
@@ -173,13 +193,14 @@ pub const PUBLIC_PER_TORRENT: usize = 12;
 pub const FETCHED_PER_TORRENT: usize = 8;
 const _: () = assert!(FETCHED_PER_TORRENT < PUBLIC_PER_TORRENT);
 
-/// Every URL ever on the built-in public list (`FALLBACK`, `FALLBACK_SKIPPED`, `PUBLIC_MORE`) as
+/// Every URL ever on the built-in public list (`FALLBACK`, `FALLBACK_SKIPPED`, `PUBLIC_MORE`, `PUBLIC_WEB`) as
 /// parsed URLs, made once.
 static BUILT_IN: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(|| {
     FALLBACK
         .iter()
         .chain(&FALLBACK_SKIPPED)
         .chain(&PUBLIC_MORE)
+        .chain(&PUBLIC_WEB)
         .map(|f| norm(f))
         .collect()
 });
@@ -196,6 +217,8 @@ fn built_in(t: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Public {
     list: Vec<String>,
+    /// In place of `list` while this run is behind a proxy (`proxied`).
+    web: Vec<String>,
     ever: HashSet<String>,
 }
 
@@ -225,17 +248,62 @@ impl Public {
         }
         let mut known = BUILT_IN.clone();
         known.extend(ever.iter().chain(&list).map(|t| norm(t)));
-        Public { list, ever: known }
+        let web = PUBLIC_WEB.iter().map(|s| s.to_string()).collect();
+        Public {
+            list,
+            web,
+            ever: known,
+        }
     }
 
+    /// With the fetched list's `http` entries in use, after the built-in ones.
+    pub fn with_web(mut self, fetched: &[String]) -> Public {
+        for t in fetched {
+            if !self.web.iter().any(|w| norm(w) == norm(t)) {
+                self.ever.insert(norm(t));
+                self.web.push(t.clone());
+            }
+        }
+        self
+    }
+
+    /// The one that this run may use.
     pub fn list(&self) -> &[String] {
-        &self.list
+        match proxied() {
+            true => &self.web,
+            false => &self.list,
+        }
     }
 
     /// Is `t` a public-list tracker, of this list or an earlier one (compared as parsed URLs)?
     pub fn knows(&self, t: &str) -> bool {
         self.ever.contains(&norm(t))
     }
+}
+
+/// Is this run behind a proxy? Then its trackers go through it, over TCP only. Set at every start of the bridge, before
+/// the first load, and not again: a change of the proxy starts it anew.
+static PROXIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn proxied() -> bool {
+    #[cfg(test)]
+    if TEST_PROXIED.with(|c| c.get()) {
+        return true;
+    }
+    PROXIED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Run `f` as behind a proxy, on this thread (tests only).
+#[cfg(test)]
+pub fn with_proxied<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_PROXIED.with(|c| c.set(self.0));
+        }
+    }
+    let _r = Reset(TEST_PROXIED.with(|c| c.replace(true)));
+    f()
 }
 
 static CURRENT: std::sync::LazyLock<std::sync::RwLock<Arc<Public>>> =
@@ -246,6 +314,7 @@ thread_local! {
     /// A test's own public list (`with_public`), for this thread only: tests never call
     /// `set_public`, which would change the list under every other test.
     static TEST_PUBLIC: std::cell::RefCell<Option<Arc<Public>>> = const { std::cell::RefCell::new(None) };
+    static TEST_PROXIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The public list in effect. Never held across an await, nor while `Seen` is locked.
@@ -279,8 +348,9 @@ pub fn with_public<R>(p: Public, f: impl FnOnce() -> R) -> R {
 /// The public trackers a load may give a torrent that is not private, beside its own: the one
 /// place that says which (`FALLBACK`, then `PUBLIC_MORE`, then the fetched list's entries in use).
 /// Every plan, view and check of the public list asks this, and is handed what it answers.
+/// Behind a proxy: the `http` ones in their place.
 pub fn public_list() -> Vec<String> {
-    current().list.clone()
+    current().list().to_vec()
 }
 
 /// Is this one of the public-list trackers, of this run or an earlier one (compared as parsed
@@ -406,8 +476,14 @@ fn held(k: &Known, handle: &[String], stored: &[String], load: &Load, ran: bool)
     let own: HashSet<String> = stored.iter().map(|t| norm(t)).collect();
     let (mine, public) = load.given.split_at(load.own.min(load.given.len()));
     let lacks = |l: &[String]| l.iter().any(|t| !has.contains(&norm(t)));
+    // what an earlier run was given by the other rule: UDP goes through no proxy, and an `http` tracker of a stranger's
+    // list could send a direct run anywhere (`tracklist::web_ok`)
+    let other_run = |t: &String| match proxied() {
+        true => tracker_is_udp(t),
+        false => !tracker_is_udp(t) && is_fallback(t) && !own.contains(t),
+    };
     Held {
-        refused: has.iter().any(|t| k.refused.contains(t)),
+        refused: has.iter().any(|t| k.refused.contains(t) || other_run(t)),
         lacks_own: lacks(mine),
         lacks_public: lacks(public),
         may_work: handle.iter().any(|t| {
@@ -585,7 +661,7 @@ fn record_all<'a>(
         let asked: Vec<String> = list
             .iter()
             .filter(|t| match tracker_target(t) {
-                Ok(n @ TrackerTarget::Name(..)) => looked.contains(&n),
+                Ok(n @ TrackerTarget::Name(..)) => proxied() || looked.contains(&n),
                 _ => true,
             })
             .cloned()
@@ -910,7 +986,9 @@ impl Seen {
     /// (a name or an address) refused for where it points, which a captive portal or a network
     /// not up yet may have caused. One refused for its form never changes and is not counted.
     pub fn recheck_due(&self) -> bool {
-        self.waiting.keys().any(|t| tracker_target(t).is_ok())
+        self.waiting
+            .keys()
+            .any(|t| tracker_target(t).is_ok() && !(proxied() && tracker_is_udp(t)))
     }
 
     /// Trackers this run refused when it last checked them (not merely silent), as parsed URLs.
@@ -1087,6 +1165,7 @@ mod tests {
                 .iter()
                 .chain(&FALLBACK_SKIPPED)
                 .chain(&PUBLIC_MORE)
+                .chain(&PUBLIC_WEB)
                 .any(|f| norm(f) == n)
         };
         let others = [
@@ -1103,19 +1182,21 @@ mod tests {
         ];
         assert_eq!(
             BUILT_IN.len(),
-            FALLBACK.len() + FALLBACK_SKIPPED.len() + PUBLIC_MORE.len()
+            FALLBACK.len() + FALLBACK_SKIPPED.len() + PUBLIC_MORE.len() + PUBLIC_WEB.len()
         );
         for t in FALLBACK
             .iter()
             .chain(&FALLBACK_SKIPPED)
             .chain(&PUBLIC_MORE)
+            .chain(&PUBLIC_WEB)
             .chain(&others)
         {
             assert_eq!(is_fallback(t), per_call(t), "{t}");
         }
         assert!(is_fallback(others[0]), "a scheme spelt otherwise");
-        // the list is udp only: the plain-http face of opentrackr is not on it
-        assert!(!is_fallback(others[4]));
+        // its plain-http face is known too: a run behind a proxy gives it
+        assert!(is_fallback(others[4]));
+        assert!(!is_fallback(others[3]));
     }
 
     fn st(v: &[&str]) -> Vec<String> {
@@ -2937,6 +3018,75 @@ mod tests {
         with_public(p.clone(), || {
             let v = view(&s, &st(&[a]), false, p.list(), Some(&st(&[a])), true, now);
             assert_eq!(v.held.map(Held::need), Some(Reload::Gain));
+        });
+    }
+
+    /// The lookup stand-in is the clock: with names that nobody could answer, both come back at once and with a verdict.
+    #[test]
+    fn no_name_is_looked_up_while_proxied() {
+        use std::future::Future;
+        let l: Vec<String> = [
+            "http://a.invalid:80/announce",
+            "https://b.invalid/x?passkey=1",
+            "udp://c.invalid:6969/announce",
+            "http://192.168.1.1:80/announce",
+            "http://nas:80/announce",
+        ]
+        .map(String::from)
+        .into();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        with_proxied(|| {
+            // one poll and no runtime: a lookup would need both a thread and a second one
+            let one = std::pin::pin!(filter(&l)).poll(&mut cx);
+            let std::task::Poll::Ready(d) = one else {
+                panic!("it waits for something")
+            };
+            assert_eq!(d.usable, l[..2]);
+            assert_eq!((d.keep.len(), d.refused, d.skipped), (5, 3, 0));
+            let lists = [l.clone(), vec![]];
+            let many = std::pin::pin!(filter_many(&lists)).poll(&mut cx);
+            let std::task::Poll::Ready((many, answered)) = many else {
+                panic!("it waits for something")
+            };
+            assert!(answered);
+            assert_eq!(many[0], d);
+        });
+    }
+
+    /// Neither a load nor a handle from an earlier run keeps one, and nothing asks for ever.
+    #[test]
+    fn no_udp_tracker_reaches_the_engine() {
+        let own: Vec<String> = [
+            "udp://a.example.org:6969/announce",
+            "http://b.example.org:80/announce",
+        ]
+        .map(String::from)
+        .into();
+        with_public(Public::built_in(), || {
+            with_proxied(|| {
+                let seen = std::sync::Mutex::new(Seen::default());
+                let public = public_list();
+                for l in [&own, &public] {
+                    let d = decide_trackers_by_form(l, &|_| false);
+                    record_all(&seen, [(&l[..], &d)], Instant::now());
+                }
+                let seen = seen.into_inner().unwrap();
+                let load = seen.plan(&own, false, &public, Instant::now());
+                assert_eq!(load.own, 1);
+                assert_eq!(load.given.len(), 1 + PUBLIC_WEB.len());
+                assert!(!load.given.iter().any(|t| tracker_is_udp(t)));
+                assert!(!seen.recheck_due(), "its form will not change");
+                assert_eq!(reload_need(&seen, &load.given, &own), Reload::Keep);
+                for t in [&own[0], &FALLBACK[0].to_string()] {
+                    let held = [own[1].clone(), t.clone()];
+                    assert_eq!(reload_need(&seen, &held, &own), Reload::Refused, "{t}");
+                }
+            });
+            // and back: one's own stays, one of the list's goes
+            let seen = Seen::knowing(&[&own[1]]);
+            let held = |t: &str| reload_need(&seen, &[own[1].clone(), t.into()], &own);
+            assert_eq!(held(PUBLIC_WEB[0]), Reload::Refused);
+            assert_eq!(held(FALLBACK[0]), Reload::Keep);
         });
     }
 }
