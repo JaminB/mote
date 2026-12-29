@@ -9,6 +9,8 @@ import { frontModel, appFrontModel, FRONT_TEXT, FRONT_PLUGINS } from '../js/fron
 import { settingsModel, installLine, updateModel, ownedByApp } from '../js/bridgeinfo.js'
 
 const TOKEN = '0123456789abcdef'.repeat(2)
+// Read once, while the file is collected: under load a first read can take seconds (a virus scanner), and no test is timed for it.
+const SOURCE = Object.fromEntries(['js/app.js', 'js/engine.js', 'remote/remote.js'].map(p => [p, readFileSync(new URL('../' + p, import.meta.url), 'utf8')]))
 const good = { v: 1, port: 43117, token: TOKEN, channel: 'github', app: '0.1.0', can: 'update open' }
 const windowWith = (value, { origin = APP_ORIGIN, desc = {}, top } = {}) => {
   const win = { location: { origin } }
@@ -87,12 +89,11 @@ describe('at the app’s origin there is a host or an error', () => {
     expect(startHost(win)).toBeNull(); expect(sw.getRegistrations).not.toHaveBeenCalled(); expect(main.replaceChildren).not.toHaveBeenCalled()
   })
   it('every place that registers a service worker asks for the host first', () => {
-    const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
     for (const p of ['js/app.js', 'remote/remote.js']) {
-      const t = read(p); expect(t.match(/if \(.*workerSupported\(/g), p).toEqual(['if (!HOST && workerSupported('])
+      const t = SOURCE[p]; expect(t.match(/if \(.*workerSupported\(/g), p).toEqual(['if (!HOST && workerSupported('])
       expect(t, p).toMatch(/import \{ HOST\b.*host\.js'/)
     }
-    expect(read('js/engine.js')).toMatch(/if \(HOST\) return false/)
+    expect(SOURCE['js/engine.js']).toMatch(/if \(HOST\) return false/)
   })
 })
 
@@ -187,7 +188,7 @@ describe('save a copy', () => {
     for (const w of [new Error('toString'), undefined]) expect(saveFailed(w)).toBe('Not saved. The app refused it.')
   })
   it('a backup is there before anything is replaced', () => {
-    expect(readFileSync('js/app.js', 'utf8')).toMatch(/if \(!await downloadBytes\(bytes, libFileName\(new Date\(\), 'before-import'\)\)\) throw/)
+    expect(SOURCE['js/app.js']).toMatch(/if \(!await downloadBytes\(bytes, libFileName\(new Date\(\), 'before-import'\)\)\) throw/)
   })
 })
 
@@ -231,7 +232,7 @@ describe('what another app handed over', () => {
     items.push({ text: 'a' }); await c.say(); expect(on.text).toHaveBeenCalledWith('a')
   })
   it('the page looks at shared text as at a web page\'s: no link with a key', () => {
-    const app = readFileSync('js/app.js', 'utf8'); const taker = app.slice(app.indexOf('function askHanded'), app.indexOf('remotes (pad-*.js) */'))
+    const app = SOURCE['js/app.js']; const taker = app.slice(app.indexOf('function askHanded'), app.indexOf('remotes (pad-*.js) */'))
     expect(taker).toContain('handedText(text)'); expect(taker).not.toMatch(/openInput|openLink|linkIn|autoplay/)
     // all three kinds behind the question
     expect(taker.match(/openLibraryFiles|openTorrentFile|location\.hash = /g)).toHaveLength(3)
