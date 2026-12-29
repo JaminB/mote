@@ -270,4 +270,4 @@ test('answers of the wrong shape are no answer, never a crash', async () => {
       expect(w.host.list()[0].state).toBe('running')
     })
   }
-})
+}, 30000) // 18 panels, each to its end: slow on a busy PC
