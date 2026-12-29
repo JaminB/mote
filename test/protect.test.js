@@ -8,11 +8,10 @@ const TWO = { id: 'a2', name: 'Tunnel Two', kind: 'tunnel' }
 const V6 = { id: 'a3', name: 'Six Only', kind: 'tunnel', usable: false }
 const raw = (more = {}) => ({ v: 1, can: CAN, editable: true, way: 'direct', why: null, n: 1, rev: 1, set: false, stop: false, hold: null, proxy: null, offer: [ONE], ...more })
 const gate = (more, after) => ({ ...gateOf({ gate: raw(more) }), ...after })
-// gate.js does not know the word `choose`, `remind` or `can.look` yet: laid over its object as it will hand them out
-const choose = (more, after) => gate({ way: 'closed', ...more }, { why: 'choose', ...after })
+const choose = (more, after) => gate({ way: 'closed', why: 'choose', ...more }, after)
 const android = { ...CAN, vpn: false, why: 'android' }
 const remind = (more = {}) => ({ age: WEEK, n: 0, never: false, ...more })
-const direct = (more, after) => gate(more, { remind: remind(), ...after })
+const direct = (more, after) => gate({ remind: remind(), ...more }, after)
 const rowOf = (g, id) => choiceModel(g).rows.find(r => r.id === id)
 
 describe('the choice', () => {
@@ -91,7 +90,8 @@ describe('the press that waits', () => {
   const vpn = gate({ way: 'vpn', hold: { kind: 'vpn', name: 'Tunnel One' } })
   const proxy = gate({ way: 'proxy', proxy: { host: 'proxy.example.org', port: 1080 } })
   const starting = gate({ way: 'closed', why: 'starting' })
-  it.each([['off', [gate()]], ['vpn', [vpn]], ['proxy, after a restart', [choose(), null, choose({}, { silent: true }), starting, proxy]]])('%s: done once', (_, reads) => {
+  const retie = gate({ way: 'closed', why: 'retie' })
+  it.each([['off', [gate()]], ['vpn', [vpn]], ['proxy, after a restart', [choose(), starting, retie, null, choose({}, { silent: true }), starting, proxy]]])('%s: done once', (_, reads) => {
     const w = waitingPress(); w.keep('play', 0)
     for (const g of reads.slice(0, -1)) expect(w.look(g, 1000)).toEqual({ act: 'wait' })
     expect(w.look(reads.at(-1), 2000)).toEqual({ act: 'again', press: 'play' })
@@ -101,6 +101,9 @@ describe('the press that waits', () => {
     const w = waitingPress(); w.keep('play', 0)
     expect(w.look(gate({ way: 'closed', why: 'stopped', stop: true }), 1)).toEqual({ act: 'say', text: 'You stopped all torrent traffic and plugin requests.' })
     expect(w.look(gate(), 2)).toEqual({ act: 'drop' })
+  })
+  it('a restart to hold to a VPN is another reason', () => {
+    expect(pendingPress.due(pendingPress.keep('play', 0), gate({ way: 'closed', why: 'retie', hold: { kind: 'vpn', name: 'Tunnel One' } }), 1)).toBe('say')
   })
   it('after two minutes it is dropped, also with a clock set back', () => {
     const kept = pendingPress.keep('play', 1000)

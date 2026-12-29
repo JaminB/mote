@@ -8,12 +8,11 @@ export const WAIT_MS = 120000 // how long a press waits for the choice
 
 export const PROTECT_TEXT = {
   line: 'Peers and trackers can see this computer’s address.',
-  head: 'How torrents connect',
+  head: GATE_TEXT.howHead,
   vpn: 'set up a VPN',
   proxy: 'use a proxy',
   off: 'go on without',
   noVpn: 'No VPN is on. Turn it on, Mote looks again.',
-  notHere: 'This has to be chosen on the computer Mote runs on.',
   android: 'Mote cannot see on Android whether a VPN is on.',
   never: 'don’t remind me',
   again: 'remind me about a VPN or proxy'
@@ -51,7 +50,7 @@ export function choiceModel (gate, { first = false } = {}) {
 }
 
 /** What a remote or another device is told in the choice's place; '' where there is nothing to say. */
-export const notHere = (gate, { remote = false } = {}) => choosing(gate) && (remote || !gate.editable) ? PROTECT_TEXT.notHere : ''
+export const notHere = (gate, { remote = false } = {}) => choosing(gate) && (remote || !gate.editable) ? whyWords({ ...gate, editable: false }) : ''
 
 /**
  * What a press that starts a torrent meets. byHand: this page's own press; remote: a remote's; firstRun: the first run is on
@@ -77,7 +76,8 @@ export const pendingPress = {
     if (!(since >= 0 && since <= WAIT_MS)) return 'drop'
     if (!gate || gate.silent) return 'wait'
     if (gate.way !== 'closed') return 'again'
-    return ['choose', 'starting'].includes(gate.why) ? 'wait' : 'say' // 'starting': the new run is still looking
+    // a proxy is stored closed, proved ('starting') and then needs a new run ('retie', with no VPN held)
+    return ['choose', 'starting'].includes(gate.why) || (gate.why === 'retie' && !gate.hold) ? 'wait' : 'say'
   }
 }
 
