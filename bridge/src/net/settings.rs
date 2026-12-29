@@ -27,7 +27,8 @@ pub fn load(data: &Path, id: &str) -> (bool, Option<String>) {
     match parse(&bytes) {
         Some(on) => (on, None),
         None => {
-            let _ = std::fs::rename(&p, p.with_extension("bad"));
+            let aside = format!("json.unusable-{}", crate::api::now());
+            let _ = std::fs::rename(&p, p.with_extension(aside));
             (
                 false,
                 Some("networks: settings that cannot be read are set aside; it is off".into()),
@@ -65,7 +66,13 @@ mod tests {
             std::fs::write(at(&d, "example"), bad).unwrap();
             let (on, note) = load(&d, "example");
             assert!(!on && note.is_some(), "{bad}");
-            assert!(d.join("net-example.bad").exists() && !at(&d, "example").exists());
+            assert!(!at(&d, "example").exists());
+            let mut names = std::fs::read_dir(&d).unwrap().flatten();
+            let aside = names.any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with("net-example.json.unusable-")
+            });
+            assert!(aside);
         }
         let _ = std::fs::remove_dir_all(&d);
     }

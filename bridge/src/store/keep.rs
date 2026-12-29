@@ -470,7 +470,7 @@ fn keep_copy_over(
 const KEEP_PART: &str = ".mote-part";
 
 /// Where a copy to `dst` is written until it is whole: `.<name>.mote-part` beside it.
-fn keep_part_path(dst: &Path) -> PathBuf {
+pub(crate) fn keep_part_path(dst: &Path) -> PathBuf {
     let name = dst
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -480,7 +480,7 @@ fn keep_part_path(dst: &Path) -> PathBuf {
 
 /// Is this a name `keep_part_path` makes? Only those are the bridge's own in the keep directory;
 /// every other file there is the user's.
-fn is_keep_part(name: &std::ffi::OsStr) -> bool {
+pub(crate) fn is_keep_part(name: &std::ffi::OsStr) -> bool {
     name.to_str().is_some_and(|n| {
         n.len() > 1 + KEEP_PART.len() && n.starts_with('.') && n.ends_with(KEEP_PART)
     })
@@ -547,7 +547,7 @@ fn sweep_record(
 }
 
 /// `sweep_record`'s removal on disk: a regular file only, never a link or a folder.
-fn remove_part_file(p: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_part_file(p: &Path) -> std::io::Result<()> {
     let m = std::fs::symlink_metadata(p)?;
     if !m.file_type().is_file() {
         return Err(std::io::Error::other("not a regular file"));

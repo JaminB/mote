@@ -14,6 +14,7 @@ use crate::log;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -70,12 +71,64 @@ pub struct Net {
     slots: Vec<Slot>,
     gate: Gate,
     places: Places,
+    /// Taken before `now` when both are held, never after it.
+    saves: [Mutex<()>; 16],
     now: Mutex<State>,
+    /// Of what strangers sent: searches and lists, also one that still arrives.
+    memory: Arc<AtomicUsize>,
+    one: Vec<One>,
     poke: tokio::sync::Notify,
     clock: Instant,
     /// Time that a test let pass.
     #[cfg(test)]
-    pub ahead: std::sync::atomic::AtomicU64,
+    pub ahead: AtomicU64,
+    /// Less memory than `MEMORY`, for a test.
+    #[cfg(test)]
+    pub most: AtomicUsize,
+}
+
+/// What a network does one at a time.
+#[derive(Default)]
+struct One {
+    list: tokio::sync::Mutex<()>,
+    /// A sign-in begins only once nothing of the one before runs any more.
+    sign_in: tokio::sync::Mutex<()>,
+    settings: Mutex<()>,
+}
+
+/// Bytes that are counted for as long as this is there.
+pub struct Counted {
+    all: Arc<AtomicUsize>,
+    n: usize,
+}
+
+impl Counted {
+    fn add(&mut self, n: usize) {
+        self.n += n;
+        self.all.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.all.fetch_sub(self.n, Ordering::Relaxed);
+    }
+}
+
+/// Work on the disk: a sync takes half a minute while the disk is busy, and the requests of others do not wait for it.
+fn on_disk<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    let many = |h: Handle| h.runtime_flavor() == RuntimeFlavor::MultiThread;
+    match Handle::try_current().is_ok_and(many) {
+        true => tokio::task::block_in_place(f),
+        false => f(),
+    }
+}
+
+/// A number nothing had before in this run.
+fn fresh() -> u64 {
+    static N: AtomicU64 = AtomicU64::new(1);
+    N.fetch_add(1, Ordering::Relaxed)
 }
 
 pub struct Places {
@@ -130,7 +183,7 @@ enum Signed {
 struct Search {
     net: usize,
     rows: Vec<Value>,
-    bytes: usize,
+    bytes: Counted,
     from: HashMap<String, usize>,
     cut: usize,
     begun: u64,
@@ -147,18 +200,7 @@ pub struct List {
     pub files: Vec<Found>,
     pub folders: Vec<(String, String, Option<u32>)>,
     pub cut: bool,
-}
-
-impl List {
-    /// About what it takes in memory.
-    fn bytes(&self) -> usize {
-        let files: usize = self
-            .files
-            .iter()
-            .map(|f| f.file.name.len() + f.file.folder.len() + 200)
-            .sum();
-        files + self.folders.iter().map(|f| f.1.len() + 80).sum::<usize>()
-    }
+    pub bytes: Counted,
 }
 
 /// What this run knows of one file beside its record.
@@ -172,13 +214,17 @@ struct Live {
     /// Paused while somebody read it: it waits with him. One paused before is fetched when it is played.
     stopped: bool,
     jobs: Vec<Job>,
-    next: u64,
+    /// Another one when its bytes went: who reads the part opens it again.
+    part: u64,
     tries: u32,
     try_at: u64,
     failed: Option<&'static str>,
     /// Its check value or its first bytes were wrong, so often.
     wrong: u32,
-    busy: bool,
+    /// The number of the move into the keep directory that is under way, or 0.
+    busy: u64,
+    /// Its part is being deleted: nothing is written there yet.
+    clearing: u32,
     rate: (u64, u64, u64), // bytes a second, since when, bytes at that time
 }
 
@@ -199,12 +245,13 @@ impl Default for Live {
             finish: false,
             stopped: false,
             jobs: Vec::new(),
-            next: 0,
+            part: fresh(),
             tries: 0,
             try_at: 0,
             failed: None,
             wrong: 0,
-            busy: false,
+            busy: 0,
+            clearing: 0,
             rate: (0, 0, 0),
         }
     }
@@ -222,11 +269,13 @@ impl Live {
     }
 }
 
+/// Does a viewing lease name this file?
+pub type Watched<'a> = &'a dyn Fn(&str, usize) -> bool;
+
 /// What the rest of the bridge knows at a tick.
 pub struct Around<'a> {
     pub starved: bool,
-    /// Does a viewing lease name this file?
-    pub watched: &'a dyn Fn(&str, usize) -> bool,
+    pub watched: Watched<'a>,
     /// This computer's own addresses and ports.
     pub own: &'a dyn Fn() -> Never,
 }
@@ -273,17 +322,24 @@ impl Net {
             });
         }
         if places.data.is_some() {
-            st.items = item::load_all(&places.cache).into_iter().collect();
+            st.items = item::load_all(&places.cache, &places.keep)
+                .into_iter()
+                .collect();
         }
         Arc::new(Net {
+            one: slots.iter().map(|_| One::default()).collect(),
             slots,
             gate,
             places,
+            saves: Default::default(),
             now: Mutex::new(st),
+            memory: Default::default(),
             poke: Default::default(),
             clock: Instant::now(),
             #[cfg(test)]
             ahead: Default::default(),
+            #[cfg(test)]
+            most: AtomicUsize::new(MEMORY),
         })
     }
 
@@ -293,7 +349,7 @@ impl Net {
     fn ms(&self) -> u64 {
         let ms = self.clock.elapsed().as_millis() as u64;
         #[cfg(test)]
-        let ms = ms + self.ahead.load(std::sync::atomic::Ordering::Relaxed);
+        let ms = ms + self.ahead.load(Ordering::Relaxed);
         ms
     }
     pub fn facts(&self, n: usize) -> &'static Facts {
@@ -308,6 +364,10 @@ impl Net {
     pub fn drivers(&self) -> Value {
         let all: Vec<&Facts> = (0..self.slots.len()).map(|n| self.facts(n)).collect();
         json!({ "drivers": all })
+    }
+    /// Something outside changed: who watches what.
+    pub fn look_again(&self) {
+        self.poke.notify_one();
     }
     /// Until something may have to begin or end.
     pub async fn poked(&self) {
@@ -355,11 +415,33 @@ impl Net {
         json!({ "networks": nets })
     }
 
-    fn ready(&self, n: usize) -> Result<(), No> {
+    fn word(&self, st: &State, n: usize) -> &'static str {
         let (open, _) = self.gate.streams(Purpose::Net);
-        match self.state_word(n, &self.st().nets[n], open).0 {
-            "ready" => Ok(()),
-            word => Err(No::new(409, word)),
+        self.state_word(n, &st.nets[n], open).0
+    }
+
+    /// The gate of the sign-in that is ready. What was begun with it counts only while it is not over.
+    fn ready(&self, n: usize) -> Result<NetGate, No> {
+        let st = self.st();
+        match (self.word(&st, n), &st.nets[n].gate) {
+            ("ready", Some(g)) => Ok(g.clone()),
+            (word, _) => Err(No::new(409, word)),
+        }
+    }
+
+    /// Asked again under the lock before something of it is stored.
+    fn still(&self, st: &State, n: usize, g: &NetGate) -> Result<(), No> {
+        match g.is_over() {
+            true => Err(self.stopped(st, n)),
+            false => Ok(()),
+        }
+    }
+
+    fn stopped(&self, st: &State, n: usize) -> No {
+        match self.word(st, n) {
+            // signed in anew already: what was asked before is gone all the same
+            "ready" => No::new(409, "stopped"),
+            word => No::new(409, word),
         }
     }
 
@@ -375,13 +457,16 @@ impl Net {
             if !on {
                 self.end(&mut st, n);
             }
-            let id = self.facts(n).id;
-            let saved = match &self.places.data {
-                Some(d) => super::settings::save(d, id, on).is_ok(),
-                None => false,
-            };
-            st.nets[n].saved = saved;
         }
+        on_disk(|| {
+            let _one = self.one[n].settings.lock().unwrap();
+            // what holds now: of two presses at once the later one may be here first
+            let on = self.st().nets[n].on;
+            let id = self.facts(n).id;
+            let to = self.places.data.as_ref();
+            let saved = to.is_some_and(|d| super::settings::save(d, id, on).is_ok());
+            self.st().nets[n].saved = saved;
+        });
         self.poke.notify_one();
     }
 
@@ -391,9 +476,12 @@ impl Net {
         let x = &mut st.nets[n];
         if let Some(r) = x.run.take() {
             r.abort();
+        }
+        if let Some(g) = x.gate.take() {
+            g.end();
             self.slots[n].driver.stop();
         }
-        (x.signed, x.gate, x.me) = (Signed::Out, None, None);
+        (x.signed, x.me) = (Signed::Out, None);
         for s in st.searches.values_mut().filter(|s| s.net == n) {
             if let Some(r) = s.run.take() {
                 r.abort();
@@ -423,10 +511,14 @@ impl Net {
         };
         x.gate = Some(gate.clone());
         let me = self.clone();
-        let (net, g) = (Arc::downgrade(self), gate.clone());
+        let (net, g, mine) = (Arc::downgrade(self), gate.clone(), gate.clone());
         let up = Up(Box::new(move |s| {
             let Some(net) = net.upgrade() else { return };
             let mut st = net.st();
+            // the one after it may be there already
+            if g.is_over() {
+                return;
+            }
             let x = &mut st.nets[n];
             match s {
                 Said::Ready => {
@@ -440,18 +532,18 @@ impl Net {
             }
         }));
         x.run = Some(tokio::spawn(async move {
-            let e = me.slots[n]
-                .driver
-                .start(me.slots[n].login.clone(), gate, up)
-                .await;
-            me.slots[n].driver.stop();
+            let _one = me.one[n].sign_in.lock().await;
+            let slot = &me.slots[n];
+            // whatever the one before still wrote while it was ended
+            slot.driver.stop();
+            let e = slot.driver.start(slot.login.clone(), gate, up).await;
             let mut st = me.st();
+            if mine.is_over() {
+                return;
+            }
             // its own task is this one: only forgotten, not cut
             st.nets[n].run = None;
-            let on = st.nets[n].on;
-            if on {
-                me.end(&mut st, n);
-            }
+            me.end(&mut st, n);
             let x = &mut st.nets[n];
             x.since = unix();
             match e {
@@ -469,8 +561,9 @@ impl Net {
     /// Everything that begins or ends by itself: sign-ins, transfers, keep moves. Called each second and when poked.
     pub fn tick(self: &Arc<Self>, around: &Around) {
         let (open, _) = self.gate.streams(Purpose::Net);
-        let (now, t) = (self.ms(), unix());
         let mut st = self.st();
+        // under the lock: nothing in there is younger than this
+        let (now, t) = (self.ms(), unix());
         for n in 0..self.slots.len() {
             let x = &st.nets[n];
             let (word, _) = self.state_word(n, x, open);
@@ -484,23 +577,40 @@ impl Net {
         }
         st.handles.sweep(now);
         st.searches
-            .retain(|_, s| s.ended.is_none_or(|e| now - e < SEARCH_KEPT));
+            .retain(|_, s| s.ended.is_none_or(|e| now.saturating_sub(e) < SEARCH_KEPT));
         st.lists.retain(|_, l| now < l.2);
         self.fetch(&mut st, open, around);
     }
 
     // ---- searches ----
 
-    fn memory(st: &State) -> usize {
-        let rows: usize = st.searches.values().map(|s| s.bytes).sum();
-        let mut seen = HashSet::new();
-        let lists = st.lists.values().filter(|l| seen.insert(Arc::as_ptr(&l.0)));
-        rows + lists.map(|l| l.0.bytes()).sum::<usize>()
+    fn is_full(&self) -> bool {
+        #[cfg(test)]
+        let most = self.most.load(Ordering::Relaxed);
+        #[cfg(not(test))]
+        let most = MEMORY;
+        self.memory.load(Ordering::Relaxed) >= most
+    }
+    fn counted(&self) -> Counted {
+        let all = self.memory.clone();
+        Counted { all, n: 0 }
     }
 
-    /// Room for one more: the oldest search that has ended goes first.
-    fn room(st: &mut State, most: usize) -> Result<(), No> {
-        while st.searches.len() >= SEARCHES || Self::memory(st) >= most {
+    /// Room for what arrives: the oldest list that is kept for its next page goes first. `false`: there is none.
+    fn lists_give_way(&self, st: &mut State) -> bool {
+        while self.is_full() {
+            let old = st.lists.iter().min_by_key(|l| l.1 .2);
+            let Some(k) = old.map(|l| l.0.clone()) else {
+                return false;
+            };
+            st.lists.remove(&k);
+        }
+        true
+    }
+
+    /// Room for one more: lists go first, then the oldest search that has ended.
+    fn room(&self, st: &mut State, searches: usize) -> Result<(), No> {
+        while !self.lists_give_way(st) || st.searches.len() >= searches {
             let ended = st
                 .searches
                 .iter()
@@ -527,25 +637,29 @@ impl Net {
         if !query_ok(&text) {
             return Err(No::new(400, "query"));
         }
-        self.ready(n)?;
-        let now = self.ms();
+        let gate = self.ready(n)?;
         let mut st = self.st();
+        self.still(&st, n, &gate)?;
+        let now = self.ms();
         let most = f
             .limits
             .searches_a_minute
             .unwrap_or(SEARCHES_A_MINUTE)
             .min(SEARCHES_A_MINUTE);
         let asked = &mut st.nets[n].asked;
-        while asked.front().is_some_and(|t| now - t >= 60_000) {
+        while asked
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) >= 60_000)
+        {
             asked.pop_front();
         }
         if asked.len() >= most as usize {
             let wait = asked
                 .front()
-                .map_or(60, |t| (60_000 - (now - t)).div_ceil(1000));
+                .map_or(60, |t| (60_000 - now.saturating_sub(*t)).div_ceil(1000));
             return Err(No(429, "limit", Some(wait)));
         }
-        Self::room(&mut st, MEMORY)?;
+        self.room(&mut st, SEARCHES)?;
         st.nets[n].asked.push_back(now);
         let sid = format!("ns_{}", random());
         let (net, key) = (Arc::downgrade(self), sid.clone());
@@ -569,7 +683,9 @@ impl Net {
                     let Some(s) = st.searches.get(&key) else {
                         return;
                     };
-                    let (age, quiet) = (me.ms() - s.begun, me.ms() - s.last);
+                    let now = me.ms();
+                    let age = now.saturating_sub(s.begun);
+                    let quiet = now.saturating_sub(s.last);
                     if age >= SEARCH_MOST || (age >= collect && quiet >= QUIET) {
                         return;
                     }
@@ -586,7 +702,7 @@ impl Net {
             Search {
                 net: n,
                 rows: Vec::new(),
-                bytes: 0,
+                bytes: self.counted(),
                 from: HashMap::new(),
                 cut: 0,
                 begun: now,
@@ -637,7 +753,7 @@ impl Net {
         else {
             return Push::Closed;
         };
-        if full || Self::memory(&st) >= MEMORY {
+        if full || !self.lists_give_way(&mut st) {
             if let Some(s) = st.searches.get_mut(sid) {
                 s.cut += 1;
             }
@@ -661,7 +777,7 @@ impl Net {
         let Some(s) = st.searches.get_mut(sid) else {
             return Push::Closed;
         };
-        s.bytes += row.to_string().len() * 2;
+        s.bytes.add(row.to_string().len() * 2);
         s.rows.push(row);
         s.last = now;
         s.says.send_modify(|n| *n += 1);
@@ -717,14 +833,26 @@ impl Net {
 
     // ---- listings ----
 
-    async fn list(self: &Arc<Self>, n: usize, at: Place, most: Duration) -> Result<Arc<List>, No> {
-        let got = Arc::new(Mutex::new(List {
+    /// One at a time for a network. It ends with the sign-in of `gate`.
+    async fn list(
+        self: &Arc<Self>,
+        n: usize,
+        gate: &NetGate,
+        at: Place,
+        most: Duration,
+    ) -> Result<Arc<List>, No> {
+        let over = |_| self.stopped(&self.st(), n);
+        let turn = tokio::time::timeout(most, self.one[n].list.lock());
+        let turn = gate.within(turn).await.map_err(over)?;
+        let _turn = turn.map_err(|_| No::new(503, "busy"))?;
+        let got = Arc::new(Mutex::new(Some(List {
             net: n,
             at: at.clone(),
             files: Vec::new(),
             folders: Vec::new(),
             cut: false,
-        }));
+            bytes: self.counted(),
+        })));
         let of = match &at {
             Place::Top => None,
             Place::Source(s) | Place::Folder { source: s, .. } => Some(s.clone()),
@@ -737,6 +865,13 @@ impl Net {
                 return Push::Closed;
             };
             let mut l = l.lock().unwrap();
+            let Some(l) = l.as_mut() else {
+                return Push::Closed;
+            };
+            if me.is_full() && !me.lists_give_way(&mut me.st()) {
+                l.cut = true;
+                return Push::Full;
+            }
             // one that tells of somebody else is no part of this list
             let theirs = |s: &str| of.as_ref().is_none_or(|o| o == s);
             match e {
@@ -748,6 +883,10 @@ impl Net {
                         l.cut = true;
                         return Push::Full;
                     }
+                    let r = &f.file;
+                    let names = r.name.len() + r.folder.len() + r.source.len();
+                    l.bytes
+                        .add(names + r.raw.as_ref().map_or(0, Vec::len) + 200);
                     l.files.push(f);
                 }
                 Entry::Folder {
@@ -765,34 +904,28 @@ impl Net {
                         l.cut = true;
                         return Push::Full;
                     }
+                    l.bytes.add(source.len() + folder.len() + 80);
                     l.folders.push((source, folder, files));
                 }
             }
             Push::Taken
         }));
         let driver = self.slots[n].driver.clone();
-        let r = tokio::time::timeout(most, driver.browse(&at, out)).await;
-        match r {
+        let asked = tokio::time::timeout(most, driver.browse(&at, out));
+        match gate.within(asked).await.map_err(over)? {
             Err(_) => return Err(No::new(504, "no-answer")),
-            Ok(Err(NetErr::Closed)) => return Err(No::new(409, "stopped")),
+            Ok(Err(e @ NetErr::Closed)) => return Err(over(e)),
             Ok(Err(NetErr::Gone)) => return Err(No::new(404, "gone")),
             Ok(Err(NetErr::Timeout)) => return Err(No::new(504, "no-answer")),
             Ok(Err(_)) => return Err(No::new(502, "unreachable")),
             Ok(Ok(())) => {}
         }
-        let mut l = got.lock().unwrap();
+        let mut l = got.lock().unwrap().take().ok_or(No::new(404, "gone"))?;
         // a name twice in one folder: there is no telling which is meant
         let mut seen = HashSet::new();
         l.files
             .retain(|f| seen.insert((f.file.folder.clone(), f.file.name.clone())));
-        let empty = List {
-            net: n,
-            at,
-            files: Vec::new(),
-            folders: Vec::new(),
-            cut: false,
-        };
-        Ok(Arc::new(std::mem::replace(&mut *l, empty)))
+        Ok(Arc::new(l))
     }
 
     pub async fn browse(
@@ -818,7 +951,7 @@ impl Net {
                 (t.net, place)
             }
         };
-        self.ready(n)?;
+        let gate = self.ready(n)?;
         let (list, from) = match after {
             Some(c) => {
                 let x = self.st().lists.get(c).cloned().ok_or(unknown)?;
@@ -828,12 +961,13 @@ impl Net {
                 (x.0, x.1)
             }
             None => {
-                Self::room(&mut self.st(), MEMORY)?;
-                (self.list(n, place.clone(), LISTING).await?, 0)
+                self.room(&mut self.st(), usize::MAX)?;
+                (self.list(n, &gate, place.clone(), LISTING).await?, 0)
             }
         };
-        let now = self.ms();
         let mut st = self.st();
+        self.still(&st, n, &gate)?;
+        let now = self.ms();
         let end = (from + PAGE).min(list.files.len());
         let next = (end < list.files.len()).then(|| {
             if st.lists.len() >= LISTINGS {
@@ -912,8 +1046,8 @@ impl Net {
                     return Err(No::new(400, "select"));
                 }
                 fits(select.iter().map(|i| item.files[*i].length).sum())?;
-                self.ready(n)?;
-                self.put(&id, item)?;
+                let gate = self.ready(n)?;
+                self.put(&id, item, (n, &gate))?;
                 (id, select)
             }
             Ask::Handles {
@@ -940,7 +1074,7 @@ impl Net {
                 }
             }
         }
-        self.save(&h);
+        self.save(&h, false);
         self.poke.notify_one();
         let mut v = self.item_json(&h).ok_or(No::new(404, "unknown"))?;
         if let Some(i) = self.st().items.get(&h) {
@@ -996,7 +1130,7 @@ impl Net {
         if folder.is_none() && sum(&picked) != shown {
             return Err(No::new(409, "changed"));
         }
-        self.ready(n)?;
+        let gate = self.ready(n)?;
         // one that is here already needs no question to its source
         if folder.is_none() {
             if let Some(x) = self.have_item(n, &source, &dir, &picked) {
@@ -1010,7 +1144,7 @@ impl Net {
         let whole = folder.is_some();
         let listed = if whole || self.facts(n).can(Can::Browse) {
             let most = if whole { LISTING } else { LISTING_ITEM };
-            self.list(n, place, most).await
+            self.list(n, &gate, place, most).await
         } else {
             Err(unknown)
         };
@@ -1033,10 +1167,10 @@ impl Net {
         }
         all.retain(|r| largest(kinds, &r.name).is_some());
         // what was chosen counts as it was shown: a list that tells of it otherwise is not taken
-        if !picked
-            .iter()
-            .all(|p| all.iter().any(|a| a.name == p.name && a.size == p.size))
-        {
+        if !picked.iter().all(|p| {
+            all.iter()
+                .any(|a| (&a.name, a.size, &a.raw) == (&p.name, p.size, &p.raw))
+        }) {
             all = picked.clone();
         }
         if let Some(x) = self.have_item(n, &source, &dir, &all) {
@@ -1063,7 +1197,7 @@ impl Net {
             Bad::TooLarge => No::new(409, "too-large"),
             b => No::new(400, b.word()),
         })?;
-        self.put(&h, item)?;
+        self.put(&h, item, (n, &gate))?;
         let i = self.numbers(&h, &picked).ok_or(unknown)?;
         Ok((h, i))
     }
@@ -1101,28 +1235,100 @@ impl Net {
             .find_map(|h| self.numbers(&h, files).map(|i| (h, i)))
     }
 
-    fn put(&self, h: &str, item: Item) -> Result<(), No> {
-        if self.st().items.contains_key(h) {
-            return Ok(());
-        }
-        // before anything is fetched: an item whose record cannot be written would be lost at the next start
-        if item.save(&self.places.cache.join(h)).is_err() {
-            return Err(No::new(507, "disk"));
-        }
-        self.st().items.insert(h.into(), item);
-        Ok(())
+    /// `of`: the network, and the sign-in it was asked under. After that nothing new is stored.
+    fn put(&self, h: &str, item: Item, of: (usize, &NetGate)) -> Result<(), No> {
+        on_disk(|| self.put_now(h, item, of))
     }
 
-    fn save(&self, h: &str) {
-        let Some(i) = self.st().items.get(h).cloned() else {
-            return;
+    fn put_now(&self, h: &str, item: Item, (n, gate): (usize, &NetGate)) -> Result<(), No> {
+        let _one = self.save_lock(h);
+        {
+            let st = self.st();
+            if st.items.contains_key(h) {
+                return Ok(());
+            }
+            self.still(&st, n, gate)?;
+        }
+        let dir = self.places.cache.join(h);
+        // before anything is fetched: an item whose record cannot be written would be lost at the next start
+        if item.save(&dir).is_err() {
+            return Err(No::new(507, "disk"));
+        }
+        let over = {
+            let mut st = self.st();
+            let over = self.still(&st, n, gate);
+            if over.is_ok() {
+                st.items.insert(h.into(), item);
+            }
+            over
         };
-        if let Err(e) = i.save(&self.places.cache.join(h)) {
+        if over.is_err() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        over
+    }
+
+    /// Who writes or deletes an item's record holds this from before he looks at the item, so that the last one to write knows
+    /// the most. A few items share one.
+    fn save_lock(&self, h: &str) -> MutexGuard<'_, ()> {
+        let n = h
+            .bytes()
+            .fold(0, |n: usize, b| n * 31 % 65_521 + b as usize);
+        let of = &self.saves[n % self.saves.len()];
+        of.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The item's record. `sync`: what arrived since is first put on the disk for certain, and only then counts there; it can
+    /// take seconds, so on a thread of its own (`written`).
+    fn save(&self, h: &str, sync: bool) {
+        on_disk(|| self.save_now(h, sync));
+    }
+
+    fn save_now(&self, h: &str, sync: bool) {
+        let _one = self.save_lock(h);
+        let (mut item, parts) = {
+            let st = self.st();
+            // forgotten meanwhile: nothing brings it back
+            let Some(item) = st.items.get(h).cloned() else {
+                return;
+            };
+            let part = |i| st.live.get(&(h.to_string(), i)).map(|l| l.part);
+            let parts: Vec<_> = (0..item.files.len()).map(part).collect();
+            (item, parts)
+        };
+        let mut synced = Vec::new();
+        for (i, f) in item.files.iter_mut().enumerate() {
+            if !sync || f.kept.is_some() || f.safe == f.have {
+                continue;
+            }
+            let part = std::fs::OpenOptions::new()
+                .write(true)
+                .open(self.part(h, i));
+            if part.and_then(|p| p.sync_data()).is_ok() {
+                f.safe = f.have.clone();
+                synced.push((i, f.safe.clone()));
+            }
+        }
+        if let Err(e) = item.save(&self.places.cache.join(h)) {
             log::line(
                 log::Level::Error,
                 &format!("networks: an item's record: {}", e.kind()),
             );
         }
+        let mut st = self.st();
+        let State { items, live, .. } = &mut *st;
+        for (i, safe) in synced {
+            let now = live.get(&(h.to_string(), i)).map(|l| l.part);
+            let f = items.get_mut(h).and_then(|x| x.files.get_mut(i));
+            if let Some(f) = f.filter(|_| now == parts[i]) {
+                f.safe = safe;
+            }
+        }
+    }
+
+    async fn written(self: &Arc<Self>, h: &str) {
+        let (me, h) = (self.clone(), h.to_string());
+        let _ = tokio::task::spawn_blocking(move || me.save(&h, true)).await;
     }
 
     fn part(&self, h: &str, i: usize) -> PathBuf {
@@ -1164,9 +1370,9 @@ impl Net {
                 let at = f.kept.as_ref().and_then(|k| crate::paths::join_inside(&self.places.keep, k));
                 json!({
                     "index": n, "path": self.display(i, n), "length": f.length, "mode": f.mode, "have": f.here(),
-                    // not while it is still looked at: its check value may be wrong
-                    "complete": f.whole() && live(n).is_none_or(|l| l.jobs.is_empty()), "held": f.held, "localPath": at.map(|p| p.display().to_string()),
-                    "copying": live(n).is_some_and(|l| l.busy),
+                    // not before it was looked at: its check value may be wrong
+                    "complete": f.whole(), "held": f.held, "localPath": at.map(|p| p.display().to_string()),
+                    "copying": live(n).is_some_and(|l| l.busy != 0),
                 })
             })
             .collect();
@@ -1182,26 +1388,36 @@ impl Net {
     /// Every item for `/state`, and what they take in the cache.
     pub fn state(&self) -> (Vec<Value>, u64) {
         let all: Vec<String> = self.st().items.keys().cloned().collect();
-        let used = self.sizes().iter().map(|s| s.1).sum();
+        let used = self.st().items.values().map(Item::bytes).sum();
         (all.iter().filter_map(|h| self.item_json(h)).collect(), used)
     }
 
     /// Per item: its id, its bytes in the cache, when it was last used, and whether it must stay.
-    pub fn sizes(&self) -> Vec<(String, u64, u64, bool)> {
+    pub fn sizes(&self, watched: Watched) -> Vec<(String, u64, u64, bool)> {
         let st = self.st();
         let one = |(h, i): (&String, &Item)| {
-            let live = |n: usize| st.live.get(&(h.clone(), n));
-            let pin = i.files.iter().enumerate().any(|(n, f)| {
-                let l = live(n);
-                let used = l.is_some_and(|l| !l.reads.is_empty() || !l.jobs.is_empty() || l.busy);
-                let owed =
-                    f.mode != Mode::Stream && !f.whole() && l.is_none_or(|l| l.failed.is_none());
-                used || owed || (f.mode == Mode::Keep && f.kept.is_none())
-            });
-            let bytes = i.files.iter().map(|f| f.have.sum()).sum();
-            (h.clone(), bytes, i.used, pin)
+            let pin = self.pinned(&st, h, i, watched);
+            (h.clone(), i.bytes(), i.used, pin)
         };
         st.items.iter().map(one).collect()
+    }
+
+    /// Somebody uses it, or it is still on its way: what can go on, not what waits for the owner.
+    fn pinned(&self, st: &State, h: &str, item: &Item, watched: Watched) -> bool {
+        // a closed gate opens again by itself, and what is here then is still wanted
+        let on = |n: usize| self.state_word(n, &st.nets[n], true).0;
+        let goes = self.slot_of(&item.net).map(on);
+        let goes = matches!(goes, Some("ready" | "connecting"));
+        item.files.iter().enumerate().any(|(i, f)| {
+            let l = st.live.get(&(h.to_string(), i));
+            let used = l.is_some_and(|l| {
+                !l.reads.is_empty() || !l.jobs.is_empty() || l.busy != 0 || l.clearing > 0
+            });
+            let failed = l.is_some_and(|l| l.failed.is_some());
+            let owed = f.mode != Mode::Stream && !f.whole() && goes && !f.held && !failed;
+            let moves = f.mode == Mode::Keep && f.kept.is_none() && f.full();
+            used || owed || moves || watched(h, i)
+        })
     }
 
     fn known(&self, h: &str, i: Option<usize>) -> Result<Vec<usize>, No> {
@@ -1244,7 +1460,7 @@ impl Net {
                 }
             }
         }
-        self.save(h);
+        self.save(h, false);
         self.poke.notify_one();
         self.item_json(h).ok_or(No::new(404, "unknown"))
     }
@@ -1261,7 +1477,7 @@ impl Net {
                 };
                 let l = live.entry((h.to_string(), i)).or_default();
                 let fetched = f.mode != Mode::Stream || !l.jobs.is_empty() || !l.reads.is_empty();
-                if f.whole() || (held && !fetched) {
+                if f.full() || (held && !fetched) {
                     continue;
                 }
                 f.held = held;
@@ -1273,7 +1489,7 @@ impl Net {
                 }
             }
         }
-        self.save(h);
+        self.save(h, false);
         self.poke.notify_one();
         Ok(())
     }
@@ -1285,69 +1501,133 @@ impl Net {
         }
     }
 
-    /// Everything but what somebody reads.
-    pub fn hold_unread(&self) {
-        let unread: Vec<(String, usize)> = {
-            let st = self.st();
-            let read = |k: &(String, usize)| st.live.get(k).is_some_and(|l| !l.reads.is_empty());
-            let all = st.items.iter();
-            all.flat_map(|(h, i)| (0..i.files.len()).map(|n| (h.clone(), n)))
-                .filter(|k| !read(k))
-                .collect()
-        };
-        for (h, i) in unread {
-            let _ = self.hold(&h, Some(i), true);
+    /// Pauses every background fetch. A file somebody watches goes on until nobody does. -> how many are paused, and how many
+    /// will be then.
+    pub fn hold_unwatched(&self, watched: Watched) -> (u64, u64) {
+        let (mut changed, mut paused, mut later) = (Vec::new(), 0, 0);
+        {
+            let mut st = self.st();
+            let State { items, live, .. } = &mut *st;
+            for (h, item) in items {
+                let before = paused + later;
+                for (i, f) in item.files.iter_mut().enumerate() {
+                    let key = (h.clone(), i);
+                    let background = f.mode != Mode::Stream;
+                    let runs = || live.get(&key).is_some_and(|l| !l.jobs.is_empty());
+                    if f.full() || f.held || !(background || runs()) {
+                        continue;
+                    }
+                    let l = live.entry(key).or_default();
+                    if !l.reads.is_empty() || watched(h, i) {
+                        // one that is only played has nothing to go on with afterwards
+                        if background {
+                            (f.held, l.stopped) = (true, false);
+                            later += 1;
+                        }
+                    } else {
+                        f.held = true;
+                        l.stop();
+                        paused += 1;
+                    }
+                }
+                if paused + later > before {
+                    changed.push(h.clone());
+                }
+            }
         }
+        for h in changed {
+            self.save(&h, false);
+        }
+        self.poke.notify_one();
+        (paused, later)
     }
 
     /// The cached data goes; kept files stay.
     pub fn drop_cache(&self, h: &str) -> Result<(), No> {
-        let which = self.known(h, None)?;
+        self.clear(h, None).map(drop)
+    }
+
+    /// The same, unless somebody began to use it since it was chosen. -> did it go?
+    pub fn evict(&self, h: &str, watched: Watched) -> bool {
+        self.clear(h, Some(watched)).unwrap_or(false)
+    }
+
+    fn clear(&self, h: &str, unless: Option<Watched>) -> Result<bool, No> {
+        let mut gone = Vec::new();
         {
             let mut st = self.st();
+            let item = st.items.get(h).ok_or(No::new(404, "unknown"))?;
+            if unless.is_some_and(|w| self.pinned(&st, h, item, w)) {
+                return Ok(false);
+            }
             let State { items, live, .. } = &mut *st;
-            for i in which {
-                if let Some(l) = live.get_mut(&(h.to_string(), i)) {
-                    l.stop();
-                    (l.finish, l.failed, l.left) = (false, None, 0);
-                    l.tell();
-                }
-                let Some(f) = items.get_mut(h).and_then(|x| x.files.get_mut(i)) else {
-                    continue;
-                };
+            let files = items.get_mut(h).map_or(&mut [][..], |x| &mut x.files);
+            for (i, f) in files.iter_mut().enumerate() {
+                let l = live.entry((h.to_string(), i)).or_default();
+                l.stop();
+                (l.finish, l.failed, l.left) = (false, None, 0);
                 if f.kept.is_none() {
-                    (f.mode, f.held, f.have) = (Mode::Stream, false, Default::default());
-                    let _ = std::fs::remove_file(self.part(h, i));
+                    (f.mode, f.held) = (Mode::Stream, false);
+                    f.clear();
+                    l.part = fresh();
+                    l.clearing += 1;
+                    gone.push(i);
+                }
+                l.tell();
+            }
+        }
+        // a large one takes its time, and every request asks for the lock
+        on_disk(|| {
+            for i in &gone {
+                let _ = std::fs::remove_file(self.part(h, *i));
+            }
+        });
+        {
+            let mut st = self.st();
+            for i in gone {
+                if let Some(l) = st.live.get_mut(&(h.to_string(), i)) {
+                    l.clearing = l.clearing.saturating_sub(1);
                 }
             }
         }
-        self.save(h);
-        Ok(())
+        self.save(h, false);
+        self.poke.notify_one();
+        Ok(true)
     }
 
     /// `kept`: whether kept files are deleted; must be said when there are any.
     pub fn forget(&self, h: &str, kept: Option<bool>) -> Result<(), No> {
-        self.known(h, None)?;
+        on_disk(|| self.forget_now(h, kept))
+    }
+
+    fn forget_now(&self, h: &str, kept: Option<bool>) -> Result<(), No> {
+        // held to the end: the same item made anew waits until the old one's folder is gone
+        let _one = self.save_lock(h);
         let files: Vec<PathBuf> = {
-            let st = self.st();
-            let all = st.items.get(h).map_or(&[][..], |i| &i.files);
-            all.iter().filter_map(|f| f.kept.clone()).collect()
+            let mut st = self.st();
+            let item = st.items.get(h).ok_or(No::new(404, "unknown"))?;
+            let files: Vec<_> = item.files.iter().filter_map(|f| f.kept.clone()).collect();
+            if !files.is_empty() && kept.is_none() {
+                return Err(No::new(
+                    409,
+                    "it has kept files: add kept=delete or kept=leave",
+                ));
+            }
+            st.items.remove(h);
+            st.live.retain(|k, l| {
+                if k.0 == h {
+                    l.stop();
+                    l.tell();
+                }
+                k.0 != h
+            });
+            files
         };
-        if !files.is_empty() && kept.is_none() {
-            return Err(No::new(
-                409,
-                "it has kept files: add kept=delete or kept=leave",
-            ));
-        }
-        self.drop_cache(h)?;
         if kept == Some(true) {
             for p in &files {
                 self.unkeep(p);
             }
         }
-        let mut st = self.st();
-        st.items.remove(h);
-        st.live.retain(|k, _| k.0 != h);
         let _ = std::fs::remove_dir_all(self.places.cache.join(h));
         Ok(())
     }
@@ -1370,14 +1650,14 @@ impl Net {
     pub fn is_here(&self, h: &str, i: usize, at: u64) -> bool {
         let st = self.st();
         let f = st.items.get(h).and_then(|x| x.files.get(i));
-        f.is_some_and(|f| f.whole() || f.have.until(at) > at)
+        f.is_some_and(|f| f.full() || f.have.until(at) > at)
     }
 
     /// Paused, and nobody plays it.
     pub fn held(&self, h: &str, i: usize) -> bool {
         let st = self.st();
         let l = st.live.get(&(h.to_string(), i));
-        let quiet = l.is_none_or(|l| l.stopped || l.reads.is_empty());
+        let quiet = l.is_none_or(|l| l.stopped || (l.reads.is_empty() && l.jobs.is_empty()));
         quiet && st.items.get(h).is_some_and(|x| x.files[i].held)
     }
 
@@ -1395,14 +1675,19 @@ impl Net {
         self.known(h, Some(i))?;
         let rel = {
             let mut st = self.st();
-            let f = st.items.get_mut(h).and_then(|x| x.files.get_mut(i));
+            let State { items, live, .. } = &mut *st;
+            let f = items.get_mut(h).and_then(|x| x.files.get_mut(i));
             let f = f.ok_or(No::new(404, "unknown"))?;
             let rel = f.kept.take().ok_or(No::new(409, "the file is not kept"))?;
-            (f.mode, f.have) = (Mode::Stream, Default::default());
+            f.mode = Mode::Stream;
+            f.clear();
+            if let Some(l) = live.get_mut(&(h.to_string(), i)) {
+                l.part = fresh();
+            }
             rel
         };
         self.unkeep(&rel);
-        self.save(h);
+        self.save(h, false);
         Ok(())
     }
 
@@ -1415,7 +1700,7 @@ impl Net {
             None => f.have.list().to_vec(),
         };
         Ok(
-            json!({ "length": f.length, "have": f.here(), "complete": f.whole(), "checking": false, "ranges": ranges }),
+            json!({ "length": f.length, "have": f.here(), "complete": f.whole(), "checking": f.full() && !f.whole(), "ranges": ranges }),
         )
     }
 
@@ -1431,11 +1716,16 @@ impl Net {
         let f = &st.items.get(h)?.files[i];
         let l = st.live.get(&(h.to_string(), i));
         let reads = l.is_some_and(|l| !l.reads.is_empty() || !l.jobs.is_empty());
-        let looked_at = l.is_none_or(|l| l.jobs.is_empty());
-        if (f.whole() && looked_at) || (f.mode == Mode::Stream && !reads && !f.held) {
+        if f.whole() || (f.mode == Mode::Stream && !reads && !f.held) {
             return None;
         }
-        if f.held && l.is_none_or(|l| l.stopped || l.reads.is_empty()) {
+        let failed = l.is_some_and(|l| l.failed.is_some());
+        if f.full() && !failed {
+            // it is being looked at: nothing holds that up
+            return Some(("fetching", None));
+        }
+        let quiet = |l: &Live| l.stopped || (l.reads.is_empty() && l.jobs.is_empty());
+        if f.held && l.is_none_or(quiet) {
             return Some(("paused", None));
         }
         if !open {
@@ -1531,6 +1821,7 @@ impl Net {
             for (i, f) in item.files.iter().enumerate() {
                 let l = st.live.get(&(h.clone(), i));
                 if f.mode != Mode::Stream
+                    || (f.full() && !f.whole())
                     || l.is_some_and(|l| !l.jobs.is_empty() || !l.reads.is_empty() || l.finish)
                 {
                     all.push((l.is_none_or(|l| l.reads.is_empty()), h.clone(), i));
@@ -1543,28 +1834,40 @@ impl Net {
             let Some(item) = items.get_mut(&h) else {
                 continue;
             };
+            let f = &item.files[i];
+            let l = live.entry((h.clone(), i)).or_default();
+            // what is here needs no network to be looked at and moved
+            if f.full() {
+                let idle = l.jobs.is_empty() && l.busy == 0 && l.clearing == 0 && l.try_at <= now;
+                if !f.whole() && idle && l.failed.is_none() {
+                    let job = fresh();
+                    let me = self.clone();
+                    l.jobs.push(Job {
+                        n: job,
+                        at: f.length,
+                        status: "fetching",
+                        place: None,
+                        run: tokio::spawn(async move {
+                            let r = me.look(&h, i, job).await;
+                            me.ended(&h, i, job, r).await;
+                        }),
+                    });
+                } else if f.whole() {
+                    l.finish = false;
+                    if idle && f.mode == Mode::Keep && f.kept.is_none() {
+                        l.busy = fresh();
+                        self.clone().keep(h, i, (l.busy, l.part));
+                    }
+                }
+                continue;
+            }
             let Some(n) = self.slot_of(&item.net) else {
                 continue;
             };
             let ordered = self.facts(n).ordered;
             let source = item.source.clone();
-            let f = &item.files[i];
-            let l = live.entry((h.clone(), i)).or_default();
-            if f.whole() {
-                l.finish = false;
-                if f.mode == Mode::Keep
-                    && f.kept.is_none()
-                    && !l.busy
-                    && l.jobs.is_empty()
-                    && l.try_at <= now
-                {
-                    l.busy = true;
-                    self.clone().keep(h, i);
-                }
-                continue;
-            }
             let reads = !l.reads.is_empty() || (around.watched)(&h, i);
-            let lingers = l.left > 0 && now - l.left < LINGER;
+            let lingers = l.left > 0 && now.saturating_sub(l.left) < LINGER;
             let small = l.finish && ordered && f.length <= FINISH && f.have.sum() > 0;
             let background = f.mode != Mode::Stream && !around.starved;
             if (f.held && (l.stopped || !reads))
@@ -1580,7 +1883,7 @@ impl Net {
                 }
                 continue;
             }
-            if l.busy || l.try_at > now {
+            if l.busy != 0 || l.clearing > 0 || l.try_at > now {
                 continue;
             }
             // where bytes are wanted: at reads that wait, then the first gap
@@ -1592,6 +1895,8 @@ impl Net {
                 false => waits,
             };
             want.push(0);
+            let gaps = l.reads.values().filter_map(|r| f.have.gap(r.0, f.length));
+            let read: Vec<u64> = gaps.map(|g| g.0).collect();
             for p in want {
                 let Some((from, end)) = f.have.gap(p, f.length) else {
                     continue;
@@ -1606,16 +1911,20 @@ impl Net {
                 }
                 let room = of.entry((n, source.clone())).or_default();
                 if l.jobs.len() >= 2 {
-                    // a read went elsewhere: the transfer nobody waits for gives way
-                    l.jobs.remove(0).run.abort();
+                    // a read went elsewhere: the transfer nobody reads behind gives way. With a reader behind each the next one
+                    // waits, or they would push each other out for ever
+                    let mut all = l.jobs.iter();
+                    let Some(x) = all.position(|j| !read.iter().any(|p| near(j.at, *p))) else {
+                        continue;
+                    };
+                    l.jobs.remove(x).run.abort();
                     *room = room.saturating_sub(1);
                 }
                 if *room >= OF_ONE && !(reads && l.jobs.is_empty() && *room < OF_ONE + 1) {
                     break;
                 }
                 *room += 1;
-                l.next += 1;
-                let (me, h2, job) = (self.clone(), h.clone(), l.next);
+                let (me, h2, job) = (self.clone(), h.clone(), fresh());
                 l.jobs.push(Job {
                     n: job,
                     at: from,
@@ -1623,7 +1932,7 @@ impl Net {
                     place: None,
                     run: tokio::spawn(async move {
                         let r = me.transfer(n, &h2, i, job, (from, end)).await;
-                        me.ended(&h2, i, job, r);
+                        me.ended(&h2, i, job, r).await;
                     }),
                 });
             }
@@ -1701,7 +2010,7 @@ impl Net {
             w.flush().await.map_err(disk)?;
             at += take;
             unsaved += take;
-            let whole = {
+            let full = {
                 let mut st = self.st();
                 let State { items, live, .. } = &mut *st;
                 let f = items
@@ -1721,34 +2030,43 @@ impl Net {
                     l.rate = (l.rate.2 * 1000 / (now - l.rate.1), now, 0);
                 }
                 l.tell();
-                f.whole()
+                f.full()
             };
-            // a whole one is written down once it has been looked at
-            if !whole && (unsaved >= 4 << 20 || saved_at.elapsed() >= Duration::from_secs(5)) {
-                w.sync_data().await.map_err(disk)?;
-                self.save(h);
+            // the last of it is written down at the end (`ended`)
+            if !full && (unsaved >= 4 << 20 || saved_at.elapsed() >= Duration::from_secs(5)) {
+                self.written(h).await;
                 (unsaved, saved_at) = (0, Instant::now());
             }
         }
-        w.sync_data().await.map_err(disk)?;
-        drop(w);
-        let whole = self.st().items.get(h).is_some_and(|x| x.files[i].whole());
-        if whole && !Self::right(path, &remote).await.map_err(disk)? {
-            let mut st = self.st();
-            let State { items, live, .. } = &mut *st;
-            if let Some(f) = items.get_mut(h).and_then(|x| x.files.get_mut(i)) {
-                f.have = Default::default();
-            }
-            if let Some(l) = live.get_mut(&(h.to_string(), i)) {
-                l.wrong += 1;
-                // once more, then it is what it is
-                if l.wrong < 2 {
-                    return Err("again");
-                }
-            }
-            return Err("changed");
-        }
         Ok(())
+    }
+
+    /// Looks a file over that is here to its last byte. Until then it is not whole, whoever stopped it before.
+    async fn look(self: &Arc<Self>, h: &str, i: usize, job: u64) -> Result<(), &'static str> {
+        let remote = self.st().items.get(h).and_then(|x| x.remote(i));
+        let remote = remote.ok_or("gone")?;
+        let r = Self::right(self.part(h, i), &remote).await;
+        let mut st = self.st();
+        let State { items, live, .. } = &mut *st;
+        let f = items.get_mut(h).and_then(|x| x.files.get_mut(i));
+        let (f, l) = f.zip(live.get_mut(&(h.to_string(), i))).ok_or("gone")?;
+        if !l.jobs.iter().any(|j| j.n == job) {
+            return Err("gone");
+        }
+        match r {
+            Ok(true) => {
+                (f.checked, f.held, l.wrong) = (true, false, 0);
+                Ok(())
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err("disk"),
+            // wrong, or somebody took it away: once more, then it is what it is
+            _ => {
+                f.clear();
+                l.part = fresh();
+                l.wrong += 1;
+                Err(if l.wrong < 2 { "again" } else { "changed" })
+            }
+        }
     }
 
     /// Is a whole file what its name and its check value say?
@@ -1777,10 +2095,10 @@ impl Net {
             .unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()))
     }
 
-    fn ended(self: &Arc<Self>, h: &str, i: usize, job: u64, r: Result<(), &'static str>) {
-        let now = self.ms();
+    async fn ended(self: &Arc<Self>, h: &str, i: usize, job: u64, r: Result<(), &'static str>) {
         {
             let mut st = self.st();
+            let now = self.ms();
             let Some(l) = st.live.get_mut(&(h.to_string(), i)) else {
                 return;
             };
@@ -1807,12 +2125,12 @@ impl Net {
             }
             l.tell();
         }
-        self.save(h);
         self.poke.notify_one();
+        self.written(h).await;
     }
 
     /// Moves a whole file into the keep directory, on a thread of its own.
-    fn keep(self: Arc<Self>, h: String, i: usize) {
+    fn keep(self: Arc<Self>, h: String, i: usize, (move_no, of): (u64, u64)) {
         tokio::spawn(async move {
             let at = {
                 let st = self.st();
@@ -1822,36 +2140,64 @@ impl Net {
             };
             let Some((folder, name)) = at else { return };
             let (part, dir) = (self.part(&h, i), self.places.keep.clone());
-            let r =
-                tokio::task::spawn_blocking(move || item::keep(&part, &dir, &folder, &name)).await;
+            let (me, h2) = (self.clone(), h.clone());
+            let copies = move |half: &std::path::Path| {
+                let mut st = me.st();
+                let f = st.items.get_mut(&h2).and_then(|x| x.files.get_mut(i));
+                if let Some(f) = f {
+                    f.half = Some(half.into());
+                }
+                drop(st);
+                me.save(&h2, false);
+            };
+            let r = move || item::keep(&part, &dir, &folder, &name, copies);
+            let r = tokio::task::spawn_blocking(r).await;
             let r = r.unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
             let mut gone = None;
+            let half = {
+                let st = self.st();
+                let f = st.items.get(&h).and_then(|x| x.files.get(i));
+                f.and_then(|f| f.half.clone())
+            };
+            let half = half.and_then(|p| crate::paths::join_inside(&self.places.keep, &p));
+            let left = half.is_some_and(|p| p.exists());
             {
                 let mut st = self.st();
                 let State { items, live, .. } = &mut *st;
-                let l = live.entry((h.clone(), i)).or_default();
-                l.busy = false;
-                match (r, items.get_mut(&h).and_then(|x| x.files.get_mut(i))) {
-                    (Ok(rel), Some(f)) => {
-                        f.have = Default::default();
+                let l = live.get_mut(&(h.clone(), i));
+                // of an item made anew it says nothing
+                let mut l = l.filter(|l| l.busy == move_no);
+                if let Some(l) = &mut l {
+                    l.busy = 0;
+                    l.tell();
+                }
+                let mut f = items.get_mut(&h).and_then(|x| x.files.get_mut(i));
+                if let Some(f) = f.as_mut().filter(|_| !left) {
+                    f.half = None;
+                }
+                match (r, f.zip(l)) {
+                    (Ok(rel), Some((f, l))) if l.part == of => {
+                        f.clear();
                         f.kept = Some(rel);
                     }
-                    // it was forgotten meanwhile
-                    (Ok(rel), None) => gone = Some(rel),
-                    (Err(e), _) => {
+                    // the owner dropped or forgot it meanwhile
+                    (Ok(rel), _) => gone = Some(rel),
+                    (Err(e), x) => {
                         log::line(
                             log::Level::Error,
                             &format!("networks: keeping a file: {}", e.kind()),
                         );
-                        l.try_at = self.ms() + 60_000;
+                        if let Some((_, l)) = x {
+                            l.try_at = self.ms() + 60_000;
+                        }
                     }
                 }
-                l.tell();
             }
             if let Some(rel) = gone {
                 self.unkeep(&rel);
             }
-            self.save(&h);
+            self.written(&h).await;
+            self.poke.notify_one();
         });
     }
 
@@ -1865,7 +2211,7 @@ impl Net {
         }
         let all: Vec<String> = self.st().items.keys().cloned().collect();
         for h in all {
-            self.save(&h);
+            self.save(&h, true);
         }
     }
 }
@@ -1878,7 +2224,8 @@ pub enum May {
     Read,
     /// In line, at this place when it is known.
     Queued(Option<u32>),
-    Stopped,
+    /// Its network cannot fetch now: the word of its state.
+    Not(&'static str),
     Failed(&'static str),
 }
 
@@ -1887,6 +2234,8 @@ pub struct Reader {
     net: Arc<Net>,
     key: (String, usize),
     n: u64,
+    /// Which part `file` is, as `Live::part` numbers them.
+    part: u64,
     file: Option<tokio::fs::File>,
     opening: Option<BoxFut<'static, std::io::Result<tokio::fs::File>>>,
     at: u64,
@@ -1896,16 +2245,22 @@ pub struct Reader {
 
 impl Net {
     pub fn can_read(&self, h: &str, i: usize, at: u64) -> May {
-        let (open, _) = self.gate.streams(Purpose::Net);
         let st = self.st();
-        let Some(f) = st.items.get(h).and_then(|x| x.files.get(i)) else {
+        let item = st.items.get(h);
+        let Some((item, f)) = item.and_then(|x| Some((x, x.files.get(i)?))) else {
             return May::Failed("gone");
         };
         if f.kept.is_some() || f.have.until(at) > at {
             return May::Read;
         }
-        if !open {
-            return May::Stopped;
+        let Some(n) = self.slot_of(&item.net) else {
+            return May::Not("no-driver");
+        };
+        match self.word(&st, n) {
+            "ready" => {}
+            // a moment, unless its server did not answer: then it is minutes
+            "connecting" if st.nets[n].signed != Signed::Server => {}
+            word => return May::Not(word),
         }
         let Some(l) = st.live.get(&(h.to_string(), i)) else {
             return May::Read;
@@ -1917,7 +2272,7 @@ impl Net {
         }
     }
 
-    /// `press`: a play, not a peek: what failed is tried again.
+    /// `press`: a play, not a peek: what failed, or waits for its next try, is tried again at once.
     pub fn read(self: &Arc<Self>, h: &str, i: usize, at: u64, press: bool) -> Result<Reader, No> {
         self.known(h, Some(i))?;
         let n = {
@@ -1925,17 +2280,18 @@ impl Net {
             let State { items, live, .. } = &mut *st;
             let item = items.get_mut(h).ok_or(No::new(404, "unknown"))?;
             let l = live.entry((h.to_string(), i)).or_default();
-            l.next += 1;
-            let waits = !item.files[i].whole() && item.files[i].have.until(at) <= at;
-            l.reads.insert(l.next, (at, waits));
+            let n = fresh();
+            let waits = !item.files[i].full() && item.files[i].have.until(at) <= at;
+            l.reads.insert(n, (at, waits));
             l.finish = true;
             if press {
                 item.used = unix();
                 if l.failed.take().is_some() {
-                    (l.tries, l.try_at, l.wrong) = (0, 0, 0);
+                    l.wrong = 0;
                 }
+                (l.tries, l.try_at) = (0, 0);
             }
-            l.next
+            n
         };
         self.poke.notify_one();
         let len = self.st().items.get(h).map_or(0, |x| x.files[i].length);
@@ -1943,6 +2299,7 @@ impl Net {
             net: self.clone(),
             key: (h.into(), i),
             n,
+            part: 0,
             file: None,
             opening: None,
             at,
@@ -1983,7 +2340,7 @@ impl tokio::io::AsyncRead for Reader {
                 this.wait = None;
             }
             // how far one may read now, and from which file
-            let (until, path) = {
+            let (until, path, part) = {
                 let mut st = this.net.st();
                 let State { items, live, .. } = &mut *st;
                 let f = items.get(&this.key.0).and_then(|x| x.files.get(this.key.1));
@@ -2012,8 +2369,12 @@ impl tokio::io::AsyncRead for Reader {
                     Some(k) => crate::paths::join_inside(&this.net.places.keep, k),
                     None => Some(this.net.part(&this.key.0, this.key.1)),
                 };
-                (until, path)
+                (until, path, l.part)
             };
+            if this.part != part {
+                // what it was read from is gone
+                (this.file, this.opening, this.part) = (None, None, part);
+            }
             if this.file.is_none() {
                 let at = this.at;
                 let open = this.opening.get_or_insert_with(|| {

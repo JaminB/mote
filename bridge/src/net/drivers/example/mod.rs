@@ -86,6 +86,7 @@ async fn say(mut link: Link, what: Value) -> Result<Lines, NetErr> {
 }
 
 fn found(v: &Value) -> Option<Found> {
+    let small = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok());
     let text = |k: &str| v[k].as_str().map(str::to_string);
     Some(Found {
         file: Remote {
@@ -97,8 +98,8 @@ fn found(v: &Value) -> Option<Found> {
             check: None,
         },
         audio: Audio {
-            duration: v["seconds"].as_u64().map(|n| n as u32),
-            bitrate: v["bitrate"].as_u64().map(|n| n as u32),
+            duration: small("seconds"),
+            bitrate: small("bitrate"),
             ..Audio::default()
         },
         free: v["free"].as_bool(),
@@ -202,7 +203,7 @@ impl Driver for Example {
                     Some(d) => Entry::Folder {
                         source: v["source"].as_str().unwrap_or(&source).into(),
                         folder: d.into(),
-                        files: v["files"].as_u64().map(|n| n as u32),
+                        files: v["files"].as_u64().and_then(|n| n.try_into().ok()),
                     },
                     None => Entry::File(found(&v).ok_or(NetErr::Protocol)?),
                 };
@@ -228,7 +229,9 @@ impl Driver for Example {
                     return Err(e);
                 }
                 if v.get("queued").is_some() {
-                    ev.say(Turn::Queued(v["queued"].as_u64().map(|n| n as u32)));
+                    ev.say(Turn::Queued(
+                        v["queued"].as_u64().and_then(|n| n.try_into().ok()),
+                    ));
                 }
                 if let Some(size) = v["size"].as_u64() {
                     ev.say(Turn::Started);

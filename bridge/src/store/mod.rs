@@ -1913,8 +1913,11 @@ pub async fn tick(app: &App) {
             rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin, saving));
         }
         #[cfg(feature = "networks")]
+        let watched = |h: &str, i: usize| crate::net::api::watched(app, h, i);
+        #[cfg(feature = "networks")]
         rows.extend(
-            (app.net.sizes().into_iter()).map(|(h, bytes, used, pin)| (h, bytes, used, pin, false)),
+            (app.net.sizes(&watched).into_iter())
+                .map(|(h, bytes, used, pin)| (h, bytes, used, pin, false)),
         );
         let items: Vec<CacheItem> = rows
             .iter()
@@ -1931,12 +1934,14 @@ pub async fn tick(app: &App) {
             .map(str::to_string)
             .collect();
         for hx in evict {
-            logln!("Cache over its limit: evicting {hx}");
             #[cfg(feature = "networks")]
             if app.net.is_item(&hx) {
-                let _ = app.net.drop_cache(&hx);
+                if app.net.evict(&hx, &watched) {
+                    logln!("Cache over its limit: evicting {hx}");
+                }
                 continue;
             }
+            logln!("Cache over its limit: evicting {hx}");
             if let Err(e) = drop_cache_locked(app, &hx).await {
                 elogln!("cache: evicting {hx}: {}", e.logged());
             }

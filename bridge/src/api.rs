@@ -477,15 +477,21 @@ async fn resume_file(
 
 async fn downloads_stop(State(app): S, body: Bytes) -> Response {
     let ask = stop_ask(&body);
-    #[cfg(feature = "networks")]
-    match ask {
-        Some(StopAsk::All) => app.net.hold_all(true),
-        Some(StopAsk::Unwatched) => app.net.hold_unread(),
-        None => {}
-    }
     let v = match ask {
-        Some(StopAsk::All) => store::stop_all(&app).await,
-        Some(StopAsk::Unwatched) => store::stop_unwatched(&app).await,
+        Some(StopAsk::All) => {
+            #[cfg(feature = "networks")]
+            app.net.hold_all(true);
+            store::stop_all(&app).await
+        }
+        Some(StopAsk::Unwatched) => {
+            #[cfg(feature = "networks")]
+            let count = crate::net::api::stop_unwatched(&app);
+            #[cfg_attr(not(feature = "networks"), allow(unused_mut))]
+            let mut v = store::stop_unwatched(&app).await;
+            #[cfg(feature = "networks")]
+            count(&mut v);
+            v
+        }
         None => {
             return err(
                 StatusCode::BAD_REQUEST,
@@ -1933,6 +1939,8 @@ async fn viewing(State(app): S, body: Bytes) -> Response {
         Ok(None) => {}
         Err(m) => return err(StatusCode::CONFLICT, m),
     }
+    #[cfg(feature = "networks")]
+    app.net.look_again();
     store::with_ops(&app, move |app| async move {
         store::observe(&app);
         let mut hashes = hashes;

@@ -38,7 +38,81 @@ fn past(code: &str) -> Option<&'static str> {
         "crate::plugins",
         "crate::App",
     ];
-    WAYS.iter().find(|w| code.contains(**w)).copied()
+    const MODULES: &[&str] = &[
+        "std::fs",
+        "std::env",
+        "std::process",
+        "tokio::fs",
+        "tokio::process",
+        "crate::egress::Gate",
+        "crate::api",
+        "crate::store",
+        "crate::library",
+        "crate::plugins",
+        "crate::App",
+    ];
+    if let Some(w) = WAYS.iter().find(|w| code.contains(**w)) {
+        return Some(w);
+    }
+    let all = imports(code);
+    // one that is above such a module, whole or by another name, reaches it too
+    let reaches = |i: &str, m: &str| {
+        let above = i.strip_suffix("::*").unwrap_or(i);
+        let whole = i != above || !i.contains("::");
+        m == i
+            || i.starts_with(&format!("{m}::"))
+            || (whole && m.starts_with(&format!("{above}::")))
+    };
+    MODULES
+        .iter()
+        .find(|m| all.iter().any(|i| reaches(i, m)))
+        .copied()
+}
+
+/// Every path a `use` names, written out: groups taken apart, without the name it gets here.
+fn imports(code: &str) -> Vec<String> {
+    fn apart(before: &str, tree: &str, out: &mut Vec<String>) {
+        let Some(open) = tree.find('{') else {
+            let path = tree.split(" as ").next().unwrap_or("");
+            let path: String = path.chars().filter(|c| !c.is_whitespace()).collect();
+            if !path.is_empty() {
+                let path = format!("{before}{path}");
+                out.push(
+                    path.trim_end_matches("::self")
+                        .trim_start_matches("::")
+                        .into(),
+                );
+            }
+            return;
+        };
+        let above: String = tree[..open]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let above = format!("{before}{above}");
+        let (mut depth, mut from) = (0, open + 1);
+        for (at, c) in tree.char_indices().skip_while(|x| x.0 <= open) {
+            match c {
+                '{' => depth += 1,
+                ',' if depth == 0 => {
+                    apart(&above, &tree[from..at], out);
+                    from = at + 1;
+                }
+                '}' if depth == 0 => return apart(&above, &tree[from..at], out),
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (at, word) in code.match_indices("use ") {
+        let before = code[..at].chars().next_back();
+        if before.is_none_or(|c| !c.is_alphanumeric() && c != '_') {
+            let tree = code[at + word.len()..].split(';').next();
+            apart("", tree.unwrap_or(""), &mut out);
+        }
+    }
+    out
 }
 
 #[test]
@@ -55,8 +129,24 @@ fn a_driver_goes_by_the_layer_alone() {
         "tokio::fs::File::open(p)",
         "use crate::egress::Gate;",
         "crate::store::add(a, b, c)",
+        "use std::{fs as disk, io};",
+        "use std::{\n    collections::HashMap,\n    process::{self as run, Stdio},\n};",
+        "fn f() { use tokio::{io, fs}; }",
+        "use crate::{net::driver::*, store as s};",
+        "use crate::egress::{Dest, Gate as G};",
+        "use crate::{egress::*, log};",
+        "use std as all;",
+        "use crate::*;",
     ] {
         assert!(past(bad).is_some(), "{bad}");
+    }
+    for good in [
+        "use std::{io, sync::Arc};",
+        "use crate::egress::{Dest, GateErr};",
+        "use crate::net::driver::*;",
+        "use tokio::io::{self, AsyncReadExt as Read};",
+    ] {
+        assert_eq!(past(good), None, "{good}");
     }
 }
 
@@ -65,10 +155,13 @@ fn names(text: &str, word: &str) -> bool {
     let mut parts = String::from(" ");
     let mut plain = String::from(" ");
     let mut before = ' ';
-    for c in text.chars() {
+    let mut all = text.chars().peekable();
+    while let Some(c) = all.next() {
         let small = before.is_lowercase() || before.is_ascii_digit();
+        // the last capital of several in a row begins the next word
+        let next = before.is_uppercase() && all.peek().is_some_and(|n| n.is_lowercase());
         if c.is_alphanumeric() {
-            if small && c.is_uppercase() {
+            if (small || next) && c.is_uppercase() {
                 parts.push(' ');
             }
             parts.extend(c.to_lowercase());
@@ -137,6 +230,7 @@ fn no_generic_part_names_a_network() {
         "on Zorbnet today",
         "ZORBNET",
         "zorbnetRows",
+        "ZORBNETRows",
         "open_zorbnet",
         "myZorbnet = 1",
     ] {

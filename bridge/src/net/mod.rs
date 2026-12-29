@@ -23,6 +23,8 @@ mod source_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod trouble_tests;
+#[cfg(test)]
 mod unordered_tests;
 
 pub use layer::Net;

@@ -18,16 +18,16 @@ use tokio::io::AsyncReadExt;
 
 const SIZE: usize = 24 << 20;
 
-struct Plain {
+pub(super) struct Plain {
     facts: &'static Facts,
-    bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     check: [u8; 32],
     /// Where each transfer began.
-    opened: Mutex<Vec<u64>>,
+    pub opened: Mutex<Vec<u64>>,
     /// Sent with a wrong byte so often.
-    spoil: Mutex<u32>,
+    pub spoil: Mutex<u32>,
     /// Of each transfer only so much, then it waits.
-    most: Mutex<usize>,
+    pub most: Mutex<usize>,
 }
 
 impl Driver for Plain {
@@ -97,10 +97,10 @@ impl Driver for Plain {
     }
 }
 
-struct Kit {
-    net: Arc<Net>,
-    driver: Arc<Plain>,
-    dir: std::path::PathBuf,
+pub(super) struct Kit {
+    pub net: Arc<Net>,
+    pub driver: Arc<Plain>,
+    pub dir: std::path::PathBuf,
     beat: tokio::task::JoinHandle<()>,
 }
 
@@ -111,7 +111,7 @@ impl Drop for Kit {
     }
 }
 
-async fn kit(size: usize) -> Kit {
+pub(super) async fn kit(size: usize) -> Kit {
     let mut f = *Example::new(([127, 0, 0, 1], 9).into()).facts();
     f.id = "plain";
     (f.can, f.kinds) = (&[Can::Browse], &[Kind::Film]);
@@ -150,7 +150,7 @@ async fn kit(size: usize) -> Kit {
 }
 
 impl Kit {
-    async fn film(&self, mode: Mode) -> String {
+    pub async fn film(&self, mode: Mode) -> String {
         let me = Asker::default;
         assert_eq!(
             self.net.search(0, me(), "a film".into(), false),
@@ -171,7 +171,7 @@ impl Kit {
         let v = self.net.make(ask, mode, u64::MAX).await.unwrap();
         v["infoHash"].as_str().unwrap().into()
     }
-    fn file(&self, h: &str) -> Value {
+    pub fn file(&self, h: &str) -> Value {
         self.net.item_json(h).unwrap()["files"][0].clone()
     }
 }

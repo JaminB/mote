@@ -71,10 +71,7 @@ pub async fn run(app: Arc<App>) {
         }
         app.net.tick(&Around {
             starved: app.level.borrow().starved,
-            watched: &|h, i| {
-                let v = app.viewers.lock().unwrap().view(api::now(), h, i);
-                v.watch || v.idle
-            },
+            watched: &|h, i| watched(&app, h, i),
             own: &|| Never {
                 ports: api::own_ports(&app),
                 ips: (crate::nearby::ifaces().into_iter().flatten())
@@ -83,6 +80,12 @@ pub async fn run(app: Arc<App>) {
             },
         });
     }
+}
+
+/// Does a page's lease name this file?
+pub fn watched(app: &App, h: &str, i: usize) -> bool {
+    let v = app.viewers.lock().unwrap().view(api::now(), h, i);
+    v.watch || v.idle
 }
 
 impl IntoResponse for No {
@@ -427,7 +430,11 @@ pub async fn serve(
     };
     match app.net.can_read(&h, i, span.start) {
         May::Read => {}
-        May::Stopped => return waits("stopped", "stopped".into(), None),
+        May::Not(word) => {
+            // the others wait for the owner, not for a moment
+            let again = (word == "connecting").then_some(ASK_AGAIN);
+            return waits(word, word.into(), again);
+        }
         May::Queued(place) => {
             if !peek {
                 // the wish goes on, and its place in the line with it
@@ -456,10 +463,7 @@ pub async fn serve(
     let renderer = how == Reader::Renderer;
     let tv = (renderer && !whole).then(|| app.tv_waits.clone());
     let (a, h2) = (app.clone(), h);
-    let watched = move || {
-        let v = a.viewers.lock().unwrap().view(api::now(), &h2, i);
-        v.watch || v.idle
-    };
+    let watched = move || watched(&a, &h2, i);
     let bytes = crate::streams::Waits::new(reader, tv);
     let bytes = crate::streams::Guarded::new(bytes, slot, crate::streams::STALL, watched);
     api::deliver(&app, bytes, &name, &span, dl, renderer)
@@ -487,6 +491,16 @@ pub fn not_a_torrent(app: &App, h: &str) -> bool {
     let doc = app.library.as_ref().and_then(|l| l.one(h));
     let doc = doc.and_then(|d| serde_json::from_str::<Value>(&d).ok());
     doc.is_some_and(|d| d["nw"].is_object())
+}
+
+/// `{"except":"watched"}`, for the items: what it did goes into the answer's two numbers.
+pub fn stop_unwatched(app: &App) -> impl FnOnce(&mut Value) {
+    let (paused, later) = app.net.hold_unwatched(&|h, i| watched(app, h, i));
+    move |v| {
+        for (k, n) in [("paused", paused), ("pausedLater", later)] {
+            v[k] = (v[k].as_u64().unwrap_or(0) + n).into();
+        }
+    }
 }
 
 /// "Fetching now" with the items in it.
