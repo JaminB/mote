@@ -196,11 +196,15 @@ async fn turn(
         if on == Some(true) && f.account == AccountKind::None && !seen {
             return Err(no("seen"));
         }
+        // "off" first: whatever becomes of the rest, it holds
+        if on == Some(false) {
+            app.net.turn(n, false);
+        }
         if let Some(share) = share {
             app.net.set_share(n, share).await?;
         }
-        if let Some(on) = on {
-            app.net.turn(n, on);
+        if on == Some(true) {
+            app.net.turn(n, true);
         }
         Ok(app.net.json()["networks"][n].take())
     };

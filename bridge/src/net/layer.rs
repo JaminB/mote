@@ -644,7 +644,11 @@ impl Net {
             return Err(No::new(500, "not-saved"));
         }
         if !self.st().nets[n].who.set_share(on) {
-            return Err(No::new(409, "signed-out"));
+            // without an account nothing is shared
+            return match on {
+                true => Err(No::new(409, "signed-out")),
+                false => Ok(()),
+            };
         }
         self.save_or_owe(n, !on);
         self.poke.notify_one();
