@@ -27,7 +27,8 @@ function readLine (x, name) {
   if (!RID.test(rid) || !HASH.test(hash) || !STATES.get(state)?.includes(why)) return null
   const done = num(get(x, 'done')); const total = get(x, 'total') ?? null
   if (total !== null && (!whole(total) || done > total)) return null
-  return { rid, hash, state, why, name: text(get(x, name), LIMITS.name), done, total, at: num(get(x, 'at')) }
+  const fresh = get(x, 'new') // began since the owner last looked; not every bridge says
+  return { rid, hash, state, why, name: text(get(x, name), LIMITS.name), done, total, at: num(get(x, 'at')), ...(typeof fresh === 'boolean' && { new: fresh }) }
 }
 
 /** What the events stream says (`_wants`): how many wait for a yes, how many began since the owner looked. null: nothing can be asked of this Mote. */
@@ -62,7 +63,6 @@ export const TEXT = {
   room: 'space it may use',
   noLimit: 'no limit',
   elsewhere: 'This can be changed only on the computer Mote runs on.',
-  answerThere: 'Answer on the computer Mote runs on.',
   later: 'Starts when torrents run again.',
   left: 'still here from an earlier request',
   see: 'see',
@@ -70,7 +70,11 @@ export const TEXT = {
   stopped: name => `${name} can no longer download here`,
   removed: 'Removed',
   taken: 'It is yours now',
-  over: 'That request is over.'
+  over: 'That request is over.',
+  notConnected: 'That device is no longer connected.',
+  notRead: 'Nothing was kept: the bridge did not answer.',
+  noneAsked: 'Nothing was kept: the bridge does not say which files were asked for.',
+  something: 'Something was downloaded on this Mote'
 }
 
 /** A torrent's own name once it is known, else what the other device said, as its words. */
@@ -111,30 +115,34 @@ export const goesWith = l => l.here && !l.taken ? l.done : 0
 /** When, in a row: the day, as in the lists beside it. */
 export const whenLine = (l, words) => [l.who, l.at && day(l.at), words].filter(Boolean).join(' · ')
 
+// what ends with one of these words never began
+const NEVER_BEGAN = ['refused', 'private', 'nofiles', 'expired', 'withdrawn']
 /**
  * The notice that something was downloaded here, or null. view: checkWants; seen: how many of the new ones this page has
  * shown already, for one that may not tell the bridge. It waits until nothing covers the page and needs no answer.
- * -> { who, n, title, text }
+ * A device is named only where one alone can be meant: by the lines the bridge marks `new`, and where a line is not
+ * marked either way, by all that may have begun. -> { who (or null), n, title, text }
  */
 export function noticeOf (view, { fullscreen = false, film = false, seen = 0 } = {}) {
   const n = view?.new || 0
   if (n <= seen || fullscreen || film) return null
-  const began = view.rows.filter(l => l.state !== 'wait' && l.why !== 'withdrawn').slice(0, n)
-  if (!began.length) return null
-  const { who } = began[0]
-  const more = began.some(l => l.who !== who)
-  return { who, n, title: more ? `${who} and others download on this Mote` : `${who} downloads on this Mote`, text: `${n} since you last looked` }
+  const began = view.rows.filter(l => l.state !== 'wait' && !NEVER_BEGAN.includes(l.why))
+  const marked = view.rows.filter(l => l.new === true)
+  const meant = marked.length && began.every(l => l.new !== undefined) ? marked : began
+  if (!meant.length) return null
+  const who = meant.every(l => l.who === meant[0].who) ? meant[0].who : null
+  return { who, n, title: who ? `${who} downloads on this Mote` : TEXT.something, text: `${n} new download${n === 1 ? '' : 's'} since you last looked` }
 }
 
 /**
  * The question of a device whose owner wants to be asked each time, or null: one at a time, the oldest first, never over a
- * film in full screen. own: this page is on the computer Mote runs on; closed: no torrent runs now. -> { rid, who, title, said, size, later, more,
- * buttons: ['no', 'allow'], or [] where it cannot be answered }
+ * film in full screen. own: this page is on the computer Mote runs on, and nowhere else is it asked: a card that cannot be
+ * answered could not be closed. closed: no torrent runs now. -> { rid, who, title, said, size, later, more, buttons }
  */
 export function questionOf (view, { fullscreen = false, own = false, closed = false } = {}) {
   const waits = view?.rows.filter(l => l.state === 'wait') || []
   const l = waits.at(-1)
-  if (!l || fullscreen) return null
+  if (!l || fullscreen || !own) return null
   return {
     rid: l.rid,
     who: l.who,
@@ -143,7 +151,7 @@ export function questionOf (view, { fullscreen = false, own = false, closed = fa
     size: l.len ? fmtBytes(l.len) : '',
     later: closed ? TEXT.later : '',
     more: waits.length > 1 ? `and ${waits.length - 1} more` : '',
-    buttons: own ? ['no', 'allow'] : []
+    buttons: ['no', 'allow']
   }
 }
 
@@ -157,7 +165,7 @@ export const roomChoices = () => [{ value: '', label: TEXT.noLimit }, ...ROOMS.m
 
 /** What the permission means, once above the devices, readable before any press. way: wayOf; own: as below. */
 export const introOf = ({ own = false, way = 'direct' } = {}) =>
-  `What a device with “${TEXT.box}” picks starts here at once, ${UNDER[way]}. Only things you have watched to the end may go to make room.${own ? '' : ' ' + TEXT.elsewhere}`
+  `What a device with “${TEXT.box}” picks starts here at once, ${UNDER[way]}, unless you tick “${TEXT.each}” for it. Only things you have watched to the end may go to make room.${own ? '' : ' ' + TEXT.elsewhere}`
 
 /**
  * What a connected device may ask this Mote for, under its row, or null for one that came with a code and was not
@@ -182,3 +190,13 @@ export const forWhom = asked => {
 
 /** Why a change was not taken. */
 export const changeError = (status, error = '') => status === 403 ? TEXT.elsewhere : status === 404 ? TEXT.over : error || 'The bridge did not answer.'
+/** The same of a change to what a device may: there a 404 is the device that has gone. */
+export const mayError = (status, error) => status === 404 ? TEXT.notConnected : changeError(status, error)
+
+/** The files of a torrent (/state) that are here only because another Mote asked: what "keep" keeps, and never more. */
+export const askedFiles = files => Array.isArray(files) ? files.flatMap((f, i) => f?.asked === true ? [i] : []) : []
+/** Did a button move? was, now: the list's rows, [id, its buttons] in order. A press right after may be meant for another. */
+export const rowsMoved = (was, now) => was.some(([id, acts], i) => {
+  const at = now.findIndex(r => r[0] === id)
+  return at >= 0 && (at !== i || now[at][1] !== acts)
+})

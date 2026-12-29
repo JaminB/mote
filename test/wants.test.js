@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import './intl.js'
 import {
   checkWants, countsOf, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, roomChoices, ROOMS, forWhom,
-  changeError, LIMITS, TEXT
+  changeError, mayError, askedFiles, rowsMoved, LIMITS, TEXT
 } from '../js/wants.js'
 import { checkNearby } from '../js/nearby.js'
 import { panelModel, checkSnapshot } from '../js/downloads.js'
@@ -89,13 +89,30 @@ describe('what came of a request', () => {
 })
 
 describe('the notice', () => {
-  it('comes for what began since the owner looked, and names who', () => {
-    const lines = [line(1, { who: 'Den' }), line(2), line(3, { state: 'no', why: 'withdrawn', who: 'Den' })]
-    expect(noticeOf(view(lines, { new: 1 }))).toEqual({ who: 'Pocket phone', n: 1, title: 'Pocket phone downloads on this Mote', text: '1 since you last looked' })
-    expect(noticeOf(view(lines, { new: 2 })).title).toBe('Pocket phone and others download on this Mote')
+  const general = 'Something was downloaded on this Mote'
+  it('comes for what began since the owner looked', () => {
+    const lines = [line(1), line(2), line(3, { state: 'no', why: 'withdrawn', who: 'Den' })]
+    expect(noticeOf(view(lines, { new: 1 }))).toEqual({ who: 'Pocket phone', n: 1, title: 'Pocket phone downloads on this Mote', text: '1 new download since you last looked' })
+    expect(noticeOf(view(lines, { new: 2 })).text).toBe('2 new downloads since you last looked')
     expect(noticeOf(view(lines))).toBe(null)
     expect(noticeOf(view([], { new: 1 }))).toBe(null)
     expect(noticeOf(null)).toBe(null)
+  })
+  it('names no device where the lines do not say which are new and several could be meant', () => {
+    const two = [line(1, { who: 'Den' }), line(2)]
+    expect(noticeOf(view(two, { new: 1 }))).toMatchObject({ who: null, title: general })
+    // one marked and one not: still not known
+    expect(noticeOf(view([line(1, { who: 'Den' }), line(2, { new: true })], { new: 1 })).title).toBe(general)
+    expect(noticeOf(view([line(1, { who: 'Den', new: 'yes' }), line(2, { new: true })], { new: 1 })).title).toBe(general)
+  })
+  it('a line that never began does not make two of one', () => {
+    for (const why of ['refused', 'private', 'nofiles', 'expired', 'withdrawn']) expect(noticeOf(view([line(1, { who: 'Den', state: 'no', why }), line(2)], { new: 1 })).who, why).toBe('Pocket phone')
+    expect(noticeOf(view([line(1, { who: 'Den', state: 'wait' }), line(2)], { new: 1 })).who).toBe('Pocket phone')
+  })
+  it('names the device of the new lines, where the bridge marks them', () => {
+    const lines = [line(1, { who: 'Den', new: true }), line(2, { new: false }), line(3, { new: false, who: 'Attic' })]
+    expect(noticeOf(view(lines, { new: 1 }))).toMatchObject({ who: 'Den', title: 'Den downloads on this Mote' })
+    expect(noticeOf(view([...lines, line(4, { new: true })], { new: 2 })).title).toBe(general)
   })
   it('never lies over a film, and goes once it was seen here', () => {
     const v = view([line(1)], { new: 1 })
@@ -115,9 +132,12 @@ describe('the question of a device that has to ask each time', () => {
     expect(questionOf(view(waits), { own: true, fullscreen: true })).toBe(null)
     expect(questionOf(null)).toBe(null)
   })
-  it('has no button away from the computer Mote runs on', () => expect(questionOf(view(waits)).buttons).toEqual([]))
+  it('is not there away from the computer Mote runs on, where it could not be answered or closed', () => {
+    expect(questionOf(view(waits))).toBe(null)
+    expect(questionOf(view(waits), { own: false, closed: true })).toBe(null)
+  })
   it('says when it starts later, and no size where none was said', () => {
-    expect(questionOf(view([line(1, { state: 'wait', len: null })]), { closed: true })).toMatchObject({ later: TEXT.later, size: '' })
+    expect(questionOf(view([line(1, { state: 'wait', len: null })]), { own: true, closed: true })).toMatchObject({ later: TEXT.later, size: '' })
   })
 })
 
@@ -133,7 +153,7 @@ describe('what a device may', () => {
     expect(m.more.room.choices[0]).toEqual({ value: '', label: 'no limit' })
   })
   it('says once, before any press, what it means', () => {
-    expect(introOf(on)).toBe('What a device with “can download on this Mote” picks starts here at once, under this computer’s address. Only things you have watched to the end may go to make room.')
+    expect(introOf(on)).toBe('What a device with “can download on this Mote” picks starts here at once, under this computer’s address, unless you tick “ask me each time” for it. Only things you have watched to the end may go to make room.')
     expect(introOf()).toBe(`${introOf(on)} ${TEXT.elsewhere}`)
   })
   it('has one line under a tick, and none without', () => {
@@ -148,8 +168,8 @@ describe('what a device may', () => {
     expect(wayOf(gate())).toBe('direct')
     expect(wayOf(gate({ way: 'vpn' }))).toBe('vpn')
     expect(wayOf(gate({ way: 'proxy' }))).toBe('proxy')
-    expect(introOf({ ...on, way: 'vpn' })).toContain('at once, through your VPN.')
-    expect(introOf({ ...on, way: 'proxy' })).toContain('at once, through your proxy.')
+    expect(introOf({ ...on, way: 'vpn' })).toContain('at once, through your VPN, unless')
+    expect(introOf({ ...on, way: 'proxy' })).toContain('at once, through your proxy, unless')
   })
   it('is not offered to a device that was not acknowledged', () => expect(pairFetchRow(pair({ new: true }), on)).toBe(null))
   it('is locked away from the computer Mote runs on', () => expect(pairFetchRow(pair()).locked).toBe(true))
@@ -181,5 +201,58 @@ describe('around it', () => {
   })
   it('promises nothing', () => {
     expect(readFileSync(new URL('../js/wants.js', import.meta.url), 'utf8').replace('it is a private torrent', '').replace(/^.*'?private'?[,:].*$/gm, '')).not.toMatch(/\b(safe|private|anonymous)\b/i)
+  })
+})
+
+describe('keep on a row', () => {
+  it('keeps the files that were asked for, and no other', () => {
+    expect(askedFiles([{ asked: false }, { asked: true }, {}, null, { asked: 1 }, { asked: true }])).toEqual([1, 5])
+  })
+  it('keeps none where none is marked or nothing is known: never the whole torrent', () => {
+    for (const files of [undefined, null, [], [{ asked: false }], 'x']) expect(askedFiles(files)).toEqual([])
+  })
+})
+
+describe('rows that moved', () => {
+  const was = [['a', 'no,allow'], ['b', 'keep,remove']]
+  it.each([
+    ['nothing changed', was],
+    ['one added below', [...was, ['c', '']]],
+    ['the last one gone', [was[0]]]
+  ])('no press is held back: %s', (_, now) => expect(rowsMoved(was, now)).toBe(false))
+  it.each([
+    ['one added above', [['c', ''], ...was]],
+    ['one above gone', [was[1]]],
+    ['two changed places', [was[1], was[0]]],
+    ['the buttons changed', [['a', 'keep,remove'], was[1]]]
+  ])('a press right after is ignored: %s', (_, now) => expect(rowsMoved(was, now)).toBe(true))
+  it('the first drawing moves nothing', () => expect(rowsMoved([], was)).toBe(false))
+})
+
+describe('the words for a device that has gone', () => {
+  it('are not those of a request', () => {
+    expect(mayError(404)).toBe('That device is no longer connected.')
+    expect(changeError(404)).toBe(TEXT.over)
+    expect(mayError(403)).toBe(TEXT.elsewhere)
+    expect(mayError(500, 'disk full')).toBe('disk full')
+  })
+})
+
+describe('in the page (app.js, style.css)', () => {
+  const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8')
+  it('keep reads the state first and never sends the whole torrent', () => {
+    expect(app).toMatch('const read = await readState()')
+    expect(app).toMatch('askedFiles(cacheTorrent(l.hash)?.files)')
+    expect(app).not.toMatch("setMode(l.hash, null, 'keep')")
+  })
+  it('a tick box with the focus does not hold the pane back', () => expect(app).toMatch("matches('input:not([type=checkbox]), select')"))
+  it('focus goes on only within the same card, and presses wait after rows moved', () => {
+    expect(app).toMatch('const fk = inIt && same ? document.activeElement.dataset.k : null')
+    expect(app).toMatch('if (!pressOk(W.movedAt, performance.now())) return')
+  })
+  it('long names are read whole', () => {
+    expect(css).toMatch('.askcard p { overflow-wrap: anywhere; }')
+    expect(css).toMatch('.row.want .rt { white-space: normal; overflow-wrap: anywhere; }')
   })
 })
