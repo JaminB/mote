@@ -6,6 +6,7 @@
 use super::clock::{self, Moment};
 use super::rules::{PROBES_V4, PROBES_V6};
 use super::watch::{Adapter, Got, IfaceNow, Probe, Sample};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 /// Any. Connecting sends nothing, but a socket cannot be connected to port 0.
@@ -54,13 +55,26 @@ use super::sample_macos as system;
 use super::sample_windows as system;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-fn ifaces() -> Option<Vec<IfaceNow>> {
+pub fn ifaces() -> Option<Vec<IfaceNow>> {
     system::ifaces()
+}
+
+/// The name servers the system knows, with the number of the adapter each belongs to: 0 where it does not say.
+pub fn name_servers() -> Vec<(u32, Ipv4Addr)> {
+    #[cfg(windows)]
+    return system::name_servers();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return super::sample_unix::name_servers()
+        .into_iter()
+        .map(|a| (0, a))
+        .collect();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    vec![]
 }
 
 /// Android lets no app read them.
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn ifaces() -> Option<Vec<IfaceNow>> {
+pub fn ifaces() -> Option<Vec<IfaceNow>> {
     None
 }
 
@@ -133,14 +147,14 @@ impl Changes {
         }
     }
 
-    /// Goes up when an adapter was taken away, however short. A rise since the look before is `Looks::went`: one that
-    /// comes back between two looks with the same id, address and number looks as if it had never left, and the sockets
-    /// of before are dead. Read it before the look. Only Windows tells.
-    pub fn taken_away() -> u64 {
+    /// By its number, how often each adapter was taken away, however short. A rise for the chosen one since the look
+    /// before is `Looks::went`: one that comes back between two looks with the same id, address and number looks as if
+    /// it had never left, and the sockets of before are dead. Read it before the look. Only Windows tells.
+    pub fn taken_away() -> BTreeMap<u32, u64> {
         #[cfg(windows)]
         return system::taken_away();
         #[cfg(not(windows))]
-        0
+        BTreeMap::new()
     }
 
     /// One call may stand for many changes.

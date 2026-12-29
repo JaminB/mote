@@ -68,8 +68,10 @@ pub mod tests {
     pub const HANGS: &str = ".hangs.example";
     /// Another, for a test that counts who asks.
     pub const ASKED: &str = ".asked.example";
+    /// And for the gate's.
+    pub const HELD: &str = ".held.example";
 
-    /// Lookups hang while it lives: of names ending in `HANGS` or `ASKED`, or all that a bridge of `host.rs`
+    /// Lookups hang while it lives: of names ending in `HANGS`, `ASKED` or `HELD`, or all that a bridge of `host.rs`
     /// asks for (`THREAD`). One at a time of each.
     pub struct Stuck(&'static str);
 
@@ -93,7 +95,7 @@ pub mod tests {
 
     pub(super) fn who(name: &str) -> &'static str {
         let asks = std::thread::current();
-        [HANGS, ASKED, crate::host::THREAD]
+        [HANGS, ASKED, HELD, crate::host::THREAD]
             .into_iter()
             .find(|w| name.ends_with(*w) || asks.name() == Some(*w))
             .unwrap_or("")

@@ -1520,6 +1520,41 @@ mod tests {
         }
 
         #[tokio::test(flavor = "multi_thread")]
+        async fn a_vpn_or_a_proxy_that_is_not_there_starts_nothing_and_ends_what_runs() {
+            let none = crate::egress::Place {
+                dir: None,
+                mine: false,
+            };
+            let vpn = crate::egress::Gate::vpn_set(none);
+            let at = "127.0.0.1:9".parse().unwrap();
+            let proxy = crate::egress::Gate::behind(at, None, &Default::default());
+            type Turn = fn(&crate::egress::Gate, bool);
+            let of_vpn: Turn = |g, on| g.vpn_there(on);
+            let of_proxy: Turn = |g, on| g.proxy_says(on);
+            for (name, gate, there) in [("vpn", vpn, of_vpn), ("proxy", proxy, of_proxy)] {
+                let (d, mut app) = app(name, 1 << 30).await;
+                Arc::get_mut(&mut app).unwrap().gate = gate;
+                let (info, id) = info_of(&d, &[("a.mkv", vec![1; 40 * KB])]);
+                there(&app.gate, false);
+                asks(&app, A, id, Value::Null).await;
+                turn(&app, &[&info]).await;
+                assert_eq!(state(&app, A, id), "line held", "{name}");
+                assert!(app.store.entry(&hex(id)).is_none());
+                there(&app.gate, true);
+                step(&app, &host(&app)).await;
+                turn(&app, &[&info]).await;
+                assert_eq!(state(&app, A, id), "fetching", "{name}");
+                there(&app.gate, false);
+                step(&app, &host(&app)).await;
+                assert_eq!(state(&app, A, id), "fetching held", "{name}");
+                there(&app.gate, true);
+                step(&app, &host(&app)).await;
+                assert_eq!(state(&app, A, id), "fetching", "{name}");
+                let _ = std::fs::remove_dir_all(&d);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
         async fn a_closed_gate_starts_nothing_and_says_only_that_it_waits() {
             let (d, app) = app("gate", 1 << 30).await;
             let (info, id) = info_of(&d, &[("a.mkv", vec![1; 40 * KB])]);

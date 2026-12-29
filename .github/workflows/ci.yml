@@ -20,11 +20,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # a pull request is checked out as merged: its first parent is what it goes into
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: A new network's driver leaves the layer alone
+        if: github.event_name == 'pull_request'
+        run: node scripts/driver-alone.mjs HEAD^1
       - run: npm ci
       - run: npm run lint
       # Fails below the coverage thresholds in vitest.config.js.
@@ -70,6 +76,8 @@ jobs:
         env:
           MOTE_OTHER_USER: "sudo -n -u daemon bash -c 'exec 3<>/dev/tcp/127.0.0.1/PORT; sleep 5'"
         run: 'cargo test --locked owner:: -- --ignored --nocapture'
+      - name: A VPN hold with real adapters
+        run: bash ../scripts/gate-adapters.sh
 
   # Whose a connection is, asked of Windows itself, the door (`door.rs`, `hello.rs`), and what the gate sees of the
   # adapters: nothing else of the bridge is tested there.

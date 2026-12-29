@@ -395,9 +395,8 @@ impl Sites for Ours {
                 miss(no_stream(&e));
                 SocksErr::Silent
             })?;
-            let s = socks::greeted(s, None).await.map_err(|e| {
-                miss(no_greeting(e));
-                e
+            let s = socks::greeted(s, None).await.inspect_err(|e| {
+                miss(no_greeting(*e));
             })?;
             socks::onward(s, t.to()).await
         };
@@ -1073,19 +1072,6 @@ mod tests {
         assert_eq!(b.rests(a.0, a.1, Step::Greet, Moment::at(DAY), 0), DAY);
     }
 
-    fn vpn() -> Loaded {
-        let id = super::super::watch::AdapterId {
-            id: None,
-            name: "Example VPN".into(),
-            descr: None,
-            kind: super::super::watch::Kind::Tunnel,
-        };
-        Loaded::Set(Record {
-            stop: false,
-            hold: Hold::Vpn(id),
-        })
-    }
-
     fn proxied() -> Loaded {
         Loaded::Set(Record {
             stop: false,
@@ -1107,9 +1093,17 @@ mod tests {
         let s = Settings::default();
         let stopped = gate();
         stopped.stop(true);
+        let nowhere = || super::super::gate::Place {
+            dir: None,
+            mine: false,
+        };
+        let vpn = Gate::vpn_set(nowhere());
+        vpn.vpn_there(true);
+        assert!(!vpn.closed());
         for (name, g) in [
             ("stopped", stopped),
-            ("a VPN that is held to", Gate::with(vpn(), &s)),
+            ("a VPN that is not there", Gate::vpn_set(nowhere())),
+            ("a VPN that is there", vpn),
             ("a proxy that is not proved", Gate::with(proxied(), &s)),
             ("a proxy that works", Gate::behind(f.addr, None, &s)),
         ] {
@@ -1119,6 +1113,11 @@ mod tests {
             let got = greet(&w, &g, &mut b, &[(1, 1080), (2, 1080)]).await;
             assert_eq!(got, [Is::Held, Is::Held], "{name}");
             assert!(b.0.is_empty(), "{name}");
+            for step in [Step::Check, Step::Rate] {
+                let (w, mut b) = (w.clone(), greeted(&[(1, 1080)]));
+                let got = run(w, Arc::new(Ours), &g, &mut b, want(step, &[(1, 1080)])).await;
+                assert_eq!(got, [Is::Held], "{name}, {step:?}");
+            }
         }
         assert!(f.heard().is_empty() && w.dialled.lock().unwrap().is_empty());
     }

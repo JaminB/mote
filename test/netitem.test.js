@@ -1,6 +1,6 @@
 // Library items that are no torrent (js/netitem.js): what they are fetched as, and that every way a document takes keeps `nw`,
 // also through a page that knows nothing of it (old-page.js).
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { networkOf, sourceOf, nwFits, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, recordable, keepItem, NET_TEXT, UNREAD, NW_MAX } from '../js/netitem.js'
 import { memoryBackend } from '../js/detail.js'
@@ -17,6 +17,8 @@ import { createSync } from '../js/sync.js'
 import { oldPage } from './old-page.js'
 import { MemStorage } from './storage.js'
 
+// Read once, while the file is collected: under load a first read can take seconds (a virus scanner), and no test is timed for it.
+const APP = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
 const H = n => String(n).padStart(40, '0')
 const NET = H(7); const TOR = H(8)
 const NW = { n: 'example', s: 'somebody', d: 'music/An Album', k: 'AAAAAAAAAAAAAAAAAAAAAA' }
@@ -79,7 +81,7 @@ describe('nothing asks about it as a torrent', () => {
     for (const part of [NW.s, NW.d, NW.k]) expect(said).not.toContain(part)
   })
   it('app.js adds nothing new under an id the bridge calls no torrent: an address, library.add, a plugin\'s link', () => {
-    const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
+    const app = APP
     const body = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)))
     expect(body('function refusedNew', '\n}')).toMatch(/!lib\.has\(hash\) && netOf\(hash\) && [^]*toast\(why\)/)
     for (const [from, to] of [['function showTorrent', '\n}'], ['add: (magnet, name, pid', 'annotate:'], ['async function openFromPlugin', '\n}']]) {
@@ -114,7 +116,7 @@ describe('nothing asks about it as a torrent', () => {
   })
   // app.js is not run by a test: its one way to an engine is read
   it('app.js makes a magnet of an item only through sourceOf, and connects only through magnetOf', () => {
-    const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
+    const app = APP
     expect(app).not.toMatch(/buildMagnet/)
     expect(app.match(/engine\.add\([^)]*\)/g)).toEqual(['engine.add(magnetOf(hash)', 'engine.add(bytes)'])
     expect(app.match(/engine\.fetchDetails\([^)]*\)/g)).toEqual(['engine.fetchDetails(magnetOf(hash)'])
@@ -292,6 +294,9 @@ describe('library files', () => {
 
 describe('the page of 0.10.2', () => {
   const old = oldPage('bridge-v0.10.2')
+  // The first load transforms every file of the old page, just written to the temporary folder: seconds on a busy PC with a virus
+  // scanner. Done once here, so that each test is timed for its own loads only.
+  beforeAll(async () => { for (const f of ['library.js', 'libfile.js', 'libplan.js', 'playlists.js']) await old.load(f) }, 60000)
   afterAll(() => old.remove())
   const loadOld = async () => {
     const mod = await old.load('library.js')

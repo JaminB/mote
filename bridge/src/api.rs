@@ -1349,7 +1349,7 @@ impl axum::extract::FromRequestParts<Arc<App>> for Own {
 }
 
 async fn gate_get(State(app): S, Own(own): Own) -> Response {
-    Json(app.gate.full(own)).into_response()
+    Json(app.gate.full_now(own).await).into_response()
 }
 
 async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
@@ -1372,8 +1372,8 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     let done = tokio::spawn(async move {
         let mut trying = None;
         if let Ask::Proxy(p) = &ask {
-            if !app.gate.keeps() {
-                return jerr(StatusCode::CONFLICT, No::NotHere.word());
+            if let Err(no) = app.gate.may_proxy() {
+                return jerr(StatusCode::CONFLICT, no.word());
             }
             trying = Some(app.gate.trying());
             // the way that holds stays as it is until this one has shown what it is
@@ -1391,11 +1391,16 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
             }
         }
         let gate = app.gate.clone();
-        // it writes a file
-        let done = tokio::task::spawn_blocking(move || gate.carry_out(&ask, n)).await;
+        let done = match ask {
+            Ask::Vpn(id) => gate.hold(&id, n).await,
+            // it writes a file
+            ask => tokio::task::spawn_blocking(move || gate.carry_out(&ask, n))
+                .await
+                .unwrap_or(Err(No::NotSaved)),
+        };
         drop(trying);
-        match done.unwrap_or(Err(No::NotSaved)) {
-            Ok(()) => Json(app.gate.full(own)).into_response(),
+        match done {
+            Ok(()) => Json(app.gate.full_now(own).await).into_response(),
             Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
             Err(no) => jerr(StatusCode::CONFLICT, no.word()),
         }
@@ -5956,15 +5961,7 @@ mod tests {
                 dir: Some(d.join("index")),
                 mine: true,
             };
-            let can = crate::egress::CAN;
-            a.gate = crate::egress::Gate::start(
-                place.load(1),
-                place,
-                can,
-                None,
-                None,
-                &Default::default(),
-            );
+            a.gate = crate::egress::Gate::at(place);
         }
         let path = format!("/{}/gate", app.token);
         let ask = async |method: &str, peer: &str, origin: Option<&str>, body: &str| {
@@ -6116,8 +6113,7 @@ mod tests {
                 dir: Some(d.join("index")),
                 mine: true,
             };
-            let (can, s) = (crate::egress::CAN, Default::default());
-            a.gate = crate::egress::Gate::start(place.load(1), place, can, None, None, &s);
+            a.gate = crate::egress::Gate::at(place);
         }
         let ask = async |method: &str, to: &str, peer: &str, body: String| {
             let peer: SocketAddr = peer.parse().unwrap();
@@ -6159,6 +6155,24 @@ mod tests {
         assert!(f.heard().is_empty());
         let (code, _) = ask("POST", "gate/test", here, r#"{"stop":true}"#.into()).await;
         assert!(code == 400 && !app.gate.closed());
+
+        // over a VPN it is refused before anybody is asked
+        let mut other = crate::store::test_support::test_app(&d.join("vpn"), u64::MAX).await;
+        {
+            let a = Arc::get_mut(&mut other).unwrap();
+            a.origins = vec![site.into()];
+            a.gate = crate::egress::Gate::vpn_set(crate::egress::Place {
+                dir: Some(d.join("vpn")),
+                mine: true,
+            });
+        }
+        let body = Bytes::from(with(port, "Tt-pass-7"));
+        let res = gate_put(State(other.clone()), Own(true), body).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        let b = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+        assert_eq!(b.unwrap(), r#"{"error":"hold-and-proxy"}"#);
+        assert!(f.heard().is_empty() && !d.join("vpn/gate.json").exists());
+        other.session.stop().await;
 
         // 1: a try stores nothing
         let (code, v) = ask("POST", "gate/test", here, with(port, "Tt-pass-7")).await;

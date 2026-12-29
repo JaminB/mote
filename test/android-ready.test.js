@@ -9,12 +9,11 @@ const ready = fileURLToPath(new URL('../android/ready.sh', import.meta.url))
 // adb that answers as told; what has to come later is there from the nth question of its kind on
 const adb = `#!/usr/bin/env bash
 echo "$*" >> "$FAKE/asked"
-n=$(grep -cxF -- "$*" "$FAKE/asked")
 case "$*" in
   'shell getprop sys.boot_completed') printf '%s\\r\\n' "$BOOT" ;;
   'shell pm path android') [ -z "$PM" ] || printf '%s\\r\\n' "$PM"; [ -n "$PM" ] || { echo "cmd: Can't find service: package" >&2; exit 20; } ;;
   'shell am get-current-user') printf '%s\\r\\n' "$WHO" ;;
-  "shell am get-started-user-state $WHO") if [ "$n" -ge "$FROM" ]; then printf 'RUNNING_UNLOCKED\\r\\n'; else printf 'RUNNING_UNLOCKING\\r\\n'; fi ;;
+  "shell am get-started-user-state $WHO") n=$(grep -cxF -- "$*" "$FAKE/asked"); if [ "$n" -ge "$FROM" ]; then printf 'RUNNING_UNLOCKED\\r\\n'; else printf 'RUNNING_UNLOCKING\\r\\n'; fi ;;
   *) echo "not known: $*" >&2; exit 1 ;;
 esac
 `
@@ -36,7 +35,7 @@ describe('android/ready.sh', () => {
     expect(r.code).toBe(0)
     expect(r.said).toMatch(/^Android is ready, after \d+ s$/)
     expect(r.asked).toHaveLength(4)
-  })
+  }, SLOW)
   it('waits for the user to be unlocked, whichever user it is', () => {
     const r = wait({ FROM: '3', WHO: '10' }, '60')
     expect(r.code).toBe(0)
