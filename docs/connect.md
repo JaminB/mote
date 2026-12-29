@@ -3,7 +3,7 @@
 Start here to use Mote on more than one device. This page says what you can ask for, how to connect, and what Mote cannot do. [Other devices and sharing](devices.md), [Remotes](remotes.md) and [Streaming between your Motes](motes.md) have the detail.
 
 > [!NOTE]
-> Connecting has been tried only in tests and in headless Chrome against stand-ins. It has never been run between two real computers.
+> Connecting a phone as the remote and to a shared computer has worked between real devices over Tailscale. Playing from another Mote, and the one code of 0.11.0, have not been confirmed there yet.
 
 ## What do you want to do?
 
@@ -17,7 +17,7 @@ With the bridge running, open **settings**, then **this mote**. Tick what you wa
 | **Use my phone as the remote** | Move around, play, pause and search from the sofa. | This computer tells devices on your own networks which address they have there. |
 | **Play on a TV or speaker at home** | Send a film or a song to a device on your network. It needs a plugin. | Any device on your network that has this Mote’s link can use the bridge. It needs a restart of the bridge. |
 
-You only see the lines your bridge can do. Your list and files open to no other device until you connect it yourself. A line says **waits for a device** until you do, or **one thing is missing** and names that thing.
+You only see the lines your bridge can do. Your list and files open to no other device until you connect it yourself. A line says **waits for a device** until you connect one. When something else is needed, it says **one thing is missing** and names it.
 
 Keeping your address from strangers, and letting your other Motes download on this computer, are not choices in this list yet.
 
@@ -59,5 +59,5 @@ To end it, press **remove** beside the device under **your devices**. [Privacy](
 - **Lend a private torrent.** Private torrents are never lent to another Mote.
 - **Wake your computer.** The computer at home has to be on.
 - **Play only from your other Mote.** The torrent still joins its peers from this device. Your Mote is one more source.
-- **Type a short code to connect.** There is none to type first. Scan the code or copy the link. On the same home network you can ask by name, and four digits settle it.
+- **Connect by typing a short code.** Scan the code or copy the link instead. On the same home network you can ask by name, and four digits confirm it.
 - **Use Tailscale beside any VPN.** A VPN app can block Tailscale. See [VPNs, kill switches and Tailscale](troubleshooting.md#vpns-kill-switches-and-tailscale).

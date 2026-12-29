@@ -3,7 +3,7 @@
 When you run the bridge on more than one device, each Mote can show what the others have. You share a bridge's list with a link or with a bridge nearby, and the other Mote shows it as a library beside its own. With one more switch on each side, one Mote can also play from what another has already downloaded. Everything here needs the bridge on both devices: computers, or an Android phone with the bridge in Termux. All of it is under **devices**. New to this? Start with [Connect your devices](connect.md).
 
 > [!NOTE]
-> Sharing, links, bridges nearby and playing from your other Motes have been tested only inside the bridge's own tests and in headless Chrome against stand-ins. They have never been run between two real bridges, on a real network or over Tailscale.
+> Connecting to a shared computer, to see its list, has worked between real devices over Tailscale. Playing from your other Motes has not been confirmed there yet, and much of this page has been tested only inside the bridge's own tests and in headless Chrome against stand-ins.
 
 ## Connect a device
 

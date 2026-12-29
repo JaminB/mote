@@ -3,7 +3,7 @@
 A phone can be a remote for Mote: move around the screen, play and pause, seek, change the volume and type a search, from the sofa. It works while Mote is open on the computer or TV it controls. It needs no bridge and no account. [Connect your devices](connect.md) shows the other ways to connect.
 
 > [!NOTE]
-> Remotes have been tried only in headless Chrome, as two tabs of one browser on one computer, with the phone imitated at 390 px. They have never been run on a real phone, on iOS, between two devices on a real network, as an installed remote, or against a file that is playing. What this page says about the controls comes from the code and its tests.
+> Connecting a phone as the remote has worked between real devices over Tailscale. Much of what this page says about the controls comes from the code and its tests.
 
 ## Pair a phone
 
