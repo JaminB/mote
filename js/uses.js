@@ -15,6 +15,8 @@
 //   live      Set of the ids of the remotes connected now
 //   wishes    the ticked keys (readWishes().on)
 //   now       Unix seconds
+//   proxy     the page offers a proxy with this bridge (gateRows; the guide only)
+//   lost      the last read failed: what is above was true once (the tab only)
 import { plural } from './format.js'
 import { fmtDec, motesAvailable, motesWhy, settingFields } from './bridgeinfo.js'
 import { ago, cleanName, isTailscale, shareChange, shareState } from './remotes.js'
@@ -42,7 +44,7 @@ export const USES = [
     key: 'away',
     name: 'Reach this Mote when I’m away from home',
     does: 'The same sharing, from another network. It needs Tailscale on both devices.',
-    opens: 'Mote never opens this computer to the internet. Without Tailscale this does nothing.',
+    opens: 'Mote never opens this computer to the internet. Away from home it works only with Tailscale.',
     settings: ['fromMotes', 'discover'],
     holds: ['share', 'fromMotes'],
     with: ['motes']
@@ -145,14 +147,14 @@ const WAITS = {
 }
 const stateOf = (f, x) => f.states?.get?.(x.id) ?? 'asking'
 
-/** What stands between a Mote and its devices, whatever way it reaches them; null when nothing does. */
-function sharingMissing (f) {
+/** What stands between a Mote and its devices, whatever way it reaches them; null when nothing does. guests: how many could ask. */
+function sharingMissing (f, guests = pairsOf(f).length) {
   if (motesAvailable(f.info) === false) return say('missing', motesWhy(f.info.fromMotes.why))
   if (!set(f, 'fromMotes')) return switchOff(f, 'fromMotes', ', so this Mote only sees the others’ lists')
   const pairs = pairsOf(f)
   // nobody is connected who could ask: that sharing is off is as it should be
-  if (pairs.length && !sharing(f)) return say('missing', 'Sharing is off under devices, sharing, so your other Motes get nothing from this one.', { setting: 'share', action: { label: 'turn it on', requests: [shareOn(f)] } })
-  if (pairs.length && shareState(f.share) === 'waiting') return say('missing', has(WAITS, f.share.waiting) ? WAITS[f.share.waiting] : 'Sharing is on, but has not started yet.')
+  if (guests && !sharing(f)) return say('missing', 'Sharing is off under devices, sharing, so your other Motes get nothing from this one.', { setting: 'share', action: { label: 'turn it on', requests: [shareOn(f)] } })
+  if (guests && shareState(f.share) === 'waiting') return say('missing', has(WAITS, f.share.waiting) ? WAITS[f.share.waiting] : 'Sharing is on, but has not started yet.')
   if (pairs.length && !pairs.some(p => p.stream)) {
     const p = pairs.find(p => !p.isNew)
     return say('missing', `“can play from here” is off for ${names(pairs)} under devices, sharing: only this Mote’s list is seen.`, { setting: 'stream', action: p ? { label: `let ${nameOf(p)} play`, requests: [put(`/nearby/pairs/${p.pid}`, { stream: true })] } : null })
@@ -176,7 +178,12 @@ function motes (f) {
   const missing = sharingMissing(f)
   if (missing) return missing
   const pairs = pairsOf(f); const remotes = remotesOf(f)
-  if (!pairs.length && !remotes.length) return say('waits', 'Nothing is open until you connect the first device.')
+  if (!pairs.length && !remotes.length) {
+    const n = list(f.share.links).length
+    return say('waits', !sharing(f)
+      ? 'Sharing stays off until you connect the first device.'
+      : 'Sharing is on, but no Mote is connected yet.' + (n ? ` Whoever has ${n === 1 ? 'your link' : `one of your ${n} links`} can see this Mote’s list.` : ''))
+  }
   const online = remotes.filter(x => stateOf(f, x) === 'online')
   const givers = online.filter(x => f.listings?.get?.(x.id)?.relay === true)
   if (givers.length) {
@@ -198,23 +205,38 @@ function motes (f) {
     : say('waits', `${names(plays)} can play from this Mote, but ${verb(plays, 'has', 'have')} not asked since the bridge started.`)
 }
 
-function away (f) {
+const LINKED = 'a Mote with your link' // whoever has a link gives no name
+const linksOf = f => list(f.share?.links).map(l => ({ name: LINKED, used: l?.used, from: l?.from }))
+// The bridge keeps the time and the address of the latest request only: one from home hides an earlier one over Tailscale.
+const cameOver = xs => xs.filter(x => x.used > 0 && over(x.from))
+const reachedOver = f => remotesOf(f).filter(x => over(x.reached) && stateOf(f, x) === 'online')
+// A device may bear its address as its name. This row and its guide show none.
+const hideAddresses = f => {
+  const hide = x => /^\d+(\.\d+){3}(:\d+)?$/.test(nameOf(x)) ? { ...x, name: '' } : x
+  return { ...f, remotes: remotesOf(f).map(hide), nearby: { ...f.nearby, pairs: pairsOf(f).map(hide) } }
+}
+/** Mote's own words for a device at the start of a sentence; a name stays as it is. */
+const first = s => s.startsWith('a device without a name') || s.startsWith(LINKED) ? 'A' + s.slice(1) : s
+
+function away (facts) {
+  const f = hideAddresses(facts)
   if (f.share.unread) return say('checking', 'Reading how sharing stands.')
-  const reached = remotesOf(f).filter(x => over(x.reached) && stateOf(f, x) === 'online')
-  const asked = pairsOf(f).filter(p => p.used > 0 && over(p.from || p.ip))
-  const proof = reached.length
-    ? `${names(reached)} ${verb(reached, 'answers', 'answer')} over Tailscale.`
-    : asked.length ? `${names(asked)} last asked over Tailscale ${since(f, Math.max(...asked.map(p => p.used)))}.` : ''
+  const guests = [...pairsOf(f), ...linksOf(f)]
+  // the proof is a request that came in over Tailscale: that this one reaches another there says nothing of the way back
+  const asked = cameOver(guests)
+  const proof = asked.length ? first(`${names(asked)} last asked over Tailscale ${since(f, Math.max(...asked.map(p => p.used)))}.`) : ''
   const here = typeof f.share.tailscale === 'string'
+  const blocks = f.share.vpn === true ? ' A VPN seems to be on, and it can block Tailscale.' : ''
   if (!wished(f, 'away')) {
-    return proof && here && sharing(f) ? say('works', proof) : say('off', 'Mote does not check whether this one can be reached from elsewhere.')
+    return proof && here && sharing(f) ? say('works', proof + blocks) : say('off', 'Mote does not check whether this one can be reached from elsewhere.')
   }
-  if (!here) return say('missing', `Tailscale is not connected on this computer.${f.share.vpn === true ? ' A VPN seems to be on, and it can block Tailscale.' : ''}`)
-  const missing = sharingMissing(f)
+  if (!here) return say('missing', `Tailscale is not connected on this computer.${blocks}`)
+  const missing = sharingMissing(f, guests.length)
   if (missing) return missing
-  if (proof) return say('works', proof)
-  if (!pairsOf(f).length && !remotesOf(f).length) return say('waits', 'Connect a device first. It needs Tailscale too.')
-  return say('waits', 'Mote says here once it has worked.', { label: 'not tried yet' })
+  if (proof) return say('works', proof + blocks)
+  if (!guests.length && !remotesOf(f).length) return say('waits', 'Connect a device first. It needs Tailscale too.')
+  const reached = reachedOver(f)
+  return say('waits', (reached.length ? `This Mote reaches ${names(reached)} over Tailscale, but no connected Mote’s latest request came that way.` : 'No connected Mote’s latest request came over Tailscale.') + ' Mote says here when one does.' + blocks, { label: 'not known' })
 }
 
 const MEET_WAITS = { port: 'another program uses its port', network: 'this computer is on no network now' }
@@ -226,9 +248,9 @@ function remote (f) {
   const last = seen ? `${nameOf(seen)} was last here ${since(f, Math.floor(seen.seen / 1000))}.` : ''
   if (!wished(f, 'remote')) {
     if (live.length) return say('works', `${names(live)} ${verb(live, 'is', 'are')} connected.`)
-    return last ? say('works', last) : say('off', 'No phone controls this Mote.')
+    return say('off', last || 'No phone controls this Mote.')
   }
-  if (!pads.length) return say('waits', 'Nothing is open until you connect the first phone.', { label: 'waits for a phone' })
+  if (!pads.length) return say('waits', set(f, 'meet') ? 'The meeting point is on, but no phone is paired in this browser.' : 'The meeting point stays off until you connect the first phone.', { label: 'waits for a phone' })
   if (!set(f, 'meet')) return switchOff(f, 'meet', ', so a phone may not find this computer')
   const why = f.info.meet?.waiting
   if (why) return say('missing', `${word('meet')} is on, but ${has(MEET_WAITS, why) ? MEET_WAITS[why] : 'has not started yet'}.`)
@@ -289,8 +311,17 @@ const ENDS = {
     ]
   },
   fromMotes: () => ['This Mote stops playing from your other Motes. Their lists still show here.'],
-  meet: f => padsOf(f).length ? ['Paired phones stay remotes, but may not find this computer on their own.'] : [],
+  // the switch is the bridge's, the phones are each browser's: one paired elsewhere is not known here
+  meet: f => [padsOf(f).length ? 'Paired phones stay remotes, but may not find this computer on their own.' : 'A phone paired in another browser may not find this computer any more.'],
   lan: () => ['After a restart of the bridge only this computer can use it.']
+}
+
+/** Is somebody or something cut off by it? Only then is the owner asked. */
+const LOSES = {
+  share: f => pairsOf(f).length > 0 || list(f.share.links).length > 0,
+  fromMotes: f => remotesOf(f).length > 0,
+  meet: () => true,
+  lan: () => false
 }
 
 function planOff (u, f) {
@@ -307,7 +338,7 @@ function planOff (u, f) {
   if (on.includes('lan') && locked(f, 'lan')) keeps.push(`${word('lan')} stays on: it was set when the bridge was started.`)
   return {
     requests: ends.map(w => w === 'share' ? put('/share', shareChange(false, f.share)) : put('/settings', { [w]: false })),
-    ask: { title: 'turn this off?', lines: [quoted(u.name), ...ends.flatMap(w => ENDS[w](f)).filter(Boolean), ...keeps], yes: 'turn it off' },
+    ask: ends.some(w => LOSES[w](f)) ? { title: 'turn this off?', lines: [quoted(u.name), ...ends.flatMap(w => ENDS[w](f)).filter(Boolean), ...keeps], yes: 'turn it off' } : null,
     keeps,
     wishes
   }
@@ -320,19 +351,321 @@ function planOn (u, f) {
   const requests = due.length ? [put('/settings', Object.fromEntries(due.map(k => [k, true])))] : []
   // what lets others in goes last. Never a pair's own “can play from here”: which may play is asked for each
   if (u.holds.includes('share') && pairsOf(f).length && !sharing(f)) requests.push(shareOn(f))
-  const also = u.with.filter(k => !wished(f, k)).map(k => `This also ticks ${quoted(useOf(k).name)}.`)
-  return { requests, ask: { title: 'turn this on?', lines: [quoted(u.name), u.opens, ...also], yes: 'turn it on' }, keeps: [], wishes }
+  // no question: the row says what it opens before it is ticked
+  return { requests, ask: null, keeps: [], wishes }
 }
 
 /**
  * What ticking (on) or unticking a use case comes to -> { requests, ask, keeps, wishes }, or null: it is no switch, or this
  * bridge does not have it, or how sharing stands is not read yet.
  * requests: { method, path, body }, one after the other, the next only once the last was answered well; paths follow the
- * bridge's token. ask: { title, lines, yes }, the confirm dialog. keeps: the sentences in it about what stays on, and why.
+ * bridge's token. ask: { title, lines, yes }, the confirm dialog, or null: only what cuts off a
+ * connected device or a link is asked about. keeps: the sentences about what stays on, and why.
  * wishes: the ticked keys afterwards (writeWishes).
  */
 export function plan (key, on, facts) {
   const u = useOf(key)
   if (!u || u.fixed || u.soon || !ROW[key](facts) || (u.holds.includes('share') && facts.share.unread)) return null
   return on ? planOn(u, facts) : planOff(u, facts)
+}
+
+/* ---- the tab "this mote" ---- */
+
+const GIVES = new Set(['share', 'stream', 'lan'])
+const gives = r => r.path === '/share' ? r.body.on === true : r.path === '/settings' ? r.body.lan === true || r.body.meet === true : r.body.stream === true
+/** What sharing on does beside the Motes: links are kept while it is off, and a bridge before 0.11 makes one where there is none. */
+function linksOpen (f, requests) {
+  if (!requests.some(r => r.path === '/share' && r.body.on)) return []
+  const n = list(f.share?.links).length
+  if (n) return [n === 1 ? 'The link you made for the list works again too.' : `The ${n} links you made for the list work again too.`]
+  return f.nearby?.timed === true ? [] : ['This bridge also makes a link for the list by itself. You can revoke it under devices, sharing.']
+}
+
+/**
+ * The ticked keys as the tab shows them. asked: readWishes().asked. An owner who was never asked sees ticked what works by
+ * the switches set before; the first tick or untick then keeps those (they go into plan() as wishes).
+ */
+export function tickedOf (asked, facts) {
+  const wishes = list(facts.wishes)
+  if (asked) return wishes
+  const bare = { ...facts, wishes: [] }
+  // the TV's switch may be on and wait for a restart, which is said as off
+  return WISHES.filter(k => useState(k, bare)?.state === 'works' || (k === 'tv' && ROW.tv(facts) && set(facts, 'lan')))
+}
+
+/**
+ * The tab's rows -> { ready, rows: [{ key, name, does, opens, ticked, guide, ...useState() }], fewer }.
+ * guide: awayGuide() has something to say for this row.
+ * ready: may a tick be changed; not while something is still being read, since a tick would then be made without knowing
+ * what is on. After a read that failed (`lost`) no row says how it stands, and nothing can be pressed. fewer: this bridge does not have them all. What is not in this version is left out.
+ */
+export function tabModel (asked, facts) {
+  const ticked = tickedOf(asked, facts)
+  const uses = USES.filter(u => !u.soon)
+  const rows = uses.map(u => ({ u, s: useState(u.key, facts) })).filter(r => r.s)
+    .map(({ u, s }) => ({ guide: u.key === 'away' && ticked.includes('away') && (['missing', 'waits'].includes(s.state) || (s.state === 'works' && facts.share.vpn === true)), key: u.key, name: u.name, does: u.does, opens: opensOf(u, s, ticked.includes(u.key), asked, facts), fixed: !!u.fixed, ticked: ticked.includes(u.key), ...s }))
+  if (facts.lost) {
+    const rest = r => ({ ...r, opens: '', action: null, setting: undefined, guide: false, ...(r.fixed ? say('missing', 'The bridge does not answer.') : { state: 'off', label: 'not known', words: '' }) })
+    return { ready: false, rows: rows.map(rest), fewer: false }
+  }
+  return { ready: !facts.share?.unread, rows, fewer: rows.length < uses.length }
+}
+
+/** plan() for a press in the tab: with what an owner who was never asked has on already. */
+export const press = (key, on, asked, facts) => plan(key, on, { ...facts, wishes: tickedOf(asked, facts) })
+
+/** What stands in a row before the press that opens something: beside an empty tick, and beside a button that lets others in. */
+function opensOf (u, state, ticked, asked, f) {
+  const requests = ticked ? state.action?.requests ?? [] : press(u.key, true, asked, f)?.requests ?? []
+  if (u.fixed || (ticked && !requests.some(gives))) return ''
+  const also = ticked ? [] : u.with.filter(k => !tickedOf(asked, f).includes(k)).map(k => `This also turns on ${quoted(useOf(k).name)}, at home too.`)
+  return [u.opens, ...also, ...linksOpen(f, requests)].join(' ')
+}
+
+/** One read at a time, shared by all who ask. fresh(): one that began after this call, for after a change. */
+export function sharedRead (read) {
+  let asking = null
+  const share = () => (asking ||= read().finally(() => { asking = null }))
+  return { share, fresh: async () => { await asking?.catch(() => {}); return share() } }
+}
+
+/** One line for each device: what it last asked over, and whether this Mote reaches it over Tailscale. */
+function guestLines (f, pairs, links) {
+  const reached = reachedOver(f); const joined = new Set()
+  const named = (xs, x) => xs.filter(y => cleanName(y.name) && nameOf(y) === nameOf(x))
+  const lines = pairs.map(p => {
+    const came = cameOver([p]).length > 0
+    // one that has this name alone on both sides is taken for the same device
+    const [r, more] = named(reached, p)
+    const both = !!r && !more && named(pairs, p).length === 1
+    if (both) joined.add(r)
+    const text = came ? `Last asked over Tailscale ${since(f, p.used)}.` : p.used > 0 ? 'Its latest request did not come over Tailscale.' : 'Has not asked since the bridge started.'
+    return { where: first(nameOf(p)), text: text + (both && !came ? ' This Mote reaches it over Tailscale.' : ''), ok: came || null }
+  })
+  if (links.length) {
+    const came = cameOver(links); const used = links.some(l => l.used > 0); const one = links.length === 1
+    const last = came.length ? since(f, Math.max(...came.map(l => l.used))) : ''
+    lines.push({
+      where: one ? first(LINKED) : `Motes with your ${links.length} links`,
+      text: came.length ? `${one ? 'Last' : 'One last'} asked over Tailscale ${last}.` : used ? (one ? 'Its latest request did not come over Tailscale.' : 'None of their latest requests came over Tailscale.') : `${one ? 'Has not' : 'None has'} asked since the bridge started.`,
+      ok: came.length > 0 || null
+    })
+  }
+  lines.push(...reached.filter(r => !joined.has(r)).map(r => ({ where: first(nameOf(r)), text: 'This Mote reaches it over Tailscale.', ok: null })))
+  return pairs.length || links.length ? lines : [...lines, { where: 'Your other device', text: 'No Mote is connected that could ask this one.', ok: false }]
+}
+
+// Tailscale's own pages, looked at on 2026-12-28. What a step says of Tailscale is from there.
+const TS = 'https://tailscale.com/docs/'
+const TS_PAGES = {
+  start: { text: 'Tailscale: getting started', href: TS + 'how-to/quickstart' },
+  vpns: { text: 'Tailscale: beside other VPNs', href: TS + 'reference/faq/other-vpns' },
+  unattended: { text: 'Tailscale: when nobody is signed in', href: TS + 'how-to/run-unattended' },
+  expiry: { text: 'Tailscale: when a sign-in ends', href: TS + 'features/access-control/key-expiry' }
+}
+
+/**
+ * What is there and what to do for "away from home" -> { title, lead, have: [{ where, text, ok }], parts: [{ key, title,
+ * lines, steps, links }] }. ok: true, false, or null where this Mote cannot see it. Never an address, and nothing is asked
+ * of anyone: it is all from what the bridge has said.
+ */
+export function awayGuide (facts) {
+  const f = hideAddresses(facts)
+  const here = typeof f.share?.tailscale === 'string'
+  const vpn = f.share?.vpn === true
+  const known = !f.lost && !!f.share && !f.share.unread
+  const pairs = pairsOf(f); const links = linksOf(f)
+  const missing = known ? sharingMissing(f, pairs.length + links.length) : null
+  const have = !known ? [{ where: 'This computer', text: 'The bridge does not answer, so Mote does not know how it stands.', ok: null }] : [
+    { where: 'This computer', text: here ? 'It has a Tailscale address. Mote cannot see whether Tailscale works.' : 'Tailscale is not connected.', ok: here ? null : false },
+    ...(vpn ? [{ where: 'This computer', text: 'A VPN seems to be on.', ok: null }] : []),
+    { where: 'This computer', text: missing?.words ?? (sharing(f) ? 'Sharing is on.' : 'Sharing is off.'), ok: !missing && sharing(f) },
+    ...guestLines(f, pairs, links)
+  ]
+  const blocked = {
+    key: 'vpn',
+    title: vpn ? 'the VPN on this computer' : 'if one of them uses a VPN',
+    lines: [
+      'A VPN can block Tailscale. On one Windows computer Tailscale could not be reached as soon as the VPN was on, also with split tunneling (a setting that lets chosen programs or addresses go around it) set. Tailscale says that in most cases the two do not work together without a workaround, and that iOS and Android run only one VPN at a time.',
+      'These can help. None of them is sure to.'
+    ],
+    steps: [
+      'Turn the VPN off on that device while you use Tailscale. On one Windows computer this helped. Sites and torrent peers then see that device’s own address.',
+      'If the VPN has split tunneling, let Tailscale’s programs and its addresses go past the VPN, then connect Tailscale again. Tailscale’s page names the addresses. On one Windows computer this was not enough.',
+      ...(f.proxy ? ['Use a proxy in Mote instead of the VPN: only torrents and plugin requests go through it, so Tailscale is left alone. We have not tried the two together.'] : [])
+    ],
+    links: [TS_PAGES.vpns]
+  }
+  const rest = [
+    {
+      key: 'tailscale',
+      title: 'Tailscale on both devices',
+      lines: ['Mote opens nothing to the internet. Tailscale is a program of its own that joins your devices into one private network.'],
+      steps: ['Install Tailscale on this computer and on the other device.', 'Sign in on both with the same account.', 'Look that both show as connected in Tailscale.'],
+      links: [TS_PAGES.start]
+    },
+    {
+      key: 'on',
+      title: 'keep this computer reachable',
+      lines: [],
+      steps: ['Leave it on and awake, with the bridge running.', 'On Windows, Tailscale disconnects when you sign out, unless “Run unattended” is on in its menu.', 'A sign-in to Tailscale ends after a time, 180 days by default. Then sign in again on that device.'],
+      links: [TS_PAGES.unattended, TS_PAGES.expiry]
+    }
+  ]
+  return {
+    title: 'away from home',
+    lead: known && here && !missing && sharing(f) && cameOver([...pairs, ...links]).length ? 'It has worked since the bridge started.' : 'Mote cannot try this from inside your home, and asks no service outside to.',
+    have,
+    parts: [...(vpn ? [blocked, ...rest] : [...rest, blocked]), {
+      key: 'try',
+      title: 'try it',
+      lines: [],
+      steps: ['At home, with Tailscale on, on both: connect the other device, or, if it is connected, open this Mote’s list on it once. It then learns this computer’s Tailscale address.', 'Take it to another network. For a phone, turn its Wi-Fi off.', 'Open this Mote’s list there: if it opens, it works. The row here may already say “works” from home.'],
+      links: []
+    }]
+  }
+}
+
+/** Where the switch that a row names is: its key under settings, network, or null (it is under devices, sharing). */
+export const switchAt = setting => setting && !(GIVES.has(setting) && setting !== 'lan') ? setting : null
+
+/**
+ * The connected Motes and remotes in one list -> [{ k, name, kind, dot, text, pid, rid, pad }].
+ * A Mote that this one lets in (pid) and one whose list this one reads (rid) are one row when one address and one name fit
+ * exactly one of each: that is a guess for the eye only, and removing the row says both.
+ */
+export function devices (f) {
+  const remotes = remotesOf(f)
+  const addrs = x => [x.ip, x.from, x.reached, ...list(x.addrs), typeof x.addr === 'string' ? x.addr.split(':')[0] : null].filter(Boolean)
+  const same = (p, r) => nameOf(p) === nameOf(r) && addrs(p).some(a => addrs(r).includes(a))
+  const taken = new Set()
+  const rows = pairsOf(f).map(p => {
+    const fits = remotes.filter(r => same(p, r))
+    const r = fits.length === 1 && pairsOf(f).filter(q => same(q, fits[0])).length === 1 ? fits[0] : null
+    if (r) taken.add(r.id)
+    return moteRow(f, p, r)
+  })
+  rows.push(...remotes.filter(r => !taken.has(r.id)).map(r => moteRow(f, null, r)))
+  for (const p of padsOf(f)) {
+    const live = !!f.live?.has?.(p.id)
+    rows.push({ k: 'pad:' + p.id, name: nameOf(p), kind: 'remote', dot: live ? 'live' : '', text: 'remote · ' + (live ? 'connected' : p.seen > 0 ? `last here ${since(f, Math.floor(p.seen / 1000))}` : 'not here yet'), pid: null, rid: null, pad: p.id })
+  }
+  return f.lost ? rows.map(d => ({ ...d, dot: '', text: d.kind })) : rows
+}
+function moteRow (f, p, r) {
+  const state = r && stateOf(f, r)
+  const online = state === 'online'
+  const takes = online && f.listings?.get?.(r.id)?.relay === true // it lets this one play
+  const gives = !!p?.stream && sharing(f)
+  const out = p && !sharing(f) ? 'sharing is off here' : gives ? 'plays from this one' : p ? 'sees this one’s list' : ''
+  const words = gives && takes ? ['shares both ways'] : [out, r && (takes ? 'this one plays from it' : 'this one sees its list')]
+  if (p?.isNew) words.push('new: say under devices, sharing whether it is yours')
+  if (r && !online) words.push({ asking: 'looking for it', offline: 'not reached now', revoked: 'lets this one in no more', gone: 'lets this one in no more' }[state] ?? 'no list from it now')
+  else if (!r && p.used > 0) words.push(`last asked ${since(f, p.used)}`)
+  return { k: 'mote:' + (p?.pid ?? r.id), name: nameOf(p ?? r), kind: 'Mote', dot: online || (!r && gives && p.used > 0) ? 'live' : state === 'asking' ? 'wait' : '', text: ['Mote', ...words].filter(Boolean).join(' · '), pid: p?.pid ?? null, rid: r?.id ?? null, pad: null }
+}
+
+/** What removing a device ends -> { title, lines }. */
+export function removal (d) {
+  if (d.pad) return { title: `remove ${d.name}?`, lines: ['It loses control at once. It can be paired again.'] }
+  return {
+    title: `remove ${d.name}?`,
+    lines: [d.pid && 'It can no longer see this Mote’s list or play from it, at once.', d.rid && 'This Mote forgets it. Things you opened from it stay in your library.'].filter(Boolean)
+  }
+}
+
+/* ---- the first run, and those who have Mote already ---- */
+
+export const LINE_PREF = 'usesline' // library pref: the line on home was answered
+
+export const FIRST = ['motes', 'remote'] // ticked when the first run opens; away from home is the owner's to add
+
+/**
+ * What home shows about this -> 'screen' (the first run) | 'line' | 'wait' (still being read) | null.
+ * f: the facts, null while they are read, or { unread: true }. paired: this page made this browser's first pairing just now.
+ * empty: nothing in the library. kept: the bridge keeps library documents. The screen is for a Mote on which nothing was
+ * ever set up; whatever could not be read counts as set up.
+ */
+export function greet ({ bridge, asked, seen, lan, app, paired, empty, kept, facts: f }) {
+  if (!bridge || asked || lan) return null
+  if (paired && !app && empty) {
+    if (!f) return 'wait'
+    if (!kept && untouched(f)) return 'screen'
+  }
+  return seen ? null : 'line'
+}
+function untouched (f) {
+  return f.info?.torrents?.known === 0 && ['fromMotes', 'meet', 'lan'].every(k => f.info.settings?.[k] === false) &&
+    f.share?.available === true && !sharing(f) && Array.isArray(f.share.links) && !f.share.links.length &&
+    Array.isArray(f.nearby?.pairs) && !f.nearby.pairs.length && Array.isArray(f.remotes) && !f.remotes.length && !list(f.pads).length
+}
+
+/** The first run's ticks after a press on one -> the ticked keys: what it needs goes on with it, what needs it goes off with it. */
+export const pick = (keys, key, on) => on
+  ? WISHES.filter(k => k === key || useOf(key).with.includes(k) || keys.includes(k))
+  : WISHES.filter(k => k !== key && !useOf(k).with.includes(key) && keys.includes(k))
+
+/** The first run's rows -> [{ key, name, does, opens, tag }], of those this bridge has. */
+export const firstRows = facts => USES.filter(u => !u.fixed && !u.soon && ROW[u.key](facts)).map(u => ({
+  key: u.key, name: u.name, does: u.does, opens: u.opens, tag: { motes: 'waits for a device', away: 'needs Tailscale', remote: 'waits for a phone', tv: 'needs a plugin' }[u.key]
+}))
+
+/** What "start" sends for the ticked keys -> { requests, wishes }: at most one change of the settings, and never sharing. */
+export function startPlan (keys, facts) {
+  let f = { ...facts, wishes: [] }
+  const body = {}
+  for (const k of keys) {
+    const p = plan(k, true, f)
+    if (!p) continue
+    for (const r of p.requests) if (r.path === '/settings') Object.assign(body, r.body)
+    f = { ...f, wishes: p.wishes }
+  }
+  return { requests: Object.keys(body).length ? [put('/settings', body)] : [], wishes: f.wishes }
+}
+
+/* ---- reading and sending ---- */
+
+/**
+ * Everything the first run is decided by, read once. io: { info, share, nearby, remotes }, each a question to the bridge.
+ * -> { info, share, nearby, remotes }, or { unread: true } when one of them gave no answer.
+ */
+export async function readAll (io) {
+  try {
+    const [info, share, nearby, remotes] = await Promise.all([io.info(), io.share(), io.nearby(), io.remotes()])
+    return { info, share, nearby, remotes }
+  } catch { return { unread: true } }
+}
+
+/**
+ * Sends requests one after the other, the next only once the last was answered well (the first failure is thrown).
+ * io: { settings(body), share(body), stream(pid, on) }
+ */
+export async function send (requests, io) {
+  for (const { path, body } of requests) {
+    if (path === '/settings') await io.settings(body)
+    else if (path === '/share') await io.share(body)
+    else await io.stream(path.slice('/nearby/pairs/'.length), body.stream)
+  }
+}
+
+/** The words of the tab, the first run and the line. */
+export const TEXT = {
+  tab: 'what this mote is for',
+  under: ['These set the switches under ', 'network', ' for you. A switch you change there by hand shows here as “one thing is missing”, with its name.'],
+  fewer: 'This bridge does not have every use. A newer one may.',
+  devices: 'your devices',
+  none: 'No other device is connected.',
+  connect: 'connect a device',
+  connectNote: 'A computer, an Android phone with the Mote app, or any phone as a remote.',
+  connectAsk: 'What do you want to connect?',
+  connectMote: 'another Mote',
+  connectPad: 'a phone as the remote',
+  title: 'what is this mote for?',
+  lead: 'Pick what you want to do. Mote sets the rest. Your list and files open to no other device until you connect it yourself.',
+  start: 'start',
+  startConnect: 'connect a device now',
+  notNow: 'not now',
+  later: 'Change this any time under settings, this mote. Every single switch stays under settings, network.',
+  line: 'New: say what this Mote is for.',
+  lineLink: 'this mote'
 }

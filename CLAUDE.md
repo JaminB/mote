@@ -33,7 +33,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
-   wiped on removal), added plugin repositories and the disk-copy bookkeeping, and, in the store `books`, what was looked up
+   wiped on removal), added plugin repositories, the disk-copy bookkeeping and the networks left on at a bridge that did not answer (ids, under the sum of its token), and, in the store `books`, what was looked up
    about each audiobook (`bookinfo.js`: summary, author, dates, a small cover, the pick it answers; checked again when read, never
    synced or exported), and, in the store `info`, what was looked up about each film, show and album (`mediainfo.js`:
    summary, genre, year, a small picture or the checked address of a Cinemeta poster (exactly
@@ -63,7 +63,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `mote:door-note` (`noteStore`, the same way) is the `tokenSum` of the bridge whose notice was shown here and not answered yet, never the token; it goes with **ok** or **turn it off**.
    `mote:gate` (`gateMemory` in `gate.js`; never synced or exported) says that the bridge this browser is paired with holds torrents to a VPN or a proxy, or stopped them; no bridge before 0.11 ever sets it.
    While it is there and the bridge does not answer, this browser starts no torrent itself and sends no plugin request, plugin picture or repository request itself (`getClient` in `engine.js`, `goDirect` in `app.js`).
-   It goes only when a whole answer of that bridge says that nothing is held, or by **use Mote without it**; a missing or malformed answer, a pairing link, a new pairing and undo never take it away. In `sessionStorage`, for
+   It goes only when a whole answer of that bridge says that nothing is held and that the owner had set something there at some time (`set: true`), or by **use Mote without it**. Beside an open gate with `set: false` (the bridge lost its record, or it is a new one) it stays and the page asks the owner; a missing or malformed answer, a pairing link, a new pairing and undo never take it away. In `sessionStorage`, for
    one tab: `mote:link`, a bridge's link that waits (`linkKeeper`), until it is taken, refused, replaced, or only the old bridge answers. Changing the shape of the localStorage or
    IndexedDB data means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
@@ -205,11 +205,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    where no home address was stored; and
    the bridge's own install id from its list), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
-   the one fixed file `<data>/remotes.json`. A fifth kind is built and no route reaches it yet: the gate's record
-   (`egress/record.rs`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
+   the one fixed file `<data>/remotes.json`. A fifth kind is the gate's record
+   (`egress/record.rs`; `PUT /gate` writes only the stop and "off" so far, and only for a page on this computer: `own_computer` in `egress/ask.rs`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
    the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json` (on Windows both have the directory's own rights), with the empty
    `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, is gone
-   or holds nothing while `gate.held` stands means closed, never direct. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
+   or holds nothing while `gate.held` stands means closed, never direct. It is read before the engine's session is made, and that
+   session has its way out from the gate alone (`session_options`, `egress/gate.rs`). A bridge without the lock, or with `--no-cache`,
+   obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -323,7 +325,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    contract is `bridge/API.md`; change it with the code. A new place that opens a socket, looks a name up, makes an HTTP client
    or starts a program needs a row in the tables of `egress/sources.rs`, with whose traffic it is; code under `bridge/src/net/` never gets one.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `judge` / `same` in `egress/watch.rs`, `shape` / `asks` / `possible` in `hello.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `parse_ask` / `own_computer` in `egress/ask.rs`, `change` / `reread` / `turn` / `run` in `egress/gate.rs`, `judge` / `same` in `egress/watch.rs`, `shape` / `asks` / `possible` in `hello.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -354,7 +356,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    a view tree checked by `plugin-view.js` and drawn with Mote's own components, text as text. Every
    package passes `plugin-zip.js` / `plugin-package.js` / `plugin-manifest.js` before it is stored,
    whatever its source (zip, repository, bridge disk), and nothing is installed or updated without the
-   consent dialog; an update that adds a permission or host asks again. Network access goes only to
+   consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10, which `API_LEVEL` does not offer yet). Network access goes only to
    declared https hosts (`plugin-net.js`), without credentials or referrer; through the bridge only via
    `/fetch` with the plugin's declared `hosts` (checked on every redirect), which refuses private addresses.
    Plugin messages are walked as trees with node and depth caps before anything reads them. Every link
@@ -479,6 +481,8 @@ js/library.js   the library: index (localStorage) + detail (IndexedDB), migratio
 js/playlists.js one playlist: every change to it, limits, cleaning a stranger's (tested)
 js/netitem.js   library items that are no torrent (`nw`): what an item is fetched as, why one cannot be fetched (tested; also over the
                 library of 0.10.2, `test/old-page.js`)
+js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), every sentence made from them, a manifest's
+                networks in the dialog, which networks appear, a network's last plugin leaving, those left on at a bridge that did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
 js/libfile.js   library files (.mote): gzip'd v2 JSON, playlists with the edits, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
 js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
@@ -545,7 +549,8 @@ js/motelink.js  a pasted, typed or loaded Mote link: which dialog it opens; one 
                 the address before the bridge is asked (tested)
 js/playlink.js  play links: a code's row and time, the notice of a new device, the opening side's consent and errors, why not from a Mote (tested)
 js/uses.js      what this Mote is for: the use cases, how each stands (worked out from the bridge's answers, never stored), what turning
-                one on or off sends and says; only the ticks are stored, the pref `uses`; no page draws it yet (tested)
+                one on or off sends and says; only the ticks are stored, the pref `uses`; also the tab `#/settings/mote`,
+                who gets the first run or the line on home, and every word of them; app.js draws it (`UC`, `showMote`, `greetHome`) (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading
@@ -577,7 +582,9 @@ js/oldbridge.js  at mote.watch, a bridge from before 0.10.1 (it answers the old 
 js/door.js      the door from the page's side: who may ask, asking the three ports, one press, what an answer means, coming back
                 after a new pairing, when the notice counts as seen, the words. Imported by app.js alone, never by remote/ (tested)
 js/gate.js      what the bridge says of its hold on torrent traffic (`gate`, from 0.11 on: a VPN it holds to, a proxy, the stop by hand), checked;
-                what may be shown and pressed for it, what the browser itself may do beside it, all its words, the bodies of its requests (tested)
+                what may be shown and pressed for it, what the browser itself may do beside it, all its words, the bodies of its requests, what is
+                said when a change did not come about, and when the whole gate is asked for (`gateWatch`: only when the stream's `rev` is another one; while it cannot be had, the stream's short form is laid over what is shown). Beside a bridge
+                without `can.stop` the page shows nothing of it and asks nothing (tested)
 js/pairlink.js  the bridge's link in a browser that is paired already: tried first, kept while no bridge answers, never saved over another token without a question (tested)
 js/bridge-wait.js  the browser's six connections to the bridge: who holds the events stream, how long a request waits,
                 looking for a paired bridge that has not answered (tested)
@@ -626,7 +633,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), index_file.rs (index.json's one writer), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
-                egress/ one gate for all traffic, built up in steps and not in use yet: rules.rs (every rule that can be turned, one
+                egress/ one gate for all traffic, built up in steps: ask.rs (what a page may ask, and is it on this computer?), http.rs (the only maker of
+                a client for torrents and plugins), gate.rs (what holds now and its number; it shuts and opens the engine's
+                way out), rules.rs (every rule that can be turned, one
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
                 new crates and functions of the system too), record.rs (what the owner
                 asked for: gate.json and gate.held, a proxy's host, address and login), way.rs (pure: what holds now, who is held, what the engine
@@ -638,9 +647,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 adapter; tested on loopback), proxied.rs (the watch over the proxy: greetings, pauses, tampering checks; trying one out
                 before it is stored; tested against `testkit` in paused time), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
-                names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
+                egress/names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
-                The thread itself holds the place it counts for: 128 for tracker names in the whole process, 8 for `/fetch` apart
+                Only the gate and the watch over the proxy call it. The thread itself holds the place it counts for: 128 for tracker names in the whole process, 8 for `/fetch` apart
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 ../build.rs the Windows program's name, version, icon (mote.ico) and manifest (`asInvoker`), written as a .res
@@ -1574,7 +1583,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-6`): upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-7`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
   `crates/librqbit/src` (on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
   since the platform verifier panics there without Java). In the fork the file regex, uTP, UPnP port forwarding and the
@@ -1584,8 +1593,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   that names both, never in silence. `utp_opts` can then only be `None`.
   Cargo then takes librqbit's 9 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms; all 9.1.0) from that commit too, since they are path
-  dependencies in that workspace: their code there is the published code, and
-  `librqbit-dualstack-sockets` still comes from crates.io. `Cargo.lock` records the commit for those 10 instead of a
+  dependencies in that workspace. A second line of the patch takes `librqbit-dualstack-sockets`, which makes every socket
+  of the engine, from the same commit: with it the engine has a way out that can be shut (`WayOut`, for the gate in
+  `egress/`), and then sends nothing. `Cargo.lock` records the commit for those 11 instead of a
   checksum, so the branch must never be rewritten or deleted: a new patch is new commits and a new `rev`. Every build
   that has not got that commit in cargo's own cache fetches it from the fork (CI and the release builds too), and there
   is no fallback: with the fork gone, private or unreachable, the bridge does not build. The fork and the crates from it

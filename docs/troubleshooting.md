@@ -84,6 +84,17 @@ To find out whether the VPN is the reason, you can turn it off on both devices f
 > [!WARNING]
 > While a VPN is off, sites and torrent peers see your home address. To try a remote, which does not need the bridge, quit the bridge first (**quit the bridge** on its page), and turn the VPN on again before you start it. Links between bridges and Tailscale can only be tried with the bridge running: it may then contact trackers and peers from your home address, also with your downloads paused. If you do not want that, leave the VPN on and look for its "allow LAN" setting instead.
 
+### Reaching this Mote from away
+
+Mote opens nothing to the internet, so from another network your devices reach each other only over [Tailscale](https://tailscale.com/docs/how-to/quickstart). **what to do**, under **Reach this Mote when I’m away from home** in **settings**, then **this mote**, shows how it stands on each device and these steps:
+
+1. **Tailscale on both devices.** Install Tailscale on this computer and on the other device, and sign in on both with the same account. Look that both show as connected in Tailscale.
+2. **Keep this computer reachable.** Leave it on and awake, with the bridge running. On Windows, Tailscale disconnects when you sign out, unless [**Run unattended**](https://tailscale.com/docs/how-to/run-unattended) is on in its menu. A sign-in to Tailscale [ends after a time](https://tailscale.com/docs/features/access-control/key-expiry), 180 days by default: sign in again on that device.
+3. **If one of them uses a VPN.** A VPN can block Tailscale. Tailscale says that [in most cases the two do not work together without a workaround](https://tailscale.com/docs/reference/faq/other-vpns), and that iOS and Android run only one VPN at a time. Turn the VPN off on that device while you use Tailscale, after reading the warning above. Or, if the VPN has split tunneling (a setting that lets chosen programs or addresses go around it), let Tailscale's programs and its addresses go past the VPN, then connect Tailscale again. That is not sure to help: on the Windows computer named above, Tailscale could not be reached as soon as the VPN was on, also with split tunneling set. If your Mote offers a proxy for torrents, a proxy instead of the VPN leaves Tailscale alone; the two were not tried together.
+4. **Try it.** At home, with Tailscale on, on both: connect the other device, or, if it is connected, open this Mote's list on it once, so that it learns this computer's Tailscale address. Then take it to another network (for a phone, turn its Wi-Fi off) and open this Mote's list there: if it opens, it works. The row may already say **works** from home.
+
+The row says **works** while the latest request of a connected Mote, or of one with your link, came over Tailscale. The bridge keeps only the latest request of each, and only since it started: once that Mote asks from home again, the row can say **not known**. Mote cannot try it from inside your home, and asks no service outside to. That this Mote reaches another one over Tailscale does not count, since it says nothing of the way back.
+
 ## A file will not play
 
 See [Why a file may not play](playing.md#why-a-file-may-not-play). For a video without sound, see [Audio the browser cannot play](playing.md#audio-the-browser-cannot-play).
@@ -108,6 +119,8 @@ An installed bridge never replaces itself with an older version: an older one yo
 From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0.8 bridge sets aside a settings file in which the setting `fromMotes` was turned on (see [Streaming between your Motes](motes.md)). Turn it off first: untick **play from your other Motes** under **settings**, then **network**. A bridge before 0.10.1 does the same with a file in which **tell your other Motes your plugins** (`sharePlugins`) was turned on: untick it in the same place first.
 
 No bridge released so far can hold torrents to a VPN or proxy. Once one does: a bridge from before that setting does not follow it, and its torrents use this computer's normal connection. A browser that had heard the setting says so at the top of the page, and still sends no plugin request itself until you update the bridge or press **use Mote without it**.
+
+A bridge before 0.11 does not know the [stop](bridge.md#stopping-all-torrent-traffic) either: if you stopped all torrent traffic, its torrents run again as soon as it starts. Pause each file under **fetching now** first if they should not (**stop all** there is forgotten at a restart). The stop is still set when you return to 0.11.
 
 Or run the older one with `--no-install`: it runs from where it is and leaves the installed one in place (which still starts at the next login while **start at login** is on). A 0.5 bridge refuses a settings file that holds **start at login** in the same way.
 
