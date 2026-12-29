@@ -1100,7 +1100,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
             // Checked before librqbit sees any of them: it announces to a magnet's trackers
             // while it fetches metadata.
             let checked = checked_trackers(app, &h, &m.trackers).await;
-            let told = all_stored(checked.over, magnet_told(t, m.trackers.len()));
+            let told = all_stored(checked.over, magnet_told(t));
             let trackers = checked.keep;
             // A stored info dict that is torn is fetched from peers again (`register` rewrites it).
             let stored = app
@@ -1261,7 +1261,7 @@ pub async fn add_trackers(app: &Arc<App>, body: &[u8]) -> Result<Value, Fail> {
     }
     let checked = checked_trackers(app, &h, &m.trackers).await;
     // more of them says nothing of the rest
-    let less = all_stored(checked.over, magnet_told(text, 0)) == Some(false);
+    let less = all_stored(checked.over, magnet_told(text)) == Some(false);
     with_ops(app, move |a| async move {
         let app = &*a;
         let e = {

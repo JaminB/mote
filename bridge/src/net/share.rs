@@ -37,8 +37,6 @@ pub struct Is {
     pub private: bool,
     /// Its torrent has a tracker that is not on Mote's public list.
     pub tracker: bool,
-    /// Nobody can tell whether it has one.
-    pub untold: bool,
     /// The page named it as music, and its ending is one of music.
     pub music: bool,
     /// All of it is here and was checked.
@@ -50,6 +48,8 @@ pub struct Is {
     pub left: bool,
     /// The list of what was left out could not be read.
     pub unsure: bool,
+    /// Nobody can tell whether its torrent has such a tracker, or who asked for it. The owner may vouch for it.
+    pub untold: bool,
 }
 
 /// Why a file is not shared.
@@ -57,12 +57,12 @@ pub struct Is {
 pub enum Why {
     Private,
     Tracker,
-    Untold,
     Other,
     Part,
     Asked,
     Left,
     Unsure,
+    Untold,
 }
 
 impl Why {
@@ -80,18 +80,18 @@ impl Why {
     }
 }
 
-/// The one place that says whether others may have a file.
+/// The one place that says whether others may have a file. `untold` is last: it is said only of what the owner's word alone would share.
 pub fn shareable(f: &Is) -> Result<(), Why> {
     let no = [
         (f.private, Why::Private),
         (f.tracker, Why::Tracker),
-        (f.untold, Why::Untold),
         (!f.music, Why::Other),
         (!f.whole, Why::Part),
         (!f.fits, Why::Other),
         (f.asked, Why::Asked),
         (f.left, Why::Left),
         (f.unsure, Why::Unsure),
+        (f.untold, Why::Untold),
     ];
     match no.iter().find(|n| n.0) {
         Some((_, why)) => Err(*why),
@@ -101,14 +101,36 @@ pub fn shareable(f: &Is) -> Result<(), Why> {
 
 // ---- names ----
 
-/// What the page says of one item of music.
+/// Whose it is, and where it belongs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Named {
+struct Of {
     artist: Option<String>,
     album: Option<String>,
     year: Option<u16>,
-    /// By the file's number, without its ending.
-    files: BTreeMap<u32, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Song {
+    /// Without its ending.
+    title: String,
+    /// Where it differs from its item, as in a discography.
+    of: Of,
+}
+
+/// What the page says of one item of music.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Named {
+    of: Of,
+    /// By the file's number.
+    files: BTreeMap<u32, Song>,
+}
+
+impl Named {
+    /// The artist of one file: its own, or its item's.
+    fn artist(&self, i: u32) -> Option<&str> {
+        let own = self.files.get(&i).and_then(|s| s.of.artist.as_deref());
+        own.or(self.of.artist.as_deref())
+    }
 }
 
 type Names = BTreeMap<String, Named>;
@@ -197,13 +219,54 @@ impl Named {
     /// `false`: that is no name for others, and it is dropped.
     fn without(mut self, own: &Own) -> Named {
         let is = |s: &str| own.0.contains(&same_form(s));
-        self.album = self.album.filter(|a| !is(a));
-        self.files
-            .values_mut()
-            .filter(|t| is(t))
-            .for_each(String::clear);
+        let album = |of: &mut Of| of.album = of.album.take().filter(|a| !is(a));
+        album(&mut self.of);
+        for s in self.files.values_mut() {
+            album(&mut s.of);
+            if is(&s.title) {
+                s.title.clear();
+            }
+        }
         self
     }
+}
+
+/// A name as the page gives it, cleaned. `None`: it gave none, or nothing is left of it.
+fn text(v: Option<&Value>, key: &'static str) -> Result<Option<String>, &'static str> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.len() <= GIVEN_BYTES => Ok(part(s, NAME_BYTES)),
+        Some(_) => Err(key),
+    }
+}
+
+/// The same three for an item and for one file of it.
+fn fields(v: &Map<String, Value>) -> Result<Of, &'static str> {
+    let year = match v.get("year") {
+        None | Some(Value::Null) => None,
+        Some(y) => {
+            let y = y.as_u64().filter(|y| (1000..=9999).contains(y));
+            Some(y.ok_or("year")? as u16)
+        }
+    };
+    // that is the name of none
+    let none = |a: &String| same_form(a) == same_form(NO_ARTIST);
+    Ok(Of {
+        artist: text(v.get("artist"), "artist")?.filter(|a| !none(a)),
+        album: text(v.get("album"), "album")?,
+        year,
+    })
+}
+
+fn song(v: &Map<String, Value>) -> Result<Song, &'static str> {
+    let keys = ["title", "artist", "album", "year"];
+    if !v.keys().all(|k| keys.contains(&k.as_str())) {
+        return Err("key");
+    }
+    Ok(Song {
+        title: text(v.get("title"), "title")?.unwrap_or_default(),
+        of: fields(v)?,
+    })
 }
 
 /// The body of `PUT /net/shared/names`. `None` for an item: it is no music (any more).
@@ -222,49 +285,53 @@ pub fn parse_names(o: &Map<String, Value>) -> Result<Vec<(String, Option<Named>)
         if !v.keys().all(|k| keys.contains(&k.as_str())) {
             return Err("key");
         }
-        let text = |k: &'static str| match v.get(k) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) if s.len() <= GIVEN_BYTES => Ok(part(s, NAME_BYTES)),
-            Some(_) => Err(k),
-        };
-        let year = match v.get("year") {
-            None | Some(Value::Null) => None,
-            Some(y) => {
-                let y = y.as_u64().filter(|y| (1000..=9999).contains(y));
-                Some(y.ok_or("year")? as u16)
-            }
-        };
+        let of_all = fields(v)?;
         let of = v.get("files").and_then(Value::as_object);
         let of = of.filter(|f| f.len() <= FILES_MOST).ok_or("files")?;
         let mut files = BTreeMap::new();
         for (i, name) in of {
             let i = i.parse::<u32>().ok().filter(|n| n.to_string() == *i);
-            let name = name.as_str().filter(|n| n.len() <= GIVEN_BYTES);
-            let (Some(i), Some(name)) = (i, name) else {
-                return Err("files");
+            let song = match name {
+                Value::Object(o) => song(o)?,
+                Value::String(_) => Song {
+                    title: text(Some(name), "files")?.unwrap_or_default(),
+                    ..Song::default()
+                },
+                _ => return Err("files"),
             };
-            files.insert(i, part(name, NAME_BYTES).unwrap_or_default());
+            files.insert(i.ok_or("files")?, song);
         }
-        // that is the name of none
-        let none = |a: &String| same_form(a) == same_form(NO_ARTIST);
-        let artist = text("artist")?.filter(|a| !none(a));
-        let album = text("album")?;
-        let named = Named {
-            artist,
-            album,
-            year,
-            files,
-        };
+        let named = Named { of: of_all, files };
         Ok((h.clone(), Some(named)))
     };
     o.iter().map(one).collect()
 }
 
 fn names_json(all: &Names) -> Value {
+    let song = |s: &Song| {
+        if s.of == Of::default() {
+            return json!(s.title);
+        }
+        let Of {
+            artist,
+            album,
+            year,
+        } = &s.of;
+        let mut o = Map::from_iter([("title".to_string(), json!(s.title))]);
+        o.extend(artist.iter().map(|a| ("artist".into(), json!(a))));
+        o.extend(album.iter().map(|a| ("album".into(), json!(a))));
+        o.extend(year.map(|y| ("year".into(), json!(y))));
+        Value::Object(o)
+    };
     let one = |(h, n): (&String, &Named)| {
         let files: Map<String, Value> =
-            (n.files.iter().map(|(i, f)| (i.to_string(), json!(f)))).collect();
-        let v = json!({ "kind": "music", "artist": n.artist, "album": n.album, "year": n.year, "files": files });
+            (n.files.iter().map(|(i, s)| (i.to_string(), song(s)))).collect();
+        let Of {
+            artist,
+            album,
+            year,
+        } = &n.of;
+        let v = json!({ "kind": "music", "artist": artist, "album": album, "year": year, "files": files });
         (h.clone(), v)
     };
     let all: Map<String, Value> = all.iter().map(one).collect();
@@ -436,6 +503,8 @@ pub struct Its {
     /// Where all of it is, when it is whole.
     pub at: Option<PathBuf>,
     pub asked: bool,
+    /// Nobody can tell whether it was.
+    pub before: bool,
 }
 
 /// An item of this bridge that holds music by its endings.
@@ -469,6 +538,16 @@ pub struct List {
     bytes: u64,
     /// Files that are only left out by the owner.
     left: usize,
+    untold: Untold,
+}
+
+/// What would be shared too if the owner vouched for it.
+#[derive(Debug, Default)]
+struct Untold {
+    items: BTreeSet<String>,
+    songs: Vec<(String, u32)>,
+    folders: usize,
+    bytes: u64,
 }
 
 impl List {
@@ -481,26 +560,28 @@ impl List {
     ) -> List {
         let mut l = List::default();
         let (mut taken, mut folders) = (HashMap::new(), BTreeSet::new());
+        let mut untold = BTreeSet::new();
         for t in things {
             let n = named.get(&t.h).filter(|_| !t.private);
-            let out = left
-                .is_some_and(|l| l.has(t, None) || l.artist(n.and_then(|n| n.artist.as_deref())));
+            let out = left.is_some_and(|l| l.has(t, None));
             for (i, f) in t.files.iter().enumerate().filter(|f| music(&f.1.name)) {
                 let i = i as u32;
-                let title = n.and_then(|n| n.files.get(&i));
+                let song = n.and_then(|n| n.files.get(&i));
+                let artist = n.and_then(|n| n.artist(i));
                 let mut is = Is {
                     private: t.private,
                     tracker: t.tracker,
-                    untold: t.untold,
-                    music: title.is_some(),
+                    untold: t.untold || f.before,
+                    music: song.is_some(),
                     whole: f.at.is_some(),
                     fits: true,
                     asked: f.asked,
-                    left: out || left.is_some_and(|l| l.has(t, Some(i))),
+                    left: out || left.is_some_and(|l| l.has(t, Some(i)) || l.artist(artist)),
                     unsure: left.is_none(),
                 };
-                // only of a file that is shared but for this the disk is asked
+                // only of a file that is shared but for these the disk is asked
                 let read = Is {
+                    untold: false,
                     left: false,
                     unsure: false,
                     ..is
@@ -509,13 +590,13 @@ impl List {
                     is.fits = f.at.as_ref().is_some_and(|p| fits(p, &f.name, f.length));
                 }
                 let state = shareable(&is);
-                let name = n.zip(title).map(|(n, title)| {
-                    let or = |s: &Option<String>, or: &str| s.clone().unwrap_or(or.into());
-                    let mut album = or(&n.album, "Unknown Album");
-                    if let Some(y) = n.year {
+                let name = n.zip(song).map(|(n, Song { title, of })| {
+                    let album = of.album.as_deref().or(n.of.album.as_deref());
+                    let mut album = album.unwrap_or("Unknown Album").to_string();
+                    if let Some(y) = of.year.or(n.of.year) {
                         album = format!("{} ({y})", cut(&album, NAME_BYTES - 7));
                     }
-                    let folder = format!("Music\\{}\\{album}", or(&n.artist, NO_ARTIST));
+                    let folder = format!("Music\\{}\\{album}", artist.unwrap_or(NO_ARTIST));
                     let e = ending(&f.name);
                     let title = match &title[..] {
                         "" => format!("Track {}", i + 1),
@@ -539,6 +620,12 @@ impl List {
                     folders.insert(folder.clone());
                     l.bytes += f.length;
                 }
+                if let (Err(Why::Untold), Some((folder, _))) = (state, &name) {
+                    untold.insert(folder.clone());
+                    l.untold.items.insert(t.h.clone());
+                    l.untold.songs.push((t.h.clone(), i));
+                    l.untold.bytes += f.length;
+                }
                 l.left += usize::from(state == Err(Why::Left));
                 l.rows.push(Row {
                     h: t.h.clone(),
@@ -550,7 +637,15 @@ impl List {
             }
         }
         l.folders = folders.len();
+        l.untold.folders = untold.len();
         l
+    }
+
+    /// What the owner can vouch for, and what stands for exactly these songs: with one more, or one less, it is another.
+    pub fn untold(&self) -> (&BTreeSet<String>, String) {
+        let one = |(h, i): &(String, u32)| format!("{h}:{i}\n");
+        let all: String = self.untold.songs.iter().map(one).collect();
+        (&self.untold.items, hex(&mac(&[0; 32], all.as_bytes())))
     }
 
     /// The file behind a name, compared as a whole. It gives no leave: `shareable` is asked again for whoever wants it.
@@ -693,7 +788,7 @@ impl Sharing {
         f
     }
 
-    fn changed(&self) {
+    pub fn changed(&self) {
         self.changes.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -833,7 +928,7 @@ impl Sharing {
         let _ = self.renamed(&was, now, |_| None);
     }
 
-    /// Under `naming`. The names are `now` from here on. An item whose artist was left out stays left out by itself when it loses that
+    /// Under `naming`. The names are `now` from here on. A file whose artist was left out stays left out by itself when it loses that
     /// artist: a corrected name must not share what the owner took out. `of`: the item, where it is here.
     fn renamed(
         &self,
@@ -849,22 +944,42 @@ impl Sharing {
         if full(&now) {
             return Err("names-full");
         }
-        let moved: Vec<(&String, &Named)> = was
+        let moved: Vec<(&String, &Named, Option<&Named>)> = was
             .iter()
-            .filter(|(h, x)| x.artist.is_some() && now.get(*h).is_none_or(|y| y.artist != x.artist))
+            .map(|(h, x)| (h, x, now.get(h)))
+            .filter(|(_, x, y)| *y != Some(*x))
             .collect();
         let mut f = self.files.lock().unwrap();
         if let Kept::Known(l, on) = &mut f.left {
             let mut next = l.clone();
-            for (h, x) in moved {
-                let to = now.get(h).and_then(|y| y.artist.as_deref());
-                if !l.artist(x.artist.as_deref()) || l.artist(to) {
+            let artists = l.all.iter().any(|e| matches!(e, Entry::Artist(_)));
+            for (h, x, y) in moved.into_iter().filter(|_| artists) {
+                let lost = |i: u32| {
+                    let (from, to) = (x.artist(i), y.and_then(|y| y.artist(i)));
+                    from != to && l.artist(from) && !l.artist(to)
+                };
+                let Some(t) = of(h) else {
+                    // gone: for when it comes back
+                    let out: Vec<u32> = x.files.keys().copied().filter(|i| lost(*i)).collect();
+                    match out.len() == x.files.len() {
+                        true if out.is_empty() => {}
+                        true => drop(next.all.insert(Entry::Item(h.clone()))),
+                        false => next
+                            .all
+                            .extend(out.iter().map(|i| Entry::File(h.clone(), *i))),
+                    }
+                    continue;
+                };
+                let songs = || (0..).zip(&t.files).filter(|(_, f)| music(&f.name));
+                let (out, stay): (Vec<u32>, Vec<u32>) =
+                    songs().map(|(i, _)| i).partition(|i| lost(*i));
+                // all its songs: one entry for it
+                if !out.is_empty() && stay.iter().all(|i| next.has(&t, Some(*i))) {
+                    next.change(&t, None, false)?;
                     continue;
                 }
-                match of(h) {
-                    Some(t) => next.change(&t, None, false)?,
-                    // gone: for when it comes back
-                    None => drop(next.all.insert(Entry::Item(h.clone()))),
+                for i in out {
+                    next.change(&t, Some(i), false)?;
                 }
             }
             if next != *l {
@@ -951,15 +1066,25 @@ impl Sharing {
 
     /// Leaves an item or one file of it out of every network's sharing, or puts it back.
     pub fn set(&self, t: &Holding, file: Option<u32>, share: bool) -> Saved {
-        let artist = {
+        let named = {
             let f = self.files();
             match &f.names {
-                Kept::Known(n, _) => n.get(&t.h).and_then(|n| n.artist.clone()),
+                Kept::Known(n, _) => n.get(&t.h).cloned(),
                 _ => None,
             }
         };
         self.leave(|l| {
-            if share && l.artist(artist.as_deref()) {
+            let artist = |i: u32| l.artist(named.as_ref().and_then(|n| n.artist(i)));
+            let mut songs = (0..).zip(&t.files).filter(|(_, f)| music(&f.name));
+            // an item goes back but for the songs of such an artist, when it has others
+            let out = match file {
+                Some(i) => artist(i),
+                None => {
+                    let mut songs = songs.by_ref().peekable();
+                    songs.peek().is_some() && songs.all(|(i, _)| artist(i))
+                }
+            };
+            if share && out {
                 return Err("artist-left");
             }
             l.change(t, file, share)
@@ -1072,13 +1197,16 @@ impl Sharing {
     }
 
     pub fn summary(&self, l: &List) -> Value {
-        json!({ "albums": l.folders, "songs": l.names.len(), "bytes": l.bytes, "left": l.left, "why": self.why() })
+        let (u, (items, all)) = (&l.untold, l.untold());
+        let untold = json!({ "items": items.len(), "albums": u.folders, "songs": u.songs.len(), "bytes": u.bytes, "all": all });
+        json!({ "albums": l.folders, "songs": l.names.len(), "bytes": l.bytes, "left": l.left, "untold": untold, "why": self.why() })
     }
 }
 
 /// What `GET /net` says of sharing, the same for all networks but for whether it is on.
 pub struct Shown {
     why: Option<&'static str>,
+    /// Is the list of what was left out on the disk?
     saved: bool,
     list: Arc<List>,
 }
@@ -1086,7 +1214,7 @@ pub struct Shown {
 impl Shown {
     pub fn json(&self, on: bool, saved: bool) -> Value {
         let l = &self.list;
-        json!({ "on": on, "why": self.why.filter(|_| on), "saved": saved && self.saved, "files": l.names.len(),
+        json!({ "on": on, "why": self.why.filter(|_| on), "saved": saved, "leftSaved": self.saved, "files": l.names.len(),
                 "folders": l.folders, "bytes": l.bytes, "left": l.left })
     }
 }

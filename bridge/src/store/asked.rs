@@ -81,9 +81,11 @@ pub(super) fn his(app: &App, hx: &str, files: &[usize]) {
         let Some(o) = idx.torrents.get_mut(hx).and_then(|e| e.origin.as_mut()) else {
             return;
         };
-        let was = o.asked.len();
-        o.asked.retain(|i| !files.contains(&(*i as usize)));
-        o.asked.len() < was
+        let was = o.asked.len() + o.before.len();
+        let others = |i: &u32| !files.contains(&(*i as usize));
+        o.asked.retain(others);
+        o.before.retain(others);
+        o.asked.len() + o.before.len() < was
     };
     if gone {
         app.store.mark_dirty();
@@ -103,8 +105,12 @@ pub fn note(app: &App, host: &Host, ids: impl IntoIterator<Item = Id20>) {
             of.collect::<Vec<_>>()
         });
         let mut idx = app.store.index.lock().unwrap();
-        // without a record nothing of it is shared
-        if let Some(o) = idx.torrents.get_mut(&hx).and_then(|e| e.origin.as_mut()) {
+        let Some(e) = idx.torrents.get_mut(&hx).filter(|_| !all.is_empty()) else {
+            continue;
+        };
+        // also for one without a record: what is known of it now, the owner's word does not undo
+        e.tell(None);
+        if let Some(o) = &mut e.origin {
             let was = o.asked.len();
             o.asked.extend(all);
             new |= o.asked.len() > was;

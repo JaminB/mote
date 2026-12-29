@@ -1,6 +1,6 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, trackersTold, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
+import { parseMagnet, trackersTold, copyOf, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
@@ -8249,7 +8249,7 @@ async function openShare (hash, idx, time = 0) {
     time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
     e.n && opt('Include the name', 'longer link; the name loads from peers anyway', 'name'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
-      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, tr: shareTrackers(e.tr), told: 'part' }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
+      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, ...copyOf(e.tr, cacheTorrent(hash)?.magnet) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
   await refresh()
   url.focus(); url.select()
@@ -12027,7 +12027,7 @@ function remoteTile (e, held, shape) {
 // (until the torrent's own metadata replaces it) the file list. Nothing else crosses over.
 function openFromRemote (e) {
   const cur = lib.get(e.h)
-  if (e.part) noteTold(e.h, 'part')
+  noteTold(e.h, e.told)
   if (cur?.net) return // no torrent here, whatever the other bridge took it for
   // a list cut short (cut) is never stored as the file list: the torrent's own metadata brings it
   lib.upsert(e.h, { n: cur?.n || e.n, tr: libraryTrackers(cur?.tr, e.tr), ...(cur?.files || e.cut ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })

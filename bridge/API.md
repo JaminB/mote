@@ -89,8 +89,8 @@ remove it.
 
 ### `POST /{token}/t`
 
-From 0.11 a magnet may say `&x.mote=all`: the page got it from the user or a plugin, and nothing was left out of its trackers. Only then, or with the bytes or the address of a `.torrent`,
-may its music ever be shared over a network (**Sharing** under Networks). `&x.mote=part`, from another Mote, says that some may be missing, and that stays.
+From 0.11 a magnet may say `&x.mote=all`: nothing was left out of its trackers, as the page knows of one from the user or a plugin, and another Mote of one it was told so. Only then, with the bytes or the address of a
+`.torrent`, or when the owner vouches for it, may its music ever be shared over a network (**Sharing** under Networks). `&x.mote=part`, from another Mote, says that some are held back or that it cannot tell, and that stays.
 
 Body: a magnet link, an `http(s)://` URL of a `.torrent`, or raw `.torrent` bytes.
 
@@ -103,7 +103,7 @@ are never refused.
 
 Returns the metadata (same shape as before, plus `magnet` and, from 0.7.3, `original`). If the
 bridge already knows the torrent (in the index), no peers are needed for metadata, even after
-eviction. `magnet` carries only the shareable trackers (see **Shareable** below), and from 0.11 `&x.mote=part` at its end when others are held back or the bridge cannot tell whether there are any, never which; `original` and
+eviction. `magnet` carries only the shareable trackers (see **Shareable** below), and from 0.11 at its end `&x.mote=all`, or `&x.mote=part` when others are held back or the bridge cannot tell whether there are any, never which; `original` and
 `announce` carry every stored tracker as given, for the owner's page only.
 
 ```json
@@ -1331,7 +1331,7 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null`, `via` (`direct`, `vpn`, `proxy`, `closed`) and
 `account` (`null`, or `kind`, `user` and `accepted`: did the network take it yet), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
 `null`. `whyUser` is the name that was refused or got no answer, or `null`: after a new login was refused, `account` is the one before it again.
-`share.saved` is `false` while the settings could not be read or written. "Off" that could not be saved is
+`share.saved` is `false` while the settings (the login, on or off, and whether it shares) could not be read or written, and `share.leftSaved` while the list of what was left out could not. "Off" that could not be saved is
 tried again every 10 s, also for `share`; a bridge that ends before that signs in, or shares, again at its next start. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
 `no-name` (no made-up name was taken, or its time could not be written down) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`; the others wait for somebody to press.
 
@@ -1363,30 +1363,33 @@ in a row is `shared`, or the first of these that holds:
 | `state` | |
 | --- | --- |
 | `private` | of a private torrent, or the bridge cannot tell |
-| `tracker` | its torrent has or had a tracker that is not on Mote's public list: a stored one, one that was too long or too many to store, or one that another Mote held back |
-| `untold` | nobody can tell whether it has one: it was added by its id alone, came from another Mote, or an older bridge added it |
+| `tracker` | its torrent has or had a tracker that is not on Mote's public list: a stored one, one that was too long or too many to store, or one that another Mote held back or could not tell of |
 | `other` | no page named it as music, its ending is none of music, or its first bytes do not fit its ending |
 | `part` | not all of it is here and checked |
-| `asked` | it is here because another Mote asked for it, and the owner has neither played nor kept it since. To make it warm, or to add its torrent, is not enough. Of what an older bridge added nobody can tell, so that counts too |
+| `asked` | it is here because another Mote asked for it, and the owner has neither played nor kept it since. To make it warm, or to add its torrent, is not enough. While the book of requests cannot be read, every file |
 | `left` | the owner left it out: the file, its item, or its artist |
 | `unsure` | what was left out cannot be read, so nothing is shared |
+| `untold` | nothing above, but nobody can tell whether its torrent has such a tracker, or who asked for the file: it was added by its id alone, an older bridge added it, or a Mote before 0.11 gave it. The owner may vouch for it (below) |
 
 | Route | |
 | --- | --- |
-| `PUT /{token}/net/shared/names` | how the page says what is music: `{ "<h>": { "kind": "music", "artist", "album", "year", "files": { "<i>": "01 Title" } } }`, or `{ "kind": null }` (or another word) for what is none. At most 256 KiB, more in more calls. `200` `{ "taken", "saved" }`: private torrents, what is not here and what has no file of music are not taken. An album or a title that is the torrent's own name, a path in it or one of its file names with the ending is dropped. When an item loses an artist who was left out, the item itself is left out in the same step. An unknown artist, album or year is `null` or left out. `409` `names-full` over 20,000 items or 16 MiB, `left-full`; `500` `not-saved` while what was left out cannot be read |
+| `PUT /{token}/net/shared/names` | how the page says what is music: `{ "<h>": { "kind": "music", "artist", "album", "year", "files": { "<i>": "01 Title" } } }`, or for a file with an album, a year or an artist of its own, as in a discography, `"<i>": { "title", "album", "year", "artist" }`, where the item says what is missing; or `{ "kind": null }` (or another word) for what is none. At most 256 KiB, more in more calls. `200` `{ "taken", "saved" }`: private torrents, what is not here and what has no file of music are not taken. An album or a title that is the torrent's own name, a path in it or one of its file names with the ending is dropped. When a file loses an artist who was left out, the file itself is left out in the same step. An unknown artist, album or year is `null` or left out. `409` `names-full` over 20,000 items or 16 MiB, `left-full`; `500` `not-saved` while what was left out cannot be read |
 | `GET /{token}/net/{id}/shared?after=&limit=` | `{ "items": [{ "h", "i", "as", "length", "state" }], "next" }`: every file here with an ending of music, at most 500. `as` is the name others would see, `null` when there is none |
-| `GET /{token}/net/{id}/shared/summary` | `{ "albums", "songs", "bytes", "left", "why" }`, also signed out, so that the sign-in can say it before. Nobody is contacted |
+| `GET /{token}/net/{id}/shared/summary` | `{ "albums", "songs", "bytes", "left", "untold", "why" }`, also signed out, so that the sign-in can say it before. `untold` is what would be shared too if the owner vouched for it: `{ "items", "albums", "songs", "bytes", "all" }`, where `all` stands for exactly these songs. Nobody is contacted |
+| `POST /{token}/net/shared/vouch` | the owner says that others may have what nobody can tell of: `{ "h" }` for one item, or `{ "all" }`, as the summary gave it, for all that he saw there. `{ "items" }`: how many it changed. `409` `changed` when these are not the same songs any more: ask again and show it again. Never for one of a private torrent (`409` `private`), or known to have or have had a tracker off the public list (`tracker`); a file that another Mote is known to have asked for stays `asked`, and when every song of the item is, `409` `asked`. A later `&x.mote=part` takes the word back. What was left out stays out |
 | `PUT /{token}/net/shared/{h}`, `…/{h}/{i}` | `{ "share": bool }`: leaves an item or a file out of every network's sharing, or puts it back. `{ "saved" }`: it holds at once, and `false` says that it is not on the disk yet. `409` `left-full` over 10,000, `artist-left`, `left-unreadable`; `500` `not-saved` |
-| `PUT /{token}/net/shared/artist` | `{ "artist", "share" }`: the same with everything by an artist, also what comes later. Capitals, spaces beside each other and the Unicode form of a letter do not matter. `409` `no-artist` for "Unknown Artist", the name shown for what has none: leave out the items |
+| `PUT /{token}/net/shared/artist` | `{ "artist", "share" }`: the same with everything by an artist, also what comes later: each file by its own artist, or by its item's. Capitals, spaces beside each other and the Unicode form of a letter do not matter. `409` `no-artist` for "Unknown Artist", the name shown for what has none: leave out the items |
 | `POST /{token}/net/shared/gone` | takes everything off the list of what was left out that is not here any more: `{ "dropped", "saved" }`. Artists stay. One torrent that is gone can be put back by its id too. What a network brought is out again only when the owner says so, once it is fetched anew |
 | `POST /{token}/net/shared/looked` | the owner has seen that what he had left out is lost: `204`, that file is set aside, and sharing goes on |
 
-`true` in these is only for a page on the bridge's own computer (`403` `not-this-computer`); to share less, any page may ask. `share` in a network's state is `on`, `why` (`null`, `unnamed`: no page has said what
-is music yet; `left-unread`: the file cannot be read for now; `left-unreadable`: it makes no sense, and the owner has to look), `saved`, and the numbers of the last list that was made (0 while `why` begins with `left`).
+`true` in these, `vouch`, `gone` and `looked` are only for a page on the bridge's own computer (`403` `not-this-computer`); to share less, any page may ask. `share` in a network's state is `on`, `why` (`null`, `unnamed`: no page has said what
+is music yet; `left-unread`: the file cannot be read for now; `left-unreadable`: it makes no sense, and the owner has to look), `saved` and `leftSaved` (above), and the numbers of the last list that was made (0 while `why` begins with `left`).
 
 A name is `Music\<artist>\<album> (<year>)\<title>.<ending>` and made of what the page gave alone. The bridge never puts a torrent's name, a path in it or a source's folder there; the page must not give them either.
 `\`, `/`, `:`, `<`, `>`, `|`, `?`, `*`, `"` and control characters become `-`, characters nobody sees go, and each part has at most 255 bytes. A part with an id in it, as 40 hex digits or a word of 32 letters, also with signs between them, is dropped.
-A name that Windows keeps for a device gets a `-`: `CON-`. Names of what is gone are forgotten within a minute.
+A name that Windows keeps for a device gets a `-`: `CON-`. Names of what is gone are forgotten within a minute. While `net-names.json` makes no sense no item has a name, so nothing is shared until the page has sent them again.
+
+Two known gaps. A magnet copied out of a Mote before 0.11 may lack a tracker without saying so; pasted, it counts as complete. And when `net-names.json` was damaged, an artist who was left out is only known by the name it had then: under a corrected name his songs are shared again.
 
 **Handles.** `nf_…` (a file), `nd_…` (a folder) and `np_…` (a source) are random and say nothing. One is good only for the `for` it was
 given to (22 characters of base64url, which the page makes anew for each plugin at each start; left out for the owner's own screens), for 2 hours
@@ -2171,7 +2174,7 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 - `name`: the computer's name (`COMPUTERNAME` / `HOSTNAME`, else the system's host name on macOS and
   Linux; `localhost` counts as none), at most 32 characters, without control, zero-width and
   text-direction characters.
-- `magnet`: the magnet link with the shareable trackers only (0.7.3, from 0.11 also `&x.mote=part`; see **Shareable** under
+- `magnet`: the magnet link with the shareable trackers only (0.7.3, from 0.11 also `&x.mote=all` or `=part`; see **Shareable** under
   `POST /t`). The trackers as stored (`original`) never leave the owner: a private tracker's passkey,
   credentials or an address on the owner's network are not in this list.
 - `addrs`: this machine's addresses now, Tailscale first; `bid` (0.10): its install id, the one its answer to a search
@@ -2909,8 +2912,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 ## On disk
 
 ```
-<data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.11 a torrent has "origin": {"all","asked"}: are its stored trackers
-                               all it has (null: nobody can tell), and which files another Mote asked for that the owner neither played nor kept. From 0.11 a file may hold "watched" (when it
+<data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.11 a torrent has "origin": {"all","asked","before","vouched"}: are its stored trackers
+                               all it has (null: nobody can tell), which files another Mote asked for that the owner neither played nor kept, of which nobody can tell, and did the owner vouch for it. From 0.11 a file may hold "watched" (when it
                                was watched to its end, unix seconds), and the index "marks" (since when the bridge keeps that)
                                and "marks_id" (what names them); an older bridge drops all three on its next save. From 0.8.0 it may hold
                                "parts": the keep directory's part files the bridge is copying (below), recorded

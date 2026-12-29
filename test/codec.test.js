@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  b64uEncode, b64uDecode, deflate, inflate, toHex, fromHex, parseMagnet, buildMagnet, trackersTold,
+  b64uEncode, b64uDecode, deflate, inflate, toHex, fromHex, parseMagnet, buildMagnet, trackersTold, copyOf,
   encodeShare, decodeShare, encodeLink, decodeLink, isLink, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS,
   libraryTrackers, LIBRARY_TRACKERS_MAX, shareTrackers
 } from '../js/codec.js'
@@ -63,10 +63,26 @@ describe('buildMagnet', () => {
     expect(trackersTold(m('part'))).toBe('part')
     expect(m('')).not.toHaveProperty('part')
     expect(trackersTold(m(''))).toBe('all')
+    expect(m('all')).toMatchObject({ all: true })
+    const none = told => buildMagnet({ hash: HASH, told })
+    expect(none('all')).not.toContain('x.mote') // the library lost them
+    expect(trackersTold(parseMagnet(none('none')))).toBe('none')
+    expect(parseMagnet(none('none') + '&x.mote=part')).not.toHaveProperty('all')
     expect(trackersTold(parseMagnet('magnet:?xt=urn:btih:' + HASH))).toBe('') // an id alone says nothing
     expect(trackersTold(parseMagnet('magnet:?xt=urn:btih:' + HASH + '&tr=a&tr.1=b'))).toBe('part')
   })
   it('omits name and trackers when absent', () => expect(buildMagnet({ hash: HASH })).toBe(`magnet:?xt=urn:btih:${HASH}`))
+})
+
+describe('copyOf', () => {
+  const T = 'udp://tracker.example.org:1337/announce'
+  const own = 'https://tracker.example.org/0123456789abcdef0123/announce'
+  const from = (told, trackers) => buildMagnet({ hash: HASH, trackers, told })
+  it('says that all are there only when the bridge says so', () => {
+    expect(copyOf([], from('all', [T]))).toEqual({ tr: [T], told: 'all' })
+    expect(copyOf([], from('none', []))).toEqual({ tr: [], told: 'none' })
+    for (const m of [undefined, '', from('', [T]), from('part', [T]), from('all', [T, own])]) expect(copyOf([T, own], m)).toEqual({ tr: [T], told: 'part' })
+  })
 })
 
 describe('libraryTrackers', () => {

@@ -677,6 +677,7 @@ impl Net {
                 None => f.whole().then(|| self.part(h, n)),
             },
             asked: false,
+            before: false,
         };
         let any = i.files.iter().any(|f| super::facts::music(&f.name));
         any.then(|| Holding {

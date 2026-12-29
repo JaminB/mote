@@ -31,6 +31,7 @@ pub fn join(to: Router<Arc<App>>) -> Router<Arc<App>> {
         .route("/{token}/net/shared/names", put(set_names).layer(names))
         .route("/{token}/net/shared/artist", put(artist).layer(small()))
         .route("/{token}/net/shared/looked", post(looked).layer(small()))
+        .route("/{token}/net/shared/vouch", post(vouch).layer(small()))
         .route("/{token}/net/shared/gone", post(gone).layer(small()))
         .route("/{token}/net/shared/{h}", put(item).layer(small()))
         .route("/{token}/net/shared/{h}/{i}", put(file).layer(small()))
@@ -58,7 +59,7 @@ fn torrent(app: &App, h: &str, e: &TorrentEntry, look: bool) -> Option<Holding> 
     let private = crate::store::shared::private(app, id);
     let tracker = crate::store::shared::own_tracker(e);
     let untold = crate::store::shared::untold(e);
-    let mut at = match look && !private && !tracker && !untold {
+    let mut at = match look && !private && !tracker {
         true => crate::store::shared::whole_files(&app.store, id, |id| {
             crate::store::session_bits(&app.session, id)
         }),
@@ -70,6 +71,7 @@ fn torrent(app: &App, h: &str, e: &TorrentEntry, look: bool) -> Option<Holding> 
         length: f.length,
         at,
         asked: asked(app, e, &id, i as u32),
+        before: crate::store::shared::before(e, i as u32),
     };
     Some(Holding {
         h: h.into(),
@@ -268,6 +270,63 @@ async fn artist(State(app): S, Own(own): Own, b: Bytes) -> Response {
         Ok(app.net.share.set_artist(text(&o, "artist")?, share))
     })
     .await
+}
+
+/// The owner vouches for one item, or for all that the page saw: `all` is what the summary said, and with anything new it is another.
+async fn vouch(State(app): S, Own(own): Own, b: Bytes) -> Response {
+    let go = async {
+        may(own, true)?;
+        let o = body(&b, &["h", "all"])?;
+        let one = o.contains_key("h");
+        if one == o.contains_key("all") {
+            return Err(no("h"));
+        }
+        let hs = match one {
+            true => vec![text(&o, "h")?.to_string()],
+            false => {
+                let l = list(&app).await;
+                let (items, all) = l.untold();
+                if text(&o, "all")? != all {
+                    return Err(No(409, "changed", None));
+                }
+                items.iter().cloned().collect()
+            }
+        };
+        let done = tokio::task::spawn_blocking(move || {
+            let mut n = 0;
+            for h in &hs {
+                match vouch_for(&app, h) {
+                    Ok(new) => n += usize::from(new),
+                    Err(no) if one => return Err(no),
+                    // it became one that he cannot vouch for
+                    Err(_) => {}
+                }
+            }
+            app.net.share.changed();
+            app.net.look_again();
+            Ok(json!({ "items": n }))
+        });
+        done.await.unwrap_or(Err(refused("not-saved")))
+    };
+    answer(go.await)
+}
+
+fn vouch_for(app: &App, h: &str) -> Result<bool, No> {
+    let unknown = || No(404, "unknown", None);
+    if !crate::cache::is_hex_hash(h) {
+        return Err(no("h"));
+    }
+    let id = Id20::from_str(h).map_err(|_| no("h"))?;
+    let e = app.store.entry(h).ok_or_else(unknown)?;
+    let songs = || (0..).zip(&e.files).filter(|(_, f)| music(&f.path));
+    // while the book of requests cannot be read, that is all of them
+    if songs().next().is_some() && songs().all(|(i, _)| asked(app, &e, &id, i)) {
+        return Err(No(409, "asked", None));
+    }
+    crate::store::shared::vouch(app, id).map_err(|word| match word {
+        "unknown" => unknown(),
+        _ => No(409, word, None),
+    })
 }
 
 /// Takes everything off the list of what was left out that is not here any more.

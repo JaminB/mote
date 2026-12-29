@@ -15,6 +15,7 @@ fn song(name: &str) -> Its {
         length: 100,
         at: None,
         asked: false,
+        before: false,
     }
 }
 
@@ -201,7 +202,9 @@ fn only_what_the_page_named_as_music_is_listed_under_the_names_it_gave() {
     ] {
         assert_eq!(l.find(no), None, "{no}");
     }
-    let v = s.summary(&l);
+    let mut v = s.summary(&l);
+    assert_eq!(v["untold"].take()["items"], 0);
+    v.as_object_mut().unwrap().remove("untold");
     assert_eq!(
         v,
         json!({ "albums": 1, "songs": 1, "bytes": 100, "left": 0, "why": null })
@@ -811,4 +814,200 @@ fn a_large_library_is_written_beside_those_who_only_ask() {
         );
         assert!(n > 10 && most < all.elapsed() / 4, "{most:?}");
     });
+}
+
+/// What only the owner's word can share is said apart, and never for what has another reason.
+#[test]
+fn what_nobody_can_tell_of_is_counted_apart_and_its_mark_is_of_these_songs_alone() {
+    let d = folder();
+    std::fs::create_dir_all(d.join("cache")).unwrap();
+    let s = load(&d);
+    both(&s);
+    let of = |with: &dyn Fn(&mut Holding)| {
+        let mut t = torrent(&d, A, &["one.flac", "two.flac"]);
+        with(&mut t);
+        vec![t, torrent(&d, B, &["one.flac", "two.flac"])]
+    };
+    let untold = |all: &[Holding]| {
+        let l = s.list(all.to_vec());
+        let v = s.summary(&l)["untold"].clone();
+        assert_eq!(v["all"], l.untold().1);
+        assert_eq!(v["items"], l.untold().0.len());
+        assert_eq!(v["bytes"], v["songs"].as_u64().unwrap() * 100);
+        (
+            v["items"].clone(),
+            v["albums"].clone(),
+            v["songs"].clone(),
+            v["all"].clone(),
+        )
+    };
+    let none = untold(&of(&|_| ()));
+    assert_eq!((&none.0, &none.2), (&json!(0), &json!(0)));
+    let all = of(&|t| t.untold = true);
+    assert_eq!(states(&s, &all), ["untold", "untold", "shared", "shared"]);
+    let two = untold(&all);
+    assert_eq!((&two.0, &two.1, &two.2), (&json!(1), &json!(1), &json!(2)));
+    let all = of(&|t| t.files[1].before = true);
+    assert_eq!(states(&s, &all), ["shared", "untold", "shared", "shared"]);
+    let one = untold(&all);
+    assert_eq!((&one.0, &one.2), (&json!(1), &json!(1)));
+    assert!(one.3 != two.3 && one.3 != none.3);
+    // each other reason goes before it, and then it is none of these
+    let is = |why: &str, with: &dyn Fn(&mut Holding)| {
+        let all = of(&|t| {
+            t.untold = true;
+            with(t);
+        });
+        assert_eq!(states(&s, &all)[0], why);
+        assert_eq!(
+            untold(&all[..1]).0,
+            if why == "private" || why == "tracker" {
+                0
+            } else {
+                1
+            },
+            "{why}"
+        );
+    };
+    is("private", &|t| t.private = true);
+    is("tracker", &|t| t.tracker = true);
+    is("asked", &|t| t.files[0].asked = true);
+    is("part", &|t| t.files[0].at = None);
+    is("other", &|t| {
+        std::fs::write(t.files[0].at.as_ref().unwrap(), [b'x'; 100]).unwrap()
+    });
+    let t = of(&|t| t.untold = true);
+    assert_eq!(s.set(&t[0], None, false), Ok(true));
+    assert_eq!(states(&s, &t)[..2], ["left", "left"]);
+    assert_eq!(untold(&t).0, 0);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// After names that make no sense no item has one, so nothing is shared until the page has sent them; who is left out stays out then.
+#[test]
+fn without_the_names_nothing_is_shared_and_an_artist_stays_out_when_they_come() {
+    let d = folder();
+    std::fs::create_dir_all(d.join("cache")).unwrap();
+    let s = load(&d);
+    both(&s);
+    assert_eq!(s.set_artist("Example Artist", false), Ok(true));
+    std::fs::write(d.join("data").join("net-names.json"), "{").unwrap();
+    let s = load(&d);
+    let all = [
+        torrent(&d, A, &["one.flac", "two.flac"]),
+        torrent(&d, B, &["one.flac", "two.flac"]),
+    ];
+    assert_eq!(states(&s, &all), ["other"; 4]);
+    let v = json!({ B: album("Other Artist", json!({ "0": "01 One", "1": "02 Two" })) });
+    assert_eq!(name(&s, v), Ok((1, true)));
+    assert_eq!(states(&s, &all), ["other", "other", "shared", "shared"]);
+    both(&s);
+    assert_eq!(states(&s, &all), ["left", "left", "shared", "shared"]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A discography: each file may say its own album, year and artist, and the rest comes from the item.
+#[test]
+fn a_file_may_have_an_album_and_an_artist_of_its_own() {
+    let d = folder();
+    std::fs::create_dir_all(d.join("cache")).unwrap();
+    let s = load(&d);
+    let three = ["one.flac", "two.flac", "three.flac"];
+    let all = [torrent(&d, A, &three)];
+    let of = |guest: &str| {
+        json!({ A: album("Example Artist", json!({
+            "0": "01 One",
+            "1": { "title": "01 Two", "album": "Second Album", "year": 2005 },
+            "2": { "title": "02/Three", "artist": guest } })) })
+    };
+    let name = |s: &Sharing, v: Value| {
+        let may = |_: &str| Some((all[0].clone(), Own::of([])));
+        s.name(parse_names(v.as_object().unwrap())?, may, |_| true)
+    };
+    let is = |guest: &str| {
+        vec![
+            json!("Music\\Example Artist\\Example Album (2001)\\01 One.flac"),
+            json!("Music\\Example Artist\\Second Album (2005)\\01 Two.flac"),
+            json!(format!(
+                "Music\\{guest}\\Example Album (2001)\\02-Three.flac"
+            )),
+        ]
+    };
+    name(&s, of("Guest")).unwrap();
+    assert_eq!(names(&s, &all), is("Guest"));
+    assert_eq!(s.summary(&s.list(all.to_vec()))["albums"], 3);
+    let s = load(&d);
+    assert_eq!(names(&s, &all), is("Guest"), "over a restart");
+
+    // by each file's own artist, and a corrected name brings back nothing and takes nothing else out
+    s.set_artist("guest", false).unwrap();
+    let left = ["shared", "shared", "left"];
+    assert_eq!(states(&s, &all), left);
+    assert_eq!(s.set(&all[0], Some(2), true), Err("artist-left"));
+    assert_eq!(s.set(&all[0], None, true), Ok(true), "its other songs");
+    name(&s, of("The Guest")).unwrap();
+    assert_eq!(states(&s, &all), left);
+    s.set_artist("guest", true).unwrap();
+    assert_eq!(states(&load(&d), &all), left);
+    s.set(&all[0], Some(2), true).unwrap();
+    assert_eq!(states(&s, &all), ["shared"; 3]);
+    // the artist of the item, where one song has another
+    s.set_artist("Example Artist", false).unwrap();
+    let most = ["left", "left", "shared"];
+    assert_eq!(states(&s, &all), most);
+    let mut v = of("The Guest");
+    v[A]["artist"] = json!("The Example");
+    name(&s, v).unwrap();
+    assert_eq!(states(&s, &all), most);
+    // its own artist goes, and it falls under the item's
+    s.set_artist("The Guest", false).unwrap();
+    name(
+        &s,
+        json!({ A: album("Third", json!({ "0": "One", "1": "Two", "2": "Three" })) }),
+    )
+    .unwrap();
+    assert_eq!(states(&s, &all), ["left"; 3]);
+    // of what is gone too
+    for h in ["Example Artist", "The Guest"] {
+        s.set_artist(h, true).unwrap();
+    }
+    s.set(&all[0], None, true).unwrap();
+    name(&s, of("Guest")).unwrap();
+    s.set_artist("Guest", false).unwrap();
+    s.tidy(|_| false);
+    name(&s, of("The Guest")).unwrap();
+    assert_eq!(states(&s, &all), left);
+
+    // the same rules for each field
+    let own = || Own::of(["Some.Group-Album", "Some.Group-Album/02 - Three.flac"]);
+    let v = json!({ B: album("X", json!({
+        "0": { "title": "02 - Three.flac", "album": "Some.Group-Album", "artist": "Unknown Artist" },
+        "1": { "title": "Two", "album": A, "artist": "a\\b" },
+        "2": { "album": "CON" } })) });
+    let may = |h: &str| Some((nothing(h), own()));
+    let v = parse_names(v.as_object().unwrap()).unwrap();
+    s.name(v, may, |_| true).unwrap();
+    assert_eq!(
+        names(&s, &[torrent(&d, B, &three)]),
+        [
+            "Music\\X\\Example Album (2001)\\Track 1.flac",
+            "Music\\a-b\\Example Album (2001)\\Two.flac",
+            "Music\\X\\CON- (2001)\\Track 3.flac"
+        ]
+    );
+    let long = "x".repeat(1025);
+    for (file, word) in [
+        (json!({ "title": "x", "disc": 1 }), "key"),
+        (json!({ "title": 1 }), "title"),
+        (json!({ "title": long }), "title"),
+        (json!({ "album": long }), "album"),
+        (json!({ "artist": ["x"] }), "artist"),
+        (json!({ "year": 1 }), "year"),
+        (json!(["x"]), "files"),
+        (json!(null), "files"),
+    ] {
+        let v = json!({ A: album("X", json!({ "0": file })) });
+        assert_eq!(name(&s, v).unwrap_err(), word);
+    }
+    let _ = std::fs::remove_dir_all(&d);
 }

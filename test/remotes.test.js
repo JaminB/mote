@@ -283,6 +283,16 @@ describe('checkListing: another bridge\'s list is hostile', () => {
     expect(l.dropped).toBe(1 + bad.length) // the duplicate too
   })
 
+  it('takes what the other Mote says of the trackers, and nothing from an older one', () => {
+    const m = `magnet:?xt=urn:btih:${HASH}`
+    const told = magnet => entryOf(checkListing({ v: 1, torrents: [torrent({ magnet })] }).torrents[0]).told
+    expect(told(m + '&tr=udp%3A%2F%2Ft%3A1&x.mote=all')).toBe('all')
+    expect(told(m + '&x.mote=all')).toBe('none')
+    expect(told(m + '&tr=udp%3A%2F%2Ft%3A1&x.mote=part')).toBe('part')
+    expect(told(m + '&tr=udp%3A%2F%2Ft%3A1')).toBeUndefined()
+    expect(told(m + '&tr=udp%3A%2F%2Ft%3A1'.repeat(33) + '&x.mote=all')).toBe('part') // not all of them are taken
+    expect(told('magnet:?xt=urn:btih:' + 'b'.repeat(40) + '&x.mote=all')).toBeUndefined()
+  })
   it('never follows a magnet that names another torrent', () => {
     const l = checkListing({ v: 1, torrents: [torrent({ magnet: 'magnet:?xt=urn:btih:' + 'b'.repeat(40) + '&tr=udp%3A%2F%2Fevil%3A1' })] })
     expect(l.torrents[0].trackers).toEqual([])

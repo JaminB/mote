@@ -799,10 +799,27 @@ async fn sharing_goes_by_the_sign_in_and_can_be_turned_off() {
     std::fs::create_dir_all(&block).unwrap();
     k.net.set_share(0, false).await.unwrap();
     assert_eq!(on(&k), false);
-    assert_eq!(now(&k)["share"]["saved"], false);
+    let v = &now(&k)["share"];
+    assert_eq!(
+        (&v["saved"], &v["leftSaved"]),
+        (&json!(false), &json!(true))
+    );
     std::fs::remove_dir_all(block.parent().unwrap()).unwrap();
     k.later(10_000);
     until("written", || file(&k)["account"]["share"] == false).await;
+    let saved = |k: &Kit| {
+        let v = now(k)["share"].clone();
+        (v["saved"].clone(), v["leftSaved"].clone())
+    };
+    until("said", || saved(&k) == (json!(true), json!(true))).await;
+    // the list of what is left out is another file, and said apart
+    let block = k.dir.join("data/net-left.json.tmp/x");
+    std::fs::create_dir_all(&block).unwrap();
+    assert_eq!(k.net.share.set_artist("Example", false), Ok(false));
+    assert_eq!(saved(&k), (json!(true), json!(false)));
+    std::fs::remove_dir_all(block.parent().unwrap()).unwrap();
+    k.net.share.tend_now();
+    assert_eq!(saved(&k), (json!(true), json!(true)));
 
     // turned off while another login waits for its answer: it holds for that one, and for the one that comes back
     k.net.set_share(0, true).await.unwrap();
