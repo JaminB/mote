@@ -108,6 +108,7 @@ const listeners = new Set()
 const errorListeners = new Set()
 const stampListeners = new Set()
 const pushedListeners = new Set()
+const watchedListeners = new Set()
 const pushedTold = new Set() // ids of lists the listeners heard of: once each, until it has a place again
 export const onChange = fn => { listeners.add(fn); return () => listeners.delete(fn) }
 export const onError = fn => { errorListeners.add(fn); return () => errorListeners.delete(fn) }
@@ -115,6 +116,9 @@ export const onError = fn => { errorListeners.add(fn); return () => errorListene
 export const onStamp = fn => { stampListeners.add(fn); return () => stampListeners.delete(fn) }
 /** fn(names): these playlists were stored, and the growing library took their room: they are only in memory now. Told once for each list. */
 export const onPushedOut = fn => { pushedListeners.add(fn); return () => pushedListeners.delete(fn) }
+/** fn(h, idx, what): a player of this page is at a place (what: { t, d, over, replay }), or the owner marked the file by hand (true or false). Not what a sync brings, and never an item that is no torrent. For watchtell.js. */
+export const onWatched = fn => { watchedListeners.add(fn); return () => watchedListeners.delete(fn) }
+const tellWatched = (h, idx, what) => { if (items.get(h)?.nw == null) watchedListeners.forEach(fn => fn(h, idx, what)) }
 const emit = () => listeners.forEach(fn => fn())
 const fail = kind => errorListeners.forEach(fn => fn(kind))
 
@@ -1054,9 +1058,12 @@ export function setProgress (h, idx, t, d, { tail = null } = {}) {
     e.w = e.w || {}
     e.w[idx] = sec()
     changed(h)
+    tellWatched(h, idx, { t, d, over: true, replay: false })
   } else {
+    const replay = !!e.w?.[idx] && !e.pos[idx]
     e.pos[idx] = [Math.floor(t), Math.floor(d || 0), sec()]
     quiet(h)
+    tellWatched(h, idx, { t, d: finite(d) ? d : 0, over: false, replay })
   }
 }
 
@@ -1067,6 +1074,7 @@ export function setWatched (h, idx, on) {
   else delete e.w[idx]
   if (e.pos) delete e.pos[idx]
   changed(h)
+  tellWatched(h, idx, !!on)
 }
 
 export const setOverride = (h, idx, ov) => setOverrides([{ h, i: idx }], ov)

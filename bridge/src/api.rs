@@ -27,6 +27,7 @@
 //!   POST   /{token}/quit                  shut down cleanly, like Ctrl+C
 //!   POST   /{token}/update                update the installed program (signed releases only, update.rs)
 //!   POST   /{token}/pairing/rotate        a new token: every page pairs again
+//!   PUT    /{token}/t/{hash}/watched      files watched to the end, or not (store/watched.rs)
 //!   PUT    /{token}/viewing               this page's viewing lease: what its players show (viewers.rs)
 //!   GET|PUT /{token}/share                sharing this bridge's list with other bridges (share.rs)
 //!   POST   /{token}/share/links           a new share link (at most 8)
@@ -152,6 +153,10 @@ pub fn router(app: Arc<App>) -> Router {
             post(downloads_resume).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
         )
         .route("/{token}/t/{hash}/{idx}/have", get(have))
+        .route(
+            "/{token}/t/{hash}/watched",
+            put(tell_watched).layer(DefaultBodyLimit::max(store::watched::BODY_LIMIT)),
+        )
         .route("/{token}/t/{hash}/{idx}/mode", put(mode_one))
         .route(
             "/{token}/t/{hash}/{idx}/kept",
@@ -687,6 +692,30 @@ async fn library_one(State(app): S, Path((_t, id)): Path<(String, String)>) -> R
     }
 }
 
+/// What the page says was watched to its end, or is not watched after all (`store/watched.rs`).
+async fn tell_watched(
+    State(app): S,
+    Path((_t, hash)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    use store::watched::{held_open, parse_told};
+    let (id, _) = match parse_hash(&hash) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    let told = match parse_told(&body) {
+        Ok(t) => t,
+        Err(m) => return err(StatusCode::BAD_REQUEST, m),
+    };
+    let done = app
+        .store
+        .tell_watched(id, &told, now(), |i| held_open(&app, id, i));
+    match done {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 async fn have(State(app): S, Path((_t, hash, idx)): Path<(String, String, usize)>) -> Response {
     let (_, hx) = match parse_hash(&hash) {
         Ok(h) => h,
@@ -769,6 +798,7 @@ async fn serve(
         app.store.touch(&hx);
     }
     let act = app.store.activity(id, idx);
+    let tv_read = renderer.then(|| store::RendererRead::new(&act));
     // Held until the reader is registered (or this request ends): a tracker refresh must not
     // take away the handle this request is about to read from.
     let opening = store::Opening::new(&act);
@@ -836,6 +866,9 @@ async fn serve(
             }
         },
     };
+    if how != Reader::Peek {
+        app.store.read_by_player(id, idx, start);
+    }
     let n = if len == 0 { 0 } else { end - start + 1 };
     let mut reader = reader;
     if start > 0 && reader.seek(SeekFrom::Start(start)).await.is_err() {
@@ -878,6 +911,7 @@ async fn serve(
     let mut res = if renderer {
         let a = app.clone();
         Response::new(Body::from_stream(chunks.map(move |c| {
+            let _open = &tv_read;
             a.seen.store(now(), Ordering::Relaxed);
             c
         })))
@@ -1322,6 +1356,7 @@ fn info_json(app: &App, own: bool) -> Value {
         "incoming": incoming,
         "health": health_json(app),
         "fromMotes": app.pull.bridge_json(),
+        "watched": app.store.marks_id(), // it takes `PUT /t/{hash}/watched`
         "meet": meet_json(app),
         "door": app.door.as_ref().map(|d| d.lock().unwrap().json()),
         "gate": app.gate.full(own),
@@ -4545,6 +4580,7 @@ mod tests {
         let app = Router::new()
             .route("/{token}/viewing", put(|| async { StatusCode::NO_CONTENT }))
             .route("/{token}/door", put(|| async { "{}" }))
+            .route("/{token}/t/{hash}/watched", put(|| async { "" }))
             .route("/{token}/quit", post(|| async { StatusCode::ACCEPTED }))
             .route("/{token}/update", post(|| async { StatusCode::ACCEPTED }))
             .route(
@@ -4595,6 +4631,10 @@ mod tests {
         for (m, route) in [
             (Method::PUT, "viewing"),
             (Method::PUT, "door"),
+            (
+                Method::PUT,
+                "t/08ada5a7a6183aae1e09d831df6748d566095a10/watched",
+            ),
             (Method::POST, "quit"),
             (Method::POST, "update"),
             (Method::POST, "pairing/rotate"),

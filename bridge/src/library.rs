@@ -1,5 +1,6 @@
 //! The page's library, mirrored in the bridge's data directory so every browser that pairs
-//! with this bridge converges on one library. The bridge does not interpret the documents:
+//! with this bridge converges on one library. This module does not interpret the documents
+//! (`store/watched.rs` looks into one for `w` and `pos`, never to believe it alone):
 //! it reads only `h` (id), `u` (last change, ms since the epoch) and `x` (tombstone), and
 //! keeps every item's JSON text as the page sent it (whitespace outside strings removed).
 //! Merge rule: last writer wins per item, by `u`; ties keep the stored copy.
