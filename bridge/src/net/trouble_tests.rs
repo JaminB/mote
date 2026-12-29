@@ -825,3 +825,41 @@ async fn a_number_too_large_for_its_place_is_none() {
         (&Value::Null, &Value::Null)
     );
 }
+
+/// After a start both files of the album are missing, and one save of its record is for both.
+#[tokio::test]
+async fn an_item_whose_files_are_gone_is_saved_once_for_all() {
+    let k = Kit::on().await;
+    let r = k.find("flac").await;
+    let rows = r["items"].as_array().unwrap();
+    let ask = Ask::Handles {
+        who: Asker::default(),
+        folder: None,
+        files: rows
+            .iter()
+            .map(|r| r["file"].as_str().unwrap().into())
+            .collect(),
+        count: rows.len(),
+        size: rows.iter().map(|r| r["size"].as_u64().unwrap()).sum(),
+    };
+    let v = k.net.make(ask, Mode::Warm, u64::MAX).await.unwrap();
+    let h = v["infoHash"].as_str().unwrap().to_string();
+    until("whole", || {
+        (0..2).all(|i| k.file(&h, i)["complete"] == true)
+    })
+    .await;
+    until("free", || !pinned(&k.net, &h)).await;
+    k.beat.abort();
+    k.net.stop();
+    let at = k.dir.join("cache").join(&h);
+    for n in 0..2 {
+        std::fs::remove_file(at.join(format!("{n}.part"))).unwrap();
+    }
+    std::fs::create_dir(at.join("item.tmp")).unwrap();
+    let net = bridge(&k.fake, &k.gate, &k.dir, true);
+    let beat = beating(&net, &k.starved);
+    until("not written", || net.unwritten.load(Ordering::Relaxed) > 0).await;
+    some().await;
+    assert_eq!(net.unwritten.load(Ordering::Relaxed), 1);
+    beat.abort();
+}
