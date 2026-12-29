@@ -594,6 +594,46 @@ pub(crate) mod tests {
         }
     }
 
+    /// The list (`remotes::fetch_sealed`): the first request goes to one address, the second to the other.
+    #[tokio::test]
+    async fn a_stranger_at_one_address_does_not_end_the_list_either() {
+        type M = State<(Arc<AtomicUsize>, [u16; 2])>;
+        // 200: the list; 201: a 200 that nobody sealed
+        async fn list(State((n, says)): M, RawQuery(q): RawQuery) -> (StatusCode, Vec<u8>) {
+            let q = q.unwrap();
+            let n12 = q.strip_prefix("n=").unwrap().split('&').next().unwrap();
+            let l = br#"{"v":1,"torrents":[]}"#.to_vec();
+            match says[n.fetch_add(1, Ordering::Relaxed)] {
+                200 => {
+                    let b = crate::nearby::seal(&SECRET, "p0000001", n12, l).unwrap();
+                    (StatusCode::OK, b)
+                }
+                201 => (StatusCode::OK, l),
+                code => (StatusCode::from_u16(code).unwrap(), vec![]),
+            }
+        }
+        for (says, want) in [
+            ([404, 200], None),
+            ([201, 200], None),
+            ([500, 200], None),
+            ([404, 404], Some(RelayErr::Refused)),
+            ([404, 201], Some(RelayErr::Refused)),
+            ([201, 404], Some(RelayErr::Refused)),
+            ([201, 500], Some(RelayErr::BadAnswer)),
+        ] {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut h = host_at(l.local_addr().unwrap().port(), SECRET, "p0000001");
+            h.alt = Some(h.ip);
+            let r = Router::new()
+                .route("/pair/p0000001/list", get(list))
+                .with_state((Arc::default(), says));
+            tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
+            let to = Scope::TestLoopback;
+            let got = remotes::fetch_sealed(to, &h, None, None, Duration::from_secs(4)).await;
+            assert_eq!(got.err(), want, "{says:?}");
+        }
+    }
+
     #[tokio::test]
     async fn nothing_is_sent_to_a_mote_that_was_taken_away() {
         // it answers that it was too soon: the next try would come after 1.1 s

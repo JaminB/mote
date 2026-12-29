@@ -802,8 +802,9 @@ pub async fn fetch_any(
 }
 
 /// The list of a bridge that allowed this one, sealed on the way: asked for with a MAC under the
-/// pair's key, opened and checked here. Anything not made with that key is a bad answer. `within`
-/// covers both addresses and the second try. -> the list and the address it came from.
+/// pair's key, opened and checked here. Anything not made with that key is a bad answer, and like a
+/// 404, which anybody can give, it counts only when the other address gave no list either (as in `send_want`).
+/// `within` covers both addresses and the second try. -> the list and the address it came from.
 pub async fn fetch_sealed(
     scope: Scope,
     h: &crate::nearby::Host,
@@ -812,19 +813,31 @@ pub async fn fetch_sealed(
     within: Duration,
 ) -> Result<(Vec<u8>, Ipv4Addr), RelayErr> {
     let addrs = attempts(h.ip, h.alt, tailscale);
-    first_of(&addrs, within, |ip| async move {
-        match sealed_once(scope, h, ip, etag, within).await {
-            // one request a second per pair: two pages asked at once
-            Err(None) => {
+    // what came instead of a list: a 404 goes before anything else
+    let other = std::sync::Mutex::new(None);
+    let got = first_of(&addrs, within, |ip| {
+        let other = &other;
+        async move {
+            let mut r = sealed_once(scope, h, ip, etag, within).await;
+            if matches!(r, Err(None)) {
+                // one request a second per pair: two pages asked at once
                 tokio::time::sleep(Duration::from_millis(1100)).await;
-                sealed_once(scope, h, ip, etag, within)
-                    .await
-                    .map_err(|e| e.unwrap_or(RelayErr::Unreachable))
+                r = sealed_once(scope, h, ip, etag, within).await;
             }
-            r => r.map_err(|e| e.unwrap_or(RelayErr::Unreachable)),
+            r.map_err(|e| match e.unwrap_or(RelayErr::Unreachable) {
+                e if no_answer(&e) => e,
+                e => {
+                    let mut o = other.lock().unwrap();
+                    if *o != Some(RelayErr::Refused) {
+                        *o = Some(e);
+                    }
+                    RelayErr::Unreachable
+                }
+            })
         }
     })
-    .await
+    .await;
+    got.map_err(|e| other.into_inner().unwrap().unwrap_or(e))
 }
 
 /// `Err(None)`: asked too soon.
