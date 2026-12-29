@@ -9,6 +9,7 @@ pub(super) fn file(mode: Mode, held: bool, kept: bool) -> FileEntry {
         mode,
         kept: kept.then(|| "a.mkv".into()),
         held,
+        watched: None,
     }
 }
 

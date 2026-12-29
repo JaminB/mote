@@ -1711,6 +1711,7 @@ pub async fn delete_kept(app: &Arc<App>, hx: &str, i: usize) -> Result<(), Fail>
                 t.files[i].kept = None;
                 t.files[i].mode = Mode::Stream;
             }
+            app.store.unwatch(hx, &[i]);
             app.store.clear_holds(hx, &[i]);
             app.store.mark_dirty();
             Ok(())
