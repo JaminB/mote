@@ -121,8 +121,14 @@ impl Shares {
             .map(|l| l.id.as_str())
     }
 
+    /// What a request to share says about the first link, before `on` is set. Only one that turns sharing on from off
+    /// takes the owner's "none" back: while it is on or waits, a request without the field is an older page's.
+    pub fn ask_link(&mut self, link: bool) {
+        self.no_link = !link || (self.on && self.no_link);
+    }
+
     /// Sharing is open at `port`: on from now on. The first link is made here (`make`: its id and key) if there is
-    /// none, unless the owner wanted none. `link`: what a request says about it now, `None` at a start.
+    /// none, unless the owner wanted none. `link`: what a request says about it now (`ask_link`), `None` at a start.
     pub fn opened(
         &mut self,
         port: u16,
@@ -130,8 +136,10 @@ impl Shares {
         now: u64,
         make: impl FnOnce() -> Result<(String, String), String>,
     ) -> Result<(), String> {
+        if let Some(l) = link {
+            self.ask_link(l);
+        }
         (self.on, self.port) = (true, Some(port));
-        self.no_link = link.map_or(self.no_link, |l| !l);
         if self.links.is_empty() && !self.no_link {
             let (id, key) = make()?;
             let _ = self.add_link(id, key, now);
@@ -1004,6 +1012,17 @@ pub(crate) mod tests {
             assert_eq!(got, (count, no_link), "{had} {was} {link:?}");
             assert_eq!(Shares::parse_file(&s.file_bytes()).unwrap(), s);
         }
+        // on already (it waits): only a request from off takes "none" back
+        let mut s = Shares {
+            on: true,
+            no_link: true,
+            ..Shares::default()
+        };
+        s.opened(6683, Some(true), 5, made).unwrap();
+        assert!(s.no_link && s.links.is_empty());
+        s.on = false;
+        s.opened(6683, Some(true), 5, made).unwrap();
+        assert!(!s.no_link && s.links.len() == 1);
         let mut s = Shares::default();
         assert!(s.opened(6683, None, 5, || Err("no random".into())).is_err());
     }

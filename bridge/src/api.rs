@@ -2298,7 +2298,8 @@ async fn share_put(
             let saved = crate::share::commit(
                 &mut *cell.lock().unwrap(),
                 |x| {
-                    (x.on, x.no_link) = (true, !link);
+                    x.ask_link(link);
+                    x.on = true;
                     Ok(())
                 },
                 |x| save_shares(&app, x),
@@ -5298,7 +5299,7 @@ mod tests {
             (&json!(false), &json!(true))
         );
         assert!(shown["waiting"] == "port" || shown["waiting"] == "network");
-        // without a link: kept with the wish, for when it opens; the last request counts
+        // without a link: kept with the wish, for when it opens
         let no_link = || app.shares.as_ref().unwrap().lock().unwrap().no_link;
         assert!(!no_link());
         let bare = r#"{"on":true,"wait":true,"link":false}"#;
@@ -5309,7 +5310,11 @@ mod tests {
         assert_ne!(put(r#"{"on":true}"#).await.status(), StatusCode::OK);
         assert!(no_link(), "a request that failed changed nothing");
         assert_eq!(put(r#"{"on":true,"wait":true}"#).await.status(), 200);
-        assert!(!no_link(), "an older page's");
+        assert!(no_link(), "it was never off: an older page's request");
+        assert_eq!(put(r#"{"on":false}"#).await.status(), 200);
+        assert!(no_link());
+        assert_eq!(put(r#"{"on":true,"wait":true}"#).await.status(), 200);
+        assert!(!no_link(), "from off");
         assert_eq!(put(r#"{"on":true,"link":1}"#).await.status(), 400);
         // and it can be taken back
         assert_eq!(put(r#"{"on":false}"#).await.status(), StatusCode::OK);

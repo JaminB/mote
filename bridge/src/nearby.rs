@@ -1079,11 +1079,8 @@ impl Data {
                 .map(|n| n.as_str().filter(|n| cidr_ok(n)).map(str::to_string))
                 .collect::<Option<_>>()
                 .ok_or("bad network")?,
-            // none in a file from before 0.11
-            brief: match m.get("brief") {
-                None | Some(Value::Null) => None,
-                Some(b) => Some(parse_brief(b).ok_or("bad time to be visible for")?),
-            },
+            // none in a file from before 0.11; one that cannot be read is none: hidden, and no reason to lose the pairs
+            brief: m.get("brief").and_then(parse_brief),
             pairs: list("pairs")?
                 .iter()
                 .map(parse_pair)
@@ -3802,6 +3799,17 @@ mod tests {
             ("\"stream\": true", "\"stream\": null"),
             ("\"new\": true", "\"new\": 1"),
             ("k0000001", "p0000001"),
+        ] {
+            let bad = ok.replacen(what, with, 1);
+            assert_ne!(bad, ok, "{what}");
+            assert!(
+                Data::parse_file(bad.as_bytes()).is_err(),
+                "{what} -> {with}"
+            );
+        }
+        assert!(Data::parse_file(b"garbage").is_err());
+        // a `brief` that cannot be read (a later version's, or damaged) is none, and costs nothing else
+        for (what, with) in [
             ("10.2.0.0/16", "10.2.0.7/16"),
             ("10.2.0.0/16", "203.0.113.0/24"),
             ("\"until\": 1600", "\"until\": 1601"),
@@ -3812,12 +3820,13 @@ mod tests {
         ] {
             let bad = ok.replacen(what, with, 1);
             assert_ne!(bad, ok, "{what}");
-            assert!(
-                Data::parse_file(bad.as_bytes()).is_err(),
-                "{what} -> {with}"
-            );
+            let kept = Data {
+                brief: None,
+                ..full_data()
+            };
+            let read = Data::parse_file(bad.as_bytes()).unwrap();
+            assert!(read == kept, "{what} -> {with}");
         }
-        assert!(Data::parse_file(b"garbage").is_err());
         // a file from before 0.9 has no `stream`: it loads, with streaming off
         let old = ok.replacen(",\n      \"stream\": true", "", 1);
         assert!(!old.contains("stream"), "{old}");

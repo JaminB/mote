@@ -2277,7 +2277,9 @@ Answers like `GET`.
 open, and by whichever of its two clocks (its own run's and the computer's) is there first. A restart inside the time keeps the rest;
 after it nothing is left. The last such request counts. It changes nothing else: networks made visible without an end stay so, and
 where this bridge is visible without an end already the request changes nothing (`left` stays `null`). Hiding, `here` without `for`, and
-stopping sharing end it. A request already on the owner's screen goes on after the end, as after hiding. A bridge before 0.11 answers `400`.
+stopping sharing end it. A request begun before the end goes on after it, as after hiding. Another
+network with the same addresses counts as the same one. If the computer's clock was set back while the bridge was off, at most 11 minutes
+are left. A bridge before 0.11 answers `400`.
 
 After an update from 0.6 a bridge is not visible until its owner says so.
 
