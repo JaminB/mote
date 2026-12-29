@@ -108,7 +108,8 @@ enum Heard {
 
 impl Changes {
     pub fn over(s: OwnedFd, counts: fn(&[u8]) -> bool) -> Option<Changes> {
-        let from = AsyncFd::new(s).ok()?;
+        // SAFETY: it owns the open socket, and nothing here takes it out, swaps or closes it before `Changes` ends
+        let from = unsafe { AsyncFd::register(s) }.ok()?;
         Some(Changes { from, counts })
     }
 
