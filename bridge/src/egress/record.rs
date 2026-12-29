@@ -314,9 +314,8 @@ fn there_is(asked: std::io::Result<()>) -> Result<bool, Bad> {
 fn at_hand(dir: &Path) -> bool {
     let whole = std::path::absolute(dir).ok();
     let there = whole.as_deref().and_then(crate::space::existing);
-    there
-        .and_then(|d| std::fs::canonicalize(d).ok())
-        .is_some_and(|d| d.is_dir())
+    // not by `canonicalize`: some drives that work well have no name it could give (a RAM disk)
+    there.is_some_and(|d| std::fs::metadata(d).is_ok_and(|m| m.is_dir()))
 }
 
 /// What stands in `dir`.
@@ -432,7 +431,8 @@ fn set_aside(dir: &Path, now: u64) -> std::io::Result<String> {
 
 /// `true`: it was not there before.
 fn witness(dir: &Path) -> std::io::Result<bool> {
-    if there(&dir.join(HELD)) == Ok(true) {
+    // one that cannot be told is not "not there": `save` would take it away again as its own
+    if there(&dir.join(HELD)).map_err(|_| std::io::Error::other("unreadable"))? {
         return Ok(false);
     }
     put(dir, HELD, b"").map(|()| true)
@@ -457,7 +457,7 @@ fn over(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
     const REPLACE_EXISTING: u32 = 1;
     const WRITE_THROUGH: u32 = 8;
     // `\\?\` paths, which may be of any length
-    let dir = std::fs::canonicalize(dir)?;
+    let dir = std::fs::canonicalize(dir).or_else(|_| std::path::absolute(dir))?;
     let wide = |name: &str| -> Vec<u16> {
         let p = dir.join(name);
         p.as_os_str().encode_wide().chain([0]).collect()
