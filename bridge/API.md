@@ -2343,9 +2343,11 @@ What the bridge does with a request:
 - One that gets nothing for 5 minutes, without a pause, lets another that waits go first, and comes back later.
 - It never keeps a file, and never starts one that the owner paused.
 - It starts only if there is room. For it the bridge clears what was asked for before, and torrents of the owner's only where every file is known to be watched to
-  the end; if the disk does not get freer by at least half of that, or it would take more than the request needs and one torrent, the request ends as `full`.
+  the end. If that would take more than the request needs and one torrent, the request ends as `full`. So does it if two readings of the disk show less than
+  half of what went: then nothing more is cleared for the disk, for any request, for a day or until clearly more is free (1 GiB, or half of what went if that
+  is more), over restarts too.
 - It waits (`held`) while the owner watches something that is not whole, and while a download of the owner's own (warm, or to be kept) goes on: one
-  that got nothing for 60 s does not count until something comes again.
+  that got less than 1 MiB in 60 s does not count until it does again.
 - A file that lies between others in a torrent of the owner's is cleared by a hole in it. On a disk that can make none (exFAT, for example) it stays, still
   as asked for.
 - When the cache is over its limit, or its disk has less than 2 GiB free, what was asked for goes first.

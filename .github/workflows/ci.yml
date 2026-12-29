@@ -135,7 +135,7 @@ jobs:
           workspaces: bridge
       # what is for macOS only is seen by no other clippy
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: 'cargo test --locked -- egress::'
+      - run: 'cargo test --locked -- egress:: store::hole'
 
   # Publishes the static page to GitHub Pages once every check has passed, on main only.
   deploy:

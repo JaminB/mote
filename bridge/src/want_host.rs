@@ -103,44 +103,70 @@ pub enum Shut {
     Slow,
 }
 
-/// What was cleared for one request, so that a disk that does not get freer for it (snapshots, another program that
-/// fills it) does not cost everything that was watched.
+/// What was cleared for one request: never more in all than it needs and one torrent.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spent {
     need: u64,
     sum: u64,
     most: u64,
-    /// Since the disk said `free`.
-    round: u64,
-    free: Option<u64>,
 }
 
 impl Spent {
-    /// May these go too, of so many bytes each? Not if the disk shows less than half of what went last, and never more
-    /// in all than the request needs and one torrent. `free`: what the disk says now, `need`: what is still to come.
-    pub fn allows(&mut self, goes: &[u64], need: u64, free: Option<u64>) -> bool {
-        if let (Some(was), Some(now)) = (self.free, free) {
-            if now.saturating_sub(was) < self.round.div_ceil(2) {
-                return false;
-            }
-        }
+    /// May these go too, of so many bytes each? `need`: what is still to come.
+    pub fn allows(&mut self, goes: &[u64], need: u64) -> bool {
         let sum = goes.iter().fold(0u64, |s, b| s.saturating_add(*b));
         if self.sum == 0 {
             // the first choice is no larger than needed: without its last it was too little
             self.need = need.max(sum - goes.last().unwrap_or(&0));
         }
         let most = goes.iter().fold(self.most, |m, b| m.max(*b));
-        if self.sum.saturating_add(sum) > self.need.saturating_add(most) {
-            return false;
-        }
-        (self.round, self.free) = (0, free);
-        true
+        self.sum.saturating_add(sum) <= self.need.saturating_add(most)
     }
 
     pub fn went(&mut self, bytes: u64) {
         self.sum = self.sum.saturating_add(bytes);
-        self.round = self.round.saturating_add(bytes);
         self.most = self.most.max(bytes);
+    }
+}
+
+/// What was cleared for the disk since it said `free`, whatever request it was for. Until the disk has answered nothing
+/// more goes, so that one that does not get freer (snapshots, another program that fills it) costs one round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Round {
+    free: u64,
+    pub bytes: u64,
+    /// One reading showed too little. Some file systems free what is deleted a little later.
+    again: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Freed {
+    Yes,
+    AskAgain(Round),
+    No,
+}
+
+impl Round {
+    pub fn new(free: u64) -> Round {
+        Round {
+            free,
+            bytes: 0,
+            again: false,
+        }
+    }
+
+    /// `free`: by a reading from after it. At least half of what went must show.
+    pub fn freed(self, free: u64) -> Freed {
+        if free.saturating_sub(self.free) >= self.bytes.div_ceil(2) {
+            return Freed::Yes;
+        }
+        match self.again {
+            true => Freed::No,
+            false => Freed::AskAgain(Round {
+                again: true,
+                ..self
+            }),
+        }
     }
 }
 
@@ -158,6 +184,8 @@ pub struct Host {
     pub cleared: Mutex<Option<Instant>>,
     /// Per line that has not begun yet.
     pub spent: Mutex<HashMap<Rid, Spent>>,
+    /// Cleared, and the disk has not answered yet.
+    pub round: Mutex<Option<Round>>,
 }
 
 impl Host {
@@ -182,6 +210,7 @@ impl Host {
             wake: Notify::new(),
             cleared: Mutex::default(),
             spent: Mutex::default(),
+            round: Mutex::default(),
         }
     }
 
@@ -480,38 +509,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_disk_that_does_not_get_freer_ends_the_clearing() {
-        // it needs 50 and may cost that and one torrent
-        let clears = |goes: &[u64], after: u64| {
+    fn a_request_costs_no_more_than_it_needs_and_one_torrent() {
+        // it needs 50
+        let after = |goes: &[u64]| {
             let mut s = Spent::default();
-            assert!(s.allows(goes, 50, Some(10)));
+            assert!(s.allows(goes, 50));
             goes.iter().for_each(|b| s.went(*b));
-            (s, Some(after))
+            s
         };
-        let (mut s, free) = clears(&[40, 20], 39);
-        assert!(!s.allows(&[1], 50, free), "29 of 60");
-        let (mut s, free) = clears(&[40, 20], 40);
-        assert!(s.allows(&[20], 50, free), "half of it");
+        let mut s = after(&[40, 20]);
+        assert!(!s.allows(&[31], 50));
+        assert!(s.allows(&[20], 50));
         s.went(20);
-        assert!(s.allows(&[10], 50, Some(60)));
+        assert!(s.allows(&[10], 50));
         s.went(10);
-        assert!(!s.allows(&[1], 50, Some(100)), "50 and 40 went");
-        // one after the other, not all of it at once
-        let (mut s, _) = clears(&[40, 20], 0);
-        assert!(!s.allows(&[31], 50, Some(70)));
+        assert!(!s.allows(&[1], 50), "50 and 40 went");
         // a disk that is far too full may cost more than the request has, but not twice
         let mut s = Spent::default();
-        assert!(s.allows(&[40, 40, 40], 5, Some(0)));
+        assert!(s.allows(&[40, 40, 40], 5));
         (0..3).for_each(|_| s.went(40));
-        assert!(!s.allows(&[40], 5, Some(120)));
-        // where the disk says nothing the second rule stands alone
-        let mut s = Spent::default();
-        assert!(s.allows(&[50], 50, None));
-        s.went(50);
-        assert!(s.allows(&[50], 50, None));
-        s.went(50);
-        assert!(!s.allows(&[1], 50, None));
-        assert!(Spent::default().allows(&[], 0, None));
+        assert!(!s.allows(&[40], 5));
+        assert!(Spent::default().allows(&[], 0));
+    }
+
+    #[test]
+    fn the_disk_is_read_twice_before_it_did_not_get_freer() {
+        let round = Round {
+            bytes: 60,
+            ..Round::new(10)
+        };
+        assert_eq!(round.freed(40), Freed::Yes, "half of it");
+        let Freed::AskAgain(again) = round.freed(39) else {
+            panic!("one reading is not enough");
+        };
+        assert_eq!(again.freed(40), Freed::Yes, "it came a little later");
+        assert_eq!(again.freed(39), Freed::No);
+        assert_eq!(again.freed(0), Freed::No);
+        assert_eq!(Round::new(10).freed(10), Freed::Yes, "nothing went");
     }
 
     #[test]

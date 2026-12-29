@@ -2550,8 +2550,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   No page gives the permission and no Mote asks yet, and it was never run between two devices. The runner turns every 2 s and when a request came. Something new counts only
   once it is saved (`Host::change`); what already happened, or takes a permission away, counts at once and is saved again until it is (`Host::must`). Locks: `nearby`, then the
   book, then the index. A torrent's file details are looked for by its hash alone, and what was found is kept until the line starts or ends. Before something of the owner's
-  is cleared the bridge asks at that moment whether it is watched (`clear_one`). While a watched film is not whole, what was asked for counts as `stream` (`apply_as`). Beside the
-  owner's own warm files it runs side by side and shares the line with them. A disk that ran under `DISK_MARGIN` clears once per reading of the disk. The rules it keeps: `pick_evictions` clears the owner's torrents exactly as if nothing had been asked for, and what was asked
+  is cleared the bridge asks at that moment whether it is watched (`clear_one`). While a watched film is not whole, what was asked for counts as `stream` (`apply_as`). It waits
+  too while a download of the owner's own gets at least 1 MiB in 60 s (`HisFirst`). A disk that did not get freer, by two readings, is remembered for every request, in the book (`Stuck`). A disk that ran under `DISK_MARGIN` clears once per reading of the disk. The rules it keeps: `pick_evictions` clears the owner's torrents exactly as if nothing had been asked for, and what was asked
   for on top until the whole fits; in a torrent of the owner's only the asked files go (`Go::asked_only`), and of them only the
   pieces that lie wholly in them (`clear_lone_pieces`), so his file beside them stays whole. Whose the bytes are is kept once, per
   torrent and file, apart from the requests (`Mark` in `wants.rs`), and every sum is worked out from it: a request can end, be trimmed or be asked again

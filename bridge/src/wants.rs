@@ -60,6 +60,10 @@ const STILL_S: u64 = 300;
 const TICK_MAX_S: u64 = 60;
 /// How long the owner still sees a request that its asker took back, and at most how many of one device.
 pub const WITHDRAWN_S: u64 = 86_400;
+/// The disk did not get freer when something was cleared: for this long nothing more is cleared for it, or until so much
+/// more is free (`Stuck`).
+pub const STUCK_S: u64 = 86_400;
+pub const CLEARLY_MORE: u64 = 1 << 30;
 pub const WITHDRAWN: usize = LINES;
 const NAME_MAX: usize = 120;
 const FILES_MAX: usize = 64;
@@ -548,6 +552,15 @@ pub enum Next {
     Ended,
 }
 
+/// Something was cleared for the disk, and it did not get freer. It holds for every request, of every Mote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct Stuck {
+    /// What was free then, and how much more there must be.
+    free: u64,
+    more: u64,
+    at: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Wants {
     /// Oldest first.
@@ -555,6 +568,7 @@ pub struct Wants {
     marks: BTreeMap<[u8; 20], Mark>,
     /// What askers took back, and when, for the owner to see. It counts in nothing, and no asker hears of it.
     withdrawn: Vec<(u64, Line)>,
+    stuck: Option<Stuck>,
     asks: HashMap<String, VecDeque<u64>>,
     ticked: Option<u64>,
     /// Read from the file, until `settle`: till then nothing starts and nothing is undone, for an older bridge may
@@ -906,6 +920,7 @@ impl Wants {
                 (f, a.warm, a.back, a.goes, a.had, a.who.len()).hash(&mut o);
             }
         }
+        self.stuck.hash(&mut o);
         o.finish()
     }
 
@@ -1035,7 +1050,14 @@ impl Wants {
         for it in &mut items {
             it.asked = now(it.hash).unwrap_or(Asked::No);
         }
-        let clear = asked_room(&items, &need);
+        // more of it than the cache's limit asks for would go for a disk that does not get freer by it
+        let disk = Need {
+            limit: u64::MAX,
+            ..need
+        };
+        let for_disk = || asked_room(&items, &disk).is_none_or(|c| !c.is_empty());
+        let clear = asked_room(&items, &need)
+            .filter(|c| c.is_empty() || self.stuck.is_none() || !for_disk());
         self.lines[i].real = real_name(&d.name);
         self.lines[i].total = Some(total);
         let clear = match clear {
@@ -1087,6 +1109,27 @@ impl Wants {
                 files: fetch,
             },
         }
+    }
+
+    /// So much was cleared, and the disk, which says `free` now, did not get freer.
+    pub fn not_freer(&mut self, free: u64, went: u64, now: u64) {
+        let more = went.div_ceil(2).max(CLEARLY_MORE);
+        self.stuck = Some(Stuck {
+            free,
+            more,
+            at: now,
+        });
+    }
+
+    /// Does a reading, or the time, end that?
+    pub fn freer_now(&self, free: u64, now: u64) -> bool {
+        let over =
+            |s: Stuck| now.abs_diff(s.at) >= STUCK_S || free >= s.free.saturating_add(s.more);
+        self.stuck.is_some_and(over)
+    }
+
+    pub fn freer(&mut self) {
+        self.stuck = None;
     }
 
     /// It ends before anything was fetched for it. What earlier requests left here stays.
@@ -1629,7 +1672,7 @@ impl Wants {
         let marks: BTreeMap<String, &Mark> = self.marks.iter().map(|(h, m)| (hex(h), m)).collect();
         let gone = self.withdrawn.iter().map(|(at, l)| (*at, Stored::of(l)));
         let gone: Vec<(u64, Stored)> = gone.collect();
-        let v = json!({ "v": VERSION, "lines": lines, "withdrawn": gone, "marks": marks });
+        let v = json!({ "v": VERSION, "lines": lines, "withdrawn": gone, "marks": marks, "stuck": self.stuck });
         serde_json::to_vec(&v).unwrap_or_default()
     }
 
@@ -1641,6 +1684,7 @@ impl Wants {
             lines: Vec<Stored>,
             withdrawn: Vec<(u64, Stored)>,
             marks: BTreeMap<String, Mark>,
+            stuck: Option<Stuck>,
         }
         let f: File = serde_json::from_slice(b).map_err(|_| "not a book of requests")?;
         if f.v != VERSION {
@@ -1670,6 +1714,7 @@ impl Wants {
             lines,
             withdrawn,
             marks: marks.ok_or("bad mark")?,
+            stuck: f.stuck,
             unsettled: true,
             ..Wants::default()
         })
@@ -2451,6 +2496,61 @@ mod tests {
         assert_eq!(other.used(A), 60);
         let left = &other.book(A, true, Some(100))["room"];
         assert_eq!(left, &json!({ "of": 100, "left": 40 }));
+    }
+
+    #[test]
+    fn a_disk_that_did_not_get_freer_holds_for_every_request() {
+        let film = CacheItem {
+            hash: "0a",
+            bytes: 40,
+            last_used: 1,
+            pinned: false,
+            watched: true,
+            asked: Asked::No,
+            saving: false,
+        };
+        let items = [film];
+        let free = |disk: u64, limit| Room {
+            items: &items,
+            disk_free: Some(disk),
+            ..room(limit)
+        };
+        let next = |w: &Wants, pid: &str, r: &Room| {
+            let mut w = w.clone();
+            let rid = ask(&mut w, pid, 1);
+            w.start(&rid, false);
+            let n = w.details(&rid, &files(&[(30, 0)]), r);
+            (matches!(n, Next::Fetch { .. }), state(&w, &rid))
+        };
+        const FULL: (bool, State) = (false, State::No(Why::Full));
+        const GOES: (bool, State) = (true, State::Fetching(false));
+        let short = free(crate::cache::DISK_MARGIN, u64::MAX);
+        let mut w = Wants::default();
+        assert_eq!(next(&w, A, &short), GOES, "the film goes for it");
+        let was = w.outline();
+        w.not_freer(1000, 40, 5000);
+        assert_ne!(w.outline(), was, "so it is saved");
+        let w = again(&w);
+        for pid in [A, B] {
+            assert_eq!(next(&w, pid, &short), FULL);
+        }
+        // the cache's own limit needs no freer disk, and what fits needs nothing at all
+        let wide = crate::cache::DISK_MARGIN + 30;
+        assert_eq!(next(&w, A, &free(wide, 50)), GOES);
+        assert_eq!(next(&w, A, &free(wide - 1, 50)), FULL, "both");
+        assert_eq!(next(&w, A, &free(wide, u64::MAX)), GOES);
+        // it ends with clearly more room, or after a day
+        let more = 1000 + CLEARLY_MORE;
+        assert!(!w.freer_now(more - 1, 5000 + STUCK_S - 1));
+        assert!(w.freer_now(more, 5000) && w.freer_now(0, 5000 + STUCK_S));
+        assert!(w.freer_now(0, 5000 + 9 * STUCK_S));
+        let mut large = w.clone();
+        large.not_freer(1000, 4 * CLEARLY_MORE, 5000);
+        assert!(!large.freer_now(more, 5000) && large.freer_now(more + CLEARLY_MORE, 5000));
+        let mut w = w;
+        w.freer();
+        assert_eq!(next(&w, A, &short), GOES);
+        assert!(!w.freer_now(u64::MAX, u64::MAX));
     }
 
     #[test]
@@ -3908,7 +4008,7 @@ mod tests {
             let all = all.split(' ').map(String::from).collect::<BTreeSet<_>>();
             assert_eq!(keys(v), all);
         };
-        is(&v, "v lines withdrawn marks");
+        is(&v, "v lines withdrawn marks stuck");
         let l = "answered at done files free fresh h len pid ran real rid said state total why";
         is(&v["lines"][0], l);
         let m = &v["marks"][hex(&id(1).0)];

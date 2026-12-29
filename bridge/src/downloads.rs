@@ -54,13 +54,22 @@ impl Level {
     }
 }
 
-/// A download of the owner's that got nothing for this long does not hold up what other Motes asked for.
+/// A download of the owner's that got less than `HIS_LEAST` in this long does not hold up what other Motes asked for.
 pub const HIS_WAIT_S: u64 = 60;
+pub const HIS_LEAST: u64 = 1 << 20;
 
 /// The owner's own downloads go before what other Motes asked for, as long as they get something. One that has just
-/// begun counts as if it had. Per torrent: the bytes it had, and since when.
+/// begun counts as if it had.
 #[derive(Default, Debug)]
-pub struct HisFirst(std::collections::HashMap<[u8; 20], (u64, u64)>);
+pub struct HisFirst(std::collections::HashMap<[u8; 20], Got>);
+
+/// The bytes it had at that time, and whether it got enough before.
+#[derive(Debug)]
+struct Got {
+    had: u64,
+    at: u64,
+    on: bool,
+}
 
 impl HisFirst {
     /// `now`: seconds of a clock that never goes back. `open`: the torrents in which files of the owner's are being
@@ -69,12 +78,17 @@ impl HisFirst {
         self.0.retain(|h, _| open.iter().any(|(o, _)| o == h));
         let mut on = false;
         for (h, got) in open {
-            let e = self.0.entry(*h).or_insert((*got, now));
-            if *got > e.0 {
-                e.1 = now;
+            let e = self.0.entry(*h).or_insert(Got {
+                had: *got,
+                at: now,
+                on: true,
+            });
+            e.had = e.had.min(*got); // counted anew
+            let enough = got - e.had >= HIS_LEAST;
+            if enough || now.saturating_sub(e.at) >= HIS_WAIT_S {
+                (e.had, e.at, e.on) = (*got, now, enough);
             }
-            e.0 = *got;
-            on |= now.saturating_sub(e.1) < HIS_WAIT_S;
+            on |= e.on;
         }
         on
     }
@@ -203,7 +217,7 @@ impl Pressure {
     /// `secs` pass in which no download of the owner's gets anything.
     #[cfg(all(test, not(windows)))]
     pub fn his_wait(&mut self, secs: u64) {
-        self.his.0.values_mut().for_each(|(_, at)| *at -= secs);
+        self.his.0.values_mut().for_each(|g| g.at -= secs);
     }
 
     /// Between ticks (a lease or a read arrived): may raise `stream_first`, never counts waiting.
@@ -514,11 +528,23 @@ mod tests {
         assert!(on(1, &[(a, 5)]), "just begun");
         assert!(on(60, &[(a, 5)]));
         assert!(!on(61, &[(a, 5)]), "nothing for 60 s");
-        assert!(on(62, &[(a, 6)]), "and again");
-        assert!(on(121, &[(a, 6)]) && !on(122, &[(a, 6)]));
-        assert!(!on(123, &[(a, 2)]), "less is not more");
-        assert!(on(124, &[(a, 2), (b, 0)]), "another one began");
-        assert!(!on(125, &[(a, 2)]), "and is done");
+        let much = 5 + HIS_LEAST;
+        assert!(!on(62, &[(a, much - 1)]), "a little");
+        assert!(on(63, &[(a, much)]), "and again");
+        assert!(on(122, &[(a, much + 9)]) && !on(123, &[(a, much + 9)]));
+        assert!(!on(124, &[(a, 2)]), "less is not more");
+        assert!(on(125, &[(a, 2), (b, 0)]), "another one began");
+        assert!(!on(126, &[(a, 2)]), "and is done");
+        // 1 KB/s holds nobody up after the first minute, 20 KB/s does
+        for (rate, held) in [(1000, 60), (20_000, 400)] {
+            assert!(!on(200, &[]));
+            let mut held_at = |t: &u64| on(*t, &[(b, (t - 200) * rate)]);
+            assert_eq!(
+                (200..600).map(|t| held_at(&t)).filter(|h| *h).count(),
+                held,
+                "{rate}"
+            );
+        }
     }
 
     #[test]

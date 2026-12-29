@@ -131,6 +131,11 @@ impl Space {
         ok.then(|| self.cache.room(now).map(|r| r.free))
     }
 
+    /// When the last read that ended began.
+    pub fn cache_read_at(&self) -> Option<Instant> {
+        Some(self.cache.seen.lock().unwrap().last.as_ref()?.0)
+    }
+
     /// The same by a read that began at `since` or later; one is started if there is none.
     pub fn cache_room_since(&self, since: Instant, now: Instant) -> Option<(u64, u64)> {
         self.cache.start(now, |t| t < since);

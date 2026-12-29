@@ -9,7 +9,7 @@
 use super::*;
 use crate::{
     cache::{alone_have, clear_lone_pieces, pick_for_disk, shared_bytes, Asked, Go, DISK_MARGIN},
-    want_host::Host,
+    want_host::{Freed, Host, Round},
     wants::{Details, Known, Line, Next, Rid, Room, State, Undo, Want, Why},
 };
 
@@ -192,12 +192,14 @@ pub async fn run(app: Arc<App>) {
 
 /// One turn. -> the lines whose file details are to be found
 pub(super) async fn step(app: &App, host: &Host) -> Vec<Line> {
-    if host.read(|w| w.is_empty()) {
+    let idle = host.read(|w| w.is_empty());
+    if let (Some(s), true) = (&app.space, !idle || host.round.lock().unwrap().is_some()) {
+        s.refresh(std::time::Instant::now());
+        disk_says(app, host);
+    }
+    if idle {
         host.save_due(&app.store);
         return vec![];
-    }
-    if let Some(s) = &app.space {
-        s.refresh(std::time::Instant::now());
     }
     let held = held(app);
     let looks = |w: &crate::wants::Wants, rid: &Rid| {
@@ -591,6 +593,36 @@ async fn room_on_disk(app: &App, host: &Host) {
     }
 }
 
+/// What is free on the cache's disk, by a reading from after the last time something was cleared, and whether that made
+/// it freer. `None`: it is read soon, and until then nothing is cleared and nothing begins; `Some(None)`: not known.
+fn disk_says(app: &App, host: &Host) -> Option<Option<u64>> {
+    let Some(s) = &app.space else {
+        return Some(None);
+    };
+    let mut round = host.round.lock().unwrap();
+    let mut cleared = host.cleared.lock().unwrap();
+    let free = s.cache_free(*cleared, std::time::Instant::now())?;
+    let open = round.take();
+    if let Some(free) = free {
+        match open.map(|r| (r.bytes, r.freed(free))) {
+            Some((_, Freed::AskAgain(r))) => {
+                (*round, *cleared) = (Some(r), s.cache_read_at());
+                return None;
+            }
+            Some((went, Freed::No)) => {
+                logln!("Asked downloads: the disk did not get freer; nothing more is cleared for it now");
+                host.must(&app.store, |w| w.not_freer(free, went, now()));
+            }
+            Some((_, Freed::Yes)) | None => {
+                if host.read(|w| w.freer_now(free, now())) {
+                    host.must(&app.store, |w| w.freer());
+                }
+            }
+        }
+    }
+    Some(free)
+}
+
 /// Clears one thing of the cache for a request. What is the owner's goes only if the bridge knows at this moment that
 /// all of it is watched. -> done
 async fn clear_one(app: &App, host: &Host, go: &Go) -> bool {
@@ -833,13 +865,8 @@ async fn begin(app: &App, host: &Host, l: &Line, found: Option<&Found>) {
                 }
             },
         };
-        let disk_free = match &app.space {
-            Some(s) => match s.cache_free(*host.cleared.lock().unwrap(), std::time::Instant::now())
-            {
-                Some(free) => free,
-                None => return, // read soon
-            },
-            None => None,
+        let Some(disk_free) = disk_says(app, host) else {
+            return;
         };
         let asks = |n: &Mutex<crate::nearby::Nearby>| n.lock().unwrap().asks(&l.pid);
         let Some((_, own_limit)) = app.nearby.as_ref().and_then(asks) else {
@@ -889,7 +916,7 @@ async fn begin(app: &App, host: &Host, l: &Line, found: Option<&Found>) {
                 });
                 let mut spent = host.spent.lock().unwrap().get(&l.rid).copied();
                 let spent = spent.get_or_insert_default();
-                if !spent.allows(&goes, need, disk_free) {
+                if !spent.allows(&goes, need) {
                     logln!("Asked downloads: no room for {hx}, and nothing more is cleared for it");
                     host.must(&app.store, |w| w.fail(&l.rid, Why::Full));
                     return;
@@ -903,12 +930,23 @@ async fn begin(app: &App, host: &Host, l: &Line, found: Option<&Found>) {
                     if app.store.exiting() || held(app) || !host.read(looks) {
                         return;
                     }
+                    let here = || {
+                        let e = app.store.entry(&go.hash)?;
+                        Some(have_now(app, id_of(&go.hash)?, &e)?.iter().sum::<u64>())
+                    };
+                    let was = here();
                     if !clear_one(app, host, go).await {
                         return; // something changed meanwhile: from the beginning, at the next turn
                     }
+                    // what cannot be cut stayed
+                    let gone = was.zip(here()).map(|(was, is)| was.saturating_sub(is));
+                    let bytes = gone.map_or(bytes, |g| g.min(bytes));
                     spent.went(bytes);
                     host.spent.lock().unwrap().insert(l.rid, *spent);
-                    if disk_free.is_some() {
+                    if let Some(free) = disk_free {
+                        // whoever asked: until the disk has said what came of it nothing more goes
+                        let mut round = host.round.lock().unwrap();
+                        round.get_or_insert(Round::new(free)).bytes += bytes;
                         *host.cleared.lock().unwrap() = Some(std::time::Instant::now());
                     }
                 }
@@ -1888,32 +1926,91 @@ mod tests {
             let _ = std::fs::remove_dir_all(&d);
         }
 
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_disk_that_does_not_get_freer_costs_one_watched_torrent() {
-            let (d, mut app) = app("snapshots", 1 << 30).await;
-            let free = DISK_MARGIN + 10 * KB as u64;
-            let space = crate::space::Space::counting(move || (free, 0));
+        /// Three watched films of 40 KB, and a disk with 10 KB beside the margin and what `more` says.
+        async fn films(name: &str, more: Arc<AtomicU64>) -> (PathBuf, Arc<App>, Vec<Id20>) {
+            let (d, mut app) = app(name, 1 << 30).await;
+            let free = move || DISK_MARGIN + 10 * KB as u64 + more.load(Ordering::Relaxed);
+            let space = crate::space::Space::counting(move || (free(), 0));
             Arc::get_mut(&mut app).unwrap().space = Some(space);
-            let one = |n: u8, len: usize| ("x.mkv", vec![n; len * KB]);
             let mut ids = vec![];
             for n in 0..3 {
-                let (info, id) = info_of(&d, &[one(n, 40)]);
-                ids.push(owns(&app, &info, &[("x.mkv", &one(n, 40).1)]).await);
+                let film = [("x.mkv", vec![n; 40 * KB])];
+                let (info, id) = info_of(&d, &film);
+                ids.push(owns(&app, &info, &[("x.mkv", &film[0].1)]).await);
                 has_watched(&app, id, 5 + u64::from(n));
             }
-            let (info, id) = info_of(&d, &[one(7, 30)]);
+            (d, app, ids)
+        }
+
+        /// The disk is read again, as `n` readings after `t0`, and the runner has its turn.
+        async fn reads(app: &Arc<App>, t0: std::time::Instant, n: u32, infos: &[&[u8]]) {
+            let at = t0 + crate::space::EVERY * 2 * n;
+            app.space.as_ref().unwrap().refresh(at);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            turn(app, infos).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_disk_that_does_not_get_freer_costs_one_watched_torrent() {
+            let more = Arc::new(AtomicU64::new(0));
+            let (d, mut app, ids) = films("snapshots", more.clone()).await;
+            let of = |n: u8| info_of(&d, &[("x.mkv", vec![n; 30 * KB])]);
+            let (one, two, three) = (of(7), of(8), of(9));
+            let infos: [&[u8]; 3] = [&one.0, &two.0, &three.0];
+            asks(&app, A, one.1, Value::Null).await;
+            asks(&app, B, two.1, Value::Null).await;
+            let t0 = std::time::Instant::now();
+            reads(&app, t0, 0, &infos).await;
+            assert!(!app.store.entry(&hex(ids[0])).unwrap().cached);
+            reads(&app, t0, 1, &infos).await;
+            assert_ne!(state(&app, A, one.1), "no full", "it is read once more");
+            for n in 2..6 {
+                reads(&app, t0, n, &infos).await;
+            }
+            let left = |app: &App| {
+                assert_eq!(have(app, ids[1]), kb(&[40]));
+                assert_eq!(have(app, ids[2]), kb(&[40]));
+            };
+            assert_eq!(state(&app, A, one.1), "no full");
+            assert_eq!(state(&app, B, two.1), "no full");
+            left(&app);
+            // over a restart too
+            let book = Host::load(&d.join("index"), now()).map(Arc::new);
+            Arc::get_mut(&mut app).unwrap().wants = book;
+            crate::want_host::settle(&app, true);
+            asks(&app, A, three.1, Value::Null).await;
+            for n in 6..9 {
+                reads(&app, t0, n, &infos).await;
+            }
+            assert_eq!(state(&app, A, three.1), "no full");
+            left(&app);
+            // clearly more room, and it goes on
+            more.store(crate::wants::CLEARLY_MORE, Ordering::Relaxed);
+            asks(&app, B, three.1, Value::Null).await;
+            for n in 9..12 {
+                reads(&app, t0, n, &infos).await;
+            }
+            assert_eq!(state(&app, B, three.1), "fetching");
+            left(&app);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_disk_that_gets_freer_a_little_later_is_enough() {
+            let more = Arc::new(AtomicU64::new(0));
+            let (d, app, ids) = films("later", more.clone()).await;
+            let (info, id) = info_of(&d, &[("x.mkv", vec![7; 30 * KB])]);
             asks(&app, A, id, Value::Null).await;
             let t0 = std::time::Instant::now();
-            for n in 0..4 {
-                let at = t0 + crate::space::EVERY * 2 * n;
-                app.space.as_ref().unwrap().refresh(at);
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                turn(&app, &[&info]).await;
+            reads(&app, t0, 0, &[&info]).await;
+            reads(&app, t0, 1, &[&info]).await;
+            more.store(40 * KB as u64, Ordering::Relaxed);
+            for n in 2..4 {
+                reads(&app, t0, n, &[&info]).await;
             }
-            assert_eq!(state(&app, A, id), "no full");
+            assert_eq!(state(&app, A, id), "fetching");
             assert!(!app.store.entry(&hex(ids[0])).unwrap().cached);
             assert_eq!(have(&app, ids[1]), kb(&[40]));
-            assert_eq!(have(&app, ids[2]), kb(&[40]));
             let _ = std::fs::remove_dir_all(&d);
         }
 
@@ -1990,7 +2087,7 @@ mod tests {
             tick(&app).await;
             assert!(wants(id) && wants(hid));
             // his gets something again
-            app.store.set_fetched_base(hid, 5);
+            app.store.set_fetched_base(hid, 1 << 20);
             tick(&app).await;
             step(&app, &host(&app)).await;
             assert_eq!(state(&app, A, id), "fetching held");

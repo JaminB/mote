@@ -223,8 +223,11 @@ mod tests {
             assert_eq!(std::fs::read(&p).unwrap(), all);
         }
         make_sparse(&p);
-        // a disk that can have none changes nothing either
-        if can(&p) && punch(&p, 100_001, 900_001).is_ok() {
+        // a disk that can have none changes nothing either; those of CI, and Windows' own, can
+        let must = cfg!(windows) || std::env::var_os("CI").is_some();
+        let cut = can(&p) && punch(&p, 100_001, 900_001).is_ok();
+        assert!(cut || !must);
+        if cut {
             let now = std::fs::read(&p).unwrap();
             assert_eq!(now.len(), all.len());
             assert!(now[..100_001] == all[..100_001] && now[900_001..] == all[900_001..]);
