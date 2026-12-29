@@ -11,7 +11,8 @@ use super::Remote;
 use crate::cache::Mode;
 use crate::egress::Gate;
 use crate::testnet::flac;
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -223,4 +224,110 @@ async fn a_wrong_check_value_is_thrown_away_once() {
         r.await.unwrap().is_err(),
         "a read says so and does not wait"
     );
+}
+
+/// What a start after a crash at this moment would find of the only file.
+fn after_a_crash(k: &Kit, h: &str) -> Value {
+    let to = folder();
+    let (from, there) = (k.dir.join("cache").join(h), to.join("cache").join(h));
+    std::fs::create_dir_all(&there).unwrap();
+    for f in ["item.json", "0.part"] {
+        // the part may not be there
+        let _ = std::fs::copy(from.join(f), there.join(f));
+    }
+    let places = Places {
+        cache: to.join("cache"),
+        keep: to.join("keep"),
+        data: Some(to.join("data")),
+    };
+    let net = Net::new(Vec::new(), Gate::direct(&Default::default()), places);
+    net.item_json(h).unwrap()["files"][0].clone()
+}
+
+/// The end of a part that was begun anew makes it as long as the old one: the old record must be gone by then.
+#[tokio::test]
+async fn an_evicted_file_is_not_fetched_before_its_record_says_so() {
+    let k = kit(SIZE).await;
+    let h = k.film(Mode::Warm).await;
+    until("whole", || k.file(&h)["complete"] == true).await;
+    k.net.set_mode(&h, None, Mode::Stream, u64::MAX).unwrap();
+    *k.driver.most.lock().unwrap() = 1 << 20;
+    let opened = || k.driver.opened.lock().unwrap().len();
+    // whole a moment before its look has ended, and until then it is in use
+    until("free", || !k.net.sizes(&|_, _| false)[0].3).await;
+    let saves = k.net.no_saves();
+    assert!(k.net.evict(&h, &|_, _| false));
+    let far = (SIZE - 1000) as u64;
+    let mut r = k.net.read(&h, 0, far, true).unwrap();
+    let mut end = vec![0; 1000];
+    let early = tokio::time::timeout(Duration::from_secs(1), r.read_exact(&mut end)).await;
+    assert!(early.is_err(), "it was fetched already");
+    assert_eq!(opened(), 1);
+    assert_eq!(after_a_crash(&k, &h)["have"], 0);
+    drop(saves);
+    // before the 30 s after which a save that failed is tried again: nothing waits for a timer
+    let r = tokio::time::timeout(Duration::from_secs(25), r.read_exact(&mut end)).await;
+    r.unwrap().unwrap();
+    assert!(end == k.driver.bytes[SIZE - 1000..]);
+    let v = after_a_crash(&k, &h);
+    assert!(v["have"].as_u64().unwrap() <= (1 << 20) + 1000);
+    assert_eq!(v["complete"], false);
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_written_is_tried_again_before_the_fetch() {
+    let k = kit(1 << 20).await;
+    let h = k.film(Mode::Warm).await;
+    until("whole", || k.file(&h)["complete"] == true).await;
+    k.net.set_mode(&h, None, Mode::Stream, u64::MAX).unwrap();
+    let block = k.dir.join("cache").join(&h).join("item.tmp");
+    std::fs::create_dir(&block).unwrap();
+    until("evicted", || k.net.evict(&h, &|_, _| false)).await;
+    let mut r = k.net.read(&h, 0, 0, true).unwrap();
+    some().await;
+    assert_eq!(k.driver.opened.lock().unwrap().len(), 1);
+    std::fs::remove_dir(&block).unwrap();
+    // again and again: on a busy computer the save may fail only after the clock was moved
+    until("fetched", || {
+        k.net.ahead.fetch_add(31_000, Ordering::Relaxed);
+        k.driver.opened.lock().unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(r.read_u8().await.unwrap(), b'f');
+}
+
+/// A start found the part too short and believes nothing: the record has to say so too before there is a new one.
+#[tokio::test]
+async fn a_start_that_forgets_bytes_writes_it_down_before_the_fetch() {
+    let k = kit(1 << 20).await;
+    let h = k.film(Mode::Warm).await;
+    until("whole", || k.file(&h)["complete"] == true).await;
+    k.beat.abort();
+    k.net.stop();
+    std::fs::write(k.dir.join("cache").join(&h).join("0.part"), b"short").unwrap();
+    let places = Places {
+        cache: k.dir.join("cache"),
+        keep: k.dir.join("keep"),
+        data: Some(k.dir.join("data")),
+    };
+    let slot = Slot {
+        driver: k.driver.clone(),
+        login: None,
+    };
+    let net = Net::new(vec![slot], Gate::direct(&Default::default()), places);
+    assert_eq!(net.item_json(&h).unwrap()["files"][0]["have"], 0);
+    let saves = net.no_saves();
+    let beat = beating(&net, &Arc::default());
+    until("ready", || net.json()["networks"][0]["state"] == "ready").await;
+    some().await;
+    assert_eq!(k.driver.opened.lock().unwrap().len(), 1);
+    drop(saves);
+    until("whole again", || {
+        net.item_json(&h).unwrap()["files"][0]["complete"] == true
+    })
+    .await;
+    let record = std::fs::read(k.dir.join("cache").join(&h).join("item.json")).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    assert_eq!(record["files"][0]["have"], json!([[0, 1 << 20]]));
+    beat.abort();
 }

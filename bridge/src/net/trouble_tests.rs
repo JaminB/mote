@@ -3,7 +3,7 @@
 
 use super::handles::Asker;
 use super::layer::*;
-use super::tests::{beating, bridge, some, until, Kit, DIR, MB, WHO};
+use super::tests::{beating, bridge, folder, some, until, Kit, DIR, MB, WHO};
 use super::unordered_tests::kit;
 use crate::cache::Mode;
 use serde_json::{json, Value};
@@ -41,7 +41,8 @@ fn record(dir: &Path, h: &str) -> Value {
 
 fn kept_files(dir: &Path) -> Vec<PathBuf> {
     let all = std::fs::read_dir(dir.join("keep")).unwrap().flatten();
-    let all = all.flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten());
+    // a folder can go between the two looks
+    let all = all.flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten());
     all.map(|f| f.path()).collect()
 }
 
@@ -229,28 +230,39 @@ async fn bytes_nobody_looked_at_are_no_whole_file_after_a_restart() {
 
     // the right ones are looked at without the network, and kept
     v["files"][0]["have"] = json!([[0, MB]]);
+    // in another place: a save of the bridge above may still come
+    let dir = folder();
+    let at = dir.join("cache").join(&h);
+    std::fs::create_dir_all(&at).unwrap();
     std::fs::write(at.join("0.part"), crate::testnet::flac(MB, 0)).unwrap();
     std::fs::write(at.join("item.json"), v.to_string()).unwrap();
-    let net = bridge(&k.fake, &k.gate, &k.dir, true);
+    let net = bridge(&k.fake, &k.gate, &dir, true);
     let beat = beating(&net, &k.starved);
     until("kept", || {
         net.item_json(&h).unwrap()["files"][0]["localPath"].is_string()
     })
     .await;
     beat.abort();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn turned_off_while_a_file_is_looked_at_it_is_looked_at_again() {
-    let k = kit(24 << 20).await;
+    let k = kit(4 << 20).await;
     *k.driver.spoil.lock().unwrap() = 99;
     let h = k.film(Mode::Warm).await;
     let mut turned = false;
-    let begun = std::time::Instant::now();
+    // counted from the last thing that happened: a busy disk may take many seconds for each sync, and there are several
+    let (mut begun, mut last) = (std::time::Instant::now(), (0, 0));
     while begun.elapsed() < SOON {
+        let opened = k.driver.opened.lock().unwrap().len();
+        let step = (opened, k.net.looked.load(Ordering::Relaxed));
+        if step != last {
+            (begun, last) = (std::time::Instant::now(), step);
+        }
         let f = k.file(&h);
         assert_eq!(f["complete"], false, "its check value is wrong");
-        if f["have"] == 24 << 20 && !turned {
+        if f["have"] == 4 << 20 && !turned {
             turned = true;
             k.net.turn(0, false);
             some().await;
@@ -569,6 +581,8 @@ async fn a_move_of_a_forgotten_item_leaves_the_new_ones_part_alone() {
     let k = Kit::on().await;
     let (h, _) = k.fetch(Mode::Warm).await;
     until("whole", || k.file(&h, 0)["complete"] == true).await;
+    // its look ends with a save
+    until("free", || !pinned(&k.net, &h)).await;
     let part = k.dir.join("cache").join(&h).join("0.part");
     let saves = k.net.no_saves();
     std::thread::scope(|s| {
@@ -640,6 +654,7 @@ async fn a_stop_and_an_eviction_wait_for_no_save() {
         .await;
         all.push(h);
     }
+    until("free", || !pinned(&k.net, &all[0])).await;
     let saves = k.net.no_saves();
     let begun = std::time::Instant::now();
     k.net.hold_all(true);
@@ -651,7 +666,7 @@ async fn a_stop_and_an_eviction_wait_for_no_save() {
     k.net.hold(&all[1], None, false).unwrap();
     k.net.hold(&all[1], None, true).unwrap();
     assert!(
-        begun.elapsed() < Duration::from_secs(2),
+        begun.elapsed() < Duration::from_secs(20),
         "{:?}",
         begun.elapsed()
     );

@@ -57,9 +57,9 @@ const RETRY_MINUTES: [u64; 4] = [1, 5, 15, 60];
 const RETRIES: u32 = 4 + 24;
 /// Files asked of one source at once.
 const OF_ONE: usize = 2;
-/// A read this far behind a transfer waits for it; one farther on gets its own.
 /// So many files are looked over at once.
 const LOOKS: usize = 2;
+/// A read this far behind a transfer waits for it; one farther on gets its own.
 const NEAR: u64 = 8 * 1024 * 1024;
 
 /// What the layer refuses, as its routes answer it.
@@ -240,6 +240,9 @@ struct Live {
     busy: u64,
     /// Its part is being deleted: nothing is written there yet.
     clearing: u32,
+    /// Its bytes went, and the record may still name them. Nothing is fetched until it was written: a new part that is long
+    /// enough would make the next start believe them. 0: it was; else when `fetch` has it written, `u64::MAX` while that goes on.
+    unsaid: u64,
     rate: (u64, u64, u64), // bytes a second, since when, bytes at that time
 }
 
@@ -269,6 +272,7 @@ impl Default for Live {
             wrong: 0,
             busy: 0,
             clearing: 0,
+            unsaid: 0,
             rate: (0, 0, 0),
         }
     }
@@ -362,8 +366,14 @@ impl Net {
         }
         if places.data.is_some() {
             // one by one: to collect them would bring a sort of its own into the program
-            for (h, i) in item::load_all(&places.cache, &places.keep) {
-                st.items.insert(h, i);
+            for (h, item) in item::load_all(&places.cache, &places.keep) {
+                // what is not here now may still be in the record: a part was found too short, or a kept file gone
+                for (i, f) in item.files.iter().enumerate() {
+                    if f.kept.is_none() && f.have.sum() == 0 {
+                        st.live.entry((h.clone(), i)).or_default().unsaid = 1;
+                    }
+                }
+                st.items.insert(h, item);
             }
         }
         Arc::new(Net {
@@ -1419,12 +1429,23 @@ impl Net {
                 f.safe = safe;
             }
         }
+        // bytes that went after the copy above was made have another part, and are not in it
+        for (i, part) in parts.iter().enumerate() {
+            let l = live.get_mut(&(h.to_string(), i));
+            if let Some(l) = l.filter(|l| l.unsaid != 0 && Some(l.part) == *part) {
+                l.unsaid = match &saved {
+                    Ok(()) => 0,
+                    Err(_) => self.ms() + 30_000,
+                };
+                self.poke.notify_one();
+            }
+        }
         for (i, gone) in lost {
             let l = live.get_mut(&(h.to_string(), i));
             let f = items.get_mut(h).and_then(|x| x.files.get_mut(i));
             if let Some((f, l)) = f.zip(l).filter(|x| Some(x.1.part) == parts[i]) {
                 f.lose(gone);
-                l.part = fresh();
+                (l.part, l.unsaid) = (fresh(), u64::from(saved.is_err()));
                 l.end();
                 l.fail("disk", self.ms());
                 l.tell();
@@ -1701,7 +1722,7 @@ impl Net {
                 if f.kept.is_none() {
                     (f.mode, f.held) = (Mode::Stream, false);
                     f.clear();
-                    l.part = fresh();
+                    (l.part, l.unsaid) = (fresh(), 1);
                     l.clearing += 1;
                     gone.push(i);
                 }
@@ -1824,9 +1845,8 @@ impl Net {
             let rel = f.kept.take().ok_or(No::new(409, "the file is not kept"))?;
             f.mode = Mode::Stream;
             f.clear();
-            if let Some(l) = live.get_mut(&(h.to_string(), i)) {
-                l.part = fresh();
-            }
+            let l = live.entry((h.to_string(), i)).or_default();
+            (l.part, l.unsaid) = (fresh(), 1);
             rel
         };
         self.unkeep(&rel);
@@ -1978,6 +1998,7 @@ impl Net {
             }
         }
         all.append(&mut rest);
+        let mut unsaid = Vec::new();
         for (h, i) in all {
             let State { items, live, .. } = &mut *st;
             let Some(item) = items.get_mut(&h) else {
@@ -2046,6 +2067,13 @@ impl Net {
             if l.busy != 0 || l.clearing > 0 || l.try_at > now {
                 continue;
             }
+            if l.unsaid != 0 {
+                if l.unsaid <= now.max(1) {
+                    l.unsaid = u64::MAX;
+                    unsaid.push(h);
+                }
+                continue;
+            }
             // where bytes are wanted: at reads that wait, then the first gap
             let near = |at: u64, p: u64| at <= p && p - at <= NEAR;
             let mut waits: Vec<u64> = l.reads.values().filter(|r| r.1).map(|r| r.0).collect();
@@ -2098,6 +2126,7 @@ impl Net {
                 });
             }
         }
+        self.note_later(unsaid);
     }
 
     fn turned(&self, h: &str, i: usize, job: u64, status: &'static str, place: Option<u32>) {
@@ -2232,7 +2261,7 @@ impl Net {
             // wrong, or somebody took it away: once more, then it is what it is
             _ => {
                 f.clear();
-                l.part = fresh();
+                (l.part, l.unsaid) = (fresh(), 1);
                 l.wrong += 1;
                 Err(if l.wrong < 2 { "again" } else { "changed" })
             }
@@ -2328,6 +2357,7 @@ impl Net {
                     let f = items.get_mut(&h2).and_then(|x| x.files.get_mut(i));
                     if let Some((f, l)) = f.zip(live.get_mut(&(h2, i))).filter(|x| x.1.part == of) {
                         f.lose(e.kind() == std::io::ErrorKind::NotFound);
+                        (l.part, l.unsaid) = (fresh(), 1);
                         l.fail("disk", me.ms());
                     }
                     return Err(e);
