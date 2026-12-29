@@ -239,7 +239,10 @@ Also under **torrent traffic**, and only beside a bridge that can do it. A VPN o
 - For the check the bridge connects to `mote.watch` and `one.one.one.one` through the proxy. "Not caught tampering" is all that says: whoever runs the proxy still sees what passes, and SOCKS5 does not encrypt.
 - If a later check fails, torrents stop. **check again** asks once more; **choose another** and **turn off** are beside it. The cause may also be a network or a program on the way.
 - The bridge keeps the login and never gives it back. The page forgets the password as soon as it is sent, so type it again to try again or to change the proxy. After **turn off** the bridge no longer keeps the login.
-- With a proxy Mote finds peers through fewer ways, so fewer torrents start.
+- With a proxy Mote finds peers through fewer ways, so fewer torrents start: a SOCKS5 proxy as Mote uses it carries no UDP, so there is no DHT, no `udp:` tracker, no local discovery, no incoming connection and no stream health.
+- When the proxy is off or refuses the login, torrents and plugin requests stop until it is back. They never go beside it. It can read and change what plain `http` trackers are asked and answer.
+- Updates, the public tracker list, your other Motes and devices at home do not use it.
+- It has been run only in tests so far, never with a real proxy.
 
 Only a browser on the bridge's own computer can change either. Another device sees how it stands.
 
@@ -292,6 +295,21 @@ Each file the bridge knows is in one of three modes, chosen on the page of the f
 - **keep**: the whole file is fetched and moved to the keep folder under its real name. Kept files are never deleted by the bridge; **delete file** removes one, and **move to cache** gives it back to the cache. When the keep folder is on another drive, the file is copied there in the background: while the copy runs its line says "copying to the keep folder · plays from the cache", you can still play it from the cache, and the bridge goes on answering. The files of one torrent move into place together, once all their copies are whole and nobody is playing that torrent (at most two files are copied at a time); if you change its mode, drop its cached data or remove the torrent meanwhile, the copy stops and its unfinished copy is deleted. A copy cut off by a quit is started again later.
 
 **drop cached data** deletes a torrent's cached data; the torrent stays in your library and kept files stay on disk. **files**, then **on disk**, lists what the bridge holds.
+
+## Download for another Mote
+
+With bridge 0.11, a device you connected can be allowed to download on this computer: its owner picks something there, and it is downloaded here. It is off for every device until you allow it, once, on the computer Mote runs on. How to ask is under [Download on another Mote](motes.md#download-on-another-mote).
+
+1. Open **devices**, then **sharing**. Under **allowed**, tick **can download on this Mote** beside the device.
+2. From then on, what that device asks for starts here at once, without asking you. This Mote joins those torrents under this computer's address (or through your VPN or proxy, if you set one) and uploads while it downloads. There is no limit unless you set one.
+
+Two choices appear once it is ticked, both off: **ask me each time**, and **space it may use**. With the first, a card on this computer asks you about each one: **no** or **allow**. It never lies over a film in full screen, and can be answered only on the computer Mote runs on.
+
+What a device asks for uses free room in this Mote's cache. It never pushes out anything you keep, are watching or have not watched yet. Old things you have watched to the end may go to make room, and what was asked for goes first when you need room yourself. While you watch something that is not whole yet, or a download of your own is running, it waits. A private torrent is never downloaded for another device. See [Keep files on disk](files.md#keep-files-on-disk) for the cache.
+
+**Asked of this Mote**, in the same place, lists everything: who asked, when, and what came of it, also what the device took back (for a day). **remove** ends a request and deletes what it brought, after saying how much. **keep** makes it yours, and **play** opens it. A note on every page says when something was downloaded since you last looked at the list. **fetching now** on the bridge page says for whom a download is.
+
+Take the tick away and the device can no longer ask; what still ran for it stops. After going back to an older bridge the permission is off, and what was downloaded for others counts as yours.
 
 ## Hot start
 
@@ -351,7 +369,7 @@ A bridge does not start when `--site`, `--data-dir`, `--cache-dir` or `--keep-di
 
 On Linux, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_DOWNLOAD_DIR` move them. Only the Windows folders have been used by a running bridge; the others are tested in code only. The bridge's page shows the folders it uses. The page can never name a folder: only the flags above can.
 
-The library-and-settings folder holds the bridge's index of torrents, a copy of your library (so every browser paired with it shows the same library), its settings, the pairing, its sharing and tracker-list files, and the log.
+The library-and-settings folder holds the bridge's index of torrents, a copy of your library (so every browser paired with it shows the same library), its settings, the pairing, its sharing and tracker-list files, what other Motes asked it to download (0.11), and the log.
 
 ## The log
 

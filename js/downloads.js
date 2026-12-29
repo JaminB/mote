@@ -105,10 +105,10 @@ export function actionOf (key) {
 
 const nameOf = p => p.split('/').pop() || p
 
-function groupOf (it, title, motes, stopped) {
+function groupOf (it, title, motes, stopped, asked) {
   const name = it.name || title?.(it.infoHash) || it.infoHash.slice(0, 12)
   if (it.state === 'resolving') {
-    return { key: 't:' + it.infoHash, hash: it.infoHash, name, line: `${whyWord('metadata')} · ${stopped || it.since + ' s'}`, action: null, label: '', more: '', files: [] }
+    return { key: 't:' + it.infoHash, hash: it.infoHash, name, line: `${asked ? asked + ' · ' : ''}${whyWord('metadata')} · ${stopped || it.since + ' s'}`, action: null, label: '', more: '', files: [] }
   }
   const files = it.files.map(f => {
     const op = f.why === 'peek' ? null : f.status === 'paused' ? 'resume' : 'pause'
@@ -131,6 +131,7 @@ function groupOf (it, title, motes, stopped) {
   const line = [fmtSpeed(it.down) + ' down', fmtSpeed(it.up) + ' up', peersText(p.peers, p.mote ? (m.name || '') : null)]
   if (it.state !== 'live') line.push(it.state)
   if (stopped) line.splice(0, line.length, stopped) // nothing goes in or out, and that is not for want of peers
+  if (asked) line.unshift(asked)
   return {
     key: 't:' + it.infoHash,
     hash: it.infoHash,
@@ -149,10 +150,11 @@ function groupOf (it, title, motes, stopped) {
  * (stages.js moteWatch), name (remotes.js lenderName) } or null: one of your other Motes is not counted
  * as a peer, and is named while it gives pieces. closed: why the bridge lets no torrent out at all ({ word, text, own: the owner
  * stopped it }, gate.js closedNow) or null: pause and resume of a file stay, and none of them lifts it.
+ * asked(hash): whom it is fetched for (wants.js forWhom), or ''.
  */
-export function panelModel (snap, { title, motes, closed = null } = {}) {
+export function panelModel (snap, { title, motes, closed = null, asked } = {}) {
   if (!snap) return null
-  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title, motes, closed?.word))
+  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title, motes, closed?.word, asked?.(it.infoHash)))
   const fetching = snap.items.some(it => it.state === 'resolving' || it.files.some(f => f.status !== 'paused' && f.why !== 'peek'))
   const rest = snap.items.length - groups.length
   return {

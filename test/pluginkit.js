@@ -12,6 +12,8 @@ import { createPluginStore } from '../js/plugin-store.js'
 import { buildApi, createActivation, createReturned, noteResults } from '../js/plugin-api.js'
 import { searchResults, linkRules, PROVIDER_ROWS } from '../js/plugin-page.js'
 import { createDeclarative } from '../js/plugin-sources.js'
+import { createPluginNetworks } from '../js/plugin-networks.js'
+import { driversOf, statesOf } from '../js/networks.js'
 import { MessageChannel } from 'node:worker_threads'
 
 const te = new TextEncoder()
@@ -151,16 +153,58 @@ export function fakeDeps (over = {}) {
 }
 
 /**
+ * The page's side of networks beside torrents (js/plugin-networks.js) over a stand-in bridge (test/network-bridge.js createNetworkBridge).
+ * deps: fakeDeps(). sheet: what the user answers in Mote's sheet, (model) => { act, picks } or null for cancel; the models shown are in
+ * `sheets`. emit goes to the plugin once runPlugin has a host.
+ */
+export function fakeNetworks (bridge, deps, { sheet = m => ({ act: m.acts[0]?.id, picks: m.rows.map(r => r.file) }), now = Date.now, timers = globalThis, sleep, newKey } = {}) {
+  const sheets = []; const events = []
+  const kit = { sheets, events, sheet, alive: true, emit: () => {}, taken: [] }
+  const had = (h, i) => { const f = kit.taken.includes(h) && bridge.items.get(h)?.files[i]; return f ? { whole: f.have >= f.length, mode: f.mode } : null }
+  deps.networks = kit.nets = createPluginNetworks({
+    now,
+    timers: { setTimeout: (f, ms) => timers.setTimeout(f, ms), clearTimeout: t => timers.clearTimeout(t) },
+    sleep: sleep || (ms => new Promise(resolve => timers.setTimeout(resolve, ms))),
+    newKey,
+    bridge: bridge.networks,
+    facts: async () => ({ bridge: 'ok', speaks: ['example', 'shelf'], drivers: driversOf(await bridge.networks.drivers()), states: statesOf(await bridge.networks.get()) }),
+    alive: () => kit.alive,
+    activation: deps.activation,
+    emit: (pid, data) => { events.push({ pid, ...data }); kit.emit(pid, data) },
+    sheet: m => {
+      sheets.push(m)
+      let shut = () => {}
+      const closed = new Promise(resolve => { shut = () => resolve(null) })
+      return { next: () => Promise.race([closed, kit.sheet(m)]), show: next => { m = next; sheets.push(m) }, close: shut }
+    },
+    take: (item, pid) => { kit.taken.push(item.infoHash); deps.calls.push(['take', item.infoHash, pid]) },
+    play: ref => { deps.calls.push(['play', ref]) },
+    stop: async (h, i) => { bridge.file(h, i, 'dropped') },
+    file: async (h, i) => had(h, i),
+    had,
+    size: n => n + ' B',
+    changed: () => { kit.lines = kit.nets.lines() }
+  })
+  kit.states = () => kit.nets.states(bridge.net())
+  kit.downloads = () => kit.nets.downloads(bridge.dl())
+  return kit
+}
+
+/**
  * A host with one plugin installed and everything it asks for granted.
+ * level: the API level it is checked for (left out: the page's); networks: fakeNetworks(), for a plugin that names some.
  * -> { host, id, deps, call(method, ...args), sandboxes, close() }
  */
-export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = createPluginStore(null), timers, now } = {}) {
-  const pkg = pkgOrFiles.manifest ? pkgOrFiles : pkgOrFiles instanceof Map ? (await fromFiles(pkgOrFiles)).pkg : await packageOf(pkgOrFiles)
+export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = createPluginStore(null), timers, now, level, networks } = {}) {
+  const pkg = pkgOrFiles.manifest ? pkgOrFiles : pkgOrFiles instanceof Map ? (await fromFiles(pkgOrFiles, { level })).pkg : await packageOf(pkgOrFiles, { level })
   if (!pkg) throw new Error('the package was refused')
   const sandboxes = []
   const sandbox = nodeSandbox(sandboxes)
   deps.store = deps.store || store
+  if (level) deps.level = level
   const host = createPluginHost({
+    level,
+    onStop: id => deps.networks?.stop(id),
     store,
     sandbox,
     workerSource,
@@ -170,6 +214,7 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
     ...(timers ? { timers } : {}),
     ...(now ? { now } : {})
   })
+  if (networks) networks.emit = (id, data) => host.emitTo(id, 'networks', data)
   await host.load()
   const m = pkg.manifest
   if (deps.here === undefined) deps.here = { view: 'plugin', pid: m.id, tab: 'tab', path: '' } // the user is in its tab
@@ -185,9 +230,11 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
     press: () => deps.activation.grant(m.id),
     // the plugin's search, as the page lists it: rows checked and reduced, and remembered as listed (stream health)
     search: async (args = {}) => {
-      const raw = await host.call(m.id, 'search', [{ provider: m.contributes.search[0]?.id, query: '', page: 1, ...args }])
+      const uses = !!deps.networks && m.permissions.includes('networks')
+      const run = () => host.call(m.id, 'search', [{ provider: m.contributes.search[0]?.id, query: '', page: 1, ...(uses && { round: 0 }), ...args }])
+      const raw = uses ? await deps.networks.typed(m.id, args.query || '', { page: args.page, round: args.round }, run) : await run()
       const granted = { permissions: m.permissions, hosts: m.hosts }
-      const res = searchResults(raw, m.hosts, PROVIDER_ROWS, linkRules(granted))
+      const res = searchResults(raw, m.hosts, PROVIDER_ROWS, linkRules(granted), uses ? v => deps.networks.rowOk(m.id, v) : null)
       noteResults(deps.returned, m.id, res.items)
       return res
     },

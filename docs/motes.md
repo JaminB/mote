@@ -1,6 +1,6 @@
 # Streaming between your Motes
 
-When two of your computers run the bridge on the same home network (or over Tailscale), one can play a torrent from what the other already downloaded, instead of fetching all of it from strangers. This page says what each side does and what each learns.
+When two of your computers run the bridge on the same home network (or over Tailscale), one can play a torrent from what the other already downloaded, instead of fetching all of it from strangers. This page says what each side does and what each learns. To set it up, start with [Connect your devices](connect.md).
 
 ## On the computer that has the files
 
@@ -45,6 +45,19 @@ A name longer than 16 characters is cut; point at the mark to read all of it. Wh
 **Stream health** (the bars on a tile, see [Playing](playing.md#stream-health)) is about strangers only: what your other Motes lend never counts toward it, so a torrent only your Mote has may read **nobody is sharing it** and still play from there. Its why-sheet then says so in one more sentence, naming the Mote when only one lends it, from the lists the page already read.
 
 It never asks for a private torrent. Turned off, the bridge stops using your other Motes at once and asks them nothing more. When you remove a bridge from this one's devices, nothing more is sent to it from that moment (a request already on its way may still be answered).
+
+## Download on another Mote
+
+With bridge 0.11 on both, one of your other Motes can download something for you, on its own computer. Its owner allows it once, there: **devices**, **sharing**, **can download on this Mote** beside this device (see [Download for another Mote](bridge.md#download-for-another-mote)). Until then nothing of it is shown here.
+
+- **download on Desk** (Desk being that Mote's name) stands beside **warm** and **keep** on a film's, season's, album's or audiobook's page, and in the choice on a tile. With several Motes the page says **download on…** and opens them.
+- One press is all. It starts there at once, unless its owner wants to be asked each time; the line says which.
+- The line then says how far it is, or why it did not start. **take back** ends it. One episode or track of something larger that you asked for has no **take back** of its own: its line leads to that Mote's page. What was asked is also listed under **asked there** on that Mote's own page under **devices**.
+- A season in many torrents goes in many requests, and a Mote takes 30 new ones a minute and 64 at once. The page then says **30 of 33 asked** and sends the rest by itself while it is open.
+- Nothing is downloaded here. Once it is there, that Mote's list shows it.
+- Desk downloads over its own connection. A VPN or a proxy of this device does not cover it, and the page says so.
+
+A private torrent cannot be asked for. A Mote you only have a link to cannot be asked.
 
 ## What the other Mote learns
 

@@ -65,6 +65,10 @@ mod update;
 mod update;
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod viewers;
+mod want_ask;
+mod want_host;
+#[allow(dead_code)] // the asking side comes next (#280)
+mod wants;
 
 use librqbit::{
     dht::DhtPersistenceConfig, limits::LimitsConfig, ConnectionOptions, DhtSessionConfig,
@@ -191,6 +195,10 @@ pub(crate) struct App {
     pub reached: Mutex<std::collections::HashMap<String, std::net::Ipv4Addr>>,
     /// Bridges nearby (`<data>/nearby.json` and this run's requests); `None` like `remotes`.
     pub nearby: Option<Mutex<nearby::Nearby>>,
+    /// What other Motes asked this one to download (`want_host.rs`); `None` without a data directory and on Android.
+    pub wants: Option<Arc<want_host::Host>>,
+    /// Asking other Motes to download (`want_ask.rs`): what each said in this run.
+    pub asker: want_ask::Asker,
     /// Lending to pairs that may stream (`relay_host.rs`): this run's epoch, replay windows, places.
     pub lender: Arc<relay_host::Lender>,
     /// Streaming from other Motes (`relay_pull.rs`): the setting `fromMotes`, what paired bridges
@@ -880,9 +888,12 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         dir: record,
         mine: persistent,
     };
-    let set = place.load(api::now());
-    let first = egress::first(&set, egress::HOLD).await;
-    let gate = egress::Gate::start(set, place, first, &s);
+    let record = place.load(api::now());
+    let first = egress::first(&record, egress::HOLD).await;
+    let pin = egress::pin_of(&record).await;
+    let gate = egress::Gate::start(record, place, first, pin, &s);
+    // before the first load, and at every start: in the app the next one is in the same process
+    trackers::set_proxied(gate.proxied());
     if gate.closed() {
         log::line(log::Level::Warn, egress::said(&gate.now().way));
     }
@@ -917,6 +928,10 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     // the files the library's torrents will hold (and the listener's sockets).
     let store = store::Store::new(dirs.clone(), persistent, limit);
     held.index = Some(store.file.clone());
+    let library = persistent
+        .then(|| library::Library::open(&dirs.data, api::now()))
+        .and_then(|r| r.map_err(|e| elogln!("library: {e}")).ok());
+    store.take_old_marks(api::now(), |h| library.as_ref()?.one(h));
     let files = library_files(&store.index.lock().unwrap());
     let open = raise_nofile();
     let reserve = listener_files(listen.is_some());
@@ -984,6 +999,11 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         h.listening(port, &token);
     }
 
+    let nearby = persistent.then(|| load_nearby(&dirs.data)).flatten();
+    let wants = (nearby.is_some() && !cfg!(target_os = "android"))
+        .then(|| want_host::Host::load(&dirs.data, api::now()))
+        .flatten()
+        .map(Arc::new);
     let app = Arc::new(App {
         session: session.clone(),
         token: token.clone(),
@@ -1004,9 +1024,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
             s
         }),
         peers,
-        library: persistent
-            .then(|| library::Library::open(&dirs.data, api::now()))
-            .and_then(|r| r.map_err(|e| elogln!("library: {e}")).ok()),
+        library,
         plugins: persistent
             .then(|| plugins::Plugins::open(&dirs.data))
             .and_then(|r| r.map_err(|e| elogln!("plugins: {e}")).ok()),
@@ -1043,10 +1061,9 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
             .map(Mutex::new),
         remote_op: tokio::sync::Mutex::new(()),
         reached: Mutex::default(),
-        nearby: persistent
-            .then(|| load_nearby(&dirs.data))
-            .flatten()
-            .map(Mutex::new),
+        nearby: nearby.map(Mutex::new),
+        wants,
+        asker: Default::default(),
         lender: Arc::default(),
         pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
         meet: Mutex::new(meet::Meet::new(s.meet)),
@@ -1080,14 +1097,24 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     });
     tokio::spawn(egress::follow(app.clone(), resume.is_some()));
     egress::watch(&app.gate);
+    tokio::spawn(egress::keep(app.clone()));
     tokio::spawn(store::follow_lenders(app.clone()));
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)
         tracklist::apply(&app);
+        let after_proxy = match &app.tracklist {
+            Some(l) => l.starts(trackers::proxied()).await,
+            None => false,
+        };
         // from before the first check, which asks nothing while the gate is closed
         let opens = app.gate.state();
         let checked = store::reconcile(&app).await;
-        tokio::spawn(store::tracker_upkeep(app.clone(), checked, opens));
+        tokio::spawn(store::tracker_upkeep(
+            app.clone(),
+            checked,
+            opens,
+            after_proxy,
+        ));
         tokio::spawn(tracklist::run(app.clone()));
     }
 
@@ -1145,7 +1172,10 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     if flags.share && app.shares.is_none() {
         logln!("\nCould not start sharing: it needs the bridge's data directory (not with --no-cache, or while another bridge uses it).");
     }
-    if share::start_on(flags.share, saved_on) && app.shares.is_some() {
+    let shares = share::start_on(flags.share, saved_on) && app.shares.is_some();
+    // before anybody can ask, and before the runner: what is still the asked one's, and who may ask
+    want_host::settle(&app, shares);
+    if shares {
         app.keep.lock().unwrap().share.want(true);
         api::open_sharing(&app, true).await;
     }
@@ -1166,6 +1196,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     // the listener is bound; before the first tick, which may move a keep file to the same part
     store::sweep_parts_at_start(app.clone()).await;
     tokio::spawn(store::housekeeping(app.clone()));
+    tokio::spawn(store::asked::run(app.clone()));
     let server = axum::serve(
         listener,
         api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>(),
@@ -1196,6 +1227,9 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     // drop fails by now: the pieces since then are written here
     store::flush_at_exit(&app).await;
     store::save_at_exit(&app.store).await;
+    if let Some(w) = &app.wants {
+        w.save(&app.store);
+    }
     if !persistent {
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }
@@ -1460,7 +1494,7 @@ async fn choose_dirs(
 }
 
 /// What a run leaves in its data directory. In an app there is never a `pairing.json`.
-const OF_A_RUN: [&str; 14] = [
+const OF_A_RUN: [&str; 15] = [
     pairing::FILE,
     settings::FILE,
     "index.json",
@@ -1468,6 +1502,7 @@ const OF_A_RUN: [&str; 14] = [
     "torrents",
     "gate.json",
     "gate.held",
+    "gate.stop",
     "gate.hint",
     DHT_FILE,
     tracklist::FILE,
@@ -2020,6 +2055,16 @@ fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64, reserve: u64) 
     })
 }
 
+/// The ports the bridge itself has, or will have at the next start.
+pub(crate) fn own_ports(app: &App) -> Vec<u16> {
+    let mut own = vec![app.port, api::share_port_wanted(app)];
+    own.push(app.running.lock().unwrap().peer_port());
+    if let Some(s) = &app.settings {
+        own.push(s.lock().unwrap().peer_port());
+    }
+    own
+}
+
 /// The session's options, from the settings in effect at start and what the gate makes of them (`made`; the session has
 /// its handle from here alone). `dht_file`: the DHT table to keep,
 /// if any (`dht_state`, and `None` for a start without it). `peers`: peers per torrent
@@ -2052,8 +2097,9 @@ fn session_options(
         disable_local_service_discovery: !opts.lsd,
         disable_upload: !s.upload,
         peer_limit: Some(peers),
-        // TCP only, no proxy, as librqbit's default; a shorter connect timeout.
+        // TCP only, as librqbit's default; a shorter connect timeout. Behind a proxy all of it goes there.
         connect: Some(ConnectionOptions {
+            proxy_url: opts.proxy.as_ref().map(egress::url),
             peer_opts: Some(peer_opts(s)),
             ..Default::default()
         }),
@@ -3564,6 +3610,26 @@ mod tests {
             !o.disable_upload,
             o.ratelimits,
         )
+    }
+
+    #[test]
+    fn behind_a_proxy_nothing_goes_beside_it() {
+        let s = settings::Settings {
+            dht: true,
+            local_discovery: true,
+            incoming: true,
+            ..Default::default()
+        };
+        let g = egress::Gate::behind(([127, 0, 0, 1], 9).into(), None, &s);
+        let at = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
+        assert!(at.is_some());
+        let o = session_options(&s, &g.made(), Path::new("c"), true, None, 250, at);
+        let url = o.connect.as_ref().unwrap().proxy_url.as_deref();
+        assert_eq!(url, Some("socks5h://127.0.0.1:9"));
+        let got = on_the_wire(&o);
+        let want =
+            "way true, dht false at None port None, lsd false, listen None, tcp true proxy true,";
+        assert!(got.starts_with(want), "{got}");
     }
 
     /// Written before the gate made the session's options. Since then only its open handle is new.

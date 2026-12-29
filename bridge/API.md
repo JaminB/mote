@@ -412,11 +412,13 @@ a restart (of the page or of the bridge).
 }
 ```
 
+- `asked` (0.11), per torrent: the names of the Motes that something here was fetched for, else `null`. Per file: `true` while it is `warm` only for
+  such a request, so the cache may clear it before it is whole ([Downloading for another Mote](#downloading-for-another-mote-011)).
 - `plugins`, `fetch`, `lan` (added with plugin support; older bridges lack them, so treat a
   missing key as "not supported"): `"plugins": { "available": true, "count": 3 }` (see
   [Plugin packages](#plugin-packages)), `"fetch": true`, `"lan": { "discover": true, "tickets":
   false }` (`tickets` is `true` only when the bridge runs with `--lan`).
-- `share`, `remotes` (added in 0.6.0; missing on older bridges): see [Other bridges](#other-bridges).
+- `share`, `remotes` (added in 0.6.0; missing on older bridges): see [Other bridges](#other-bridges). `remotes.asks` (0.11) is `true`: this bridge has the routes to ask another one to download.
 - `nearby` (added in 0.7.0; missing on older bridges): `asking` is how many bridges wait for the
   owner's answer. See [Bridges nearby](#bridges-nearby).
   `share.port` is the port the share listener is on, `null` when it is off.
@@ -607,6 +609,20 @@ shared with a neighbouring file counts for both.
 move; poll again. A torrent that is not loaded returns empty ranges. Cost is small (one
 bitfield copy); polling every 2-5 s while the player is open is fine.
 
+### `PUT /{token}/t/{hash}/watched`
+
+Added in 0.11, where `/bridge` has `watched` (its `wants` says whether other Motes can be let ask this one to download; `why` not: `android` or `no-data-dir`): an id (32 hex digits) that names this bridge's marks, `null` with `--no-cache`. A new one ends every mark. It is lost with
+the marks (a new index, an older bridge in between), so a page that keeps a "not watched" for later knows whom it is for. Body: `{"files":[0,3],"watched":true}`, 1 to 5000
+file indexes, exactly these two fields. The page's word that these files were watched to their end, or that they are not
+watched after all. `204`; `404` with the text `unknown torrent` or `no such file` for one that is not here (then nothing of the request is taken; a `404` without those words is a token refused); `400` for any other body.
+
+The bridge keeps the time per file (`watched` in `index.json`) and takes it away by itself when the file is played again
+(a read that is no `?peek=1`; the end of the play that set it is not one, nor what is read in its second half while a player still has
+it open), lent piece by piece to another Mote, set to `warm` or `keep`, resumed, or deleted. While a TV reads the file, or more readers have it open than
+pages say they show it, `true` is answered with `204` and not kept: that reader may stop anywhere. Once, at the first start of a bridge that keeps this, it takes over the marks its copy
+of the library holds, only those newer by a day than the torrent's `lastUsed` and than the file on the disk (a page's clock is not the bridge's). Nothing acts on it yet: it is for making room for
+what another Mote asks for (#280), and whatever is not certain counts as not watched.
+
 ### `PUT /{token}/t/{hash}/{i}/mode` and `PUT /{token}/t/{hash}/mode`
 
 Body: `{"mode":"stream"}`, `{"mode":"warm"}` or `{"mode":"keep"}` (`Content-Type:
@@ -763,6 +779,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `_lib` | Top-level, beside the info-hashes: the library's current `rev`. Present only when library sync is available. When it differs from the `rev` the page last saw, another tab or browser changed the library: `GET /library?since=<that rev>`. It is not a 40-hex key, so code that looks every key up as a torrent ignores it. |
 | `_ask` | Top-level (0.7): how many bridges nearby wait for the owner's answer (`GET /nearby` has them). Missing without a data directory. |
 | `_gate` | Top-level (0.11): the short form of [the gate](#the-gate). |
+| `_wants` | Top-level (0.11): `{"wait", "new"}`: how many requests of other Motes wait for the owner's answer, and how many have started since `POST /wants/seen`. Missing where nothing can be asked (`wants.can` in `GET /bridge`). |
 | `_new` | Top-level (0.10): how many pairs a play link made that the owner has not acknowledged (`new` in `GET /nearby`). Missing without a data directory. |
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
@@ -933,7 +950,8 @@ between calls. It is an anonymous, size- and time-bounded HTTP client, nothing m
 upstream sites see the user's IP address, as with any fetch from the user's machine.
 
 While [the gate](#the-gate) is closed nothing is looked up or sent: `502` `torrent traffic and plugin requests are
-stopped in the bridge`. A request under way ends with the same answer when the gate closes or its way changes. `lan`
+stopped in the bridge`. Behind a proxy the request goes through it, and the proxy looks the name up: a name is then judged by its form only (a public one, not `localhost`,
+one word or a home network's), an address literal as before, at every redirect too. A request under way ends with the same answer when the gate closes or its way changes. `lan`
 requests to one's own devices go on.
 
 ```json
@@ -1296,6 +1314,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
                "connecting": 40, "connects": { "tried": 2210, "made": 201 } },
   "torrents": { "known": 30, "loaded": 4, "live": 2 },
   "renderers": 0, "tickets": 0,
+  "wants": { "can": true, "why": null },
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null,
                 "autostart": true, "trackerList": true, "fromMotes": false, "incoming": false,
@@ -1450,27 +1469,28 @@ can be saved beside it, and the door leaves that port alone.
 
 ### The gate
 
-From 0.11.0 (`egress/`): whether anything goes out for torrents and plugins. It knows the owner's stop and a
-VPN to hold to; a proxy comes later (`can` says what there is).
+From 0.11.0 (`egress/`): whether anything goes out for torrents and plugins. It knows the owner's stop, a
+VPN to hold to and a SOCKS5 proxy (`can` says what there is).
 
 `GET /{token}/gate`, and `gate` in `GET /bridge` (and in the answers of `PUT /settings` and `PUT /door`):
 
 ```json
-{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": false, "ask": false, "look": true, "why": "unsupported" }, "editable": true,
+{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": true, "ask": false, "look": true, "why": "unsupported" }, "editable": true,
   "way": "direct", "why": null, "n": 1, "rev": 1, "set": false,
   "saved": true, "stop": false, "hold": null, "proxy": null, "names": "system", "vpn": "unknown", "hint": true,
   "remind": { "age": 86400, "n": 0, "never": false } }
 ```
 
-`way`: `direct`, `vpn` or `closed` (later also `proxy`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
+`way`: `direct`, `vpn`, `proxy` or `closed`. `why`, always there: `null`, or for `closed` one word: `stopped` (the
 owner's stop), `unreadable` (what was set cannot be read), `choose` (a new installation: the owner has not chosen yet
 how torrents connect, see below), `retie` (the bridge must start again first, and does by itself),
-`starting` (nothing certain yet; it opens by itself), `vpn-gone` (the chosen connection is not there), `vpn-aside` (it is, but the
+`starting` (nothing certain yet, or a proxy is not proved yet; it opens by itself), `vpn-gone` (the chosen connection is not there), `vpn-aside` (it is, but the
 system sends another way; it opens by itself when that is over), `vpn-turned` (another program sent one of the bridge's own connections past it:
 it stays closed until that connection has gone and come back, or the owner sends `{"stop": false}` or chooses it again; from the second
 time in one run on only the owner opens it, and `why` stays `vpn-turned` also while the connection is gone. A new start of the bridge opens it once more), `vpn-twice` (another connection
-of this computer has the same address, so nobody can say which of the two is used: it opens when one of them ends), `unsupported` (a VPN is set, and this system cannot hold to one), and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
-under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
+of this computer has the same address, so nobody can say which of the two is used: it opens when one of them ends), `unsupported` (a VPN is set, and this system cannot hold to one), `proxy-down`, `proxy-refused` (it does not take the login), `proxy-tampered`, and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
+under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold`, `proxy` (but for `checkedAgo`), `trying` or `saved`, and when a round of checks
+of the proxy has ended, whatever it found. `saved`: `false`
 while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read, and while a new installation has still to choose (`choose`). `editable`: this page may change it (below). `can.why`:
 why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7), and everywhere until
@@ -1480,7 +1500,7 @@ system lets the bridge see its connections; `false` on Android, where `vpn` is `
 say. `hint`, for a page from before that: `n` is 0 and `never` is `false`.
 
 Under a VPN hold `hold` is `{ "kind": "tunnel", "name": "...", "there": true, "v6": false }`: `kind` as in `offer`, `there` says whether the connection is up (its change
-raises `rev`), `v6` that no IPv6 goes out. `names`, who answers for names: `system` without a hold; under one `adapter` (the servers the system has
+raises `rev`), `v6` that no IPv6 goes out. `names`, who answers for names: `system` without a hold or a proxy; under one `adapter` (the servers the system has
 for that connection), `system-through-it` (others it knows, asked through it), `none` (no server answers there, so trackers with names are not
 asked), or `null` before the first question. `vpn`: `likely` when a VPN seems to carry this computer's traffic, else `unknown`, never "no".
 
@@ -1488,6 +1508,20 @@ asked), or `null` before the first question. `vpn`: `likely` when a VPN seems to
 everything now, `[{ "id": "a1", "name": "...", "kind": "tunnel", "usable": true, "reason": null }]`. `kind`: `tunnel`, `mesh` (such as Tailscale),
 `wired`, `wifi` or `other`, where the bridge cannot tell whether it is a VPN: a dialled connection (PPP: Windows' own VPNs, but also
 DSL or a phone card) and whatever is not known to be hardware. Only a `tunnel` may be held to without asking the owner. `reason`: `ipv6-only` when it cannot be held to. The ids are of this run. No answer has an address.
+
+Behind a proxy `names` is `proxy`: it looks up the names of trackers and of plugin requests. `proxy`, while one is set:
+
+```json
+{ "host": "proxy.example.org", "port": 1080, "auth": true, "by": "owner",
+  "state": "ok", "check": "pass", "checkedAgo": 312, "maybeLogin": false }
+```
+
+`auth`: there is a login; it is never given out. `by`: `owner`, or `plugin:<id>` when a plugin proposed it. `state`: `unproven` (not asked yet, or stopped by
+hand), `ok`, `down`, `refused`, `suspect` (one of the two sites failed the check) or `tampered` (both did); the last two also while all is stopped by hand and right after a start. `check`: `caught` (with those two), `pass`, `unknown` (three
+checks in a row came to nothing) or `never`; `checkedAgo`: seconds since one last passed, or `null`. "Not caught tampering" is the most a page may
+say of `pass`. `maybeLogin`: it hangs up where the login is sent, as some do that refuse it.
+
+`trying`: a proxy from a `PUT` is being tried out now, and is stored if it is good, also when the page that sent it is gone.
 
 The short form `{ "way", "why", "n", "rev", "set" }` is `gate` in `GET /state` and `_gate` in every message of `GET /events`, the
 first too. "Fetching now" says `"quiet": true` while the gate is closed, and pausing or resuming files there never lifts it.
@@ -1507,17 +1541,21 @@ tracker list, lists from other Motes, lending to them, taking pieces from them a
 | `{"hint": false}` | a reminder was answered: `n` goes up, the time begins anew |
 | `{"hint": "never"}` | the same, and none is wanted any more. A later choice does not change that |
 | `{"hint": "again"}` | they are wanted again, from now on |
+| `{"proxy": {"host", "port", "user"?, "pass"?}, "by"}` | this proxy: tried out, then stored (below) |
+| `{"again": true}` | **check again**, of a proxy that was caught; `state` says what came of it |
 
-It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
+It answers with `GET /gate`'s body. Every answer of `/gate` and `/gate/test` has `Cache-Control: no-store`. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
 loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
 this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
 that cannot be read; one that only failed to be read for a moment is read again every 30 s, and the stop then counts and is saved),
-`overtaken` (it would have opened, and a stop was pressed after it, or another VPN or `off` was asked for after this VPN or `off`, and did not come to nothing itself: nothing was done), `not-yet` (a proxy, or a VPN where `can.vpn` is false),
-`not-offered` (no such id in this run), `vpn-off` (it does not carry everything now), `vpn-twice`, `ipv6-only`, `hold-and-proxy` (one or the other), `pairing` (anything but the stop between a [new
+`overtaken` (it would have opened, and a stop was pressed after it, or another choice was made after this one, a VPN, a proxy or `off`, and did not come to nothing itself: nothing was done.
+A proxy is a choice of the moment it was sent, but only once it is stored; a stop does not overtake one), `not-yet` (a VPN where `can.vpn` is false), `no-proxy` (nothing to check again: none is set, or all is stopped by hand),
+`not-offered` (no such id in this run), `vpn-off` (it does not carry everything now), `vpn-twice`, `ipv6-only`, `hold-and-proxy` (one or the other: `off` first; a proxy is not tried out then), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` and `{"vpn": ...}` it is so all the same (`saved` is `false`; the same body again tries to write it).
 After a stop the next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
-the empty `gate.held` could be written: then the stop ends with this run, as a VPN's hold that was not saved does. After any other body nothing was opened. Going on needs no
+the empty `gate.held` could be written (over a VPN or a proxy: the empty `gate.stop`): then the stop ends with this run, as a VPN's hold that was not saved does. Over a VPN or a proxy `gate.held` stands already, so there the stop goes
+into an empty `gate.stop`: that is as good as written (`200`, `saved` is `true`, the next start says `stopped`). After any other body nothing was opened. Going on needs no
 writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
 if `gate.held` could not be taken away, so that this run is open and the next start is not. With a full disk, free space first: until
 something can be written, a start that finds that file stays closed. Changes count in the order in which they arrived.
@@ -1525,10 +1563,10 @@ An answer to a reminder (`hint`) that got `500` counts for this run too: `remind
 Errors are `{"error": "<word>"}`.
 
 **The choice of a new installation.** The first start in a data directory in which no bridge has run writes `"ask": true` into `gate.json`, before any other
-file. Until the owner has chosen, the gate is `closed` with `why` `choose`: torrents and networks of peers send nothing, whoever adds them; plugins'
-requests (and a `.torrent` by address) go on. `{"off": true}`, a VPN or a proxy is the choice, once it is saved; the stop, "go on" and `hint` are none. A page can close
+file. Until the owner has chosen, the gate is `closed` with `why` `choose`: torrents and networks of peers send nothing, whoever adds them, also what another Mote asks for; plugins'
+requests (and a `.torrent` by address) go on. `{"off": true}`, a VPN or a proxy is the choice, once it is saved (a proxy that is still tried out, or did not pass, is none yet); the stop, "go on" and `hint` are none. A page can close
 its question without an answer, and nothing is sent then. A directory with any file of an earlier run is never asked, nor is one whose `gate.json` was
-lost, nor one beside a cache with the engine's list (`.session`) or a folder for kept files. A plugin's request that is under way goes on after `{"off": true}` and ends under a VPN. If the mark cannot be written, nothing is asked. A second bridge and one with `--no-cache` wait with the bridge whose directory it is.
+lost, nor one beside a cache with the engine's list (`.session`) or a folder for kept files. A plugin's request that is under way goes on after `{"off": true}` and ends under a VPN or a proxy. If the mark cannot be written, nothing is asked. A second bridge and one with `--no-cache` wait with the bridge whose directory it is.
 
 **Holding to a VPN** (`bound.rs`, `watch.rs`, `dns.rs`; Windows, macOS, Linux). Every socket for torrents and plugins is tied to that connection by the system and
 bound to its IPv4 address, so none can leave by another. Once a second, and whenever the system tells of a change, the bridge looks which
@@ -1540,6 +1578,35 @@ new peer id and a new DHT node id, so that neither links the two addresses; a VP
 Known gap: a program that sends others past its tunnel ("split tunnelling" by program) can turn a connection round though it is tied, and no look sees that. The
 bridge compares the address each TCP connection of a peer, and each answer to a plugin's request, came from. The connection is refused and the gate closes within
 about a second (`vpn-turned`), but it has gone out by then, and with a plugin's request the request itself has. A request that gets no answer is not compared. The engine's requests to `http` trackers are not compared.
+
+**A proxy.** `host`: an IPv4 address or a name of plain letters, no IPv6 address; `user` and `pass`: both (1 to 255 bytes each) or neither; `by`: `owner` or
+`plugin:<id>`. A home address or this computer is taken only from `owner`, a port of the bridge's own there never. The bridge looks the name up, greets the
+proxy with the login and asks two sites through it whether their certificates are still their own (`mote.watch` and `one.one.one.one`, by name, a TLS handshake
+each); at most 45 s. Nothing is stored unless it answered, took the login and failed at neither site: else `422`
+
+```json
+{ "error": "not-stored", "answers": "yes", "login": "ok", "check": "one-failed",
+  "says": "The check of this proxy failed at one site." }
+```
+
+`answers`: `yes`, `no`, `not-socks5`, `no-name`, `not-allowed`. `login`: `ok` (also when none was wanted), `refused`, `needed`, `maybe` (it hung up), `unknown`.
+`check`: `pass`, `one-failed`, `failed`, `unknown`. `says`: the same as one of eleven fixed sentences. Nothing the other side sent is in it.
+When it is stored the way closes (`starting`), the watch proves the proxy, and the bridge starts again by itself (`retie`), since its engine was made for another way.
+
+`POST /{token}/gate/test` with the same body does only that try, stores nothing and answers `200` with those four fields. For both: `403` as above, and `429` `busy`
+while another try runs or after six in a minute.
+
+**Behind a proxy** torrents and plugin requests go through it and nowhere else, over TCP: no DHT, no local discovery, no incoming connections, no `udp:` trackers,
+and none whose name is one of a home network (`.lan`, `.local` and the like).
+Trackers are the torrent's own `http` and `https` ones and, unless it is private, five built-in ones and up to eight of the maintained list. `POST /health` answers
+`503`. When the proxy is gone, everything stops; nothing ever goes direct until `{"off": true}`. It is greeted every 30 s while something runs (three misses close, one
+answer opens) and checked at the start and every 15 to 30 minutes. One failed check closes; two sites that fail are written into the record, and so is one,
+and after a restart too only a check that passes opens again. Setting the same host and port once more keeps that mark
+(also with another login) and has it checked at once; `off` forgets it with the proxy. Marks go by the host as it was typed: the same proxy as a number
+in place of its name is another one, and comes in without them. A try (`PUT` or `/gate/test`) that catches the proxy in use closes nothing itself, but has both
+sites asked at once by the check that does. **check again** looks the proxy's name up anew. The proxy's own name, updates, the tracker list, other Motes and devices at home do not go through it.
+The first direct run after one behind a proxy loads running torrents again so that they get their own `udp:` trackers back. If the index is lost during
+a run behind a proxy, a torrent's own `udp:` trackers are lost with it, since the engine never had them.
 
 ### The door: `POST /hello`
 
@@ -1618,7 +1685,7 @@ start flag or a link.
 `POST /{token}/health` (the ordinary guard; body at most 8 KiB). The facts the page scores "will this
 stream" with (`js/health.js`): how many share each torrent by the public trackers' own counts (a BEP 15
 scrape over UDP), and what this bridge measured itself. The bridge never scores. Answered in a
-temporary run and after stop all; `503` `unavailable: torrent traffic is stopped` while [the gate](#the-gate) is closed; `403` `turned off in the bridge settings` with the
+temporary run and after stop all; `503` `unavailable: torrent traffic is stopped` while [the gate](#the-gate) is closed, `unavailable: not asked behind a proxy` while one is set; `403` `turned off in the bridge settings` with the
 setting `health` off; `429` after 30 requests in a minute.
 
 ```json
@@ -1916,10 +1983,11 @@ on their way to that device are cut. `500` when a file could not be written: ask
 
 ### The share listener (guests)
 
-The share listener serves exactly five routes and nothing else: no token routes, no CORS, no
+The share listener serves exactly six routes and nothing else: no token routes, no CORS, no
 tickets, and no torrent data for a guest. `GET /guest/{key}/list` is described here; `POST /knock` and
 `GET /pair/{pid}/list` are in [Bridges nearby](#the-share-listeners-other-two-routes), and the two that
-lend pieces to a pair in [Lending pieces to a pair](#lending-pieces-to-a-pair-09). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
+lend pieces to a pair in [Lending pieces to a pair](#lending-pieces-to-a-pair-09), and the one a pair asks for a download through in
+[Downloading for another Mote](#downloading-for-another-mote-011). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
 `Host` and the share port (else `403`), from a private (RFC 1918), CGNAT/Tailscale
 (`100.64.0.0/10`) or loopback peer (else `403`), with no
 `Origin` header (else `403`: no page can read an answer; a tag's no-cors `GET` carries no
@@ -2070,6 +2138,24 @@ When a bridge that allowed this one answers at none of its addresses, this bridg
 once by itself (0.10; while `discover` is on, at most once in 5 minutes, none while another search runs), tries at most
 3 answers with that bridge's `bid` (one from an address), and keeps the address where its sealed list opened. The request that found it
 missing still answers `502`; the next one finds it. For a link nothing is searched: its key is never sent to an address a search found.
+#### `GET`, `POST /{token}/remotes/{id}/wants`, `DELETE /{token}/remotes/{id}/wants/{rid}` (0.11)
+
+What this bridge asked that one to download (`want_ask.rs`). Only for a bridge that allowed this one (`via: "nearby"`) and whose last list
+said `"fetch": 1`; the request goes as its list does, sealed, to the same addresses, and nothing is stored here. The other side is under
+[Downloading for another Mote](#downloading-for-another-mote-011).
+
+- `GET` looks. A look within 2 s gets the last answer again.
+- `POST {"hash", "name", "len"?, "files"?}` (exactly these) asks for a torrent, or for these file numbers of it (at most 64, ascending). `409` `private` for a torrent
+  this bridge knows to be private, `409` `maybe private` for one it cannot tell: in its index with trackers of its own, not loaded, its info file missing. Nothing is sent.
+- `DELETE` takes a request back.
+
+All three answer that bridge's book, `{"ask", "room", "wants": [...]}` with the lines and states listed there, checked strictly. Else: `403` `refused` (this one may not ask, or no longer),
+`404` no such bridge, `409` one known by a link, `429` with `"why"` (`open`, `burst`, or `now`: try again), `502` `unreachable` or `bad answer`. Each within 10 s from when it goes out; one at a time goes to a bridge, so
+one may wait for those before it.
+
+An answer counts when it is sealed for that very request, from whichever address it came. A `404` or `429` without a seal, which anybody could give, counts only when no address
+gave a sealed one. A bridge taken away here is sent nothing more, also of a request that waits: `404`.
+
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
 
@@ -2302,7 +2388,8 @@ nothing while librqbit checks it, and nothing from the cache when the index says
 those bytes; padding files are zeros. The piece is read whole from the files the index names (`join_inside`) and sent
 only if its SHA-1 is the one in the info dict. A piece not lent is `404`.
 
-Lending never loads, starts, selects, touches or pins a torrent, changes no mode, hold or `lastUsed`, announces
+Lending never loads, starts, selects, touches or pins a torrent, changes no mode, hold or `lastUsed` (only that a file was watched to its end, see
+`PUT /t/{hash}/watched`, no longer holds once a piece of it is lent), announces
 nothing and fetches nothing; `upload` and `upLimit` do not apply to it. It takes no `ops`.
 
 #### `GET /pair/{pid}/have/{tid}?e=&c=&n=&m=`
@@ -2313,6 +2400,83 @@ now, and nothing it would not (a failed piece costs the asking bridge a long wai
 #### `GET /pair/{pid}/piece/{tid}/{index}?e=&c=&n=&m=`
 
 Sealed: exactly one whole piece (the last one may be short).
+
+### Downloading for another Mote (0.11)
+
+`wants.rs`, `want_host.rs`, `store/asked.rs`. A pair whose `fetch` the owner turned on can ask this bridge to download a torrent into its
+cache. The page gives the permission and shows the requests (`js/wants.js`).
+
+#### `POST /pair/{pid}/want?e=&c=&n=&m=`
+
+- `POST` only (else `405`); `Host`, peer and no `Origin` as for `/pair/{pid}/list` (`403`); `Content-Type: application/octet-stream` (else `415`).
+- `e`, `c` and `n` as for lending. The body is sealed: a nonce and ChaCha20-Poly1305 under the pair's secret, bound to the request;
+  at most 1024 bytes before sealing, and it must arrive within 5 s.
+- `m = HMAC(HMAC(S, "want"), "want\n{pid}\n{e}\n{c}\n{n}\n{sha256 of the body as sent}")`, checked before the body is opened. An unknown pair,
+  one that may not ask, a wrong `m` and any other spelling are the same empty `404`.
+- Then the counter, once under this run's epoch: else a sealed `409` `{"epoch": "<16 hex>", "next": n}`. At most 2 requests of a pair and 4 of
+  all are answered at a time, and one `look` of a pair a second: else an empty `429`.
+
+The body is one of these, with exactly these fields (else a sealed `400`):
+
+```json
+{ "v": 1, "op": "ask", "h": "<40 hex>", "n": "a name", "len": 123, "f": [0, 2] }
+{ "v": 1, "op": "drop", "rid": "<16 hex>" }
+{ "v": 1, "op": "look" }
+```
+
+`len` (how many bytes the asker expects) and `f` (file numbers, ascending, at most 64; missing: all files) may be left out. The bridge takes the hash and the
+file numbers from it, shows the name to its owner, and uses `len` only after the owner said yes to a question. Trackers are its own.
+
+A sealed `200` is the pair's own book:
+
+```json
+{ "v": 1, "ask": false, "room": { "of": 5368709120, "left": 5368709120 },
+  "wants": [ { "rid": "<16 hex>", "h": "<40 hex>", "n": "a name", "f": [0, 2], "at": 1767000000, "state": "fetching", "why": null, "done": 1, "total": 2 } ] }
+```
+
+`f`: the file numbers as asked for, or `null` for all.
+
+| `state` | `why` |
+| --- | --- |
+| `wait` | for the owner's answer; it ends after 7 days |
+| `line` | `turn`: for its turn (16 run at once); `held`: nothing runs here now, for whatever reason |
+| `details` | looks for the file details; `held` or `null` |
+| `fetching` | `held` or `null` |
+| `there` | whole, in the cache |
+| `no` | why it ended, for example `private`, `room` (the pair's own limit), `full` (the cache or the disk), `cleared`, `off` |
+
+A sealed `429` `{"busy": "open"}` (64 open requests of a pair, 256 of all) or `{"busy": "burst"}` (30 new ones in a minute; one that is listed already is not counted): nothing was listed.
+
+What the bridge does with a request:
+
+- It starts by itself, unless the owner wants to be asked each time. Then it waits, except for what is whole here already and in the pair's list: nothing is
+  downloaded for that.
+- One that gets nothing for 5 minutes, without a pause, lets another that waits go first, and comes back later.
+- It never keeps a file, and never starts one that the owner paused.
+- It starts only if there is room. For it the bridge clears what was asked for before, and torrents of the owner's only where every file is known to be watched to
+  the end. If that would take more than the request needs and one torrent, the request ends as `full`. So does it if two readings of the disk show less than
+  half of what went: then nothing more is cleared for the disk, for any request, for a day or until clearly more is free (1 GiB, or half of what went if that
+  is more), over restarts too.
+- It waits (`held`) while the owner watches something that is not whole, and while a download of the owner's own (warm, or to be kept) goes on: one
+  that got less than 1 MiB in 60 s does not count until it does again.
+- A file that lies between others in a torrent of the owner's is cleared by a hole in it. On a disk that can make none (exFAT, for example) it stays, still
+  as asked for.
+- When the cache is over its limit, or its disk has less than 2 GiB free, what was asked for goes first.
+- A torrent that is here only because of a request is, but for the pairs that asked for it, in no pair's list and in no link's, and is lent to nobody else, until the owner keeps, plays or changes it.
+
+A pair's list says `"fetch": 1` while it may ask (beside `relay`, outside the etag).
+
+#### `GET /{token}/wants`
+
+What other Motes asked for: `{"wait", "new", "wants": [...], "left": [...]}`. `wants` has every request of every pair with the pair's name (`who`); one that its asker took back stays here for a day (`no`, `withdrawn`; the latest 128 of each pair), counts in no limit, is never in the asker's
+own book, and cannot be removed. `new` on a request: it began since the owner last looked; `new` beside `wait` counts them. `left` has the torrents with something
+that was asked for by a request no book has any more. `409` where nothing can be asked.
+
+The changes below answer the same, are saved to `wants.json` first, and are taken only from a page on the computer the bridge runs on (else `403`). `404` for an id that is gone.
+
+- `POST /{token}/wants/seen`: the owner has looked; `new` is 0.
+- `POST /{token}/wants/{rid}` with exactly `{"allow": bool}`: the answer to one in `wait`.
+- `DELETE /{token}/wants/{rid}`: stops it; what is there stays in the cache. `?data=1`: that goes too. With a torrent's hash in place of `rid`: what is `left` of it.
 
 ### Playing from a pair (0.9)
 
@@ -2454,6 +2618,16 @@ Exactly `{"stream": bool}` (else `400`): let this allowed bridge stream from thi
 Saved to `nearby.json` first. `404` for a pair that is not allowed. Answers like `GET`. In `nearby.json` a pair carries
 `"stream"`; a file without it (before 0.9) loads with it off, and a 0.8 bridge ignores it and drops it on its next save
 (so streaming is off again, never on).
+A pair also carries `"fetch"`, `"fetchAsk"` and `"fetchRoom"` from 0.11 on (may it ask this bridge to download, with a question each time, at most
+how many bytes): off, off and none in a file without them, and dropped by an older bridge in the same way.
+One that cannot be read turns `fetch` off for that pair, and the pair stays.
+
+Or exactly one of these (0.11), taken only from a page on the computer the bridge runs on (else `403` `not-this-computer`):
+
+- `{"fetch": bool}`: this bridge may ask this one to download ([below](#downloading-for-another-mote-011)). `409` while it is `new`, and where
+  nothing can be asked (`wants.can`). Turned off, what waits or runs for it ends at once, and what has come stays in the cache, first to go.
+- `{"fetchAsk": bool}`: each request waits for the owner's answer.
+- `{"fetchRoom": n}`: the most bytes its requests may hold here: 5, 10, 20, 50, 100 or 200 GiB, or `null` for no limit of its own.
 
 Or exactly `{"seen": true}` (0.10): the owner saw the new pair; `new` is `false` from then on, and nothing else changes.
 
@@ -2573,7 +2747,9 @@ one (a restart from the page starts the program it ran from, which may be anothe
 ## On disk
 
 ```
-<data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.8.0 it may hold
+<data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.11 a file may hold "watched" (when it
+                               was watched to its end, unix seconds), and the index "marks" (since when the bridge keeps that)
+                               and "marks_id" (what names them); an older bridge drops all three on its next save. From 0.8.0 it may hold
                                "parts": the keep directory's part files the bridge is copying (below), recorded
                                before each copy starts, so a start can remove one a quit or crash left. Since
                                stream health it may hold "line" ({"peak","at"}: the highest download rate the
@@ -2591,9 +2767,12 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/nearby.json             this install's id, where it is visible and until when (0.11), allowed and blocked bridges (and whether each
                                may stream from this one, 0.9), and those that allowed this one, with the pairs'
                                secrets (owner-only like pairing.json)
+<data>/wants.json              what other bridges asked this one to download (0.11): {"v":1,"lines":[…],"withdrawn":[…],"marks":{…}},
+                               the requests and, per torrent and file, whose the bytes are; owner-only; one that cannot be read is renamed wants.json.unusable-<time>
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",
                                "list":[{"u","since"}],"ever":[…]}, the bridge's own serialisation (written to
-                               trackers.json.tmp then renamed); read strictly, every entry checked again; one that
+                               trackers.json.tmp then renamed), from 0.11.0 also "web" (as "list", the http entries for a run behind
+                               a proxy) and "proxied":true after such a run; read strictly, every entry checked again; one that
                                is not the bridge's own is renamed trackers.json.unusable-<time>. None in a temporary run
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
 <data>/gate.json               what the owner asked of the gate (0.11.0): {"v":1,…}, a stop, a VPN's connection or a proxy with
@@ -2603,6 +2782,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                gate.json.unusable-<time> and torrents stay stopped; one of a newer bridge, or that could
                                not be read, stays, and is read again every 30 s. A bridge that did not get the lock, and
                                one with --no-cache, obey the record of the directory they would have used and never write it
+<data>/gate.stop               empty; there only after a stop over a hold that could not be written into gate.json
+                               (0.11.0): the record then reads as stopped. The next record that is saved takes it away
 <data>/gate.held               empty; there while gate.json holds something. gate.json gone with this still here is closed
 <data>/gate.hint               when the owner was last asked about a VPN or a proxy: {"v":2,"at","n","never"}; owner-only, says
                                nothing about the gate. There from the first start of 0.11.0 on. One that cannot be read

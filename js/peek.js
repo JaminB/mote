@@ -155,11 +155,12 @@ export function sidecarCover (files, art, i) {
  * media files }. limit: media files this pass. The first file of every folder comes first (it gives
  * the folder its picture), the biggest video before anything else. cover(i): the file's picture is
  * already its own cover (library.js isCover); a sidecar is read for a file whose picture is not.
+ * may(i): whether the file may be read at all. Reading makes the bridge fetch it, so of an item from a network only what is whole.
  */
-export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true } = {}) {
+export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true, may = () => true } = {}) {
   const files = Array.isArray(e?.files) ? e.files : []
   const want = []
-  files.forEach((f, i) => { if (f && needsPeek(f)) want.push({ i, f }) })
+  files.forEach((f, i) => { if (f && needsPeek(f) && may(i)) want.push({ i, f }) })
   want.sort((a, b) => (b.f.m.kind === 'video') - (a.f.m.kind === 'video') || (a.f.m.kind === 'video' ? b.f.l - a.f.l : 0) || natural(a.f.p, b.f.p))
   const first = []; const rest = []; const dirs = new Set()
   for (const x of want) { const d = dirOf(x.f.p); if (dirs.has(d)) rest.push(x.i); else { dirs.add(d); first.push(x.i) } }
@@ -168,7 +169,7 @@ export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true
   const dense = files.every(Boolean)
   const art = !dense
     ? []
-    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => isMedia(f) && dirOf(f.p) === a.dir && (f.th ? takesCover(true, cover(i)) && sidecarCover(files, a, i) : sidecarFills(files, a, i)))).slice(0, LIMITS.sidecars)
+    : artworkFor(files).filter(a => may(a.i)).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => isMedia(f) && dirOf(f.p) === a.dir && (f.th ? takesCover(true, cover(i)) && sidecarCover(files, a, i) : sidecarFills(files, a, i)))).slice(0, LIMITS.sidecars)
   return { art, files: list }
 }
 

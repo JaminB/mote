@@ -1,5 +1,5 @@
 // One gate for all traffic (#273, #277): what the bridge sends for torrents and plugins goes out the way the owner
-// allowed, or not at all. Built up in steps: the stop by hand and a VPN hold work, a proxy (G13) only closes.
+// allowed, or not at all: he can stop it by hand, hold it to a VPN or send it through a proxy.
 
 mod ask;
 mod bound;
@@ -9,8 +9,6 @@ mod gate;
 mod http;
 pub mod names;
 mod proxied;
-#[allow(dead_code)]
-// until a proxy can be set (G16)
 mod record;
 mod remind;
 #[allow(dead_code)]
@@ -32,7 +30,7 @@ mod tamper;
 mod tie;
 mod watch;
 #[allow(dead_code)]
-// until every way can be opened (G13)
+// until a VPN's own program is asked (`Asked`) and a network has traffic of its own (`Purpose::Net`)
 mod way;
 
 pub use ask::{own_computer, parse_ask, Ask, No, BODY_LIMIT};
@@ -40,7 +38,10 @@ pub use bound::{first, watch, HOLD};
 pub use gate::{follow, opens, said, Gate, GateErr, Made, Place};
 pub use http::{own_client, tls, NoDns};
 pub use names::places;
+pub use proxied::{keep, pin_of, url, Tried};
 pub use record::ask_first;
+#[cfg(test)]
+pub(crate) use socks::testkit;
 pub use watch::AdapterId;
 #[cfg(test)]
 pub use watch::Kind;
