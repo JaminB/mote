@@ -1877,6 +1877,9 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
   `used` (one device claimed it; the pair with `via` = this `id` in `GET /nearby`), `expired` (10 minutes over) or `void` (its key
   came in a request's path, or the bridge stopped before anyone claimed it). One that is over stays over, whatever the clock does. `left`: seconds an open one can still be claimed. `key`: only while it is open, and only for a page on
   this computer (a loopback peer); else `null`: with `--lan` a page elsewhere is served in the clear.
+- `pin` (0.11): says which bridge a play link of this run is from: 32 hex, the first 16 bytes of `SHA-256("mote-play-host-1" ‖ hpk)`.
+  No secret; another in every run, as is `hpk` (`null` without a data directory). A bridge that has it knows
+  [both directions](#both-directions-011) and `"stream": false` below. The page puts it into the code it shows.
 - `torrents`: torrents in this bridge's index, which is what guests see.
 - `used`, `from`: the last guest request with this link and the address it came from, since the
   bridge started (`null` before). Kept in memory only.
@@ -1909,7 +1912,8 @@ turns the setting off, and never moves sharing to another port than the saved on
 
 Makes a link. Answers like `GET /share`; `409` at 8 links. No body or `{"play": false}`: an ordinary link. `{"play": true}`
 (0.10): a [play link](#play-links-010); `403` for a page that is not on this computer, `409` with 8 that are open or whose pair
-is still there (the oldest other one makes room: expired, void, or used and its pair removed; revoke one to get room). Any other body is `400`. An ordinary link is never changed into a play link.
+is still there (the oldest other one makes room: expired, void, or used and its pair removed; revoke one to get room). `{"play": true, "stream": false}` (0.11): the pair it makes sees the list
+and does not play from here until the owner lets it; a bridge without `pin` in `GET /share` answers `400`. Any other body is `400`. An ordinary link is never changed into a play link.
 
 #### `DELETE /{token}/share/links/{id}`
 
@@ -1967,6 +1971,9 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
                 "via": "link", "addrs": ["100.101.102.103", "192.168.1.20"], "reached": "100.101.102.103" } ] }
 ```
 
+`pair` (0.11, only beside `via: "nearby"`): the `pid` of the pair in `GET /nearby` that the same claim made, so the same device the other
+way round; else `null`. That pair may have been removed since.
+
 `via` (0.7) is `link`, or `nearby` for a bridge that allowed this one. The routes below work for both.
 `addrs` (0.7.2): every address stored for it, Tailscale first. `reached` (0.7.2): the address its list last
 came from in this run (`null` before the first answer, after one that failed, and after a restart); kept in
@@ -1999,12 +2006,22 @@ Opens a [play link](#play-links-010) another bridge made. The body is that of `P
 each route refuses the other's kind of key (`400`). Only from a page on this computer (`403`). It does not turn `fromMotes`
 on: the page does, with the user's press.
 
+Two more fields (0.11): `pin`, the `pin` of the bridge that made the link as its code says it (any other bridge that answers is `bad`,
+also when it knows the key), and `both`, a boolean: that bridge may see this one's list and play from it too
+([both directions](#both-directions-011)). `both` without `pin` is `400`. The page sends it only for what the owner pressed. A
+bridge without `pin` in its own `GET /share` refuses both fields (`400`).
+
 Answers like `POST /remotes` without `updated` (`via` is `nearby`: it is a pair), plus `same`: the ids of entries this bridge
 already had for the same bridge. They stay as they are; the page may offer to
 remove them, but must never preselect that: `same` rests on the `bid` alone, which every bridge says in answer to a search and anybody
 can claim, so whoever made this link may name another bridge's. Takes up to about 25 s (two addresses,
 a repeated reveal, the first list); a page that closes meanwhile stops nothing. Send it once: a second request for the same code
 answers `used`.
+
+`both` in the answer (0.11): `null` when it was not asked for, `"yes"`, or why the claim went one way only: `"sharing"` (sharing is not on
+here, or stopped meanwhile), `"allowed"` (16 bridges are allowed here already) or `"full"` (the other bridge has no place left
+among the 8 it can ask). The code is used up all the same.
+After `sharing` or `allowed` the other computer may still offer it; what it then adds does not answer. Remove it there.
 
 Errors have a `why` beside `error` when the other side was asked:
 
@@ -2027,7 +2044,8 @@ bridges, `500` when the claim could not be started.
 
 #### `PUT /{token}/remotes/{id}` and `DELETE /{token}/remotes/{id}`
 
-`PUT` body `{"name": "…"}` renames (`404` unknown id). `DELETE` forgets it (`204`).
+`PUT` body `{"name": "…"}` renames (`404` unknown id). `DELETE` forgets it (`204`). The device's own access, the pair in `pair`, stays; with
+`?both=1` (0.11) it goes in the same write. A bridge before 0.11 ignores the word: there a page deletes the pair first, then this.
 
 #### `GET /{token}/remotes/{id}/list?etag=<etag>`
 
@@ -2218,6 +2236,30 @@ terminator. `L = SHA-256("mote-play-key-1" ‖ K)`; `c = SHA-256("mote-nearby-co
   Tailscale address so has that one and no home address. The
   one its lists name is then not learnt ([above](#get-tokenremotesidlistetagetag)): it is reached over Tailscale, also at home.
 
+#### Both directions (0.11)
+
+A claim may offer that its own bridge lends to the link's bridge as well. Knock and `open` are as above; the reveal has one
+more field, `"both": {"pid": "p0000abc", "port": 6683}`: the id of the pair the claiming bridge will make, and its share port. With
+`B = pid ‖ port` (8 ASCII characters, 2 bytes big-endian) its label is `mote-play-reveal-2`, followed by `B`, and `S` is derived with
+the link's raw key ‖ `B` ‖ the claimer's name in place of the raw key. So nobody without the key can add, change or take off the offer. Who has
+read the code can alter it on the way, but then no `yes` fits: the claim ends as `lost`, and the pair it left at the link's bridge opens nothing. `yes` has
+`"both": bool` and `tag = HMAC(S, "ok-both\n" + pid + "\n" + ("1" | "0"))`: whether the link's bridge noted it (`false`: its 8 places are
+taken, or the claim's address is none it may ask). A claim without the field is byte for byte as in 0.10.
+
+- **The claiming side.** Its page asked for it, with the token. It offers only to the bridge the code's `pin` names, checked before the
+  reveal: whoever merely read the code can use it up, but cannot answer it and be let in. With the `yes` it writes the other
+  bridge and its own pair for it (with `stream`) in one write of `nearby.json`; without one it stores neither. That pair is `new` and has
+  no `via` until the page sends `{"seen": true}`, which it does by itself once it has shown the result.
+- **The link's side** keeps the offer in the new pair (`back` in `nearby.json`: `pid` and `port`) and asks that bridge nothing. Only
+  `{"seen": true, "back": true}` from the page, the owner's "it is mine", makes it one of the bridges in `GET /remotes`. Removing the pair
+  or revoking the link before that takes the offer away too. This protects the link's owner. The claiming side is open to that bridge from the
+  moment of the `yes`.
+- The other direction's secret is `HMAC(S, "mote-play-back-1")`, so no request or answer of one direction fits the other.
+- Nothing is replaced on either side: a device that connects again is a second entry.
+- Sharing has to be on at the claiming side. A page that turns it on for this lets in again whoever could read before: every link and pair of
+  `GET /share` and `GET /nearby`. It says so beforehand, and turns sharing off again when the claim fails, or `both` is not `yes`, and it was off before.
+- A bridge from before 0.11 that reads such a `nearby.json` drops the offer and keeps what was made.
+
 A device that plays from here can see which parts of which films this computer has.
 
 ### Lending pieces to a pair (0.9)
@@ -2348,7 +2390,7 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
   "held": 0,
   "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
-               "stream": false, "via": null, "new": false } ],
+               "stream": false, "via": null, "new": false, "back": false } ],
   "blocked": [ { "bid": "0123456789abcdef", "name": "x", "at": 1797616100 } ],
   "out": [ { "id": "0a1b2c3d", "bid": "aaaaaaaaaaaaaaaa", "name": "ATTIC", "addr": "192.168.1.22:6683", "code": "1093",
              "state": "wait", "left": 580, "remote": null } ],
@@ -2360,7 +2402,8 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 
 - `stream` is the pair's "can play from here". `via` (0.10): the [play link](#play-links-010) that made this pair (its `id` in
   `GET /share`), else `null`. `new` (0.10): a play link made it and the owner has not acknowledged it; kept over restarts. Show it
-  until then, with **remove**: whoever got hold of the code first would appear here.
+  until then, with **remove**: whoever got hold of the code first would appear here. `back` (0.11): it offered that this bridge plays from
+  it too, and waits for the owner's word; it may stay `true` after an older page's `{"seen": true}`.
 - `left` (0.11): seconds this bridge stays visible on a network it is on now when that has an end (`for`, below); `null` when it
   is not visible, or visible without an end. `visible` and `net` count such a time too.
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
@@ -2421,9 +2464,14 @@ Saved to `nearby.json` first. `404` for a pair that is not allowed. Answers like
 
 Or exactly `{"seen": true}` (0.10): the owner saw the new pair; `new` is `false` from then on, and nothing else changes.
 
+Or exactly `{"seen": true, "back": true}` (0.11): the owner says that it is theirs. As above, and a pair with `back` becomes a bridge to ask
+as well (`GET /remotes`, `pair` there). `409` when 8 are remembered already: nothing changed, and the pair stays `new`. For a pair without `back` it is
+`{"seen": true}`. The page sends it only for a press on a notice that says so.
+
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 
 Takes access away at the next request (a bridge allowed a moment ago and not told yet is not told any more), or unblocks. `204`, also for an unknown id.
+`?both=1` for a pair (0.11): the bridges of `GET /remotes` that name it in `pair` are forgotten in the same write.
 
 ## Meeting point (UDP 6683)
 

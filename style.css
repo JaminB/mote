@@ -891,6 +891,14 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .askn { margin-left: var(--s2); font-size: var(--t-small); color: var(--dim); white-space: nowrap; }
 .askcard .askc { display: flex; align-items: center; gap: var(--s4); margin: var(--s3) 0 var(--s4); color: var(--dim); font-size: var(--t-small); line-height: 1.4; }
 .askcode { font: var(--w-light) 36px/1 var(--font-display); color: var(--text); letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+/* the digits the other device shows: one field over four boxes */
+.digits { position: relative; display: flex; gap: var(--s2); margin: 0 0 var(--s2); }
+.digits input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: text; }
+.digits i { display: grid; place-items: center; width: 44px; height: 52px; border: 1px solid var(--ctl); border-radius: var(--r); background: var(--bg);
+  font: var(--w-light) 26px/1 var(--font-display); font-variant-numeric: tabular-nums; color: var(--text); }
+.digits input:focus ~ i { border-color: var(--dim); }
+.digits input:focus ~ i.cur { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.askcard .digsaid { min-height: 1.4em; margin: 0 0 var(--s2); color: var(--text); }
 .askcard .notice { margin: 0 0 var(--s4); }
 .askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
 .askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
@@ -913,6 +921,18 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 
 .qr { display: block; max-width: calc(100vw - 64px); height: auto; margin: 0 0 var(--s4); background: #fff; fill: #000; }
 .dlg .qrlink { font-size: var(--t-small); overflow-wrap: anywhere; }
+
+/* connect a device */
+.dlg.connects { width: min(720px, 100%); }
+.connect { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s5); align-items: start; }
+.connect .cqr { width: 280px !important; margin: 0; }
+.connect .how p { margin: 0 0 var(--s3); }
+.dlg p.lead { color: var(--text); font-size: var(--t-lead); }
+.connect b { color: var(--text); font-weight: var(--w-bold); }
+.connects .cfound { margin: var(--s5) 0 var(--s2); }
+.done { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s3); }
+.done > .dot { margin: 12px 0 0; }
+@media (max-width: 640px) { .connect { grid-template-columns: minmax(0, 1fr); gap: var(--s4); } .connect .cqr { width: min(280px, 100%) !important; justify-self: center; } }
 
 /* toasts: bottom-left, above the dock */
 /* words only (ui.js toast), but for .act: a press on what lies under one reaches it */
@@ -1581,4 +1601,11 @@ p.hline { margin-bottom: 0; }
 .nowgate { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); margin-top: var(--s5); padding-top: var(--s3); border-top: 1px solid var(--line); }
 .nowgate > p { flex: 1 1 320px; max-width: 72ch; margin: 0; }
 #gate-note .acts { flex-wrap: wrap; }
-#gate-group .small.bad { color: var(--bad); }
+#gate-group .bfield > p { display: flex; flex-wrap: wrap; gap: var(--s2); }
+#gate-group .small.bad, .gate-msg.bad { color: var(--bad); }
+.dlg .gate-msg { min-height: 1.4em; margin: 0; }
+.gate-list { list-style: none; margin: 0; padding: 0; }
+.gate-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.gate-list li > span { min-width: 0; overflow-wrap: anywhere; }
+.gate-list small { display: block; color: var(--faint); font-size: var(--t-small); }
+.gate-list .btn { flex: none; }
