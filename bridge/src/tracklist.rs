@@ -1,6 +1,6 @@
 //! The maintained public tracker list (0.8.0): once a day the bridge fetches one fixed file from
 //! GitHub's raw host (ngosang/trackerslist, `trackers_best.txt`), keeps the UDP trackers in it that
-//! pass `parse_list`, and adds those listed for at least 20 hours to the public list
+//! pass `parse_list` (and a few `http` ones for a run behind a proxy, `parse_web`), and adds those listed for at least 20 hours to the public list
 //! (`trackers::set_public`, called only here). Each is then checked like any tracker before
 //! librqbit gets one, never given to a private torrent, never stored with a torrent or shared.
 //!
@@ -36,6 +36,8 @@ const VERSION: u64 = 1;
 pub const MAX_BYTES: usize = 64 * 1024;
 /// Entries kept from it, in its order.
 pub const MAX_ENTRIES: usize = 20;
+/// The same for its `http` and `https` ones, which only a run behind a proxy uses.
+pub const MAX_WEB: usize = 8;
 /// Lines read from it, blank ones included.
 pub const MAX_LINES: usize = 400;
 /// Bytes of one line.
@@ -65,12 +67,23 @@ const STALL: Duration = Duration::from_secs(15);
 /// (`tracker_target`); and a port the fetch rules allow (`port_ok`, which `tracker_target` skips
 /// for udp: a list must not aim announces at DNS, NTP or SNMP).
 pub fn entry_ok(line: &str) -> Option<String> {
+    entry_of(line, &["udp"])
+}
+
+/// The same for a run behind a proxy, which has no UDP: `http` or `https`. The redirects that librqbit's client follows
+/// unchecked are then followed by the proxy, from where it stands: the home network, if the
+/// proxy stands there.
+pub fn web_ok(line: &str) -> Option<String> {
+    entry_of(line, &["http", "https"])
+}
+
+fn entry_of(line: &str, schemes: &[&str]) -> Option<String> {
     if line.is_empty() || line.len() > MAX_LINE || !line.bytes().all(|b| (0x21..=0x7e).contains(&b))
     {
         return None;
     }
     let url = reqwest::Url::parse(line).ok()?;
-    if url.scheme() != "udp" || !crate::netguard::tracker_shareable(line) {
+    if !schemes.contains(&url.scheme()) || !crate::netguard::tracker_shareable(line) {
         return None;
     }
     match crate::netguard::tracker_target(line) {
@@ -85,6 +98,22 @@ pub fn entry_ok(line: &str) -> Option<String> {
 /// from at most `MAX_LINES` lines; lines that fail `entry_ok` are skipped. A list over `MAX_BYTES`,
 /// not UTF-8, or with no entry at all is refused whole (the last good list stays).
 pub fn parse_list(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
+    match pick(bytes, entry_ok, MAX_ENTRIES)? {
+        l if l.is_empty() => Err("no trackers in it"),
+        l => Ok(l),
+    }
+}
+
+/// Its `http` and `https` trackers, by the same rules, at most `MAX_WEB`. None at all is no error.
+pub fn parse_web(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
+    pick(bytes, web_ok, MAX_WEB)
+}
+
+fn pick(
+    bytes: &[u8],
+    ok: fn(&str) -> Option<String>,
+    most: usize,
+) -> Result<Vec<String>, &'static str> {
     if bytes.len() > MAX_BYTES {
         return Err("too large");
     }
@@ -97,17 +126,14 @@ pub fn parse_list(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
             continue;
         }
         let line = line.to_ascii_lowercase();
-        if let Some(host) = entry_ok(&line) {
+        if let Some(host) = ok(&line) {
             if hosts.insert(host) {
                 out.push(line);
-                if out.len() == MAX_ENTRIES {
+                if out.len() == most {
                     break;
                 }
             }
         }
-    }
-    if out.is_empty() {
-        return Err("no trackers in it");
     }
     Ok(out)
 }
@@ -145,6 +171,8 @@ pub struct File {
     /// Failures in a row.
     pub fails: u32,
     pub list: Vec<Entry>,
+    /// The `http` and `https` entries. `None`: a file from before they were kept.
+    pub web: Option<Vec<Entry>>,
     /// Every URL the list held, oldest first, at most `MAX_EVER`: still known as public after it
     /// left the list (a handle may hold it), so it is never stored as a torrent's own.
     pub ever: Vec<String>,
@@ -182,14 +210,66 @@ fn time(v: &Value) -> Result<Option<u64>, String> {
     }
 }
 
+/// The entries of one list of the file, each held to the rules once more.
+fn entries(v: &Value, ok: fn(&str) -> Option<String>, most: usize) -> Result<Vec<Entry>, String> {
+    let Value::Array(items) = v else {
+        return Err("no list".into());
+    };
+    if items.len() > most {
+        return Err("too many entries".into());
+    }
+    let mut list = Vec::new();
+    let mut hosts = HashSet::new();
+    for it in items {
+        let Value::Object(e) = it else {
+            return Err("an entry is not an object".into());
+        };
+        strict(e, &["u", "since"])?;
+        let u = e["u"].as_str().ok_or("an entry without a URL")?;
+        let since = e["since"].as_u64().ok_or("an entry without a time")?;
+        let host = ok(u)
+            .filter(|_| u == u.to_ascii_lowercase())
+            .ok_or("an entry the list rules refuse")?;
+        if !hosts.insert(host) {
+            return Err("a host twice".into());
+        }
+        list.push(Entry {
+            u: u.to_string(),
+            since,
+        });
+    }
+    Ok(list)
+}
+
+/// What a fetched list says now, each entry with the time since when it has been on it.
+fn dated(list: &[String], old: &HashMap<&str, u64>, now: u64) -> Vec<Entry> {
+    list.iter()
+        .map(|u| Entry {
+            u: u.clone(),
+            since: old.get(u.as_str()).map_or(now, |s| (*s).min(now)),
+        })
+        .collect()
+}
+
+fn in_use(list: &[Entry], now: u64) -> Vec<String> {
+    list.iter()
+        .filter(|e| e.since.saturating_add(ACTIVE_AFTER) <= now)
+        .map(|e| e.u.clone())
+        .collect()
+}
+
 impl File {
     /// Read back a file this module wrote; anything else is an error (the caller sets it aside).
     /// Every entry passes `entry_ok` again.
     pub fn parse_file(bytes: &[u8]) -> Result<File, String> {
         let v: Value = serde_json::from_slice(bytes).map_err(|_| "not JSON".to_string())?;
-        let Value::Object(m) = v else {
+        let Value::Object(mut m) = v else {
             return Err("not an object".into());
         };
+        let web = m
+            .remove("web")
+            .map(|v| entries(&v, web_ok, MAX_WEB))
+            .transpose()?;
         strict(
             &m,
             &[
@@ -208,32 +288,7 @@ impl File {
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .ok_or("a bad count of failures")?;
-        let Value::Array(items) = &m["list"] else {
-            return Err("no list".into());
-        };
-        if items.len() > MAX_ENTRIES {
-            return Err("too many entries".into());
-        }
-        let mut list = Vec::new();
-        let mut hosts = HashSet::new();
-        for it in items {
-            let Value::Object(e) = it else {
-                return Err("an entry is not an object".into());
-            };
-            strict(e, &["u", "since"])?;
-            let u = e["u"].as_str().ok_or("an entry without a URL")?;
-            let since = e["since"].as_u64().ok_or("an entry without a time")?;
-            let host = entry_ok(u)
-                .filter(|_| u == u.to_ascii_lowercase())
-                .ok_or("an entry the list rules refuse")?;
-            if !hosts.insert(host) {
-                return Err("a host twice".into());
-            }
-            list.push(Entry {
-                u: u.to_string(),
-                since,
-            });
-        }
+        let list = entries(&m["list"], entry_ok, MAX_ENTRIES)?;
         let Value::Array(ever) = &m["ever"] else {
             return Err("no ever".into());
         };
@@ -260,33 +315,37 @@ impl File {
             tried: time(&m["tried"])?,
             fails,
             list,
+            web,
             ever,
         })
     }
 
     pub fn file_bytes(&self) -> Vec<u8> {
-        let list: Vec<Value> = self
-            .list
-            .iter()
-            .map(|e| json!({ "u": e.u, "since": e.since }))
-            .collect();
-        serde_json::to_vec_pretty(&json!({
+        let rows = |l: &[Entry]| -> Vec<Value> {
+            l.iter()
+                .map(|e| json!({ "u": e.u, "since": e.since }))
+                .collect()
+        };
+        let mut v = json!({
             "v": VERSION,
             "etag": self.etag,
             "fetched": when(self.fetched),
             "checked": when(self.checked),
             "tried": when(self.tried),
             "fails": self.fails,
-            "list": list,
+            "list": rows(&self.list),
             "ever": self.ever,
-        }))
-        .unwrap_or_default()
+        });
+        if let Some(web) = &self.web {
+            v["web"] = rows(web).into();
+        }
+        serde_json::to_vec_pretty(&v).unwrap_or_default()
     }
 
     /// Every entry's `since` no later than `now`: a file written while the clock was ahead must not
     /// hold its entries back until the clock catches up.
     pub fn clamped(mut self, now: u64) -> File {
-        for e in &mut self.list {
+        for e in self.list.iter_mut().chain(self.web.iter_mut().flatten()) {
             e.since = e.since.min(now);
         }
         self
@@ -294,17 +353,20 @@ impl File {
 
     /// The entries in use at `now`: on the list for `ACTIVE_AFTER` or longer, in its order.
     pub fn active(&self, now: u64) -> Vec<String> {
-        self.list
-            .iter()
-            .filter(|e| e.since.saturating_add(ACTIVE_AFTER) <= now)
-            .map(|e| e.u.clone())
-            .collect()
+        in_use(&self.list, now)
+    }
+
+    /// What the next fetch sends back. Nothing while the `http` entries were never read: "not modified" would keep them
+    /// away until the list changes.
+    pub fn etag_to_send(&self) -> Option<String> {
+        self.etag.clone().filter(|_| self.web.is_some())
     }
 
     /// When the next entry not yet in use will be.
     pub fn next_active(&self, now: u64) -> Option<u64> {
         self.list
             .iter()
+            .chain(self.web.iter().flatten())
             .map(|e| e.since.saturating_add(ACTIVE_AFTER))
             .filter(|t| *t > now)
             .min()
@@ -318,11 +380,11 @@ impl File {
         let fresh = match got {
             Ok(Got::Same) => Ok(None),
             Ok(Got::Fresh { body, etag }) => parse_list(&body)
-                .map(|l| Some((l, etag)))
+                .and_then(|l| Ok(Some((l, parse_web(&body)?, etag))))
                 .map_err(str::to_string),
             Err(e) => Err(e),
         };
-        let (list, etag) = match fresh {
+        let (list, web, etag) = match fresh {
             Err(why) => {
                 f.fails = f.fails.saturating_add(1);
                 let again = BACKOFF[(f.fails.min(4) - 1) as usize];
@@ -340,14 +402,11 @@ impl File {
         f.fails = 0;
         f.etag = etag.filter(|e| etag_ok(e));
         let old: HashMap<&str, u64> = self.list.iter().map(|e| (e.u.as_str(), e.since)).collect();
-        f.list = list
-            .iter()
-            .map(|u| Entry {
-                u: u.clone(),
-                since: old.get(u.as_str()).map_or(now, |s| (*s).min(now)),
-            })
-            .collect();
-        for u in &list {
+        f.list = dated(&list, &old, now);
+        let old_web = self.web.iter().flatten();
+        let old_web = old_web.map(|e| (e.u.as_str(), e.since)).collect();
+        f.web = Some(dated(&web, &old_web, now));
+        for u in list.iter().chain(&web) {
             if !f.ever.contains(u) {
                 f.ever.push(u.clone());
             }
@@ -373,8 +432,11 @@ impl File {
     /// The public list this file gives: the built-in one, then the entries in use while the
     /// setting is on; every URL it ever held known as public either way.
     pub fn public(&self, on: bool, now: u64) -> Public {
-        let active = if on { self.active(now) } else { Vec::new() };
-        Public::with_fetched(&active, &self.ever)
+        if !on {
+            return Public::with_fetched(&[], &self.ever);
+        }
+        let web = in_use(self.web.as_deref().unwrap_or_default(), now);
+        Public::with_fetched(&self.active(now), &self.ever).with_web(&web)
     }
 }
 
@@ -424,7 +486,10 @@ pub fn info(f: &File, on: bool, now: u64) -> Value {
     let on_list = f.public(on, now).list().len() - Public::built_in().list().len();
     json!({
         "on": on,
-        "entries": f.list.len(),
+        "entries": match crate::trackers::proxied() {
+            true => f.web.as_ref().map_or(0, Vec::len),
+            false => f.list.len(),
+        },
         "onList": on_list,
         "perTorrent": crate::trackers::FETCHED_PER_TORRENT,
         "age": f.checked.map(|t| now.saturating_sub(t)),
@@ -556,7 +621,7 @@ pub async fn run(app: Arc<App>) {
             apply(&app);
             continue;
         }
-        let etag = l.file.lock().unwrap().etag.clone();
+        let etag = l.file.lock().unwrap().etag_to_send();
         let got = fetch(
             URL,
             HOSTS,
@@ -837,11 +902,141 @@ mod tests {
                 entry("udp://a.example.org:6969/announce", 900),
                 entry("udp://b.example.org:1337/announce", 1_000),
             ],
+            web: Some(vec![entry("https://w.example.org:443/announce", 900)]),
             ever: vec![
                 "udp://old.example.org:6969/announce".into(),
                 "udp://a.example.org:6969/announce".into(),
                 "udp://b.example.org:1337/announce".into(),
             ],
+        }
+    }
+
+    /// The rules are those of the UDP entries but for the scheme.
+    #[test]
+    fn web_entries_are_taken_apart_from_the_others() {
+        for good in [
+            "http://a.example.org:8080/announce",
+            "https://a.example.org:443/announce",
+            "https://a.example.org/announce",
+        ] {
+            assert_eq!(web_ok(good).as_deref(), Some("a.example.org"), "{good}");
+            assert!(entry_ok(good).is_none());
+        }
+        for bad in [
+            "udp://a.example.org:6969/announce",
+            "wss://a.example.org:443/announce",
+            "http://a.example.org:25/announce",
+            "http://user:pw@a.example.org:80/announce",
+            "http://192.168.1.1:80/announce",
+            "http://93.184.216.34:80/announce",
+            "http://localhost:80/announce",
+            "http://nas.lan:80/announce",
+            "https://a.example.org/announce?key=1",
+            "https://a.example.org/abc123/announce",
+            "https://a1b2c3d4e5f6g7h8.example.org/announce",
+        ] {
+            assert!(web_ok(bad).is_none(), "{bad}");
+        }
+        // between the others, and over both caps; one host may be on both lists
+        let both: String = (0..25)
+            .map(|i| {
+                format!(
+                    "http://t{i}.example.org:80/announce\nudp://t{i}.example.org:6969/announce\n"
+                )
+            })
+            .collect();
+        let udp: String = (0..25)
+            .map(|i| format!("udp://t{i}.example.org:6969/announce\n"))
+            .collect();
+        assert_eq!(parse_list(both.as_bytes()), parse_list(udp.as_bytes()));
+        let web = parse_web(both.as_bytes()).unwrap();
+        assert_eq!(web.len(), MAX_WEB);
+        assert_eq!(web[7], "http://t7.example.org:80/announce");
+        assert_eq!(parse_web(udp.as_bytes()), Ok(vec![]));
+        assert_eq!(parse_web(&[b' '; MAX_BYTES + 1]), Err("too large"));
+    }
+
+    #[test]
+    fn a_trackers_file_from_before_reads_unchanged() {
+        let old = File {
+            web: None,
+            ..sample()
+        };
+        let bytes = old.file_bytes();
+        assert!(!String::from_utf8_lossy(&bytes).contains("web"));
+        assert_eq!(File::parse_file(&bytes).unwrap(), old);
+        // the whole list is fetched once more, or its http entries would not come before it changes
+        assert_eq!(old.etag_to_send(), None);
+        assert_eq!(sample().etag_to_send(), sample().etag);
+        let body =
+            b"udp://a.example.org:6969/announce\nhttp://w.example.org:80/announce\n".to_vec();
+        let got = Got::Fresh {
+            body,
+            etag: Some("\"v2\"".into()),
+        };
+        let (f, _) = old.after(Ok(got), 5_000);
+        let w = "http://w.example.org:80/announce";
+        assert_eq!(f.web, Some(vec![entry(w, 5_000)]));
+        assert!(f.ever.iter().any(|u| u == w), "known as public for good");
+        assert_eq!(f.etag_to_send().as_deref(), Some("\"v2\""));
+        assert_eq!(File::parse_file(&f.file_bytes()).unwrap(), f);
+    }
+
+    #[test]
+    fn a_damaged_web_list_is_refused() {
+        let good: Value = serde_json::from_slice(&sample().file_bytes()).unwrap();
+        let nine: Vec<Value> = (0..9)
+            .map(|i| json!({ "u": format!("http://t{i}.example.org:80/announce"), "since": 1 }))
+            .collect();
+        for (web, ok) in [
+            (json!(nine[..8]), true),
+            (json!([]), true),
+            (json!(nine), false),
+            (Value::Null, false),
+            (json!([nine[0], nine[0]]), false),
+            (
+                json!([{ "u": "udp://a.example.org:6969/announce", "since": 1 }]),
+                false,
+            ),
+            (
+                json!([{ "u": "http://192.168.1.1:80/announce", "since": 1 }]),
+                false,
+            ),
+        ] {
+            let mut v = good.clone();
+            v["web"] = web;
+            let r = File::parse_file(&serde_json::to_vec(&v).unwrap());
+            assert_eq!(r.is_ok(), ok, "{}", v["web"]);
+        }
+    }
+
+    /// A direct run has what it had without the `http` entries; one behind a proxy no `udp:` at all.
+    #[test]
+    fn only_a_proxied_run_is_given_the_web_entries() {
+        use crate::trackers::{is_fallback, public_list, with_proxied, with_public};
+        let now = 1_000 + ACTIVE_AFTER;
+        let without = File {
+            web: None,
+            ..sample()
+        };
+        let w = "https://w.example.org:443/announce";
+        with_public(sample().public(true, now), || {
+            assert_eq!(public_list(), without.public(true, now).list());
+            assert!(is_fallback(w), "a handle of a proxied run may hold it");
+            with_proxied(|| {
+                let l = public_list();
+                assert!(l.iter().all(|t| web_ok(t).is_some()), "{l:?}");
+                assert_eq!(l.last().map(String::as_str), Some(w));
+                assert_eq!(info(&sample(), true, now)["onList"], 1);
+                assert_eq!(info(&sample(), true, now)["entries"], 1);
+            });
+        });
+        // not before its 20 hours, not with the setting off, and the built-in ones either way
+        for (on, at) in [(true, 900 + ACTIVE_AFTER - 1), (false, now)] {
+            with_proxied(|| {
+                let p = sample().public(on, at);
+                assert_eq!(p.list(), crate::trackers::PUBLIC_WEB);
+            });
         }
     }
 
