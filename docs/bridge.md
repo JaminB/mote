@@ -118,7 +118,7 @@ How the bridge connects is on the next tab, **network**. Settings waiting for a 
 Open **settings**, then **this mote**. Each row is something you can use Mote for:
 
 - **My Motes share with each other**: see [Streaming between your Motes](motes.md).
-- **Reach this Mote when I’m away from home**: the same over Tailscale. Ticking it also turns on the row above, at home too. It says **works** only once a connected Mote has asked this one over Tailscale; until then **what to do** shows [the steps](troubleshooting.md#reaching-this-mote-from-away).
+- **Reach this Mote when I’m away from home**: the same over Tailscale. Ticking it also turns on the row above, at home too. It says **works** while the latest request of a connected Mote, or of one with your link, came over Tailscale; otherwise **what to do** shows [the steps](troubleshooting.md#reaching-this-mote-from-away). Mote takes any address from 100.64.0.0 to 100.127.255.255 for one of Tailscale's, though some internet providers and other VPNs [use them too](https://tailscale.com/docs/reference/faq/other-vpns).
 - **Use my phone as the remote**: see [Remotes](remotes.md).
 - **Play on a TV or speaker at home**: needs a plugin, and a restart of the bridge.
 
