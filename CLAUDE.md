@@ -91,7 +91,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    port taken, `api::keep_up` keeps trying until the exit begins (`PUT /share` saves such a wish only with
    `"wait": true`; without it, as an older page sends, it fails and saves nothing), at most every 2 s and at least every 30 s, and a failure
    never turns it off, `steady.rs`), a separate listener on its own port
-   with exactly five routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
+   with exactly six routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
    progress, plugins or plugin data), and this machine's own addresses. It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
@@ -103,7 +103,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    changes nothing until the owner allows it in the page), and `GET`/`HEAD /pair/{pid}/list` is the same metadata for a
    bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed), with one field a guest never gets:
    while the setting `sharePlugins` is on (off by default, applied at once), `plugins`, the id, version and sha256 of each installed package
-   (at most 64) and nothing else: no name, package, setting, plugin data or source, and no route that gives a package (`share::pair_listing`). The last two are for a
+   (at most 64) and nothing else: no name, package, setting, plugin data or source, and no route that gives a package (`share::pair_listing`). The next two are for a
    bridge the owner allowed and let stream (`stream` on that pair, off until the owner turns it on):
    `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
    for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
@@ -112,7 +112,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    private and that this bridge already holds, verified in its bitfield or in a kept file, read only from the cache or
    keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Every connection of the share
    listener is closed 90 s after it was accepted, and one address holds at most 8 (`share::Conns`). Lending never loads, starts,
-   selects, touches or pins a torrent, announces nothing and fetches nothing. Beside them the
+   selects, touches or pins a torrent, announces nothing and fetches nothing. The sixth is the one route of the share listener through which another device makes
+   this bridge fetch: `POST /pair/{pid}/want` (`want_host.rs`), for a bridge the owner allowed and let ask (`fetch` on that pair, off until the owner turns it on, only
+   on the computer the bridge runs on: `own_computer`). Peer, `Host` and no `Origin` as for a pair's list; the body sealed, at most 1 KiB before the sealing (28 bytes more as sent), and nothing of it opened before a MAC under
+   the pair's secret over the whole request is right; a counter that is never accepted twice; the answer sealed. The engine gets the hash, and which file numbers to fetch, and nothing else that came from the other side:
+   never a name, tracker, address or path. What it fetches goes through the gate, only into the cache, never to `keep`, never a private torrent, and gives way to
+   what the owner has: nothing of the owner's leaves the cache for it but a torrent the bridge knows, at that moment, to be watched to the end. While a download of his own gets something, it waits. A torrent that was not here before is in the lists of the pairs that asked for it,
+   lent to them, and in no other list and lent to nobody else until the owner makes it his own; one that was his stays in the lists it was in, with what is fetched in it. The switch off, the pair removed or sharing stopped ends what waits and runs, once that is saved. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
    more bytes than it was asked with; nothing is announced unasked. Being visible may have an end (`PUT /nearby` with `for`, 60 to 600 s,
@@ -212,9 +218,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    or holds nothing while `gate.held` stands means closed, never direct. It is read before the engine's session is made, and that
    session has its way out from the gate alone (`session_options`, `egress/gate.rs`). A bridge without the lock, or with `--no-cache`,
    obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else. The login is in no answer, no error and no log line.
-   A sixth is built and no route reaches it yet: the book of what other Motes asked this one to download (`wants.rs`, #280), `<data>/wants.json`, owner-only: per request a
-   hash, a name, file numbers and states, and per torrent and file whose the bytes are; never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
-   are off, off and none in every file without them, and `PUT /nearby/pairs/{pid}` refuses them (`Nearby::put_pair`): the route to come takes them only from this bridge's own computer (`own_computer`). (`share.json` holds only what the bridge made itself: on/off,
+   A sixth is the book of what other Motes asked this one to download (`wants.rs`, #280), `<data>/wants.json`, owner-only: per request the
+   pair, the hash, a name, the size it expects, file numbers, the time, the state and whether the owner said yes (one that was taken back stays a day, for the owner only), and per torrent and file whose the bytes are; never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
+   are off, off and none in every file without them. They, and every change to a request (`/wants`), are taken only from this bridge's own computer (`own_computer`). (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -346,7 +352,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `peer_given` / `step` / `why` / `no_list` / `list_due` / `list_backoff` / `Motes::silenced` / `slowest_needed` / `geometry_of` /
    `Pull::forget_host` / `Motes::forgotten_since` / `Motes::back` in `relay_pull.rs`, the local peer's
    `fits` / `handshake_ok` / `parse_message` / `Asks` (never a cancelled block, never an unverified piece) in `relay_peer.rs`, `held_in` / `session_bits` (`Lending::held`) in
-   `store/mod.rs`, `put_pair` / `streaming` / `parse_fetch` / `set_fetch` / `check_want` / `fetching` in `nearby.rs`, `Request::parse` / `parse_op` / `parse_file` and every bound of `Wants` in `wants.rs`, `asked_room` / `watched_out` / `unasked` in `cache.rs`, `parse_told` / `takes_old` / `plays_again` / `known` in `store/watched.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
+   `store/mod.rs`, `put_pair` / `streaming` / `parse_fetch` / `set_fetch` / `check_want` / `fetching` in `nearby.rs`, `Request::parse` / `parse_op` / `parse_file` and every bound of `Wants` in `wants.rs`, `is_want` / `request_ok` / `Host::admit` / `answer` (the MAC before the body is opened) / `settle` in `want_host.rs`, `begin` / `clear_one` / `undo` / `warm` in `store/asked.rs`, `asked_room` / `watched_out` / `unasked` in `cache.rs`, `parse_told` / `takes_old` / `plays_again` / `known` in `store/watched.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
    `remotes.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**

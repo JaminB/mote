@@ -1,6 +1,6 @@
 # Streaming between your Motes
 
-When two of your computers run the bridge on the same home network (or over Tailscale), one can play a torrent from what the other already downloaded, instead of fetching all of it from strangers. This page says what each side does and what each learns.
+When two of your computers run the bridge on the same home network (or over Tailscale), one can play a torrent from what the other already downloaded, instead of fetching all of it from strangers. This page says what each side does and what each learns. To set it up, start with [Connect your devices](connect.md).
 
 ## On the computer that has the files
 

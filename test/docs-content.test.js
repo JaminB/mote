@@ -22,6 +22,7 @@ import { FIELDS as SEARCH_FIELDS } from '../js/query.js'
 import { parseRoute } from '../js/routes.js'
 import { PERMISSIONS } from '../js/plugin-manifest.js'
 import { REMOTE_HELP } from '../js/pad-remote.js'
+import { USES, TEXT as UTEXT } from '../js/uses.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const docsDir = join(root, 'docs')
@@ -256,5 +257,18 @@ describe('docs: shipped and kept offline', () => {
       const body = remote.slice(remote.indexOf(`function ${fn} (`), remote.indexOf('\n  function ', remote.indexOf(`function ${fn} (`) + 1))
       expect(body, `remote/remote.js: ${fn} has no help link to the remotes guide (href: at(REMOTE_HELP))`).toMatch(/href: at\(REMOTE_HELP\)/)
     }
+  })
+})
+
+describe('docs: connect your devices', () => {
+  const page = read('docs/connect.md')
+  it('names every use case of the tab as the tab does, and the controls of "connect a device"', () => {
+    for (const u of USES.filter(u => !u.soon)) expect(page, u.name).toContain(`**${u.name}**`)
+    for (const s of [UTEXT.connect, UTEXT.connectAsk, UTEXT.connectMote, UTEXT.connectPad, UTEXT.devices]) expect(page, s).toContain(`**${s}**`)
+  })
+  it('the app links to it from "this mote", from the question and from the code', () => {
+    const app = read('js/app.js')
+    expect(app.match(/docsLink\(CTEXT\.help, 'connect', undefined, 'cn-help'\)/g)).toHaveLength(2)
+    expect(app).toMatch(/docsLink\(CTEXT\.help, 'connect', undefined, 'us-help'\)/)
   })
 })

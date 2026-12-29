@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, COVER_MAX, COVER_BLOW, REST_AFTER } from '../js/playing.js'
+import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, songMark, COVER_MAX, COVER_BLOW, REST_AFTER } from '../js/playing.js'
 import { keyAction } from '../js/keys.js'
 
 const file = { p: 'Ada Wren/01 - Open.wav', m: { title: 'Open', artist: 'Ada Wren', album: 'Salt Roads' } }
@@ -13,6 +13,27 @@ describe('what the view says', () => {
     expect(playingModel({ file: { p: 'x/loose.wav', m: {} } })).toMatchObject({ title: 'loose.wav', artist: '', album: '', line: 'loose.wav' })
     expect(playingModel({ name: 'Ada Wren - Salt Roads' })).toMatchObject({ title: 'Ada Wren - Salt Roads' })
     expect(playingModel()).toBeNull()
+  })
+})
+
+describe('the bars at the song that plays', () => {
+  // a row as songMark reads it: of a song or not, with a number or without
+  const row = (song, numbered = song) => {
+    const num = { bars: [], append (m) { m.remove = () => num.bars.splice(num.bars.indexOf(m), 1); num.bars.push(m) }, querySelector: () => num.bars[0] ?? null }
+    return { num, matches: () => song, querySelector: () => numbered ? num : null }
+  }
+  it('once at the song that plays, and gone with it', () => {
+    const r = row(true)
+    songMark(r, true, () => ({})); songMark(r, true, () => ({}))
+    expect(r.num.bars).toHaveLength(1)
+    songMark(r, false, () => ({})); songMark(r, false, () => ({}))
+    expect(r.num.bars).toHaveLength(0)
+  })
+  it('a row that is no song, or has no number, is left alone', () => {
+    for (const r of [row(false), row(false, true), row(true, false)]) {
+      for (const now of [false, true]) expect(() => songMark(r, now, () => ({}))).not.toThrow()
+      expect(r.num.bars).toHaveLength(0)
+    }
   })
 })
 
