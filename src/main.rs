@@ -1,6 +1,7 @@
 //! gate-lab: can a socket be tied to one adapter so that the system cannot send it another way?
 //! lab0 stands for the VPN, lab1 for "the other adapter", the runner's own adapter for the
 //! third way out (watched from outside by a packet capture). Only documentation addresses.
+mod engine;
 mod sys;
 mod tun;
 
@@ -617,11 +618,14 @@ async fn names() {
 #[tokio::main]
 async fn main() {
     let what = std::env::args().nth(1).unwrap();
-    let list = ["tie", "in", "noroute", "nov6", "best", "dns", "life-addr", "life-if", "life-ifaddr", "life-dev", "life-none", "near", "odd-if", "odd-dev", "address-addr", "address-if", "address-ifaddr"];
+    let list = ["tie", "in", "noroute", "nov6", "best", "dns", "life-addr", "life-if", "life-ifaddr", "life-dev", "life-none", "near", "odd-if", "odd-dev", "address-addr", "address-if", "address-ifaddr", "engine-none", "engine-life", "engine-number"];
     let n = list.iter().position(|l| *l == what).expect("which?") as u16;
     PORT.store(20001 + n * 1000, Ordering::Relaxed);
     println!("# ==== {what}");
     match what.as_str() {
+        "engine-none" => engine::run(false, false).await,
+        "engine-life" => engine::run(true, false).await,
+        "engine-number" => engine::run(true, true).await,
         "tie" => {
             let (zero, _one) = both(true).await;
             table("both up");

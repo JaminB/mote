@@ -14,7 +14,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -42,7 +42,7 @@ jobs:
       - name: Lab
         run: |
           [ "$RUNNER_OS" = Windows ] && S= || S=sudo
-          for x in tie in noroute nov6 near odd-if odd-dev address-addr address-if address-ifaddr best dns life-none life-addr life-if life-ifaddr life-dev; do
+          for x in tie dns engine-none engine-life engine-number; do
             [[ $x = *-dev ]] && [ "$RUNNER_OS" != Linux ] && continue
             $S perl -e 'alarm shift; exec @ARGV' 240 target/debug/gate-lab $x 2>&1 | tee -a lab.txt || true
             sleep 2

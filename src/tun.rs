@@ -143,6 +143,13 @@ fn answer(p: &[u8]) -> Option<Vec<u8>> {
         }
         return Some(udp(dst, src, &l4[8..]));
     }
+    let last = match dst.ip() {
+        IpAddr::V4(a) => a.octets()[3],
+        _ => 0,
+    };
+    if last == 18 {
+        return None;
+    }
     let n = |i: usize| u32::from_be_bytes([l4[i], l4[i + 1], l4[i + 2], l4[i + 3]]);
     let (seq, ack, flags) = (n(4), n(8), l4[13]);
     let data = &l4[(((l4[12] >> 4) as usize) * 4).min(l4.len())..];
@@ -159,6 +166,9 @@ fn answer(p: &[u8]) -> Option<Vec<u8>> {
     }
     if data.is_empty() {
         return None;
+    }
+    if last == 16 || last == 17 {
+        return Some(tcp(dst, src, ack, next, ACK, &[]));
     }
     Some(tcp(dst, src, ack, next, PSH | ACK, data))
 }
