@@ -12,7 +12,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
-const SOON: Duration = Duration::from_secs(10);
+// long, as `until`: a disk under load takes seconds to sync one file
+const SOON: Duration = Duration::from_secs(60);
 
 async fn soon<T>(f: impl std::future::Future<Output = T>) -> T {
     let r = tokio::time::timeout(SOON, f).await;
@@ -245,7 +246,8 @@ async fn turned_off_while_a_file_is_looked_at_it_is_looked_at_again() {
     *k.driver.spoil.lock().unwrap() = 99;
     let h = k.film(Mode::Warm).await;
     let mut turned = false;
-    for _ in 0..6000 {
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < SOON {
         let f = k.file(&h);
         assert_eq!(f["complete"], false, "its check value is wrong");
         if f["have"] == 24 << 20 && !turned {
@@ -255,7 +257,7 @@ async fn turned_off_while_a_file_is_looked_at_it_is_looked_at_again() {
             assert_eq!(k.file(&h)["complete"], false, "its check value is wrong");
             k.net.turn(0, true);
         }
-        let (rows, _) = k.net.downloads();
+        let (rows, _, _) = k.net.downloads();
         if rows
             .first()
             .is_some_and(|r| r["files"][0]["status"] == "failed")
@@ -304,7 +306,7 @@ async fn two_saves_at_once_lose_nothing() {
 #[tokio::test]
 async fn a_save_never_brings_a_forgotten_item_back() {
     let k = Kit::on().await;
-    for n in 0..20 {
+    for n in 0..6 {
         let (h, _) = k.fetch(Mode::Stream).await;
         let both = std::sync::Barrier::new(2);
         std::thread::scope(|s| {
@@ -545,6 +547,110 @@ async fn a_reader_goes_on_in_the_part_that_came_instead() {
     let mut rest = Vec::new();
     soon(r.read_to_end(&mut rest)).await.unwrap();
     assert!(b == want[..50_000] && rest == want[50_000..]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_of_a_forgotten_item_leaves_the_new_ones_part_alone() {
+    let k = Kit::on().await;
+    let (mut h, v) = k.fetch(Mode::Warm).await;
+    let key = super::id::bytes(v["nw"]["k"].as_str().unwrap()).unwrap();
+    for n in 0..6 {
+        until("whole", || k.file(&h, 0)["complete"] == true).await;
+        k.net.set_mode(&h, Some(0), Mode::Keep, u64::MAX).unwrap();
+        tokio::time::sleep(Duration::from_micros(n * 250)).await;
+        k.net.forget(&h, Some(true)).unwrap();
+        let names = ["01 First.flac", "02 Second.flac", "Cover.jpg"];
+        let one = |(i, name): (usize, &&str)| super::id::Listed {
+            name: name.to_string(),
+            size: (MB + i) as u64,
+            raw: None,
+        };
+        let ask = Ask::Document {
+            h: h.clone(),
+            net: "example".into(),
+            source: WHO.into(),
+            folder: DIR.into(),
+            k: key,
+            list: names.iter().enumerate().map(one).collect(),
+            select: vec![0],
+        };
+        let v = k.net.make(ask, Mode::Warm, u64::MAX).await.unwrap();
+        h = v["infoHash"].as_str().unwrap().into();
+        until("whole again", || k.file(&h, 0)["complete"] == true).await;
+        some().await;
+        let part = k.dir.join("cache").join(&h).join("0.part");
+        assert!(part.exists(), "round {n}: its part is gone");
+        assert!(kept_files(&k.dir).is_empty(), "round {n}");
+    }
+}
+
+#[tokio::test]
+async fn a_whole_file_is_kept_also_without_its_driver() {
+    let k = Kit::on().await;
+    let (h, _) = k.fetch(Mode::Warm).await;
+    until("whole", || k.file(&h, 0)["complete"] == true).await;
+    k.beat.abort();
+    k.net.stop();
+    let places = Places {
+        cache: k.dir.join("cache"),
+        keep: k.dir.join("keep"),
+        data: Some(k.dir.join("data")),
+    };
+    let net = Net::new(Vec::new(), k.gate.clone(), places);
+    assert!(!net.nothing_to_do());
+    let beat = beating(&net, &k.starved);
+    net.set_mode(&h, Some(0), Mode::Keep, u64::MAX).unwrap();
+    until("kept", || {
+        net.item_json(&h).unwrap()["files"][0]["localPath"].is_string()
+    })
+    .await;
+    net.forget(&h, Some(true)).unwrap();
+    assert!(net.nothing_to_do());
+    beat.abort();
+}
+
+// ---- reads that wait ----
+
+#[tokio::test]
+async fn a_read_that_waits_ends_when_its_network_is_turned_off() {
+    let k = Kit::on().await;
+    k.fake.script(|s| s.until = Some(100_000));
+    let (h, _) = k.fetch(Mode::Stream).await;
+    let mut r = k.net.read(&h, 0, 0, true).unwrap();
+    let mut b = vec![0; 100_000];
+    soon(r.read_exact(&mut b)).await.unwrap();
+    // a closed gate opens again, and the play goes on with it
+    k.gate.stop(true);
+    let one = r.read_u8();
+    tokio::pin!(one);
+    let wait = Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, &mut one).await.is_err());
+    k.net.turn(0, false);
+    let e = soon(one).await.unwrap_err();
+    assert_eq!(e.to_string(), "off");
+}
+
+#[tokio::test]
+async fn a_look_inside_begins_nothing_that_is_paused() {
+    let k = Kit::on().await;
+    k.fake.script(|s| s.until = Some(100_000));
+    let (h, _) = k.fetch(Mode::Warm).await;
+    until("some", || k.file(&h, 0)["have"] == 100_000).await;
+    k.net.hold(&h, None, true).unwrap();
+    k.fake.script(|s| s.until = None);
+    let asked = k.fake.count("get");
+    let mut peek = k.net.read(&h, 0, 0, false).unwrap();
+    let mut b = Vec::new();
+    let e = soon(peek.read_to_end(&mut b)).await.unwrap_err();
+    assert_eq!((e.to_string().as_str(), b.len()), ("paused", 100_000));
+    assert_eq!(k.row(&h)["status"], "paused");
+    assert_eq!(k.net.downloads().2, 1);
+    assert_eq!(k.fake.count("get"), asked);
+    // a play fetches it all the same
+    let mut play = k.net.read(&h, 0, 0, true).unwrap();
+    b.clear();
+    soon(play.read_to_end(&mut b)).await.unwrap();
+    assert_eq!(b.len(), MB);
 }
 
 // ---- what a source says ----

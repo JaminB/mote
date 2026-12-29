@@ -47,6 +47,8 @@ pub const PAGE: usize = 500;
 const FINISH: u64 = 64 * 1024 * 1024;
 /// How long a file nobody reads any more goes on.
 const LINGER: u64 = 30_000;
+/// So long a play waits for the first word of a source before its answer begins.
+const ANSWER: Duration = Duration::from_secs(5);
 /// A source that sends nothing for so long is given up.
 const SILENT: Duration = Duration::from_secs(120);
 const RETRY_MINUTES: [u64; 4] = [1, 5, 15, 60];
@@ -206,8 +208,8 @@ pub struct List {
 /// What this run knows of one file beside its record.
 struct Live {
     says: watch::Sender<u64>,
-    /// Reads that are open: where, and whether they wait.
-    reads: HashMap<u64, (u64, bool)>,
+    /// Reads that are open: where, whether they wait, and whether it is a play and not a peek.
+    reads: HashMap<u64, (u64, bool, bool)>,
     left: u64,
     /// A read began it, so a small one is fetched to its end.
     finish: bool,
@@ -258,6 +260,9 @@ impl Default for Live {
 }
 
 impl Live {
+    fn played(&self) -> bool {
+        self.reads.values().any(|r| r.2)
+    }
     fn tell(&self) {
         self.says.send_modify(|n| *n += 1);
     }
@@ -364,6 +369,10 @@ impl Net {
     pub fn drivers(&self) -> Value {
         let all: Vec<&Facts> = (0..self.slots.len()).map(|n| self.facts(n)).collect();
         json!({ "drivers": all })
+    }
+    /// Neither a driver nor anything one left behind.
+    pub fn nothing_to_do(&self) -> bool {
+        self.slots.is_empty() && self.st().items.is_empty()
     }
     /// Something outside changed: who watches what.
     pub fn look_again(&self) {
@@ -1481,9 +1490,10 @@ impl Net {
                     continue;
                 }
                 f.held = held;
-                l.stopped = held && !l.reads.is_empty();
+                l.stopped = held && l.played();
                 if held {
                     l.stop();
+                    l.tell();
                 } else {
                     (l.tries, l.try_at, l.failed) = (0, 0, None);
                 }
@@ -1657,7 +1667,7 @@ impl Net {
     pub fn held(&self, h: &str, i: usize) -> bool {
         let st = self.st();
         let l = st.live.get(&(h.to_string(), i));
-        let quiet = l.is_none_or(|l| l.stopped || (l.reads.is_empty() && l.jobs.is_empty()));
+        let quiet = l.is_none_or(|l| l.stopped || (!l.played() && l.jobs.is_empty()));
         quiet && st.items.get(h).is_some_and(|x| x.files[i].held)
     }
 
@@ -1724,7 +1734,7 @@ impl Net {
             // it is being looked at: nothing holds that up
             return Some(("fetching", None));
         }
-        let quiet = |l: &Live| l.stopped || (l.reads.is_empty() && l.jobs.is_empty());
+        let quiet = |l: &Live| l.stopped || (!l.played() && l.jobs.is_empty());
         if f.held && l.is_none_or(quiet) {
             return Some(("paused", None));
         }
@@ -1746,8 +1756,9 @@ impl Net {
         Some(("waiting", None))
     }
 
-    /// Rows for "fetching now", as `downloads::snapshot` makes them for torrents, and the bytes a second of all.
-    pub fn downloads(&self) -> (Vec<Value>, u64) {
+    /// Rows for "fetching now", as `downloads::snapshot` makes them for torrents, the bytes a second of all, and how many
+    /// files are paused, also those that have no row.
+    pub fn downloads(&self) -> (Vec<Value>, u64, u64) {
         let (open, _) = self.gate.streams(Purpose::Net);
         let mut st = self.st();
         for l in st.live.values_mut() {
@@ -1798,7 +1809,9 @@ impl Net {
                 "eta": crate::downloads::eta(length.saturating_sub(have), rate),
             }));
         }
-        (out, down)
+        let files = st.items.values().flat_map(|x| &x.files);
+        let held = files.filter(|f| f.held && !f.whole()).count() as u64;
+        (out, down, held)
     }
 
     /// Begins and ends transfers, by what is wanted now.
@@ -1866,7 +1879,9 @@ impl Net {
             };
             let ordered = self.facts(n).ordered;
             let source = item.source.clone();
-            let reads = !l.reads.is_empty() || (around.watched)(&h, i);
+            // a look inside begins nothing that the owner paused, or that gives way to a stream
+            let peeks = !f.held && !around.starved && !l.reads.is_empty();
+            let reads = l.played() || peeks || (around.watched)(&h, i);
             let lingers = l.left > 0 && now.saturating_sub(l.left) < LINGER;
             let small = l.finish && ordered && f.length <= FINISH && f.have.sum() > 0;
             let background = f.mode != Mode::Stream && !around.starved;
@@ -1945,6 +1960,7 @@ impl Net {
             if let Some(j) = l.jobs.iter_mut().find(|j| j.n == job) {
                 (j.status, j.place) = (status, place);
             }
+            l.tell();
         }
     }
 
@@ -2141,6 +2157,7 @@ impl Net {
             let Some((folder, name)) = at else { return };
             let (part, dir) = (self.part(&h, i), self.places.keep.clone());
             let (me, h2) = (self.clone(), h.clone());
+            let (then, h3) = (self.clone(), h.clone());
             let copies = move |half: &std::path::Path| {
                 let mut st = me.st();
                 let f = st.items.get_mut(&h2).and_then(|x| x.files.get_mut(i));
@@ -2150,7 +2167,20 @@ impl Net {
                 drop(st);
                 me.save(&h2, false);
             };
-            let r = move || item::keep(&part, &dir, &folder, &name, copies);
+            let r = move || {
+                let rel = item::keep(&part, &dir, &folder, &name, copies)?;
+                // The item may be forgotten and made anew meanwhile, and then this is the new one's part. `forget` waits for
+                // the lock, and nothing is fetched while the move is under way.
+                let _one = then.save_lock(&h3);
+                let st = then.st();
+                let l = st.live.get(&(h3, i));
+                let ours = l.is_some_and(|l| l.busy == move_no && l.part == of);
+                drop(st);
+                if ours {
+                    let _ = std::fs::remove_file(&part);
+                }
+                Ok::<_, std::io::Error>(rel)
+            };
             let r = tokio::task::spawn_blocking(r).await;
             let r = r.unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
             let mut gone = None;
@@ -2234,6 +2264,7 @@ pub struct Reader {
     net: Arc<Net>,
     key: (String, usize),
     n: u64,
+    play: bool,
     /// Which part `file` is, as `Live::part` numbers them.
     part: u64,
     file: Option<tokio::fs::File>,
@@ -2272,6 +2303,47 @@ impl Net {
         }
     }
 
+    /// As `can_read`, a moment later: a source says at once whether it lets one wait or refuses, and the client can still be told.
+    pub async fn answer(&self, h: &str, i: usize, at: u64) -> May {
+        let end = tokio::time::Instant::now() + ANSWER;
+        loop {
+            let says = {
+                let mut st = self.st();
+                let l = st.live.get_mut(&(h.to_string(), i));
+                l.map(|l| {
+                    let begun = l.jobs.iter().any(|j| j.status == "fetching");
+                    (l.says.subscribe(), begun)
+                })
+            };
+            let may = self.can_read(h, i, at);
+            let Some((mut says, begun)) = says else {
+                return may;
+            };
+            if begun || may != May::Read || self.is_here(h, i, at) {
+                return may;
+            }
+            if tokio::time::timeout_at(end, says.changed()).await.is_err() {
+                return May::Read;
+            }
+        }
+    }
+
+    /// Why nothing more comes for a read that waits, or None while something may. A closed gate opens again, and what was
+    /// played goes on then.
+    fn no_more(&self, st: &State, (h, i): &(String, usize), play: bool) -> Option<&'static str> {
+        let item = st.items.get(h)?;
+        let Some(n) = self.slot_of(&item.net) else {
+            return Some("no-driver");
+        };
+        match self.word(st, n) {
+            "ready" | "connecting" | "stopped" => {}
+            word => return Some(word),
+        }
+        let l = st.live.get(&(h.clone(), *i))?;
+        let paused = item.files[*i].held && (l.stopped || !l.played());
+        (paused && !play).then_some("paused")
+    }
+
     /// `press`: a play, not a peek: what failed, or waits for its next try, is tried again at once.
     pub fn read(self: &Arc<Self>, h: &str, i: usize, at: u64, press: bool) -> Result<Reader, No> {
         self.known(h, Some(i))?;
@@ -2282,7 +2354,7 @@ impl Net {
             let l = live.entry((h.to_string(), i)).or_default();
             let n = fresh();
             let waits = !item.files[i].full() && item.files[i].have.until(at) <= at;
-            l.reads.insert(n, (at, waits));
+            l.reads.insert(n, (at, waits, press));
             l.finish = true;
             if press {
                 item.used = unix();
@@ -2299,6 +2371,7 @@ impl Net {
             net: self.clone(),
             key: (h.into(), i),
             n,
+            play: press,
             part: 0,
             file: None,
             opening: None,
@@ -2352,12 +2425,16 @@ impl tokio::io::AsyncRead for Reader {
                     Some(_) => this.len,
                     None => f.have.until(this.at),
                 };
-                l.reads.insert(this.n, (this.at, until <= this.at));
+                l.reads
+                    .insert(this.n, (this.at, until <= this.at, this.play));
                 if until <= this.at {
                     if let Some(why) = l.failed {
                         return Poll::Ready(Err(Error::other(why)));
                     }
                     let mut says = l.says.subscribe();
+                    if let Some(why) = this.net.no_more(&st, &this.key, this.play) {
+                        return Poll::Ready(Err(Error::other(why)));
+                    }
                     drop(st);
                     this.net.poke.notify_one();
                     this.wait = Some(Box::pin(async move {

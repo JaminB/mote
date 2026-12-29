@@ -1475,13 +1475,8 @@ async fn health(State(app): S, body: Bytes) -> Response {
             return jerr(code, m);
         }
     };
-    #[cfg(feature = "networks")]
-    let req = {
-        let mut req = req;
-        req.hashes
-            .retain(|x| !crate::net::api::not_a_torrent(&app, &Id20::new(*x).as_string()));
-        req
-    };
+    let mut req = req;
+    (req.hashes).retain(|x| !store::not_a_torrent(&app, &Id20::new(*x).as_string()));
     let ids: Vec<Id20> = req.hashes.iter().map(|x| Id20::new(*x)).collect();
     // an info dict may be read from disk for each (`private_of`): off the async threads
     let asks: Vec<crate::healthnet::Ask> = {

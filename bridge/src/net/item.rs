@@ -386,8 +386,8 @@ pub fn begins_right(name: &str, b: &[u8]) -> bool {
     }
 }
 
-/// Puts a whole file into the keep directory under a name that is still free. -> where, below it. Nothing there is ever
-/// replaced; a copy to another disk that breaks off leaves nothing. `copies` hears of such a copy, below `keep`, before it begins.
+/// Puts a whole file into the keep directory under a name that is still free. -> where, below it. `part` stays, and is the
+/// caller's to delete. Nothing there is ever replaced; a copy to another disk that breaks off leaves nothing. `copies` hears of such a copy, below `keep`, before it begins.
 pub fn keep(
     part: &Path,
     keep: &Path,
@@ -395,6 +395,11 @@ pub fn keep(
     name: &str,
     copies: impl Fn(&Path),
 ) -> std::io::Result<PathBuf> {
+    // a link is as safe as what it links to
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(part)?
+        .sync_all()?;
     let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AlreadyExists;
     for n in 0..1000 {
         let rel = crate::paths::keep_rel_path(folder, &[name.to_string()], true, n);
@@ -422,7 +427,6 @@ pub fn keep(
                 }
             }
         }
-        let _ = std::fs::remove_file(part);
         return Ok(rel);
     }
     Err(std::io::Error::other("every name is taken"))
@@ -441,9 +445,37 @@ fn copy_new(from: &Path, half: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::hard_link(half, to).or_else(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => Err(e),
             _ if to.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
-            _ => std::fs::rename(half, to),
+            _ => rename_new(half, to),
         })
     });
     let _ = std::fs::remove_file(half);
     done
+}
+
+/// Where the disk knows no links: a rename would replace a file that came meanwhile, so the name is taken first.
+fn rename_new(half: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    std::fs::rename(half, to).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
+}
+
+#[test]
+fn a_rename_replaces_nothing() {
+    let d = std::env::temp_dir().join(format!("mote-net-rename-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let (half, to) = (d.join("half"), d.join("to"));
+    std::fs::write(&half, "new").unwrap();
+    std::fs::write(&to, "mine").unwrap();
+    let e = rename_new(&half, &to).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&to).unwrap(), b"mine");
+    std::fs::remove_file(&to).unwrap();
+    rename_new(&half, &to).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), b"new");
+    assert!(!half.exists());
+    let _ = std::fs::remove_dir_all(&d);
 }

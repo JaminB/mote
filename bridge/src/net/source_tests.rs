@@ -32,6 +32,8 @@ fn past(code: &str) -> Option<&'static str> {
         "reqwest",
         "std::env",
         "include",
+        // above the drivers' directory: what is there is named from the crate on
+        "super::super::super",
         "crate::api",
         "crate::store",
         "crate::library",
@@ -55,6 +57,10 @@ fn past(code: &str) -> Option<&'static str> {
         return Some(w);
     }
     let all = imports(code);
+    let above = "super::super::super";
+    if all.iter().any(|i| i.contains(above)) {
+        return Some(above);
+    }
     // one that is above such a module, whole or by another name, reaches it too
     let reaches = |i: &str, m: &str| {
         let above = i.strip_suffix("::*").unwrap_or(i);
@@ -136,6 +142,8 @@ fn a_driver_goes_by_the_layer_alone() {
         "use crate::egress::{Dest, Gate as G};",
         "use crate::{egress::*, log};",
         "use std as all;",
+        "use super::super::super::store;",
+        "use super::{super::{super::{store as s}}};",
         "use crate::*;",
     ] {
         assert!(past(bad).is_some(), "{bad}");

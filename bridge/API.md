@@ -1326,7 +1326,8 @@ fetched from this network).
 - `GET /t/{h}/{i}` of a file that still arrives gives what is here and then waits. `503` with `x-mote-status: queued`, `Retry-After` and the body `in line, place 7` (or `in line`) when the source
   lets it wait. When the bytes are not here and its network cannot fetch now, `503` with the word of its state as `x-mote-status` and as the body: `off`, `signed-out`,
   `refused`, `stopped` (the gate is closed), `no-driver` (this bridge does not know the network), or `connecting` with `Retry-After` when its server does not answer. Bytes that are here are
-  always given. A play asks the source again at once, whenever its next try was due.
+  always given, and a read that waits past them ends when its network is turned off, signed out or refused; while the gate is closed it waits. An answer that needs the source begins with its first
+  word, or after 5 s. `?peek=1` never fetches what is paused: it ends after the bytes that are here. A play asks the source again at once, whenever its next try was due.
 - `/downloads`: an item has `net`; a file's `status` may also be `asking`, `queued` (with `place`), `stopped` or `failed` (with `why`: `offline`, `refused`, `full`, `gone`, `unreachable`, `changed`, `slow`, `cut`, `limit`, `disk`). `moved` is an empty list for now.
 - What does not arrive is asked for again after 1, 5, 15 and 60 minutes, then each hour for a day. A file of another size than the list said, or with other first bytes than its ending has, or with a wrong check value, is `changed`.
   A file is `complete`, and is kept, only after that look over all of it, also when the bridge ended or the network was turned off in the middle; until then `GET …/have` says `checking`.

@@ -544,6 +544,19 @@ async fn a_play_while_its_network_is_off_or_waits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_first_play_hears_of_the_line_too() {
+    let b = Bridge::on().await;
+    b.fake.script(|s| s.queued = Some(7));
+    let (h, _) = b.item("stream").await;
+    let r = b.get(&format!("/t/{h}/0")).await;
+    assert_eq!(r.no(), (503, "in line, place 7".into()));
+    b.fake
+        .script(|s| (s.queued, s.no) = (None, Some("refused")));
+    let r = b.get(&format!("/t/{h}/1")).await;
+    assert_eq!((r.code, r.says("x-mote-status")), (503, "error"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn all_but_the_watched_is_counted_with_the_items() {
     let b = Bridge::on().await;
     b.fake.script(|s| s.until = Some(100_000));
@@ -623,7 +636,7 @@ async fn its_id_is_never_taken_for_a_torrents() {
     let r = b.ask("POST", "/t", &magnet(&h)).await;
     assert_eq!(r.no(), (409, "net-item".into()));
     assert!(b.app.store.entry(&h).is_none() && b.app.session.with_torrents(|t| t.count()) == 0);
-    assert!(super::api::not_a_torrent(&b.app, &h) && !super::api::not_a_torrent(&b.app, OTHER));
+    assert!(crate::store::not_a_torrent(&b.app, &h) && !crate::store::not_a_torrent(&b.app, OTHER));
 
     // and out of the library it comes back
     let list = [("01 First.flac", MB), ("02 Second.flac", MB + 1)];

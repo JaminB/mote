@@ -25,7 +25,7 @@ pub(super) struct Kit {
     pub gate: Gate,
     pub dir: PathBuf,
     pub starved: Arc<AtomicBool>,
-    beat: tokio::task::JoinHandle<()>,
+    pub beat: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Kit {
@@ -167,7 +167,7 @@ impl Kit {
     }
 
     pub fn row(&self, h: &str) -> Value {
-        let (rows, _) = self.net.downloads();
+        let (rows, _, _) = self.net.downloads();
         let row = rows.iter().find(|r| r["infoHash"] == h);
         row.map_or(Value::Null, |r| r["files"][0].clone())
     }

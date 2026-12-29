@@ -55,8 +55,7 @@ pub fn join(to: Router<Arc<App>>, app: &Arc<App>) -> Router<Arc<App>> {
 
 /// Ticks each second, and at once when something changed. The gate's change is one of them, so nothing waits for a timer to end.
 pub async fn run(app: Arc<App>) {
-    // a bridge without a driver has nothing to look after
-    if app.net.ids().is_empty() {
+    if app.net.nothing_to_do() {
         return;
     }
     let mut gate = app.gate.state();
@@ -407,6 +406,23 @@ fn waits(word: &'static str, why: String, again: Option<&'static str>) -> Respon
     r
 }
 
+/// The answer to a read of what cannot come now.
+fn not_now(may: May) -> Option<Response> {
+    Some(match may {
+        May::Read => return None,
+        May::Not(word) => {
+            // the others wait for the owner, not for a moment
+            let again = (word == "connecting").then_some(ASK_AGAIN);
+            waits(word, word.into(), again)
+        }
+        May::Queued(place) => {
+            let why = place.map_or("in line".into(), |p| format!("in line, place {p}"));
+            waits("queued", why, Some(ASK_AGAIN))
+        }
+        May::Failed(why) => api::errored(why, None),
+    })
+}
+
 /// The bytes of a file, as `api::serve` gives a torrent's.
 pub async fn serve(
     app: Arc<App>,
@@ -429,23 +445,17 @@ pub async fn serve(
         Err(why) => return api::busy(&why),
     };
     match app.net.can_read(&h, i, span.start) {
-        May::Read => {}
-        May::Not(word) => {
-            // the others wait for the owner, not for a moment
-            let again = (word == "connecting").then_some(ASK_AGAIN);
-            return waits(word, word.into(), again);
-        }
-        May::Queued(place) => {
-            if !peek {
+        // a play tries again, as one of a torrent does
+        May::Failed(_) if !peek => {}
+        may => {
+            if matches!(may, May::Queued(_)) && !peek {
                 // the wish goes on, and its place in the line with it
                 drop(app.net.read(&h, i, span.start, false));
             }
-            let why = place.map_or("in line".into(), |p| format!("in line, place {p}"));
-            return waits("queued", why, Some(ASK_AGAIN));
+            if let Some(r) = not_now(may) {
+                return r;
+            }
         }
-        // a play tries again, as one of a torrent does
-        May::Failed(why) if peek => return api::errored(why, None),
-        May::Failed(_) => {}
     }
     // a look inside reads what is here while anything else goes first
     if peek && !app.net.is_here(&h, i, span.start) {
@@ -460,6 +470,9 @@ pub async fn serve(
         Ok(r) => r.take(span.bytes()),
         Err(No(_, word, _)) => return err(StatusCode::NOT_FOUND, word),
     };
+    if let Some(r) = not_now(app.net.answer(&h, i, span.start).await) {
+        return r;
+    }
     let renderer = how == Reader::Renderer;
     let tv = (renderer && !whole).then(|| app.tv_waits.clone());
     let (a, h2) = (app.clone(), h);
@@ -476,21 +489,8 @@ pub fn instead(app: &App, h: &str) -> Option<Result<Value, Fail>> {
     if let Some(v) = app.net.item_json(h) {
         return Some(Ok(v));
     }
-    let in_library = not_a_torrent(app, h);
+    let in_library = store::not_a_torrent(app, h);
     in_library.then(|| Err(Fail::Conflict("net-item".into())))
-}
-
-/// By the index, or by the library's mirror when no torrent of that id is known here.
-pub fn not_a_torrent(app: &App, h: &str) -> bool {
-    if app.net.is_item(h) {
-        return true;
-    }
-    if app.store.entry(h).is_some() {
-        return false;
-    }
-    let doc = app.library.as_ref().and_then(|l| l.one(h));
-    let doc = doc.and_then(|d| serde_json::from_str::<Value>(&d).ok());
-    doc.is_some_and(|d| d["nw"].is_object())
 }
 
 /// `{"except":"watched"}`, for the items: what it did goes into the answer's two numbers.
@@ -505,12 +505,7 @@ pub fn stop_unwatched(app: &App) -> impl FnOnce(&mut Value) {
 
 /// "Fetching now" with the items in it.
 pub fn with_rows(app: &App, mut v: Value) -> Value {
-    let (rows, down) = app.net.downloads();
-    let paused = |r: &Value| {
-        let files = r["files"].as_array().into_iter().flatten();
-        files.filter(|f| f["status"] == "paused").count() as u64
-    };
-    let held: u64 = rows.iter().map(paused).sum();
+    let (rows, down, held) = app.net.downloads();
     v["held"] = (v["held"].as_u64().unwrap_or(0) + held).into();
     v["down"] = (v["down"].as_u64().unwrap_or(0) + down).into();
     if let Some(items) = v["items"].as_array_mut() {
