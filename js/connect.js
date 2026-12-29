@@ -88,14 +88,16 @@ export function undo ({ turned, copied, over = false, nearby, was = [], mine = [
 /**
  * May sharing still go off for a screen closed a while ago? was, now: { ids: of the links and codes, uses: the ticked ones }.
  * Not when the owner made something of it meanwhile; a code that ran out since is no such thing.
+ * Two limits: sharing turned off and on again elsewhere leaves no trace here, and a use ticked in another browser is not seen.
  */
 export const untouched = (was, now) => now.ids.every(id => was.ids.includes(id)) && now.uses.every(u => was.uses.includes(u))
 
 /**
- * May a dialog that took a moment come up now? before, now: what the dialog layer held at the press and holds now, or null.
- * -> 'ask' | 'drop' (what waited for it was closed) | 'tell' (another one was opened meanwhile: never in its place)
+ * May a link's question come up now? now: the dialog on the screen, or null; from: the only one it may replace, or null: this
+ * very link's own that waited for the bridge (waits), or what was open when "look" was pressed.
+ * -> 'ask' | 'drop' (what waited was closed) | 'tell' (another dialog is open, whenever it was opened: never in its place)
  */
-export const askNow = (before, now) => before === now ? 'ask' : now ? 'tell' : 'drop'
+export const askNow = ({ now, from = null, waits = false }) => now ? now === from ? 'ask' : 'tell' : waits ? 'drop' : 'ask'
 
 export const TEXT = {
   title: 'connect a device',
@@ -104,6 +106,8 @@ export const TEXT = {
   noCamera: ['No camera there? ', 'copy the link', ' and open it in Mote on that device.'],
   show: 'show the code',
   notEnded: 'The code before could not be ended. It works until its 10 minutes are over.',
+  unread: 'The bridge did not say who else can read the list. Try again.',
+  putOff: 'Somebody is asking right now. Sharing goes off once that is over, while this page stays open.',
   opens: name => `A link asks to connect ${name || 'another Mote'}.`,
   finds: name => ['On the same Wi-Fi? Open Mote on the other computer and press “connect a device” there too. For 10 minutes it finds ', name || 'this one', ' by itself.'],
   notFound: 'This computer is on no home network now, so others do not find it by name.',
@@ -127,7 +131,7 @@ export const TEXT = {
   connect: 'connect',
   known: 'connected already',
   noCode: 'The bridge made no code for another Mote.',
-  askTurnsOn: '“connect” also turns on “play from your other Motes” here.',
+  askTurnsOn: '“connect” also turns on “play from your other Motes” here. Those Motes can then see what this one fetches from them.',
   notConnected: 'not connected',
   typeThis: (name, at) => `Type this on ${name}${at ? ` (${at})` : ''}:`,
   typeOld: name => `Does ${name} show a code itself? Then check that it is the same, and press “allow” there.`,
@@ -181,9 +185,10 @@ export function comesBack (share, nearby) {
 
 /**
  * The one question of a device with a bridge -> { title, lines, box, boxNote, small }. at: the link's address; both: canBoth;
- * tick: the box as it stands; plays: play from your other Motes, { available, on, locked }; sharing: is it on here; back: comesBack().
+ * tick: the box as it stands; plays: play from your other Motes, { available, on, locked }; sharing: is it on here; back: comesBack();
+ * unread: this device's own lists could not be read, so nothing is turned on for the other direction.
  */
-export function moteAsk ({ name, at = '', both, tick, plays, sharing, back = '' }) {
+export function moteAsk ({ name, at = '', both, tick, plays, sharing, back = '', unread = false }) {
   const who = name || 'that Mote'
   const two = both && tick
   return {
@@ -197,7 +202,7 @@ export function moteAsk ({ name, at = '', both, tick, plays, sharing, back = '' 
     box: both ? TEXT.box : '',
     boxNote: tick ? 'Both ways. Never private torrents.' : `${name || 'That Mote'} gets nothing from this device.`,
     small: [
-      !both && 'Only this way round: for both, each side needs bridge 0.11.',
+      unread ? 'The bridge did not say who else can read the list, so this goes only this way round. For both, open the link again.' : !both && 'Only this way round: for both, each side needs bridge 0.11.',
       two && !sharing && (back || 'This also turns on sharing on this device, for the Motes you connect only.'),
       // the tick is about what is given; to play from that one is what opening its code is for
       turnsOn({ tick: true, plays }) && TEXT.turnsOn,
@@ -235,9 +240,14 @@ export const RETURN_MS = 10 * 60e3
 /**
  * Is this request the other direction of a Mote that let this one in a moment ago? asked: [{ name, ip, at, tick }], every ask that
  * was answered with yes. -> the newest that fits, or null. tick: "share files with it" as the owner left it when asking: the
- * card's box stands like that, so four digits give nothing that was declined a moment before.
+ * card's box stands like that, so four digits give nothing that was declined a moment before. out: checkNearby's: after a reload
+ * or in another tab only the bridge still knows that this Mote asked, and not with which tick, so it counts as unticked.
  */
-export const returning = (p, asked, now) => (p && (asked || []).filter(a => a.ip === p.ip && a.name === p.name && now - a.at < RETURN_MS).at(-1)) || null
+export function returning (p, asked, now, out = []) {
+  if (!p) return null
+  const note = (asked || []).filter(a => a.ip === p.ip && a.name === p.name && now - a.at < RETURN_MS).at(-1)
+  return note ?? (out.some(o => o.state === 'yes' && (o.addr.split(':')[0] === p.ip || o.name === p.name)) ? { name: p.name, ip: p.ip, at: now, tick: false } : null)
+}
 
 /* ---- the answer ---- */
 

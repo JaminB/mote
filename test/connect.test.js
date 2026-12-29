@@ -103,11 +103,17 @@ describe('the computer that shows the code', () => {
   })
   it('a dialog that took a moment never takes the place of another one', () => {
     const [waits, help] = [{}, {}]
-    expect(askNow(null, null)).toBe('ask')
-    expect(askNow(waits, waits)).toBe('ask')
-    expect(askNow(waits, null)).toBe('drop')
-    expect(askNow(waits, help)).toBe('tell')
-    expect(askNow(null, help)).toBe('tell')
+    expect(askNow({ now: null })).toBe('ask')
+    // one that was open before the link came counts no less: a question, "remove?", the owner's own code
+    expect(askNow({ now: help })).toBe('tell')
+    // the link's own dialog, which waited for the bridge
+    expect(askNow({ now: waits, from: waits, waits: true })).toBe('ask')
+    expect(askNow({ now: null, from: waits, waits: true })).toBe('drop')
+    expect(askNow({ now: help, from: waits, waits: true })).toBe('tell')
+    // "look" was pressed over an open one: that one may go, or have gone
+    expect(askNow({ now: help, from: help })).toBe('ask')
+    expect(askNow({ now: null, from: help })).toBe('ask')
+    expect(askNow({ now: waits, from: help })).toBe('tell')
   })
   it('names the address beside the name', () => {
     expect(TEXT.typeThis('Desk', '192.168.1.20')).toBe('Type this on Desk (192.168.1.20):')
@@ -159,6 +165,14 @@ describe('the device that opens it', () => {
     expect(moteAsk({ name: 'Desk', both: true, tick: true, plays, sharing: false, back }).small[0]).toBe(back)
     expect(moteAsk({ name: 'Desk', both: true, tick: false, plays, sharing: false, back }).small).toEqual([TEXT.turnsOn])
   })
+  it('offers one direction only when its own lists could not be read', () => {
+    const w = moteAsk({ name: 'Desk', both: false, tick: false, plays: { ...plays, on: true }, sharing: false, back: 'x', unread: true })
+    expect(w.box).toBe('')
+    expect(w.small).toEqual(['The bridge did not say who else can read the list, so this goes only this way round. For both, open the link again.'])
+  })
+  it('names what playing from others tells them', () => {
+    expect(TEXT.askTurnsOn).toContain('Those Motes can then see what this one fetches from them.')
+  })
   it('turns playing from others on only with the tick, where it can', () => {
     expect(turnsOn({ tick: true, plays })).toBe(true)
     for (const x of [{ tick: false, plays }, { tick: true, plays: { ...plays, on: true } }, { tick: true, plays: { ...plays, on: null } }, { tick: true, plays: { ...plays, locked: true } }, { tick: true, plays: { ...plays, available: null } }]) expect(turnsOn(x)).toBe(false)
@@ -183,6 +197,15 @@ describe('the other way round after four digits', () => {
     expect(returning(p, asked, 1000 + RETURN_MS)).toBe(null)
     expect(returning({ ...p, ip: '192.168.1.34' }, asked, 2000)).toBe(null)
     expect(returning(null, asked, 2000)).toBe(null)
+  })
+  it('without a note of its own (a reload, another tab) the bridge’s yes means unticked', () => {
+    const out = (o = {}) => [{ state: 'yes', name: 'Laptop', addr: '192.168.1.33:6683', ...o }]
+    expect(returning(p, [], 5, out())).toMatchObject({ tick: false })
+    expect(returning(p, [], 5, out({ name: 'Den' }))).toMatchObject({ tick: false })
+    expect(returning(p, [], 5, out({ addr: '192.168.1.99:6683' }))).toMatchObject({ tick: false })
+    expect(returning(p, [], 5, out({ state: 'no' }))).toBe(null)
+    expect(returning(p, [], 5, out({ name: 'Den', addr: '192.168.1.99:6683' }))).toBe(null)
+    expect(returning(p, [{ ...p, at: 1, tick: true }], 5, out()).tick).toBe(true)
   })
 })
 
