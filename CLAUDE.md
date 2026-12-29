@@ -209,7 +209,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, is gone
    or holds nothing while `gate.held` stands means closed, never direct. The login is in no answer, no error and no log line.
    A sixth is built the same way: the book of what other Motes asked this one to download (`wants.rs`, #280), `<data>/wants.json`, owner-only: per request a
-   hash, a name, file numbers and states, never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
+   hash, a name, file numbers and states, and per torrent and file whose the bytes are; never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
    are off, off and none in every file without them, and `PUT /nearby/pairs/{pid}` refuses them until it can tell this bridge's own computer (`Nearby::put_pair`). (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
@@ -2531,8 +2531,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   torrent fails may still wait.
 * Download on another Mote (#280): only the book is there (`wants.rs`), with the cache's order for what is asked for (`cache.rs`). No route, no
   runner and no page. The rules it keeps: `pick_evictions` clears the owner's torrents exactly as if nothing had been asked for, and what was asked
-  for on top until the whole fits. A request keeps its mark (`asked_now`) after it ended, for as long as its bytes are in the cache, or
-  they would count as the owner's. Before one starts, `asked_room` may clear torrents of the owner's that are known to be watched to the
+  for on top until the whole fits; in a torrent of the owner's only the asked files go (`Go::asked_only`). Whose the bytes are is kept once, per
+  torrent and file, apart from the requests (`Mark` in `wants.rs`), and every sum is worked out from it: a request can end, be trimmed or be asked again
+  without touching it, or its bytes would count as the owner's. A mark goes when the bytes are gone or the owner takes that file over (`taken_over`: kept, warmed,
+  played, changed, or the torrent added). After a time with an older bridge, whatever was used or kept since the last save of `wants.json` is the
+  owner's, and nothing is undone before `settle` said so. So whoever moves the last use of a marked torrent saves the book too. Before one starts, `asked_room` may clear torrents of the owner's that are known to be watched to the
   end (`CacheItem::watched`), and nothing else of the owner's, ever. **The bridge does not know that of any torrent yet**: `lastUsed` also moves when
   a torrent is added or a mode is set, a viewing lease says that a file is open and not how far, and the library mirror's `w` is what a page said, with no way to
   tell whether the file was downloaded again since. So `watched` is always false, and a full cache takes nothing. It needs a record of the bridge's own per file: watched to

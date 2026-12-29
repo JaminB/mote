@@ -1903,7 +1903,8 @@ pub async fn tick(app: &App) {
             .collect();
         let evict: Vec<String> = pick_evictions(&items, app.store.limit())
             .into_iter()
-            .map(str::to_string)
+            .filter(|g| !g.asked_only) // no torrent is asked for yet (#280)
+            .map(|g| g.hash)
             .collect();
         for hx in evict {
             logln!("Cache over its limit: evicting {hx}");

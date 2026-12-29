@@ -5773,7 +5773,7 @@ mod tests {
             let mut items: Vec<_> = old.iter().map(|h| item(h, 1_000, false)).collect();
             items.push(item("new", new, true));
             let go = crate::cache::pick_evictions(&items, app.store.limit());
-            old.retain(|h| !go.contains(h));
+            old.retain(|h| !go.iter().any(|g| g.hash == *h));
         }
         assert_eq!((new, old.len()), (2_000, 10), "room for the new one only");
         assert_eq!(app.store.limit(), 12_000 * MB);
