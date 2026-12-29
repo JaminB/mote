@@ -107,16 +107,17 @@ let connection = 0
 const watch = gateWatch({ ask: () => call('/gate'), moved: gateMoved })
 export const gateNow = watch.now
 function setOlder (now) { if (now === older) return; older = now; if (gate.on()) gateMoved() }
+const isPaired = () => !!HOST || liveToken() === savedNow()?.token
 function hearGate (raw) {
   if (raw === undefined) return
   told = true; setOlder(false)
   const says = holdSeen(raw); const was = unset
   if (says !== 'keep') unset = says === 'unset'
   if (was !== unset && gate.on()) gateMoved()
-  if ((HOST || liveToken() === savedNow()?.token) && gate.hear(raw)) gateMoved()
+  if (isPaired() && gate.hear(raw)) gateMoved()
 }
 export const knowsNoGate = () => older
-export const neverSet = () => unset
+export const neverSet = () => unset && isPaired() // a tab still on another bridge does not ask about this browser's mark
 const withGate = path => async init => {
   const base = cfg?.base; const mine = connection; const take = watch.begin()
   const got = await call(path, init)

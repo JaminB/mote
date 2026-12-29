@@ -328,6 +328,7 @@ describe('whose answer counts, and what is remembered of it', () => {
   it('a tab that is still on another bridge does not count', () => {
     store.set('mote:bridge', JSON.stringify(other)); says({ _gate: HELD }); expect(bridge.held()).toBe(false)
     store.set(GATE_KEY, '1'); says({ _gate: OPEN }); expect(bridge.held()).toBe(true)
+    says({ _gate: { ...OPEN, set: false } }); expect(bridge.neverSet()).toBe(false); store.set('mote:bridge', JSON.stringify(mine)); expect(bridge.neverSet()).toBe(true)
   })
   it('a change: the bridge’s answer is the gate from then on; without one it is read afresh', async () => {
     const said = []; const reply = { put: [200, raw({ rev: 2, way: 'closed', why: 'stopped', stop: true })], get: [200, raw()] }
