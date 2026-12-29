@@ -91,7 +91,7 @@ import {
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading, lineItem
 } from './labels.js'
 import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
-import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
+import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, sharedRead, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -9341,18 +9341,19 @@ function networkPage () {
 /* ---- this mote: what it is for (uses.js decides and words everything) ---- */
 // The tab, the first run and the line on home. Nothing here is a remote's to press (pad-tv.js REFUSED_VIEWS, data-pad="no"),
 // and nothing is sent but by a press.
-// lost: the last read failed; asking: the read under way; paired: this page made this browser's first pairing; facts: what the first run is decided by, null while it is read; pick: its ticks.
-const UC = { timer: null, busy: false, read: false, sig: '', silent: false, paired: false, facts: null, reading: false, pick: USE_FIRST, lost: false, asking: null }
+// lost: the last read failed; paired: this page made this browser's first pairing; facts: what the first run is decided by, null while it is read; pick: its ticks.
+const UC = { timer: null, busy: false, read: false, sig: '', silent: false, paired: false, facts: null, reading: false, pick: USE_FIRST, lost: false }
 const usesAsked = () => readWishes(lib.freshPref(USES_PREF)) // another tab may have changed it
 function useFacts () {
   if (padOk()) padLoad()
   return {
     info: BR.info, share: R.share, nearby: N.data, remotes: R.list, states: R.status, listings: R.listings,
-    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost
+    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost, proxy: !!gateRows()?.rows.some(r => r.k === 'proxy')
   }
 }
 // Throws when one of the answers did not come: the loaders themselves keep what they had, without a word.
-const readUses = () => (UC.asking ||= readUsesNow().then(() => { UC.lost = false }, e => { UC.lost = true; throw e }).finally(() => { UC.asking = null }))
+const USE_READ = sharedRead(() => readUsesNow().then(() => { UC.lost = false }, e => { UC.lost = true; throw e }))
+const readUses = USE_READ.share
 async function readUsesNow () {
   await loadBridgeInfo()
   const [share, near, remotes] = [R.share, N.data, R.list]
@@ -9427,9 +9428,23 @@ function useRow (x, ready, asked) {
       !x.fixed && h('p', {}, x.does),
       x.opens && h('p', { class: 'opens', id: id + '-o' }, x.opens),
       useState(x),
-      (x.action || x.setting) && h('p', { class: 'uact' },
+      (x.action || x.setting || x.guide) && h('p', { class: 'uact' },
         x.action && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: 'ua:' + x.key }, onclick: () => doUses(x.action.requests) }, x.action.label),
-        x.setting && (at ? fieldLink(at, 'network', { k: 'un:' + x.key }) : h('a', { class: 'link', href: href.devices('sharing'), data: { k: 'un:' + x.key } }, 'sharing')))))
+        x.setting && (at ? fieldLink(at, 'network', { k: 'un:' + x.key }) : h('a', { class: 'link', href: href.devices('sharing'), data: { k: 'un:' + x.key } }, 'sharing')),
+        x.guide && h('button', { class: 'link', type: 'button', data: { k: 'ug:' + x.key }, onclick: showAwayGuide }, 'what to do'))))
+}
+// What is there and what to do for "away from home", as it stands when it is opened.
+function showAwayGuide () {
+  const g = awayGuide(useFacts())
+  confirmBox(g.title, [h('div', { class: 'uguide', data: { pad: 'no' } },
+    h('p', {}, g.lead),
+    h('ul', { class: 'uhave' }, g.have.map(x => h('li', {}, h('span', { class: 'dot ' + (x.ok ? 'live' : x.ok === false ? 'warn' : 'none'), 'aria-hidden': 'true' }), h('span', {}, h('b', {}, x.where), ' ', x.text)))),
+    g.parts.map(p => h('section', { 'aria-labelledby': 'ug-' + p.key },
+      h('h4', { id: 'ug-' + p.key }, p.title),
+      p.lines.map(t => h('p', {}, t)),
+      h(p.key === 'vpn' ? 'ul' : 'ol', {}, p.steps.map(t => h('li', {}, t))),
+      p.links.length > 0 && h('p', { class: 'ulinks' }, p.links.map(l => h('a', { class: 'link', href: l.href, target: '_blank', rel: 'noopener' }, l.text))))),
+    h('p', { class: 'ulinks' }, docsLink('more about VPNs and Tailscale', 'troubleshooting', 'vpns-kill-switches-and-tailscale', 'ug-docs')))], [])
 }
 // Up and down go from tick to tick, as in a list; Tab still reaches everything.
 function useKeys (ev) {
@@ -9482,7 +9497,7 @@ async function busyUses (change) {
   UC.busy = true; showMote({ quiet: true })
   let done = false
   try { await change(); done = true } catch (e) { toast(e.message || 'not saved', 'bad') }
-  await readUses().catch(() => {})
+  await USE_READ.fresh().catch(() => {}) // one that began before the change holds the old state
   UC.busy = false; showMote({ quiet: true })
   if (fk && pageRoute().view === 'mote' && [document.body, view, null].includes(document.activeElement)) byFocusKey(fk)?.focus({ preventScroll: true })
   return done
