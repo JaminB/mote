@@ -140,8 +140,18 @@ pub struct Look<'a> {
     /// How long looks have said this same thing of it, the adapter with its address and `seen` included: from the
     /// first of these looks to the newest, never to now. A gap of more than `FRESH` between two starts it again.
     pub good_ms: u64,
-    /// A real connection was turned round since the adapter last came up (`Looks::turned`).
-    pub turned: bool,
+    /// A real connection was turned round, and nothing has ended that yet.
+    pub turned: Option<Turned>,
+}
+
+/// How a gate that a turned connection closed opens again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turned {
+    /// Once the adapter has gone and come back, or by the owner's word.
+    Once,
+    /// By the owner's word alone. It is not the first time in this run: a VPN that takes its adapter away at each
+    /// reconnect would else open it every time, and each time peers see the real address.
+    Again,
 }
 
 /// Why this computer seems to send through a VPN.
@@ -190,8 +200,10 @@ pub struct Looks {
     seen: u64,
     number: Option<u32>,
     /// The connection past which another program sent one of Mote's. No look can see that, so good looks do not
-    /// open again: only its going and coming back does, or the owner.
-    turned: Option<AdapterId>,
+    /// open again.
+    turned: Option<(AdapterId, Turned)>,
+    /// It has happened in this run.
+    before: bool,
 }
 
 struct Taken {
@@ -226,7 +238,7 @@ impl Looks {
             self.number = number;
         }
         if verdict == Verdict::Gone && number.is_none() {
-            self.turned = None;
+            self.away();
         }
         match &mut verdict {
             // it is not there and all goes through it: one of the two is wrong
@@ -254,13 +266,25 @@ impl Looks {
     /// been added.
     pub fn went(&mut self) {
         self.number = None;
-        self.turned = None;
+        self.away();
+    }
+
+    fn away(&mut self) {
+        self.turned.take_if(|t| t.1 == Turned::Once);
     }
 
     /// One of Mote's connections left by another way than `chosen`. Call it before the look that followed is added: that
     /// one may show it gone.
     pub fn turned(&mut self, chosen: &AdapterId) {
-        self.turned = Some(chosen.clone());
+        // several at once are one time
+        if self.turned.as_ref().is_some_and(|t| t.0 == *chosen) {
+            return;
+        }
+        let how = match std::mem::replace(&mut self.before, true) {
+            true => Turned::Again,
+            false => Turned::Once,
+        };
+        self.turned = Some((chosen.clone(), how));
     }
 
     /// The owner wants to go on, or has chosen anew.
@@ -276,7 +300,11 @@ impl Looks {
             verdict: &l.verdict,
             age_ms: now.and_then(|n| l.at.until(n)).unwrap_or(u64::MAX),
             good_ms: l.since.until(l.at).unwrap_or(0),
-            turned: self.turned.as_ref() == Some(&l.chosen),
+            turned: self
+                .turned
+                .as_ref()
+                .filter(|t| t.0 == l.chosen)
+                .map(|t| t.1),
         })
     }
 }

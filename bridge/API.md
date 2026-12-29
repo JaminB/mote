@@ -1465,7 +1465,8 @@ VPN to hold to; a proxy comes later (`can` says what there is).
 owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge must start again first, and does by itself),
 `starting` (nothing certain yet; it opens by itself), `vpn-gone` (the chosen connection is not there), `vpn-aside` (it is, but the
 system sends another way; it opens by itself when that is over), `vpn-turned` (another program sent one of the bridge's own connections past it:
-it stays closed until that connection has gone and come back, or the owner sends `{"stop": false}` or chooses it again), `vpn-twice` (another connection
+it stays closed until that connection has gone and come back, or the owner sends `{"stop": false}` or chooses it again; from the second
+time in one run on only the owner opens it, and `why` stays `vpn-turned` also while the connection is gone. A new start of the bridge opens it once more), `vpn-twice` (another connection
 of this computer has the same address, so nobody can say which of the two is used: it opens when one of them ends), `unsupported` (a VPN is set, and this system cannot hold to one), and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
 under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
 while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
@@ -1505,7 +1506,7 @@ loopback name and there is an allowed `Origin`; any other gets `403` `not-this-c
 this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
 that cannot be read; one that only failed to be read for a moment is read again every 30 s, and the stop then counts and is saved),
-`overtaken` (it would have opened, and a stop was pressed after it, or a VPN, a proxy or `off` was asked for after this VPN or `off`: nothing was done), `not-yet` (a proxy, or a VPN where `can.vpn` is false),
+`overtaken` (it would have opened, and a stop was pressed after it, or another VPN or `off` was asked for after this VPN or `off`, and did not come to nothing itself: nothing was done), `not-yet` (a proxy, or a VPN where `can.vpn` is false),
 `not-offered` (no such id in this run), `vpn-off` (it does not carry everything now), `vpn-twice`, `ipv6-only`, `hold-and-proxy` (one or the other), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` and `{"vpn": ...}` it is so all the same (`saved` is `false`; the same body again tries to write it).
 After a stop the next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
@@ -1524,7 +1525,7 @@ new peer id and a new DHT node id, so that neither links the two addresses; a VP
 
 Known gap: a program that sends others past its tunnel ("split tunnelling" by program) can turn a connection round though it is tied, and no look sees that. The
 bridge compares the address each TCP connection of a peer, and each answer to a plugin's request, came from. The connection is refused and the gate closes within
-about a second (`vpn-turned`), but it has gone out by then, and with a plugin's request the request itself has. The engine's requests to `http` trackers are not compared.
+about a second (`vpn-turned`), but it has gone out by then, and with a plugin's request the request itself has. A request that gets no answer is not compared. The engine's requests to `http` trackers are not compared.
 
 ### The door: `POST /hello`
 

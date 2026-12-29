@@ -14,6 +14,7 @@ use crate::log;
 use crate::settings::Settings;
 use librqbit::WayOut;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -114,11 +115,12 @@ struct Now {
     witness: bool,
     /// Stops that were pressed and wait for the file. Each holds already, whatever the change before it ends with.
     stops: usize,
-    /// How many times the owner asked for something, which of them was the last stop, and which the last choice of a way
-    /// (a VPN, a proxy, neither).
+    /// How many times the owner asked for something, and which of them was the last stop.
     presses: u64,
     last_stop: u64,
-    last_choice: u64,
+    /// Which of them were choices of a way (a VPN, or neither), without those that came to nothing: the newest one
+    /// counts, also when an older one is done after it.
+    choices: BTreeSet<u64>,
     /// A stop was pressed while the record could not be read: it is written once that can be.
     owed: bool,
     /// This run has read that nothing was ever set.
@@ -126,6 +128,11 @@ struct Now {
 }
 
 impl Now {
+    /// Has the owner chosen something else after press `n`?
+    fn chosen_after(&self, n: u64) -> bool {
+        self.choices.last().is_some_and(|c| n < *c)
+    }
+
     /// Is what counts on the disk?
     fn safe(&self) -> bool {
         self.saved && self.counts() == self.record
@@ -214,7 +221,7 @@ impl Gate {
                 stops: 0,
                 presses: 0,
                 last_stop: 0,
-                last_choice: 0,
+                choices: BTreeSet::new(),
                 owed: false,
             }),
             file: Mutex::new(()),
@@ -341,11 +348,17 @@ impl Gate {
     /// The owner asks. The number says when, and goes into `carry_out`: which thread gets the file first says nothing
     /// of that. A stop holds from here on, before it waits for a file that a slow disk may keep for long.
     pub fn press(&self, ask: &Ask) -> u64 {
+        // one that cannot be had takes the place of none
+        let chooses = match ask {
+            Ask::Vpn(id) => self.may_hold(id).is_ok(),
+            Ask::Off => self.own().is_some(),
+            _ => false,
+        };
         let mut now = self.0.now.lock().unwrap();
         now.presses += 1;
         let n = now.presses;
-        if matches!(ask, Ask::Vpn(_) | Ask::Proxy(_) | Ask::Off) {
-            now.last_choice = n;
+        if chooses {
+            now.choices.insert(n);
         }
         if *ask == Ask::Stop(true) && self.own().is_some() {
             now.last_stop = n;
@@ -361,6 +374,9 @@ impl Gate {
     /// not on the runtime's threads.
     pub fn carry_out(&self, ask: &Ask, n: u64) -> Result<(), No> {
         let done = self.asked(ask, n);
+        if *ask == Ask::Off {
+            self.chose(n, done.is_ok());
+        }
         if *ask == Ask::Stop(true) && self.own().is_some() {
             let mut now = self.0.now.lock().unwrap();
             self.show(&mut now, |now| {
@@ -369,6 +385,16 @@ impl Gate {
             });
         }
         done
+    }
+
+    /// The choice of press `n` is done, or came to nothing: then the one before it counts again.
+    fn chose(&self, n: u64, done: bool) {
+        let mut now = self.0.now.lock().unwrap();
+        if done {
+            now.choices.retain(|c| *c >= n);
+        } else {
+            now.choices.remove(&n);
+        }
     }
 
     fn asked(&self, ask: &Ask, n: u64) -> Result<(), No> {
@@ -382,8 +408,7 @@ impl Gate {
         let (was, witness) = {
             let mut now = self.0.now.lock().unwrap();
             let opens = !matches!(ask, Ask::Stop(true) | Ask::Told);
-            let chooses = matches!(ask, Ask::Proxy(_) | Ask::Off);
-            if opens && n < now.last_stop || chooses && n < now.last_choice {
+            if opens && n < now.last_stop || *ask == Ask::Off && now.chosen_after(n) {
                 return Err(No::Overtaken);
             }
             if let (Ask::Stop(stop), true) = (ask, now.record == failed) {
@@ -662,6 +687,13 @@ impl Gate {
     /// then it is written. Last a name is looked up through it, so that the answer can say whether names are found there;
     /// it is held to all the same if none is.
     pub async fn hold(&self, id: &str, n: u64) -> Result<(), No> {
+        let done = self.held_to(id, n).await;
+        // one that could not be saved counts for this run
+        self.chose(n, matches!(done, Ok(()) | Err(No::NotSaved)));
+        done
+    }
+
+    async fn held_to(&self, id: &str, n: u64) -> Result<(), No> {
         let chosen = self.may_hold(id)?;
         let got = bound::look_now(&chosen).await;
         let s = got.as_ref().ok_or(No::VpnOff)?;
@@ -719,7 +751,7 @@ impl Gate {
         let dir = self.own().ok_or(No::NotHere)?;
         let stop = {
             let mut now = self.0.now.lock().unwrap();
-            if n < now.last_choice {
+            if now.chosen_after(n) {
                 return Err(No::Overtaken);
             }
             // what was found of another one says nothing about this one
@@ -1343,6 +1375,27 @@ mod tests {
         r.look(Verdict::Gone, None);
         assert_eq!(why(&r.g), Some(Why::VpnGone));
         assert!(r.until_open(7) >= 3);
+        // from the second time on nothing but the owner opens it, and it is never said to be only gone
+        let turn = |r: &mut Run| {
+            r.s += 1000;
+            r.g.looked(&vpn(), None, ASIDE, Some(Moment::at(r.s)));
+        };
+        turn(&mut r);
+        for _ in 0..3 {
+            r.look(Verdict::Gone, None);
+            assert_eq!(why(&r.g), Some(Why::VpnTurned));
+            r.stays_shut();
+        }
+        r.g.0.now.lock().unwrap().looks.forgive();
+        r.until_open(7);
+        turn(&mut r);
+        r.look(Verdict::Gone, None);
+        r.stays_shut();
+        // several at once are one time
+        let mut r = Run::turned(hold(), None);
+        turn(&mut r);
+        r.look(Verdict::Gone, None);
+        r.until_open(7);
         // the same where only the system told of it
         let mut r = Run::turned(hold(), None);
         r.s += 1000;
@@ -1353,6 +1406,8 @@ mod tests {
         r.g.looked(&vpn(), None, went, Some(Moment::at(r.s)));
         r.until_open(7);
         // turned round and gone by the time of the look
+        let mut r = Run::new();
+        r.until_open(7);
         r.s += 1000;
         let empty = Sample {
             at: Moment::at(r.s),
@@ -1393,7 +1448,17 @@ mod tests {
         assert_eq!(why(&r.g), Some(Why::VpnTurned));
         r.g.press(&Ask::Stop(true));
         assert_eq!(r.g.carry_out(&Ask::Stop(false), n), Err(No::Overtaken));
-        assert!(r.g.0.now.lock().unwrap().looks.newest(None).unwrap().turned);
+        assert!(r
+            .g
+            .0
+            .now
+            .lock()
+            .unwrap()
+            .looks
+            .newest(None)
+            .unwrap()
+            .turned
+            .is_some());
     }
 
     #[test]
@@ -1688,6 +1753,9 @@ mod tests {
         let d = Tmp::new("later");
         let g = own(&d, true);
         let a = |n: u8| Ask::Vpn(format!("a{n}"));
+        for name in ["Example VPN", "Other VPN"] {
+            g.offer(&offer(name, None));
+        }
         let first = g.press(&a(1));
         let second = g.press(&a(2));
         g.take_hold(other(), None, second).unwrap();
@@ -1702,8 +1770,10 @@ mod tests {
         take(&g, vpn()).unwrap();
         assert_eq!(g.carry_out(&Ask::Off, off), Err(No::Overtaken));
         assert!(record::read(&d.0) == set(false, Hold::Vpn(vpn())));
-        // a stop, "go on" and the advice choose nothing
+        // a stop, "go on", the advice and what cannot be had choose nothing
         let n = g.press(&a(2));
+        g.press(&a(3));
+        g.press(&Ask::Vpn("x".into()));
         for ask in [
             Ask::Stop(true),
             Ask::Stop(false),
@@ -1714,6 +1784,30 @@ mod tests {
         }
         g.take_hold(other(), None, n).unwrap();
         assert!(record::read(&d.0) == set(true, Hold::Vpn(other())));
+    }
+
+    #[tokio::test]
+    async fn a_choice_that_comes_to_nothing_puts_the_one_before_it_back() {
+        let d = Tmp::new("nothing");
+        let g = own(&d, true);
+        g.offer(&offer("Example VPN", None));
+        g.offer(&offer("no such adapter", None));
+        let a = |id: &str| Ask::Vpn(id.into());
+        let good = g.press(&a("a1"));
+        let bad = g.press(&a("a99"));
+        assert_eq!(g.hold("a99", bad).await, Err(No::NotOffered));
+        // one that was there, and is not when it is looked at
+        let gone = g.press(&a("a2"));
+        assert_eq!(g.hold("a2", gone).await, Err(No::VpnOff));
+        g.take_hold(vpn(), None, good).unwrap();
+        // it puts nothing back where a newer one came
+        let old = g.press(&a("a1"));
+        let gone = g.press(&a("a2"));
+        g.change(&Ask::Off).unwrap();
+        assert_eq!(g.hold("a2", gone).await, Err(No::VpnOff));
+        assert_eq!(g.take_hold(vpn(), None, old), Err(No::Overtaken));
+        assert!(record::read(&d.0) == set(false, Hold::Off));
+        assert_eq!(g.0.now.lock().unwrap().choices.len(), 1);
     }
 
     /// The restart for the hold would cut off the answer that says whether names are found.

@@ -75,18 +75,10 @@ impl Dns {
         name: &str,
     ) -> Result<Vec<Ipv4Addr>> {
         let q = question(rand::random(), name).ok_or(ErrorKind::InvalidInput)?;
-        // read at each lookup: VPN programs change them as they connect
-        let known = bound::on_thread(sample_poll::name_servers).await;
-        let index = bound::here(a).await?.index;
-        let good = self.0.lock().unwrap().good;
-        let servers = order(&known.unwrap_or_default(), index, good);
-        let (a, q) = (Arc::new(a.clone()), Arc::new(q));
-        let one = |server: Ipv4Addr| {
-            let (a, q) = (a.clone(), q.clone());
-            async move { ask(&a, SocketAddr::new(server.into(), 53), &q).await }
-        };
-        let got = tokio::time::timeout(ALL, first_answer(&servers, one)).await;
-        let got = got.ok().flatten();
+        // all of it: the system can take as long as it likes for its lists too
+        let got = tokio::time::timeout(ALL, self.asked(a, q)).await;
+        // without the adapter nothing is learned about its servers
+        let got = got.unwrap_or(Ok(None))?;
         let mut last = self.0.lock().unwrap();
         let Some((server, own, addrs)) = got else {
             (last.good, last.found) = (None, Some(Names::None));
@@ -102,6 +94,25 @@ impl Dns {
             true => Err(ErrorKind::NotFound.into()),
             false => Ok(addrs),
         }
+    }
+
+    /// Who answered, whether it is the adapter's own, and what.
+    async fn asked(
+        &self,
+        a: &Adapter,
+        q: Vec<u8>,
+    ) -> Result<Option<(Ipv4Addr, bool, Vec<Ipv4Addr>)>> {
+        // read at each lookup: VPN programs change them as they connect
+        let known = bound::on_thread(sample_poll::name_servers).await;
+        let index = bound::here(a).await?.index;
+        let good = self.0.lock().unwrap().good;
+        let servers = order(&known.unwrap_or_default(), index, good);
+        let (a, q) = (Arc::new(a.clone()), Arc::new(q));
+        let one = |server: Ipv4Addr| {
+            let (a, q) = (a.clone(), q.clone());
+            async move { ask(&a, SocketAddr::new(server.into(), 53), &q).await }
+        };
+        Ok(first_answer(&servers, one).await)
     }
 }
 

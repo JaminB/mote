@@ -129,7 +129,7 @@ async fn ages(gate: Gate) {
 }
 
 /// What tells, beside a look, that the adapter was away: counters that only rise.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Signs {
     taken: BTreeMap<u32, u64>,
     gone: u64,
@@ -170,7 +170,7 @@ async fn looks(gate: Gate) {
         let signs = Signs::now(&gate);
         // what was turned round before this one was chosen says nothing about it
         if last.replace(id.clone()).is_some_and(|l| l != id) {
-            before = Signs::now(&gate);
+            before = signs.clone();
         }
         let chosen = id.clone();
         let got = on_thread(move || look(&chosen)).await.flatten();
