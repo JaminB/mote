@@ -29,6 +29,10 @@ pub enum Why {
     VpnGone,
     /// It is there, but the system sends another way.
     VpnAside,
+    /// Another program sent one of Mote's connections past it. It stays closed until it was gone, or the owner goes on.
+    VpnTurned,
+    /// Another connection has the same address.
+    VpnTwice,
     /// It is back in a form the live sockets cannot take; a restart is due.
     Retie,
     /// A VPN hold on a system that cannot tie a socket.
@@ -47,6 +51,8 @@ impl Why {
             Why::Starting => "starting",
             Why::VpnGone => "vpn-gone",
             Why::VpnAside => "vpn-aside",
+            Why::VpnTurned => "vpn-turned",
+            Why::VpnTwice => "vpn-twice",
             Why::Retie => "retie",
             Why::Unsupported => "unsupported",
             Why::ProxyDown => "proxy-down",
@@ -157,9 +163,12 @@ fn through<'a>(id: &AdapterId, f: &Facts<'a>) -> Result<&'a Adapter, Why> {
         return Err(Why::VpnGone);
     }
     let a = match look.verdict {
-        Verdict::Through(a) => a,
         Verdict::Gone => return Err(Why::VpnGone),
+        // before all that a look can say: it sees none of that
+        _ if look.turned => return Err(Why::VpnTurned),
+        Verdict::Through(a) => a,
         Verdict::Aside { .. } => return Err(Why::VpnAside),
+        Verdict::Twice => return Err(Why::VpnTwice),
         Verdict::Unclear => return Err(Why::Starting),
     };
     if !f.fits {
@@ -503,6 +512,7 @@ mod tests {
             verdict: v,
             age_ms,
             good_ms,
+            turned: false,
         })
     }
 
@@ -604,6 +614,7 @@ mod tests {
                 },
                 VpnAside,
             ),
+            (Verdict::Twice, VpnTwice),
             (Verdict::Unclear, Starting),
         ] {
             closed(
@@ -710,6 +721,7 @@ mod tests {
             Verdict::Through(a()),
             Verdict::Gone,
             Verdict::Aside { by: None },
+            Verdict::Twice,
             Verdict::Unclear,
         ];
         verdicts.extend(others().map(Verdict::Through));
@@ -719,7 +731,9 @@ mod tests {
                 for good in [0, SETTLE - 1, SETTLE, u64::MAX] {
                     let look = through_look(v, age, good);
                     let chosen = &*OTHER;
+                    let turned = true;
                     looks.extend([look, look.map(|l| Look { chosen, ..l })]);
+                    looks.push(look.map(|l| Look { turned, ..l }));
                 }
             }
         }
@@ -780,7 +794,7 @@ mod tests {
                     assert!(l.chosen == id);
                     assert!(matches!(l.verdict, Verdict::Through(x) if x == b));
                     assert!(f.can.tie && f.fits && f.asked != Asked::NotConnected);
-                    assert!(l.age_ms <= FRESH);
+                    assert!(l.age_ms <= FRESH && !l.turned);
                     assert!(f.first || l.good_ms >= SETTLE || *f.was == got);
                     open[1] += 1;
                 }

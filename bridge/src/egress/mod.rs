@@ -39,4 +39,7 @@ pub use bound::{first, watch, HOLD};
 pub use gate::{follow, opens, said, Gate, GateErr, Made, Place};
 pub use http::{own_client, tls, NoDns};
 pub use names::places;
+pub use watch::AdapterId;
+#[cfg(test)]
+pub use watch::Kind;
 pub use way::{Pass, Purpose};

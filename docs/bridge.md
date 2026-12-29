@@ -197,7 +197,7 @@ From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab unde
 
 ### Holding to a VPN
 
-From bridge 0.11 (not released yet, and switched off until it was tried with a real VPN) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows, macOS and Linux. When that VPN is not there, or the computer sends past it, all of it stops. It opens again a few seconds after the VPN is back; a tracker may be asked again only after a minute. It stays set after a restart and an update. Turning it on or off starts the bridge again by itself.
+From bridge 0.11 (not released yet, and switched off until it was tried with a real VPN) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows, macOS and Linux. When that VPN is not there, or the computer sends past it, all of it stops. It opens again a few seconds after the VPN is back; a tracker may be asked again only after a minute. It stays set after a restart and an update. Turning it on or off, or choosing another VPN, starts the bridge again by itself.
 
 What to know:
 
@@ -205,7 +205,9 @@ What to know:
 - Names of trackers are asked through the VPN only. If no name server answers there, those trackers are not asked, and fewer torrents start.
 - A VPN that is connected but carries nothing looks like one that works. A VPN on your router cannot be seen, so it cannot be held to.
 - On Linux another VPN whose connection has the same name and kind counts as the same one. On macOS a single tunnel that carries everything counts as the chosen one, since the system gives it a new name each time.
-- A VPN program that sends some programs past its tunnel ("split tunnelling") is noticed, not prevented.
+- If your VPN program sends some programs past its tunnel ("split tunnelling"), keep Mote out of that list. Mote notices it when a connection to a peer or a plugin's site has gone out that way, and stops, so your own address may have been seen a few times. It does not notice it for trackers whose address starts with `http`. It then stays stopped until the VPN has been off and on again, or you press **go on**.
+- For some connections Mote cannot tell whether they are a VPN: Windows' own VPNs look the same as an internet connection that this computer dials. You choose those yourself.
+- With two VPNs on at once that gave this computer the same address, all stays stopped until one of them is off.
 - It is not on Android, where the system has its own setting ("block connections without VPN"), and not on a Linux older than 5.7.
 - Updates, the public tracker list, your other Motes and devices at home go on over your normal connection.
 

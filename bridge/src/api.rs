@@ -1212,7 +1212,7 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     let n = gate.press(&ask);
     // on its own: a page that closes does not end it halfway
     let done = match ask {
-        Ask::Vpn(id) => tokio::spawn(async move { gate.hold(&id).await }).await,
+        Ask::Vpn(id) => tokio::spawn(async move { gate.hold(&id, n).await }).await,
         ask => tokio::task::spawn_blocking(move || gate.carry_out(&ask, n)).await,
     };
     match done.unwrap_or(Err(No::NotSaved)) {

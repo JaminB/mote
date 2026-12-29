@@ -18,6 +18,8 @@ use tokio::sync::{watch, OwnedSemaphorePermit};
 
 /// How long one server has for its answer.
 const TRY: Duration = Duration::from_secs(2);
+/// So much later than the one before it each is asked, if none has answered.
+const NEXT: Duration = Duration::from_millis(300);
 /// And all of them together, each asked twice. The engine waits for as long as this takes.
 const ALL: Duration = Duration::from_secs(10);
 /// So many addresses of a name are used.
@@ -49,7 +51,7 @@ pub struct Dns(Mutex<Last>);
 
 #[derive(Debug, Default)]
 struct Last {
-    /// Asked first the next time: others may never answer, and each of them costs `TRY`.
+    /// Asked first of its kind the next time.
     good: Option<Ipv4Addr>,
     /// `None` before the first lookup.
     found: Option<Names>,
@@ -58,6 +60,11 @@ struct Last {
 impl Dns {
     pub fn found(&self) -> Option<Names> {
         self.0.lock().unwrap().found
+    }
+
+    /// Another connection was chosen.
+    pub fn forget(&self) {
+        *self.0.lock().unwrap() = Last::default();
     }
 
     /// The IPv4 addresses of `name`, unchecked. Never an answer of the system's own lookup.
@@ -73,16 +80,13 @@ impl Dns {
         let index = bound::here(a).await?.index;
         let good = self.0.lock().unwrap().good;
         let servers = order(&known.unwrap_or_default(), index, good);
-        let asked = async {
-            for (server, own) in servers.iter().chain(&servers) {
-                match ask(a, SocketAddr::new((*server).into(), 53), &q).await {
-                    Ok(got) => return Some((*server, *own, got)),
-                    Err(_) => continue,
-                }
-            }
-            None
+        let (a, q) = (Arc::new(a.clone()), Arc::new(q));
+        let one = |server: Ipv4Addr| {
+            let (a, q) = (a.clone(), q.clone());
+            async move { ask(&a, SocketAddr::new(server.into(), 53), &q).await }
         };
-        let got = tokio::time::timeout(ALL, asked).await.ok().flatten();
+        let got = tokio::time::timeout(ALL, first_answer(&servers, one)).await;
+        let got = got.ok().flatten();
         let mut last = self.0.lock().unwrap();
         let Some((server, own, addrs)) = got else {
             (last.good, last.found) = (None, Some(Names::None));
@@ -101,8 +105,38 @@ impl Dns {
     }
 }
 
-/// Whom to ask, and whether it is the connection's own: `good` first, then its own servers, then the others. Never one
-/// on this computer: that is the system's lookup again, and a tied socket does not reach it. `known`: with the number
+/// The first answer: of the connection's own servers, and only when none of them has one, of the others; then all of them
+/// once more. Servers that never answer then hold up the good one by `NEXT` each, not by `TRY`.
+async fn first_answer<T, F>(
+    servers: &[(Ipv4Addr, bool)],
+    ask: impl Fn(Ipv4Addr) -> F,
+) -> Option<(Ipv4Addr, bool, T)>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T>> + Send + 'static,
+{
+    for own in [true, false, true, false] {
+        let mut asked = tokio::task::JoinSet::new();
+        let kind = servers.iter().filter(|s| s.1 == own);
+        for (i, (server, _)) in kind.enumerate() {
+            let (server, answer) = (*server, ask(*server));
+            asked.spawn(async move {
+                tokio::time::sleep(NEXT * i as u32).await;
+                answer.await.map(|got| (server, own, got))
+            });
+        }
+        // the others end with `asked`
+        while let Some(one) = asked.join_next().await {
+            if let Ok(Ok(got)) = one {
+                return Some(got);
+            }
+        }
+    }
+    None
+}
+
+/// Whom to ask, and whether it is the connection's own: its own servers, then the others, and of each kind `good`
+/// first. A slow answer of its own moves no name to somebody else's server. Never one on this computer: that is the system's lookup again, and a tied socket does not reach it. `known`: with the number
 /// of its adapter, 0 when the system does not say.
 fn order(known: &[(u32, Ipv4Addr)], index: u32, good: Option<Ipv4Addr>) -> Vec<(Ipv4Addr, bool)> {
     let own = |a: Ipv4Addr| known.iter().any(|(i, k)| *i == index && *k == a);
@@ -113,7 +147,7 @@ fn order(known: &[(u32, Ipv4Addr)], index: u32, good: Option<Ipv4Addr>) -> Vec<(
             out.push((*a, own(*a)));
         }
     }
-    out.sort_by_key(|(a, own)| (Some(*a) != good, !own));
+    out.sort_by_key(|(a, own)| (!own, Some(*a) != good));
     out
 }
 
@@ -451,10 +485,46 @@ mod tests {
         ];
         let of = |good| order(&known, 7, good);
         assert_eq!(of(None), [(ip(2), true), (ip(1), false), (ip(3), false)]);
-        assert_eq!(of(Some(ip(3)))[0], (ip(3), false), "the one that answered");
+        let after = of(Some(ip(3)));
+        assert_eq!(after, [(ip(2), true), (ip(3), false), (ip(1), false)]);
         assert_eq!(of(Some(ip(9))), of(None), "one that is gone");
         assert!(order(&known[..1], 7, None).is_empty());
         assert!(order(&[], 7, Some(ip(1))).is_empty());
+    }
+
+    /// Two of its own and four others, who answer after so many ms or never: who is taken, and when.
+    #[tokio::test(start_paused = true)]
+    async fn dead_servers_hold_up_the_good_one_only_for_a_moment() {
+        let all = [1, 2, 3, 4, 5, 6].map(|n| (Ipv4Addr::new(192, 0, 2, n), n < 3));
+        let run = async |after: [Option<u64>; 6]| {
+            let start = tokio::time::Instant::now();
+            let ask = move |server: Ipv4Addr| async move {
+                match after[usize::from(server.octets()[3]) - 1] {
+                    Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                    None => {
+                        tokio::time::sleep(TRY).await;
+                        return Err(ErrorKind::TimedOut.into());
+                    }
+                }
+                Ok(())
+            };
+            let got = first_answer(&all, ask).await;
+            let ms = start.elapsed().as_millis() as u64;
+            (got.map(|(s, own, ())| (s.octets()[3], own)), ms)
+        };
+        let no = None;
+        let yes = Some(20);
+        assert_eq!(run([yes; 6]).await, (Some((1, true)), 20));
+        // its own late: the others are not asked, however fast
+        let slow = Some(1900);
+        let got = run([slow, slow, yes, yes, yes, yes]).await;
+        assert_eq!(got, (Some((1, true)), 1900));
+        assert_eq!(run([no, yes, yes, no, no, no]).await.0, Some((2, true)));
+        // the last of all, well within `ALL`
+        let (who, ms) = run([no, no, no, no, no, yes]).await;
+        assert_eq!((who, ms), (Some((6, false)), 2300 + 900 + 20));
+        let (who, ms) = run([no; 6]).await;
+        assert!(who.is_none() && ms <= ALL.as_millis() as u64 + 500, "{ms}");
     }
 
     #[test]

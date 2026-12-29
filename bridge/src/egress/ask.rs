@@ -41,9 +41,11 @@ pub enum No {
     VpnOff,
     /// Under a hold Mote sends IPv4 only.
     Ipv6Only,
+    /// Another connection has the same address.
+    VpnTwice,
     /// One or the other.
     HoldAndProxy,
-    /// It would open, and a stop was pressed after it.
+    /// It would open, and a stop was pressed after it; or another choice was.
     Overtaken,
 }
 
@@ -57,6 +59,7 @@ impl No {
             No::NotOffered => "not-offered",
             No::VpnOff => "vpn-off",
             No::Ipv6Only => "ipv6-only",
+            No::VpnTwice => "vpn-twice",
             No::HoldAndProxy => "hold-and-proxy",
             No::Overtaken => "overtaken",
         }

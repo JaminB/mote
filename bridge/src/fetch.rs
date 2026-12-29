@@ -170,6 +170,7 @@ async fn exchange(
             rb = rb.body(b.clone());
         }
         let mut res = rb.send().await.map_err(|e| upstream(&e))?;
+        gate.sent(who, &res).map_err(stopped)?;
         let status = res.status().as_u16();
         if hops < MAX_REDIRECTS {
             let loc = res.headers().get(LOCATION).and_then(|v| v.to_str().ok());

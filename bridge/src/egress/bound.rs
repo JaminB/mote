@@ -10,7 +10,8 @@ use super::watch::{self, Adapter, AdapterId, IfaceNow, Looks, Os, Sample, Verdic
 use super::way::Can;
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Result};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
@@ -142,7 +143,7 @@ impl Signs {
         Signs {
             taken: Changes::taken_away(),
             gone: w.gone(),
-            aside: w.aside(),
+            aside: w.aside() + ASIDE.load(Ordering::SeqCst),
         }
     }
 
@@ -157,6 +158,7 @@ async fn looks(gate: Gate) {
     let mut held = gate.held();
     let mut changes: Option<Changes> = None;
     let mut before = Signs::default();
+    let mut last = None;
     let mut untied = Untied::default();
     loop {
         let id = match held.wait_for(Option::is_some).await {
@@ -166,6 +168,10 @@ async fn looks(gate: Gate) {
         let Some(id) = id else { continue };
         let heard = changes.get_or_insert_with(Changes::listen);
         let signs = Signs::now(&gate);
+        // what was turned round before this one was chosen says nothing about it
+        if last.replace(id.clone()).is_some_and(|l| l != id) {
+            before = Signs::now(&gate);
+        }
         let chosen = id.clone();
         let got = on_thread(move || look(&chosen)).await.flatten();
         let said = Said {
@@ -192,7 +198,7 @@ async fn looks(gate: Gate) {
 pub struct Said {
     /// The adapter was away since the last one.
     pub went: bool,
-    /// Another program turned a connection of the engine's round, past the adapter.
+    /// Another program turned a real connection round, past the adapter.
     pub aside: bool,
 }
 
@@ -268,11 +274,21 @@ pub async fn tcp(a: &Adapter, to: SocketAddr) -> Result<TcpStream> {
     tie::tie(&s, &i.name, i.index)?;
     s.bind((a.v4, 0).into())?;
     let s = s.connect(to).await?;
-    // another program turned it round
-    if s.local_addr()?.ip() != a.v4 {
-        return Err(ErrorKind::ConnectionAborted.into());
-    }
+    from(a, s.local_addr()?.ip())?;
     Ok(s)
+}
+
+/// How often a connection of the gate's own left by another way. The engine counts its own.
+static ASIDE: AtomicU64 = AtomicU64::new(0);
+
+/// `ip`: where a connection held to `a` really left from. Another program can turn it round though it is tied; the watch
+/// then closes the gate.
+pub fn from(a: &Adapter, ip: IpAddr) -> Result<()> {
+    if ip == a.v4 {
+        return Ok(());
+    }
+    ASIDE.fetch_add(1, Ordering::SeqCst);
+    Err(ErrorKind::ConnectionAborted.into())
 }
 
 #[cfg(test)]
@@ -329,6 +345,28 @@ pub mod tests {
         assert!(of(&[(7, 1), (8, 1)], 0).went(&before, Some(8)));
         assert!(!of(&[(7, 2)], 0).went(&before, None), "none to lose");
         assert!(of(&[(7, 1)], 1).went(&before, Some(7)), "a socket saw it");
+    }
+
+    #[test]
+    fn a_connection_from_another_address_is_refused_and_counted() {
+        let a = Adapter {
+            id: AdapterId {
+                id: None,
+                name: "tun0".into(),
+                descr: None,
+                kind: watch::Kind::Tunnel,
+            },
+            v4: [198, 51, 100, 7].into(),
+            seen: 1,
+        };
+        let count = || ASIDE.load(Ordering::SeqCst);
+        from(&a, a.v4.into()).unwrap();
+        let before = count();
+        for ip in ["192.0.2.10", "2001:db8::1"] {
+            let e = from(&a, ip.parse().unwrap()).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::ConnectionAborted);
+        }
+        assert!(count() >= before + 2);
     }
 
     #[tokio::test]

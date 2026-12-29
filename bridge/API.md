@@ -1464,7 +1464,9 @@ VPN to hold to; a proxy comes later (`can` says what there is).
 `way`: `direct`, `vpn` or `closed` (later also `proxy`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
 owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge must start again first, and does by itself),
 `starting` (nothing certain yet; it opens by itself), `vpn-gone` (the chosen connection is not there), `vpn-aside` (it is, but the
-system sends another way), `unsupported` (a VPN is set, and this system cannot hold to one), and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
+system sends another way; it opens by itself when that is over), `vpn-turned` (another program sent one of the bridge's own connections past it:
+it stays closed until that connection has gone and come back, or the owner sends `{"stop": false}` or chooses it again), `vpn-twice` (another connection
+of this computer has the same address, so nobody can say which of the two is used: it opens when one of them ends), `unsupported` (a VPN is set, and this system cannot hold to one), and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
 under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
 while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
@@ -1478,7 +1480,8 @@ asked), or `null` before the first question. `vpn`: `likely` when a VPN seems to
 
 `GET /gate`, and the answer to a `PUT`, look at the connections at that moment, and have `offer` for a page that may change it, where `can.vpn` is true: what carries
 everything now, `[{ "id": "a1", "name": "...", "kind": "tunnel", "usable": true, "reason": null }]`. `kind`: `tunnel`, `mesh` (such as Tailscale),
-`wired`, `wifi` or `other`; `reason`: `ipv6-only` when it cannot be held to. The ids are of this run. No answer has an address.
+`wired`, `wifi` or `other`, where the bridge cannot tell whether it is a VPN: a dialled connection (PPP: Windows' own VPNs, but also
+DSL or a phone card) and whatever is not known to be hardware. Only a `tunnel` may be held to without asking the owner. `reason`: `ipv6-only` when it cannot be held to. The ids are of this run. No answer has an address.
 
 The short form `{ "way", "why", "n", "rev", "set" }` is `gate` in `GET /state` and `_gate` in every message of `GET /events`, the
 first too. "Fetching now" says `"quiet": true` while the gate is closed, and pausing or resuming files there never lifts it.
@@ -1494,7 +1497,7 @@ tracker list, lists from other Motes, lending to them, taking pieces from them a
 | `{"stop": true}` | stop. It closes at once, also while an earlier change is still being written, and is saved then |
 | `{"stop": false}` | go on. It lifts the stop and no other hold |
 | `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable`: what could not be read is given up with it, a stop too, so torrents start again |
-| `{"vpn": {"id": "a1"}}` | only through this connection, of `offer`. It is looked at first, and a name is looked up through it (up to about 15 s in all); then it closes and is saved |
+| `{"vpn": {"id": "a1"}}` | only through this connection, of `offer`. It is looked at first (at most 3 s), then it closes and is saved. Last a name is looked up through it (at most 10 s): the answer's `names` is `none` if no server answers there, and it is held to all the same |
 | `{"hint": false}` | the advice was answered |
 
 It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
@@ -1502,8 +1505,8 @@ loopback name and there is an allowed `Origin`; any other gets `403` `not-this-c
 this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
 that cannot be read; one that only failed to be read for a moment is read again every 30 s, and the stop then counts and is saved),
-`overtaken` (it would have opened, and a stop was pressed after it: nothing was done), `not-yet` (a proxy, or a VPN where `can.vpn` is false),
-`not-offered` (no such id in this run), `vpn-off` (it does not carry everything now), `ipv6-only`, `hold-and-proxy` (one or the other), `pairing` (anything but the stop between a [new
+`overtaken` (it would have opened, and a stop was pressed after it, or a VPN, a proxy or `off` was asked for after this VPN or `off`: nothing was done), `not-yet` (a proxy, or a VPN where `can.vpn` is false),
+`not-offered` (no such id in this run), `vpn-off` (it does not carry everything now), `vpn-twice`, `ipv6-only`, `hold-and-proxy` (one or the other), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` and `{"vpn": ...}` it is so all the same (`saved` is `false`; the same body again tries to write it).
 After a stop the next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
 the empty `gate.held` could be written: then the stop ends with this run, as a VPN's hold that was not saved does. After any other body nothing was opened. Going on needs no
@@ -1515,8 +1518,13 @@ Errors are `{"error": "<word>"}`.
 **Holding to a VPN** (`bound.rs`, `watch.rs`, `dns.rs`; Windows, macOS, Linux). Every socket for torrents and plugins is tied to that connection by the system and
 bound to its IPv4 address, so none can leave by another. Once a second, and whenever the system tells of a change, the bridge looks which
 way its own sockets would leave, without sending; one bad sign closes at once, 3 s of good ones open again. Names are asked by the bridge itself through the
-connection, never of the system. Without IPv6, an incoming port or local discovery. Turning a hold on or off starts the bridge again by itself, with a
-new peer id and a new DHT node id, so that neither links the two addresses; a VPN that drops and comes back restarts nothing.
+connection, never of the system: of the servers the system has for it, 300 ms after one another, and of the others it knows only when none of those answers.
+Without IPv6, an incoming port or local discovery. Turning a hold on or off, or going from one connection to another, starts the bridge again by itself, with a
+new peer id and a new DHT node id, so that neither links the two addresses; a VPN that drops and comes back, also with another address, restarts nothing.
+
+Known gap: a program that sends others past its tunnel ("split tunnelling" by program) can turn a connection round though it is tied, and no look sees that. The
+bridge compares the address each TCP connection of a peer, and each answer to a plugin's request, came from. The connection is refused and the gate closes within
+about a second (`vpn-turned`), but it has gone out by then, and with a plugin's request the request itself has. The engine's requests to `http` trackers are not compared.
 
 ### The door: `POST /hello`
 

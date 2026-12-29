@@ -8,14 +8,14 @@ use std::sync::{LazyLock, Mutex};
 use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    CancelMibChangeNotify2, GetAdaptersAddresses, GetBestInterfaceEx, MibDeleteInstance,
-    NotifyIpInterfaceChange, NotifyRouteChange2, NotifyUnicastIpAddressChange,
+    CancelMibChangeNotify2, GetAdaptersAddresses, GetBestInterfaceEx, GetIfEntry2,
+    MibDeleteInstance, NotifyIpInterfaceChange, NotifyRouteChange2, NotifyUnicastIpAddressChange,
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-    GAA_FLAG_SKIP_UNICAST, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_PPP,
-    IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2,
-    MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
+    GAA_FLAG_SKIP_UNICAST, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_PROP_VIRTUAL,
+    IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW,
+    MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
 };
-use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
     IpDadStateDeprecated, IpDadStatePreferred, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN,
     SOCKADDR_IN6, SOCKET_ADDRESS,
@@ -101,7 +101,7 @@ unsafe fn read(mut at: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<IfaceNow> {
             id: (!a.AdapterName.is_null())
                 .then(|| std::ffi::CStr::from_ptr(a.AdapterName.cast()))
                 .map(|c| c.to_string_lossy().into_owned()),
-            kind: kind(a.IfType, &name, &descr),
+            kind: kind(a.IfType, hardware(a.Luid), &name, &descr),
             name,
             descr: (!descr.is_empty()).then_some(descr),
             index,
@@ -142,21 +142,34 @@ unsafe fn address(a: &SOCKET_ADDRESS) -> Option<IpAddr> {
     }
 }
 
+/// Is there a device behind it? `false` too when Windows does not say.
+fn hardware(luid: NET_LUID_LH) -> bool {
+    let mut row = MIB_IF_ROW2 {
+        InterfaceLuid: luid,
+        ..Default::default()
+    };
+    // SAFETY: a whole row, with the id it is asked by
+    let r = unsafe { GetIfEntry2(&mut row) };
+    // `HardwareInterface` is the first bit
+    r == 0 && row.InterfaceAndOperStatusFlags._bitfield & 1 != 0
+}
+
 /// `ty`: Windows' `IfType`. Tunnels that act as a network card (OpenVPN's older driver) say they are one, and only
-/// their description tells.
-fn kind(ty: u32, name: &str, descr: &str) -> Kind {
+/// their description tells: anybody may name an adapter. Whatever else is no hardware may be a VPN or not. So may PPP:
+/// it is Windows' own VPNs, and the internet itself where this computer dials it.
+fn kind(ty: u32, hardware: bool, name: &str, descr: &str) -> Kind {
     let said = format!("{name} {descr}").to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
+    let descr = descr.to_ascii_lowercase();
+    let tunnels = ["tap-", "wintun", "wireguard", "openvpn", "vpn"];
     if has(&["tailscale", "zerotier"]) {
         return Kind::Mesh;
     }
     match ty {
-        IF_TYPE_PPP | IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL => Kind::Tunnel,
-        IF_TYPE_ETHERNET_CSMACD if has(&["tap-", "wintun", "wireguard", "openvpn", "vpn"]) => {
-            Kind::Tunnel
-        }
-        IF_TYPE_ETHERNET_CSMACD => Kind::Wired,
-        IF_TYPE_IEEE80211 => Kind::Wifi,
+        IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL if !hardware => Kind::Tunnel,
+        IF_TYPE_ETHERNET_CSMACD if tunnels.iter().any(|t| descr.contains(t)) => Kind::Tunnel,
+        IF_TYPE_ETHERNET_CSMACD if hardware => Kind::Wired,
+        IF_TYPE_IEEE80211 if hardware => Kind::Wifi,
         _ => Kind::Other,
     }
 }
@@ -291,19 +304,41 @@ mod tests {
 
     #[test]
     fn a_kind_from_what_windows_says() {
-        for (ty, name, descr, want) in [
-            (53, "Some VPN", "WireGuard Tunnel", Kind::Tunnel),
-            (131, "6to4", "", Kind::Tunnel),
-            (23, "Work", "Work", Kind::Tunnel),
-            (6, "Ethernet 4", "TAP-Windows Adapter V9", Kind::Tunnel),
-            (6, "Ethernet", "Some Gigabit Card", Kind::Wired),
-            (71, "Wi-Fi", "Some Wireless Card", Kind::Wifi),
-            (53, "Tailscale", "Tailscale Tunnel", Kind::Mesh),
-            (6, "ZeroTier One", "ZeroTier Virtual Port", Kind::Mesh),
-            (24, "Loopback", "", Kind::Other),
+        for (ty, hardware, name, descr, want) in [
+            (53, false, "Some VPN", "WireGuard Tunnel", Kind::Tunnel),
+            (53, true, "Phone card", "Some Mobile Card", Kind::Other),
+            (131, false, "6to4", "", Kind::Tunnel),
+            // the internet of a computer that dials it, and a VPN of Windows' own
+            (23, false, "Broadband Connection", "", Kind::Other),
+            (23, false, "Work VPN", "Work VPN", Kind::Other),
+            (
+                6,
+                false,
+                "Ethernet 4",
+                "TAP-Windows Adapter V9",
+                Kind::Tunnel,
+            ),
+            (6, true, "Ethernet", "Some Gigabit Card", Kind::Wired),
+            (6, true, "Cable beside the VPN", "Some Card", Kind::Wired),
+            // some company VPNs, and the way out of a computer with virtual machines
+            (6, false, "Work", "Some Virtual Miniport", Kind::Other),
+            (6, false, "vEthernet", "Virtual Ethernet", Kind::Other),
+            (71, true, "Wi-Fi", "Some Wireless Card", Kind::Wifi),
+            (71, false, "Wi-Fi 2", "Virtual Wi-Fi", Kind::Other),
+            (53, false, "Tailscale", "Tailscale Tunnel", Kind::Mesh),
+            (6, false, "ZeroTier One", "ZeroTier Port", Kind::Mesh),
+            (24, false, "Loopback", "", Kind::Other),
         ] {
-            assert_eq!(kind(ty, name, descr), want, "{name}");
+            assert_eq!(kind(ty, hardware, name, descr), want, "{name}");
         }
+    }
+
+    /// The loopback adapter is every computer's, and nothing is behind it.
+    #[test]
+    fn what_windows_does_not_call_hardware_is_none() {
+        let luid = |n| NET_LUID_LH { Value: n };
+        assert!(!hardware(luid(0)), "no adapter");
+        assert!(!hardware(luid(24 << 48)));
     }
 
     #[test]

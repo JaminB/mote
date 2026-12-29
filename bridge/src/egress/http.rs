@@ -1,6 +1,7 @@
 // The only maker of an HTTP client for torrents and plugins, and of the TLS every client of the bridge uses.
 
 use super::watch::Adapter;
+use hyper_util::client::legacy::connect::HttpInfo;
 use reqwest::dns::{Name, Resolve, Resolving};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
@@ -63,6 +64,13 @@ pub fn client(
     }
     b.build()
         .map_err(|_| "could not set up the HTTP client".into())
+}
+
+/// The address this answer came to, which is the one its request went out from.
+pub fn sent_from(r: &reqwest::Response) -> Option<IpAddr> {
+    r.extensions()
+        .get::<HttpInfo>()
+        .map(|i| i.local_addr().ip())
 }
 
 /// For a device at home (`ssdp.rs`), whose address is written in the URL. The gate holds no traffic to one's own devices.
