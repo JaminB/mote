@@ -13,6 +13,7 @@ const ITEM_API = 6 // the level that added actions on a film's or a show's page
 const VISUALS_API = 8 // the level that added pictures for the music player, four in a plugin
 const MORE_VISUALS_API = 9 // the level that takes twelve
 const NETWORKS_API = 10 // the level that adds "networks": this page checks and shows them, and offers the level once it has the calls
+const PROXY_API = 11 // the level that adds "proxy", offered with the first released bridge that can try proxies out
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
@@ -33,7 +34,8 @@ export const PERMISSIONS = {
   trackers: 'Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download.',
   media: 'Sort library items into a new kind, which then moves out of its usual section.',
   visuals: 'Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play.',
-  networks: 'Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are.'
+  networks: 'Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are.',
+  proxy: 'Test free proxies from lists it reads, which shows them your address, and suggest one. You confirm each.'
 }
 // Reserved for the casting seam (PLUGINS.md, "reserved"): known names, refused for now.
 export const RESERVED = {
@@ -273,6 +275,8 @@ export function validateManifest (json, { level = API_LEVEL } = {}) {
     if (contributes.tabs.some(t => !t.shelves)) errors.push('a plugin without "main" can only have tabs made of "shelves" of its sources\' lists')
   }
   if (noCode) for (const k of ['media', 'actions', 'settings']) if (contributes[k].length) errors.push(`"contributes.${k}" needs code: a plugin without "main" cannot have it`)
+  if (P.has('proxy') && !(json.api >= PROXY_API)) errors.push(`the "proxy" permission needs "api": ${PROXY_API}`)
+  if (P.has('proxy') && !P.has('ui')) errors.push('the "proxy" permission needs "ui" (each test begins with a press in the plugin)')
   if (P.has('media') && !P.has('library.read')) errors.push('the "media" permission needs "library.read" (a media type lists the items it claims)')
 
   if (errors.length) return { manifest: null, errors }

@@ -94,6 +94,8 @@ const attempts = {
   'mote.networks.fetch without permission': () => mote.networks.fetch([HANDLE('f')], { keep: true, play: true }),
   'mote.networks.transfers without permission': () => mote.networks.transfers(),
   'mote.networks.cancel without permission': () => mote.networks.cancel(HASH),
+  'mote.proxy.test without permission': () => mote.proxy.test('greet', [{ host: '203.0.113.7', port: 1080 }]),
+  'mote.proxy.propose without permission': () => mote.proxy.propose({ host: '203.0.113.7', port: 1080 }),
   'mote.health.check a torrent it never listed': () => mote.health.check([FOREIGN]),
   'mote.health.check 51 torrents at once': () => mote.health.check(Array.from({ length: 51 }, () => LISTED)),
   // all at once: each answer takes at least 1.6 s (the page pads it), so ten one after another would outlast the probe

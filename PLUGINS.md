@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 9, but for `networks` (below), which comes with level 10 and is not offered yet; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 9, but for `networks` and `proxy` (below), which come with levels 10 and 11 and are not offered yet; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -154,6 +154,7 @@ The install dialog shows each requested permission in these words.
 | `media` | Sort library items into a new kind, which then moves out of its usual section. |
 | `visuals` | Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play. Needs `"api": 8` |
 | `networks` | Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are. Needs `"api": 10`: not offered yet |
+| `proxy` | Test free proxies from lists it reads, which shows them your address, and suggest one. You confirm each. Needs `ui` and `"api": 11`: not offered yet ([Proxies](#proxies)) |
 
 Parsing HTML and XML (`mote.parse`) needs no permission.
 
@@ -237,6 +238,34 @@ Events are hints: `results` and `transfers()` have everything. Ignore keys, stat
 again after that time while the section is on screen, with `round` one higher, at most 30 times, and the new rows replace the old. With
 `notice: <state>` Mote says in its own words which of your networks is not ready, and in what state it really is. Do not search on a timer: what you send goes out under the user's name.
 
+## Proxies
+
+A plugin with `proxy` can look for free SOCKS5 proxies for the user. It reads the lists itself (`net.fetch`); the bridge tries the
+addresses, and only Mote's own dialog puts one to use. **`proxy` comes with API level 11 and is not offered yet.** It works
+with a bridge that can do it, on the bridge's own computer; anywhere else both calls fail with `unavailable`.
+
+`proxy.test(step, [{ host, port }, …])` tries one step at each address and answers in the order of the list. `host` is an IPv4
+address in numbers, never a name, and `port` 1024 or above. The first call after the page was loaded, or the plugin started, needs a
+**press** (a fresh one, as `open` does); those after it do not. An empty list asks nothing and only begins:
+call that at the press, then read your lists. One call runs at a time, for all plugins together (`limit` meanwhile),
+at most 12 a minute, and one can take a minute: never wait for it inside `event()`, which has 10 s.
+
+| `step` | addresses | what is tried | beside `ok` |
+|---|---|---|---|
+| `greet` | up to 32 | is it a SOCKS5 proxy that wants no login? | `ms` |
+| `check` | up to 8 | does it lead to two known sites, and are their certificates their own? | `ms`, `sites`: how many of the two were reached, 1 or 2 |
+| `rate` | 1 | how fast does a file of 256 KiB come through it, and is it that file? | `ms`, `kbit`: at least so many kbit/s, in steps |
+
+`is` in each result: `ok`; `no-answer`, `not-socks5`, `needs-login`; `no-route` (it leads nowhere), `unknown` (could not be judged),
+`short` (the file did not come whole); `swapped`, `changed` (caught: the certificate or the file was another's); `rests` (tried a short
+while ago, so nothing was sent; `again`: seconds until it can be; no fault of anybody's); `not-allowed` (an address or port that is never tried); `busy` (named
+twice in the call); `held` (torrents are stopped, or held to a VPN or a proxy: no proxy can be tried now) and `not-now` (this computer's own
+trouble). After `held` and `not-now` nothing is known about the address: do not count it as a miss. How long an address rests is in
+`bridge/API.md`, "Looking for proxies". `ok` means "not caught", never "safe": say it so.
+
+`proxy.propose({ host, port })` needs a press each time. Mote asks in its own words whether to use that proxy, tries it once more, and answers
+`set`, `declined` or `failed`. The plugin is never told why it failed, nor which proxy is in use.
+
 ## Contributions
 
 | `contributes.` | entries | needs | what it adds |
@@ -315,6 +344,7 @@ The host API, on the global `mote` (every call returns a promise):
 | `storage.get/set/delete/keys/usage` | `storage` |
 | `ui.toast(text)`, `ui.refresh()`, `ui.navigate(path)` | `ui` |
 | `networks.list`, `search`, `results`, `close`, `browse`, `fetch`, `transfers`, `cancel` | `networks`; level 10, not offered yet ([The calls](#the-calls)) |
+| `proxy.test(step, list)`, `proxy.propose({ host, port })` | `proxy`; level 11, not offered yet ([Proxies](#proxies)) |
 | `settings.get()` | none |
 | `on(name, fn)`: `library`, `player`, `route`, `settings`, `networks` | the read permission of that area |
 

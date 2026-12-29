@@ -134,6 +134,10 @@ export function pluginRuntime (g, modules, info) {
       transfers: function () { return call('networks.transfers') },
       cancel: function (h, i) { return call('networks.cancel', h, i) }
     }),
+    proxy: Object.freeze({
+      test: function (step, list) { return call('proxy.test', step, list) },
+      propose: function (at) { return call('proxy.propose', at) }
+    }),
     storage: Object.freeze({
       get: function (k) { return call('storage.get', k) },
       set: function (k, v) { return call('storage.set', k, v) },
