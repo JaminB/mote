@@ -1557,8 +1557,8 @@ under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop
 of the proxy has ended, whatever it found. `saved`: `false`
 while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read, and while a new installation has still to choose (`choose`). `editable`: this page may change it (below). `can.why`:
-why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7), and everywhere until
-this was tried with a real VPN (`HOLD` in `bound.rs`). `can.look`: whether this
+why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7), and on each system until
+this was tried with a real VPN there (`HOLD_WINDOWS`, `HOLD_LINUX` and `HOLD_MACOS` in `bound.rs`, all off). `can.look`: whether this
 system lets the bridge see its connections; `false` on Android, where `vpn` is `unknown` whatever is on. `remind`: how many seconds ago the owner last chose or answered a reminder
 (or this bridge first knew of it; a clock that was set back or was not set yet counts from when it is right), how many reminders he has answered since the last choice, and whether he wants none; `null` where this page may not change the gate. When to remind is the page's to
 say. `hint`, for a page from before that: `n` is 0 and `never` is `false`.
