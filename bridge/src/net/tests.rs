@@ -46,7 +46,7 @@ pub(super) fn folder() -> PathBuf {
     d
 }
 
-fn bridge(fake: &Fake, gate: &Gate, dir: &std::path::Path, data: bool) -> Arc<Net> {
+pub(super) fn bridge(fake: &Fake, gate: &Gate, dir: &std::path::Path, data: bool) -> Arc<Net> {
     let login = Login {
         user: "example-owner".into(),
         pass: "example-word".into(),

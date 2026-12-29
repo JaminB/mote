@@ -16,6 +16,8 @@ mod registry;
 mod rules;
 mod settings;
 
+#[cfg(test)]
+mod none_tests;
 #[cfg(all(test, not(windows)))]
 mod route_tests;
 #[cfg(test)]
