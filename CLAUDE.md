@@ -614,7 +614,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
                 new crates and functions of the system too), record.rs (what the owner
                 asked for: gate.json and gate.held, a proxy's host, address and login), watch.rs (is
-                the chosen VPN there, and does everything leave through it? from what a look found), the others hold a comment that says what comes there
+                the chosen VPN there, and does everything leave through it? from what a look found), sample_*.rs (the look itself, per system: the adapters, which way a socket connected to `PROBES` would leave,
+                and being told of a change; it sends nothing), tie.rs (a socket tied to an adapter; tested on loopback), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).

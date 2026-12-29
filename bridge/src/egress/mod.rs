@@ -15,11 +15,19 @@ mod record;
 // each goes into use with the file that reads it; the line goes with the last one
 mod rules;
 #[cfg(target_os = "linux")]
+#[allow(dead_code)]
 mod sample_linux;
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 mod sample_macos;
+#[allow(dead_code)]
+// until the gate looks (G8); with it the systems' own below and above
 mod sample_poll;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(dead_code)]
+mod sample_unix;
 #[cfg(windows)]
+#[allow(dead_code)]
 mod sample_windows;
 mod socks;
 #[cfg(test)]

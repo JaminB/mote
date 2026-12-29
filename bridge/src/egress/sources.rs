@@ -85,6 +85,18 @@ const MAY_NETWORK: &[Row] = &[
         "the share listener and UDP 6683; `POST /fetch`, a plugin's",
     ),
     (
+        "egress/sample_poll.rs",
+        &["UdpSocket"],
+        "-",
+        "connected to learn which way the system sends",
+    ),
+    (
+        "egress/sample_unix.rs",
+        &["from_raw_fd"],
+        "-",
+        "a socket to the system itself, which tells of changes",
+    ),
+    (
         "fetch.rs",
         &["Client", "names::lookup"],
         "P, U",
@@ -201,6 +213,72 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
         "browser.rs",
         &["CoInitializeEx", "CoUninitialize", "ShellExecuteExW"],
     ),
+    (
+        "egress/sample_linux.rs",
+        &[
+            "AF_NETLINK",
+            "NETLINK_ROUTE",
+            "SOCK_RAW",
+            "bind",
+            "sa_family_t",
+            "sockaddr_nl",
+            "socklen_t",
+        ],
+    ),
+    (
+        "egress/sample_macos.rs",
+        &["AF_UNSPEC", "PF_ROUTE", "SOCK_RAW"],
+    ),
+    (
+        "egress/sample_unix.rs",
+        &[
+            "AF_INET",
+            "AF_INET6",
+            "ENOBUFS",
+            "FD_CLOEXEC",
+            "F_SETFD",
+            "F_SETFL",
+            "IFF_RUNNING",
+            "IFF_UP",
+            "O_NONBLOCK",
+            "c_uint",
+            "fcntl",
+            "freeifaddrs",
+            "getifaddrs",
+            "if_nametoindex",
+            "recv",
+            "sockaddr",
+            "sockaddr_in",
+            "sockaddr_in6",
+            "socket",
+        ],
+    ),
+    (
+        "egress/sample_windows.rs",
+        &[
+            "CancelMibChangeNotify2",
+            "GetAdaptersAddresses",
+            "GetBestInterfaceEx",
+            "IfOperStatusUp",
+            "IpDadStateDeprecated",
+            "IpDadStatePreferred",
+            "NotifyIpInterfaceChange",
+            "NotifyRouteChange2",
+            "NotifyUnicastIpAddressChange",
+        ],
+    ),
+    (
+        "egress/tie.rs",
+        &[
+            "IPPROTO_IP",
+            "IP_BOUND_IF",
+            "SOL_SOCKET",
+            "SO_BINDTODEVICE",
+            "c_int",
+            "setsockopt",
+            "socklen_t",
+        ],
+    ),
     ("hello.rs", &["setsockopt"]),
     ("lib.rs", &["RLIMIT_NOFILE", "getrlimit", "rlimit"]),
     (
@@ -254,6 +332,7 @@ const CRATES: &[&str] = &[
     "tracing",
     "url",
     "webpki-roots",
+    "windows-sys",
     "winreg",
 ];
 
@@ -662,12 +741,20 @@ fn holds(t: &[String], word: &str) -> bool {
     t.windows(w.len()).any(|x| x == w)
 }
 
-/// The system functions this code declares or takes from `libc`.
+/// The system functions this code declares or takes from `libc` or `windows_sys`. Of the last without the names in
+/// capitals: those are its constants and types.
 fn system(t: &[String]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for i in 0..t.len() {
         if t[i] == "libc" && t.get(i + 1).is_some_and(|w| w == "::") {
             out.insert(t[i + 2].clone());
+        }
+        if t[i] == "windows_sys" {
+            let mut parts = t[i..].chunk_by(|a, b| (a == "::") != (b == "::"));
+            // up to a `{` only: each name in it follows as a whole path
+            let last = parts.next().and_then(|p| p.last());
+            let small = |w: &&String| *w == "*" || w.chars().any(char::is_lowercase);
+            out.extend(last.filter(small).cloned());
         }
         if t[i] != "extern" {
             continue;
@@ -795,6 +882,13 @@ fn no_net_code_opens_a_socket() {
         one("net/a/b.rs", "fn f() { unsafe { libc::socket(2, 1, 0) } }").len(),
         1
     );
+    for windows in [
+        "use windows_sys::Win32::Networking::WinSock::{connect, AF_INET};",
+        "fn f() { unsafe { windows_sys::Win32::Networking::WinSock::connect(s, a, n) } }",
+        "use windows_sys::Win32::Networking::WinSock::*;",
+    ] {
+        assert_eq!(one("net/chat.rs", windows).len(), 1, "{windows}");
+    }
     assert!(one("api.rs", bad).is_empty(), "the table's, not this one's");
     assert!(one(
         "net/chat.rs",
