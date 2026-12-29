@@ -39,7 +39,7 @@ pub enum Dest {
     /// A name that a server or a person named.
     HeardName(String, u16),
     /// A scripted server in this process.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-drivers"))]
     Here(SocketAddr),
 }
 
@@ -122,7 +122,7 @@ impl Gate {
             Dest::Fixed(n, p) => (*n, *p),
             Dest::Typed { host, port, .. } | Dest::HeardName(host, port) => (host.as_str(), *port),
             Dest::Heard(a) => return checked(to, vec![*a], never),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-drivers"))]
             Dest::Here(a) => return Ok(vec![*a]),
         };
         // nothing is asked for a port that is refused anyway

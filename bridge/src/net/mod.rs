@@ -3,14 +3,21 @@
 #![allow(dead_code)] // until the routes are there
 
 mod driver;
+mod drivers;
 mod facts;
+#[cfg(any(test, feature = "test-drivers"))]
+mod fake;
 mod handles;
 mod id;
 mod item;
 mod layer;
 mod ranges;
+mod registry;
 mod rules;
 mod settings;
+
+#[cfg(test)]
+mod tests;
 
 /// A file at a source, as the network names it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

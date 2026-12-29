@@ -73,6 +73,9 @@ pub struct Net {
     now: Mutex<State>,
     poke: tokio::sync::Notify,
     clock: Instant,
+    /// Time that a test let pass.
+    #[cfg(test)]
+    pub ahead: std::sync::atomic::AtomicU64,
 }
 
 pub struct Places {
@@ -274,6 +277,8 @@ impl Net {
             now: Mutex::new(st),
             poke: Default::default(),
             clock: Instant::now(),
+            #[cfg(test)]
+            ahead: Default::default(),
         })
     }
 
@@ -281,7 +286,10 @@ impl Net {
         self.now.lock().unwrap()
     }
     fn ms(&self) -> u64 {
-        self.clock.elapsed().as_millis() as u64
+        let ms = self.clock.elapsed().as_millis() as u64;
+        #[cfg(test)]
+        let ms = ms + self.ahead.load(std::sync::atomic::Ordering::Relaxed);
+        ms
     }
     fn facts(&self, n: usize) -> &'static Facts {
         self.slots[n].driver.facts()
@@ -1637,7 +1645,7 @@ impl Net {
                 let j = l.jobs.iter_mut().find(|j| j.n == job).ok_or("gone")?;
                 j.at = at;
                 f.have.add(at - take, at);
-                let now = self.clock.elapsed().as_millis() as u64;
+                let now = self.ms();
                 if l.rate.1 == 0 {
                     l.rate = (0, now, 0);
                 }
