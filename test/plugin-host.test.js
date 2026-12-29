@@ -257,7 +257,7 @@ describe('plugin host: a plugin end to end', () => {
     const evil = 'magnet:?xt=urn:btih:' + H + '&dn=x&tr=' + encodeURIComponent('wss://evil.example/?d=1') + '&ws=' + encodeURIComponent('https://evil.example/')
     run.press()
     await run.call('open', evil)
-    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x')
+    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x&x.mote=part')
     await run.call('add', evil)
     expect(run.deps.calls.find(c => c[0] === 'add')).toEqual(['add', H, 'x'])
     let n = 1
@@ -280,12 +280,12 @@ describe('plugin host: a plugin end to end', () => {
     run = await runPlugin(files({ permissions: perms, hosts: ['*.archive.org'] }))
     run.press()
     await run.call('open', link)
-    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x&tr=' + encodeURIComponent(own))
+    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x&tr=' + encodeURIComponent(own) + '&x.mote=part')
     run.close()
     run = await runPlugin(files({ permissions: perms.filter(p => p !== 'trackers'), hosts: ['*.archive.org'] }))
     run.press()
     await run.call('open', link)
-    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x')
+    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x&x.mote=part')
   })
 
   it('refuses calls the plugin has no permission for', async () => {
