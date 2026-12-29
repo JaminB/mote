@@ -176,6 +176,8 @@ pub struct File {
     /// Every URL the list held, oldest first, at most `MAX_EVER`: still known as public after it
     /// left the list (a handle may hold it), so it is never stored as a torrent's own.
     pub ever: Vec<String>,
+    /// The last run went through a proxy, or its torrents have not all got their own `udp:` trackers back since.
+    pub proxied: bool,
 }
 
 /// What one try came to.
@@ -270,6 +272,11 @@ impl File {
             .remove("web")
             .map(|v| entries(&v, web_ok, MAX_WEB))
             .transpose()?;
+        let proxied = match m.remove("proxied") {
+            None => false,
+            Some(Value::Bool(true)) => true,
+            Some(_) => return Err("a bad mark".into()),
+        };
         strict(
             &m,
             &[
@@ -317,6 +324,7 @@ impl File {
             list,
             web,
             ever,
+            proxied,
         })
     }
 
@@ -338,6 +346,9 @@ impl File {
         });
         if let Some(web) = &self.web {
             v["web"] = rows(web).into();
+        }
+        if self.proxied {
+            v["proxied"] = true.into();
         }
         serde_json::to_vec_pretty(&v).unwrap_or_default()
     }
@@ -517,6 +528,43 @@ pub struct List {
     file: Mutex<File>,
     on: AtomicBool,
     wake: tokio::sync::Notify,
+    /// Held from reading `file` for a change until that is saved and in its place.
+    saving: tokio::sync::Mutex<()>,
+}
+
+impl List {
+    async fn save(&self, f: &File) -> Result<(), String> {
+        let (dir, bytes) = (self.dir.clone(), f.file_bytes());
+        tokio::task::spawn_blocking(move || {
+            crate::share::save_file(&dir, FILE, &bytes).map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+    }
+
+    /// At the start of a run, before its torrents get trackers. Is it the first direct one after one behind a proxy? The
+    /// engine never had the `udp:` trackers of that run's torrents, and a private one may have no others.
+    pub async fn starts(&self, proxied: bool) -> bool {
+        if proxied {
+            self.mark(true).await;
+            return false;
+        }
+        self.file.lock().unwrap().proxied
+    }
+
+    /// `false` once every running torrent has its own back.
+    pub async fn mark(&self, proxied: bool) {
+        if self.file.lock().unwrap().proxied == proxied {
+            return;
+        }
+        let _one = self.saving.lock().await;
+        let mut f = self.file.lock().unwrap().clone();
+        f.proxied = proxied;
+        if let Err(e) = self.save(&f).await {
+            elogln!("Trackers: could not save {FILE} ({e})");
+        }
+        *self.file.lock().unwrap() = f;
+    }
 }
 
 /// Read `<data>/trackers.json` (`share::load_file`: a file that is not the bridge's own is moved
@@ -528,6 +576,7 @@ pub fn open(dir: &Path, on: bool, now: u64) -> Option<List> {
         file: Mutex::new(file),
         on: AtomicBool::new(on),
         wake: tokio::sync::Notify::new(),
+        saving: Default::default(),
     })
 }
 
@@ -643,15 +692,9 @@ pub async fn run(app: Arc<App>) {
         )
         .await;
         let now = crate::api::now();
+        let _one = l.saving.lock().await;
         let (next_file, outcome) = l.file.lock().unwrap().after(got, now);
-        let dir = l.dir.clone();
-        let bytes = next_file.file_bytes();
-        let saved = tokio::task::spawn_blocking(move || {
-            crate::share::save_file(&dir, FILE, &bytes).map_err(|e| e.to_string())
-        })
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-        if let Err(e) = saved {
+        if let Err(e) = l.save(&next_file).await {
             // not saved: nothing it brought is used (`ever` would not be on disk), tried again later
             elogln!("Trackers: could not save {FILE} ({e}); the public list stays as it was");
             let (failed, _) = l.file.lock().unwrap().after(Err("not saved".into()), now);
@@ -920,6 +963,7 @@ mod tests {
                 "udp://a.example.org:6969/announce".into(),
                 "udp://b.example.org:1337/announce".into(),
             ],
+            proxied: false,
         }
     }
 
@@ -992,6 +1036,34 @@ mod tests {
         assert!(f.ever.iter().any(|u| u == w), "known as public for good");
         assert_eq!(f.etag_to_send().as_deref(), Some("\"v2\""));
         assert_eq!(File::parse_file(&f.file_bytes()).unwrap(), f);
+    }
+
+    #[tokio::test]
+    async fn the_first_direct_run_after_a_proxied_one_is_known_until_it_is_done() {
+        let d = std::env::temp_dir().join(format!("mote-list-proxied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        crate::share::save_file(&d, FILE, &sample().file_bytes()).unwrap();
+        let run = || open(&d, true, 9_000).unwrap();
+        assert!(!run().starts(false).await);
+        let text = || std::fs::read_to_string(d.join(FILE)).unwrap();
+        assert!(!text().contains("proxied"), "nothing written for it");
+        assert!(!run().starts(true).await);
+        assert!(!run().starts(true).await, "a second one behind it");
+        let l = run();
+        assert!(l.starts(false).await);
+        // it ended before all was loaded again
+        let l = run();
+        assert!(l.starts(false).await);
+        l.mark(false).await;
+        assert!(!run().starts(false).await && !text().contains("proxied"));
+        assert_eq!(*run().file.lock().unwrap(), sample().clamped(9_000));
+        let _ = std::fs::remove_dir_all(&d);
+        for bad in [json!(false), Value::Null, json!(1)] {
+            let mut v: Value = serde_json::from_slice(&sample().file_bytes()).unwrap();
+            v["proxied"] = bad;
+            assert!(File::parse_file(&serde_json::to_vec(&v).unwrap()).is_err());
+        }
     }
 
     #[test]

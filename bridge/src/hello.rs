@@ -379,7 +379,7 @@ async fn pass(app: &Arc<App>, door: &Mutex<crate::door::Door>, until: Option<Ins
     if door.lock().unwrap().is_open() {
         return;
     }
-    let ports = free_of(&crate::api::own_ports(app));
+    let ports = free_of(&crate::own_ports(app));
     let Some((found, used)) = first_free(&ports, until, wants).await else {
         return;
     };

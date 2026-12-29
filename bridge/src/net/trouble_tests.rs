@@ -863,3 +863,17 @@ async fn an_item_whose_files_are_gone_is_saved_once_for_all() {
     assert_eq!(net.unwritten.load(Ordering::Relaxed), 1);
     beat.abort();
 }
+
+/// What another Mote asks for has to leave room for it (`store/asked.rs`).
+#[tokio::test]
+async fn what_is_still_to_come_is_what_the_owner_wants_and_has_not() {
+    let k = Kit::on().await;
+    k.fake.script(|s| s.until = Some(100_000));
+    let (h, _) = k.fetch(Mode::Warm).await;
+    until("half way", || k.file(&h, 0)["have"] == 100_000).await;
+    let rest = MB as u64 - 100_000;
+    assert_eq!(k.net.coming(&nobody), rest);
+    k.net.set_mode(&h, None, Mode::Stream, u64::MAX).unwrap();
+    assert_eq!(k.net.coming(&nobody), 0);
+    assert_eq!(k.net.coming(&|x, i| x == h && i == 0), rest, "watched");
+}

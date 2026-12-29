@@ -87,7 +87,7 @@ jobs:
       # what is for Windows only is seen by no other clippy
       - run: rustup component add clippy
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: 'cargo test --locked -- owner:: door:: hello:: browser:: egress::'
+      - run: 'cargo test --locked -- owner:: door:: hello:: browser:: egress:: store::hole'
       # an account of this runner only, gone with it
       - name: A program of another account is refused
         shell: pwsh
@@ -119,7 +119,7 @@ jobs:
           Get-Content $out
           if (-not (Select-String -Quiet 'test result: ok\. [1-9]' $out)) { exit 1 }
 
-  # What the gate sees of macOS' network adapters: nothing else of the bridge is tested there.
+  # What the gate sees of macOS' network adapters, and the hole in a file: nothing else of the bridge is tested there.
   gate-macos:
     name: Bridge (network adapters, macOS)
     runs-on: macos-latest
@@ -137,7 +137,7 @@ jobs:
           workspaces: bridge
       # what is for macOS only is seen by no other clippy
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: 'cargo test --locked -- egress::'
+      - run: 'cargo test --locked -- egress:: store::hole'
 
   # Publishes the static page to GitHub Pages once every check has passed, on main only.
   deploy:

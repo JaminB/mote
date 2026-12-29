@@ -169,8 +169,8 @@ installed one. Nothing is ever installed or updated automatically.
 ## Networks
 
 A **network** is a way to get files that is not a torrent. The bridge has to speak it: a plugin names networks, it cannot
-bring the code for one. **`networks` comes with API level 10 and is not offered yet:** no released bridge speaks a network, the calls
-to use one are not in this page, and a plugin that names one is refused as needing a newer Mote. This section says how it will be.
+bring the code for one. **`networks` comes with API level 10 and is not offered yet:** no released bridge speaks a network, and a plugin that
+names one is refused as needing a newer Mote. The page has the calls, and they are tested against a stand-in for the bridge only.
 
 ```json
 "api": 10,
@@ -200,6 +200,42 @@ new lines marked; another `name` or `about` is marked as changed. When the last 
 removed or turned off, Mote turns that network off at the bridge first. An update that drops a network no other plugin
 names ends it too, and its dialog says so. A bridge that does not answer never keeps a plugin installed or on: the dialog says
 what stays on there, and Mote turns it off when that bridge answers this browser again.
+
+### The calls
+
+All on `mote.networks`, with the `networks` permission, and only for the networks and uses the manifest names. A **press** is a
+fresh one in the plugin's own screen; it covers one call.
+
+| call | rule |
+|---|---|
+| `list()` -> `[{ id, name, state, can, ordered, sources, kinds, account, line, checks }]` | `state`: `ready`, or `unavailable`, `off`, `signed-out`, `connecting`, `refused`, `stopped`. In every state but `ready` the other calls answer `unavailable` |
+| `search(id, query, { kind }?)` -> `{ search }` | 2 to 120 characters; `kind` `'audio'` (default) or `'any'`. Allowed once inside `search()` in round 0, with words the user typed into Mote's search field and no others, each sent as it was typed (words that came with a link or an address are refused with `activation` until the user presses Mote's button for them); or after a press, with any words that can be seen: Mote then shows them while the search runs, and lists them in the plugin's row. Two open at once, a third closes the oldest. 6 a minute, 60 an hour, 300 a day |
+| `results(search, { after, limit, wait }?)` -> `{ items, next, done, cut, people }` | rows in the order they came; `after`: the `next` of the call before; `wait` up to 10,000 ms for the first new row. 60 a minute |
+| `close(search)` | stops it and forgets its rows |
+| `browse(at, { after }?)` -> `{ folder, from, name, path, files, folders, next }` | `at`: a folder (`nd_…`), a person or server (`np_…`), or `{ network: id }` for the top of a network that has one. `name` is empty where it could be a person's. A press covers that place and its further pages for a minute. 10 a minute, 100 a day |
+| `fetch(what, { keep, play }?)` -> `{ h, name, files: [{ file, i }] }` | one folder, or 1 to 200 files of one folder. A press, and then Mote's own sheet, where the user agrees: a refusal is `activation`. A folder of more than 2,000 files is refused. `keep` needs `cache.write` too, `play` `player.control`. 10 a minute, 100 an hour, and none while 64 files of the plugin are unfinished |
+| `transfers()` -> `[{ h, i, file, name, state, have, length, speed, eta, place, why, moved }]` | what this plugin fetched since it started. 30 a minute |
+| `cancel(h, i?)` | only files this plugin started, that are not done and that the user did not choose otherwise since |
+
+A row is `{ file, from, folder, name, path, size, ext, audio, free, speed, queue, checked, have }`. `path` has at most the last three
+folder names, and `audio` is what the other side claims. `file`, `from` and `folder` are **handles**: they say nothing about
+what they stand for, work only for the plugin that got them, and are gone (`not-found`) when it stops, when the page is
+reloaded or after two hours without use. What lasts is `{ h, i }` of the library item that `fetch` made: `player.play` works on its files that are whole, chosen, or
+started by the user, `cache.warm` and `cache.keep` on those that are whole or chosen. For any other they fail with `permission`: ask with `fetch`. A plugin never gets a
+user name, the owner's or anybody else's, nor an address.
+
+`mote.on('networks', fn)` tells `{ type: 'state', id, state }`, `{ type: 'results', search, count, done }` and
+`{ type: 'transfer', h, i, state, have, length, place, why }`, the last two at most once a second for each search and file. A file
+goes from `asking` through `queued` and `fetching` to one of `done`, `failed` and `cancelled`; it is `stopped` while the network is.
+Events are hints: `results` and `transfers()` have everything. Ignore keys, states and types you do not know.
+
+**Rows that Mote fetches.** A search result may have `net: <file or folder>` in place of `magnet` or `link`, and a `tile`, an `item` or a
+`button` the action `{ net: <file or folder> }` (not in a panel). Both need the use `fetch`. A press opens Mote's sheet with **play**,
+**download** and **keep**, and the plugin hears nothing of it.
+
+**Answers that come bit by bit.** `search()` also gets `round`, 0 at first. When its answer has `again` (1,000 to 5,000 ms), Mote calls it
+again after that time while the section is on screen, with `round` one higher, at most 30 times, and the new rows replace the old. With
+`notice: <state>` Mote says in its own words which of your networks is not ready, and in what state it really is. Do not search on a timer: what you send goes out under the user's name.
 
 ## Contributions
 
@@ -246,6 +282,7 @@ module.exports = {
   //   and `kind` ('movie', 'show', 'album', 'audiobook' or 'other'), `year` (a string) and `res` (a
   //   resolution as Mote spells it: '720p', '1080p', '2160p') carry what the search named beside them, each
   //   null when it named none (a range, a negation or two of them)
+  //   a plugin with `networks` also gets `round`, and may answer `net` rows, `again` and `notice` (Networks, above)
   async search ({ provider, query, page, kind, year, res }) {},
   // contributes.tabs: -> a view tree
   async view ({ tab, path, query }) {},
@@ -277,14 +314,16 @@ The host API, on the global `mote` (every call returns a promise):
 | `health.check([hash or magnet, …])` -> `[{ h, score, band, seeders, leechers, age }]` | `health`; no press needed (below) |
 | `storage.get/set/delete/keys/usage` | `storage` |
 | `ui.toast(text)`, `ui.refresh()`, `ui.navigate(path)` | `ui` |
+| `networks.list`, `search`, `results`, `close`, `browse`, `fetch`, `transfers`, `cancel` | `networks`; level 10, not offered yet ([The calls](#the-calls)) |
 | `settings.get()` | none |
-| `on(name, fn)`: `library`, `player`, `route`, `settings` | the read permission of that area |
+| `on(name, fn)`: `library`, `player`, `route`, `settings`, `networks` | the read permission of that area |
 
 `net.fetch` limits: URLs ≤ 4096 characters, request bodies ≤ 256 KiB, responses 2 MiB by default and
 8 MiB at most, 15 s timeout by default and 30 s at most, 60 requests a minute and 2 at once per plugin.
 Without the bridge, requests go from the page with `credentials: "omit"`, no referrer and no redirects
 (the site must allow cross-origin requests). With a bridge that offers `/fetch`, they go through the
-bridge, which refuses private, loopback and link-local addresses. Every request carries the plugin's
+bridge, which refuses private, loopback and link-local addresses (and sends them through the owner's proxy, if one is set
+in a bridge from 0.11 on: that proxy then looks the names up). Every request carries the plugin's
 declared hosts (`"hosts"` in `POST /fetch`, `bridge/API.md`): the bridge checks the address and every
 redirect hop against them and contacts nothing off the list; the page checks the final address again.
 A refused request gets one of a few fixed messages: never the bridge's own text, an address it
@@ -360,7 +399,7 @@ busy, is tried again by a drawing 30 seconds later); they are released when it c
 and a site that does not allow cross-origin use (the Internet Archive's thumbnails, for one) shows no
 picture. Actions are `"name"` / `{ event, value }` (calls `event`), `{ route: "a/b" }` (a path in the
 plugin's tab), `{ open: link }` (needs `open`; the link is reduced as above) and
-`{ play: { h, i }, at }` (needs `player.control`). A `shelf`, `tile` or `detail` may be `square` or `portrait` (2:3); a
+`{ play: { h, i }, at }` (needs `player.control`), and `{ net: handle }` ([Networks](#networks)). A `shelf`, `tile` or `detail` may be `square` or `portrait` (2:3); a
 `shelf`, a `heading` or a `form` may have a line under it (`about`), a `form` may stand in one row (`inline`), and a shelf, while it has no tiles yet, `waiting`: empty tiles, and these words
 for screen readers. `poster:` images and `{ page }` links are for the shelves Mote draws from source definitions.
 

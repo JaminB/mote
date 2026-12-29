@@ -86,7 +86,7 @@ pub async fn run(app: Arc<App>) {
             starved: app.level.borrow().starved,
             watched: &|h, i| watched(&app, h, i),
             own: &|| Never {
-                ports: api::own_ports(&app),
+                ports: crate::own_ports(&app),
                 ips: (crate::nearby::ifaces().into_iter().flatten())
                     .map(|i| i.ip.into())
                     .collect(),

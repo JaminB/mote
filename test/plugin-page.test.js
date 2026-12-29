@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, itemActions, panelArgs, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, pictureStore, pictureAnswer, PICTURE_PAUSE, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, itemActions, panelArgs, readImage, providerPageDone, providerRound, AGAIN, providerPageFailed, PROVIDER_ROWS, settingInput, pictureStore, pictureAnswer, PICTURE_PAUSE, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -436,6 +436,8 @@ describe('plugin-page: pictures the page fetches itself', () => {
 describe('plugin-page: a provider\'s section', () => {
   it('offers "more" after an empty page when the provider says there are more', () => {
     expect(providerState(undefined)).toBe('searching')
+    expect(providerState({ pages: [], again: 2000 })).toBe('searching') // answers still come
+    expect(providerState({ pages: [], notice: 'off' })).toBe('notice'); expect(providerState({ pages: [{}], notice: 'off', again: 2000 })).toBe('list')
     expect(providerState({ loading: true, pages: [] })).toBe('searching')
     expect(providerState({ err: 'down', pages: [] })).toBe('error')
     expect(providerState({ pages: [], more: false })).toBe('empty')
@@ -667,5 +669,31 @@ describe('plugin-page: the player panel', () => {
     expect(playerMedia({ files: [{ p: 'x', l: 1 }] }, 0)).toMatchObject({ file: 'x', imdb: null })
     expect(playerMedia({ files: [] }, 0)).toBeNull()
     expect(playerMedia(undefined, 0)).toBeNull()
+  })
+})
+
+describe('search rows from a network', () => {
+  const row = v => v === 'ok'
+  const T = { title: 'x', magnet: 'magnet:?xt=urn:btih:' + 'a'.repeat(40) }
+  it('net, again and notice are for a plugin with networks; without them they are ignored as before', () => {
+    const raw = { items: [{ title: 'a', net: 'ok' }, { title: 'b', net: 'no' }, { ...T, net: 'ok' }], again: 2000, notice: 'off' }
+    const r = searchResults(raw, [], 30, undefined, row)
+    expect(r.items.map(x => x.net)).toEqual(['ok', undefined, undefined]); expect(r).toMatchObject({ again: 2000, notice: 'off' })
+    const plain = searchResults({ ...raw, notice: 'whatever' }, [])
+    expect(plain.items.some(x => 'net' in x)).toBe(false); expect(Object.keys(plain)).toEqual(['items', 'more'])
+  })
+  it('takes a pause of 1 to 5 seconds and no words of the plugin\'s own', () => {
+    const of = o => searchResults({ items: [], ...o }, [], 30, undefined, row)
+    for (const again of [999, 5001, '2000', NaN, null, undefined]) expect(of({ again }).again).toBe(0)
+    expect(of({ again: 1000 }).again).toBe(1000); expect(of({ notice: 'ready' }).notice).toBe(null)
+    for (const notice of ['please pay', 5, {}]) expect(() => of({ notice })).toThrow('its notice is not the state of a network')
+  })
+  it('a round replaces the rows, and the rounds end', () => {
+    const rec = { pages: [], more: false }
+    providerRound(rec, { items: [1], more: false, again: 2000 }, 0); expect(rec).toMatchObject({ again: 2000, round: 0 }); expect(rec.pages.flat()).toHaveLength(1)
+    providerRound(rec, { items: [2, 3, 4], more: false }, 0); expect(rec.pages.flat()).toEqual([2, 3, 4]) // the first round again: words now agreed to
+    providerRound(rec, { items: [1, 2], more: false, again: 2000 }, 1); expect(rec.pages.flat()).toHaveLength(2)
+    providerRound(rec, { items: [3], more: false, again: 2000 }, AGAIN.rounds); expect(rec.again).toBe(0)
+    providerRound(rec, { items: [], more: false, notice: 'off' }, 1); expect(rec).toMatchObject({ again: 0, notice: 'off' }); expect(rec.pages.flat()).toEqual([])
   })
 })

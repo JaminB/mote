@@ -93,7 +93,7 @@ const MAY_NETWORK: &[Row] = &[
     ),
     (
         "egress/http.rs",
-        &["Client"],
+        &["Client", "ClientBuilder"],
         "T, P, U",
         "the client of every fetch, pinned; for a device at home too",
     ),
@@ -343,6 +343,17 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
             "GetVolumeNameForVolumeMountPointW",
             "GetVolumePathNameW",
             "statvfs",
+        ],
+    ),
+    (
+        "store/hole.rs",
+        &[
+            "DeviceIoControl",
+            "FALLOC_FL_KEEP_SIZE",
+            "FALLOC_FL_PUNCH_HOLE",
+            "c_int",
+            "fallocate64",
+            "fcntl",
         ],
     ),
 ];
