@@ -300,7 +300,12 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `POST /lan/ssdp` (`ssdp.rs`) searches only for media targets and records a renderer only when its
    `LOCATION` is the private IPv4 address that answered and the description fetched from there over
    TCP is a media renderer and no gateway. Fetch also refuses this machine and its IPv6 /64. A test-only scope (`cfg(test)`) is the only way to
-   reach loopback through the fetch code; never add a runtime switch for it. Requests to other bridges
+   reach loopback through the fetch code; never add a runtime switch for it. `POST /proxy/test` (`egress/finder.rs`) tries SOCKS5 proxies at addresses a plugin names, only for a page on this
+   computer (`own_computer`): public IPv4 addresses in numbers, never a name, no port below 1024, never this computer or its own network (`allowed`; refused too when the adapters cannot be read),
+   one call at a time, one port of an address in 24 hours, one that is no proxy left alone for 24 hours and one that was caught for 30 days (`Book`, in memory only, no address in the log).
+   It goes out by `Gate::connect` and only while the way is plain: never while the gate is closed, a VPN is held to or a proxy is set; a test that the gate cut short is no word about the address. The bridge
+   alone names the sites: `mote.watch` and `one.one.one.one` through the proxy being tried, and `SPEED`, one fixed file of `mote.watch`. Any other host or use is a question to the owner first.
+   The caller gets back a word, a rounded time, how many sites were reached and a step of speed, never a byte a proxy sent nor which site it was. Requests to other bridges
    (`remotes.rs`, `nearby.rs`, `relay_pull.rs`, `want_ask.rs`) are only for their list, to knock, to ask a bridge that allowed this one and whose own list said `fetch` to download a torrent the page names there, to look at what became of that, or to take it back
    (sealed: the hash, a name, a size and file numbers, never a tracker, address or path; never one this bridge knows to be private or cannot tell; the page lets no plugin and no remote start it), or, to a bridge that allowed this one
    and said it lets it stream, for what it holds of a torrent this bridge is loading that its list names (never a private
@@ -343,7 +348,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    contract is `bridge/API.md`; change it with the code. A new place that opens a socket, looks a name up, makes an HTTP client
    or starts a program needs a row in the tables of `egress/sources.rs`, with whose traffic it is; code under `bridge/src/net/` never gets one.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `already` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` / `may_be_stopped` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `fresh` in `lib.rs`, `ask_first` in `egress/record.rs`, `read` / `mend` in `egress/remind.rs`, `change_times` in `egress/ask.rs`, `parse_ask` / `own_computer` in `egress/ask.rs`, `press` / `carry_out` / `asked` / `keep` / `reread` / `look_again` / `turn` / `run` / `by` / `learned` / `marked` / `with_marks_of` / `prove` / `tried` in `egress/gate.rs`, `Watch` / `find` / `may_be_stored` in `egress/proxied.rs`, `public_name` / `decide_trackers_by_form` in `netguard.rs`, `may` / `port_allowed` / `checked` in `egress/stream.rs`, the networks' `source_ok` / `folder_ok` / `name_ok` / `query_ok` / `size_ok` in `net/rules.rs`, `Item::make` / `Item::parse` / `begins_right` in `net/item.rs`, `Asker::parse` / `Handles::get` in `net/handles.rs`, `parse` in `net/settings.rs`, `NetGate::end` in `net/driver.rs`, `can_read` in `net/layer.rs`, `body` / `item_ask` / `document` in `net/api.rs`, `hold` / `may_hold` / `may_proxy` / `take_hold` / `carries` / `sent` in `egress/gate.rs`, `from` / `here` in `egress/bound.rs`, `answer` / `records` / `question` / `order` in `egress/dns.rs`, `dht_as_held` in `lib.rs`, `judge` / `same` / `offer` / `likely` and `Looks`' `add` / `turned` / `forgive` in `egress/watch.rs`, the `kind` of `egress/sample_*.rs`, `shape` / `asks` / `possible` in `hello.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `already` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` / `may_be_stopped` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `fresh` in `lib.rs`, `ask_first` in `egress/record.rs`, `read` / `mend` in `egress/remind.rs`, `change_times` in `egress/ask.rs`, `parse_ask` / `own_computer` in `egress/ask.rs`, `press` / `carry_out` / `asked` / `keep` / `reread` / `look_again` / `turn` / `run` / `by` / `learned` / `marked` / `with_marks_of` / `prove` / `tried` in `egress/gate.rs`, `Watch` / `find` / `may_be_stored` in `egress/proxied.rs`, `public_name` / `decide_trackers_by_form` in `netguard.rs`, `may` / `port_allowed` / `checked` in `egress/stream.rs`, `parse` / `allowed` / `may` / `run` / `one` / `Book::rests` / `Book::greeted` / `Book::found` in `egress/finder.rs`, the networks' `source_ok` / `folder_ok` / `name_ok` / `query_ok` / `size_ok` in `net/rules.rs`, `Item::make` / `Item::parse` / `begins_right` in `net/item.rs`, `Asker::parse` / `Handles::get` in `net/handles.rs`, `parse` in `net/settings.rs`, `NetGate::end` in `net/driver.rs`, `can_read` in `net/layer.rs`, `body` / `item_ask` / `document` in `net/api.rs`, `hold` / `may_hold` / `may_proxy` / `take_hold` / `carries` / `sent` in `egress/gate.rs`, `from` / `here` in `egress/bound.rs`, `answer` / `records` / `question` / `order` in `egress/dns.rs`, `dht_as_held` in `lib.rs`, `judge` / `same` / `offer` / `likely` and `Looks`' `add` / `turned` / `forgive` in `egress/watch.rs`, the `kind` of `egress/sample_*.rs`, `shape` / `asks` / `possible` in `hello.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
@@ -677,7 +682,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 is made with), watch.rs (is the chosen VPN there, and does everything leave through it? from what a look found), clock.rs (a clock
                 that counts sleep, the only one read there), socks.rs (the SOCKS5 client over a stream it is given,
                 opening none; its fake proxy for tests, `testkit`; tested), tamper.rs (is a site's certificate still its own
-                through the proxy? `TARGETS`, and what counts as failed or unknown; tested), sample_*.rs (the look itself, per system: the adapters,
+                through the proxy? `TARGETS`, and what counts as failed or unknown; `SPEED`, the file that says how fast it is; tested), finder.rs (are there proxies at the
+                addresses a plugin found? what may be tried, how long each is left alone, the words; tested), sample_*.rs (the look itself, per system: the adapters,
                 which way a socket connected to `PROBES` would leave, and being told of a change; it sends nothing), tie.rs (a socket tied to an
                 adapter; tested on loopback), proxied.rs (the watch over the proxy: greetings, pauses, tampering checks; trying one out
                 before it is stored; tested against `testkit` in paused time), bound.rs (the watch over the chosen VPN, and the gate's own sockets tied to it), dns.rs (names under a
@@ -780,6 +786,7 @@ android/bridge-jni/  the bridge as the library in Mote's Android app: five funct
                 workspace (one Cargo.lock); built with panic=unwind; its budget is android/size-budget.txt, and it is
                 never in mote-bridge.manifest, whose names every bridge in the field knows
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
+scripts/speed-file.mjs  the site's speed-1.bin, always the same bytes: released bridges know its hash (tested; ci.yml, never in an app)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/app-release.mjs   the app's version code and the signed note about its newest version (tested; android-release.yml)
@@ -966,7 +973,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
 
-* **Held to a VPN** (`egress/bound.rs`, `dns.rs`, `gate.rs`): never run with a real VPN, and switched off until then (`HOLD`). Run in tests, and on a Linux
+* **Held to a VPN** (`egress/bound.rs`, `dns.rs`, `gate.rs`): never run with a real VPN, and switched off on each system until it was tried there (`HOLD_WINDOWS`, `HOLD_LINUX`, `HOLD_MACOS`). Run in tests, and on a Linux
   runner with an adapter where nobody answers, so open TCP connections at a drop were not. What cannot be closed: another program can turn a tied connection
   round (split tunnelling by program). That is seen only once the connection, or a plugin's request, has gone out; then the gate stays closed until the VPN was gone and is back,
   the owner goes on or chooses it again, or the bridge starts anew; from the second time in a run on only the owner or a new start opens it. A plugin's request is
@@ -978,6 +985,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   so a torrent's tracker or a plugin's request with a name that looks public (or a redirect) and leads to a home address reaches it, which a direct run refuses; librqbit's
   tracker client follows redirects unchecked. A proxy that lets the two sites of the check alone, or answers them with silence, is not
   caught. Whoever answers for the proxy's name can move it, and gets the login in clear text. An index lost during a proxied run loses the torrents' own `udp:` trackers.
+* **The search for free proxies** (`egress/finder.rs`): run in tests only, against fake proxies on 127.0.0.1, never against a real one. Whether `mote.watch` and `one.one.one.one` answer
+  through free proxies was not measured. That a proxy passed twice says nothing about what it does later or writes down.
 * **The bridge's link in a paired browser** (`pairlink.js`): what it decides is tested; that `app.js` asks, saves and connects by it was looked at in
   headless Chrome and Edge with two stand-in bridges, by hand, never with two real ones.
 * **The page's part of the door** was run in headless Chrome and Edge with a stand-in bridge and door, the built files handed to the
