@@ -94,7 +94,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
    progress, plugins or plugin data), and this machine's own addresses. It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
-   from the OS RNG, made by a token-guarded request, at most 8, revocable (`DELETE /share/links/{id}`).
+   from the OS RNG, made by a token-guarded request, at most 8, revocable (`DELETE /share/links/{id}`). Turning sharing on makes the
+   first one, unless the request says `"link": false`: then none is made by itself, also not at a later start (`Shares::opened`).
    The other two are for bridges on the same home network (`nearby.rs`): `POST /knock` asks for access (IPv4-literal
    `Host`, an on-link RFC 1918 peer (for a play link's claim, below, also a `100.64.0.0/10` one, but only when the socket's
    local address is this machine's own Tailscale address: `knock_way`), no `Origin`, `application/json`, 512 bytes, strict fields, rate limits; it
@@ -113,7 +114,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    selects, touches or pins a torrent, announces nothing and fetches nothing. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
-   more bytes than it was asked with; nothing is announced unasked. Asking without a play link never works over Tailscale or carrier NAT.
+   more bytes than it was asked with; nothing is announced unasked. Being visible may have an end (`PUT /nearby` with `for`, 60 to 600 s,
+   `Brief` in `nearby.rs`): the bridge ends it, never the page, by whichever clock is there first (`Data::settle`, before every search, knock
+   and answer to the page), also over a restart. It is kept apart from `visible` and `nets`: it never brings a remembered network back and never changes what the
+   owner chose without an end. Asking without a play link never works over Tailscale or carrier NAT.
    A **play link** (`playlink.rs`) is a kind of its own, made only by the owner with "can play from here" ticked, never out of an
    existing link: its key is `p` + 32 hex, which bridges before 0.10 refuse. The key is never sent, logged or put in a path, only
    MACs made with it; the page gets it only over loopback; `/guest` never takes it, a request that names it in its path ends that link, and nothing
@@ -320,9 +324,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
-   `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` / `pair_listing` with the settings patch for `sharePlugins` /
+   `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `Shares::opened` / `parse_ask` / `listing` / `pair_listing` with the settings patch for `sharePlugins` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
-   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
+   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `show_for` / `Data::settle` / `findable` / `parse_brief` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
    the meeting point's `stun_request_ok` / `sender_of` / `Meet::answer` / `socket_wanted` in `meet.rs` with the settings patch for `meet`,
    `Steady` / `Told::due` in `steady.rs`,
    the play links' `key_ok` / `key_in_path` / `parse_new` / `Play::stands` / `Play::to_json` / `parse_knock` / `PlayKnock::proves` / `host_nonce` / `Claimer` / `ways` / `claim` in

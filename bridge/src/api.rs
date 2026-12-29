@@ -2263,15 +2263,7 @@ async fn share_get(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>) ->
     Json(share_json(&app, crate::share::same_machine(peer))).into_response()
 }
 
-/// A `PUT /share` body: `on`, and `wait` (0.10; absent is false: a page that does not know of it).
-fn share_ask(body: &[u8]) -> Option<(bool, bool)> {
-    let v = serde_json::from_slice::<Value>(body).ok()?;
-    let on = v.get("on")?.as_bool()?;
-    let wait = v.get("wait").map_or(Some(false), Value::as_bool)?;
-    Some((on, wait))
-}
-
-/// `{"on": true|false, "wait": true|false}`. On without `wait` opens it now or changes nothing. With
+/// `{"on": true|false, "wait": true|false, "link": true|false}` (`share::parse_ask`). On without `wait` opens it now or changes nothing. With
 /// `wait` it is the owner's wish: saved first, tried at once, and tried again by `keep_up` while there is
 /// no network or the port is taken.
 async fn share_put(
@@ -2282,17 +2274,17 @@ async fn share_put(
     let Some(cell) = &app.shares else {
         return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
     };
-    let Some((on, wait)) = share_ask(&body) else {
+    let Some(crate::share::Ask { on, wait, link }) = crate::share::parse_ask(&body) else {
         return jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"on": true|false}, with "wait": true|false if any"#,
+            r#"body must be {"on": true|false}, with "wait" and "link": true|false if any"#,
         );
     };
     let _g = app.share_op.lock().await;
     if on {
         if share_port(&app).is_none() && !wait {
             // an older page shows only that sharing is off, so it could not take a saved wish back
-            match start_sharing(&app).await {
+            match start_sharing(&app, Some(link)).await {
                 Ok(port) => sharing_opened(&app, port, false),
                 Err((why, m)) => {
                     let code = match why {
@@ -2306,7 +2298,7 @@ async fn share_put(
             let saved = crate::share::commit(
                 &mut *cell.lock().unwrap(),
                 |x| {
-                    x.on = true;
+                    (x.on, x.no_link) = (true, !link);
                     Ok(())
                 },
                 |x| save_shares(&app, x),
@@ -2331,6 +2323,12 @@ async fn share_put(
             return r;
         }
         app.keep.lock().unwrap().share.want(false);
+        // before the listener closes: sharing on again is not visible again by an earlier press
+        if let Some(n) = &app.nearby {
+            let mut n = n.lock().unwrap();
+            n.unsaved |= n.data.brief.take().is_some();
+        }
+        save_settled(&app);
         stop_sharing(&app).await;
     }
     Json(share_json(&app, crate::share::same_machine(peer))).into_response()
@@ -2339,7 +2337,7 @@ async fn share_put(
 /// One try at what the owner turned on (one at a time: `share_op`, or the start). The first failure
 /// in a row gets a line, and so does the success after one, or any with `say`.
 pub async fn open_sharing(app: &Arc<App>, say: bool) {
-    match start_sharing(app).await {
+    match start_sharing(app, None).await {
         Ok(port) => sharing_opened(app, port, say),
         Err((why, m)) => {
             let first = app.keep.lock().unwrap().share.failed(why);
@@ -2394,6 +2392,7 @@ async fn look_again(app: &Arc<App>) -> bool {
         open_sharing(app, false).await;
     }
     answer_udp(app).await;
+    save_settled(app);
     if let Some(port) = share_port(app) {
         let at = share_addrs();
         let due = app.keep.lock().unwrap().told.due(mono(app), at);
@@ -2405,10 +2404,21 @@ async fn look_again(app: &Arc<App>) -> bool {
     true
 }
 
+/// A time to be visible for that is over goes from the file too. It ended in memory before (`Nearby::settle`);
+/// a write that failed is tried again at the next look.
+fn save_settled(app: &App) {
+    let Some(cell) = &app.nearby else { return };
+    let mut n = cell.lock().unwrap();
+    n.settle(play_now(app));
+    if n.unsaved && save_nearby(app, &n.data).is_ok() {
+        n.unsaved = false;
+    }
+}
+
 /// Open the share listener on every interface: the saved port, else 6683, else one the OS picks.
-/// Saves `on` and the port, and makes the first link if there is none. Not without an address on a
+/// Saves `on` and the port, and makes the first link if there is none and one is wanted (`Shares::opened`). Not without an address on a
 /// home network or Tailscale: nobody it would answer could ask.
-async fn start_sharing(app: &Arc<App>) -> Result<u16, (Why, String)> {
+async fn start_sharing(app: &Arc<App>, link: Option<bool>) -> Result<u16, (Why, String)> {
     let Some(cell) = &app.shares else {
         return Err((Why::Save, NO_DATA_DIR.into()));
     };
@@ -2435,13 +2445,8 @@ async fn start_sharing(app: &Arc<App>) -> Result<u16, (Why, String)> {
         crate::share::commit(
             &mut *cell.lock().unwrap(),
             |s| {
-                s.on = true;
-                s.port = Some(port);
-                if s.links.is_empty() {
-                    let (id, key) = crate::share::new_link().map_err(|m| (Why::Save, m))?;
-                    let _ = s.add_link(id, key, now());
-                }
-                Ok(())
+                s.opened(port, link, now(), crate::share::new_link)
+                    .map_err(|m| (Why::Save, m))
             },
             |s| write_shares(app, s).map_err(|e| (Why::Save, format!("saving share.json: {e}"))),
         )?;
@@ -2554,6 +2559,7 @@ fn answer_to(
         return m.answer(mono(app), b, src, here).map(Vec::from);
     }
     let mut n = app.nearby.as_ref()?.lock().unwrap();
+    n.settle(play_now(app));
     n.discovery(mono(app), b, *src.ip(), &here.nets, name, port?)
 }
 
@@ -2889,7 +2895,9 @@ async fn knock(
     } else if !home {
         return empty(403); // asking a stranger happens at home only
     } else if let Some(k) = crate::nearby::parse_knock(&b) {
-        cell.lock().unwrap().knock(mono(&app), src, &nets, &k)
+        let mut n = cell.lock().unwrap();
+        n.settle(play_now(&app));
+        n.knock(mono(&app), src, &nets, &k)
     } else {
         return empty(400);
     };
@@ -3063,7 +3071,9 @@ fn nearby_json(app: &App) -> Response {
         nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
     };
-    Json(cell.lock().unwrap().view(mono(app), &facts)).into_response()
+    let mut n = cell.lock().unwrap();
+    n.settle(play_now(app));
+    Json(n.view(mono(app), &facts)).into_response()
 }
 
 async fn nearby_get(State(app): S) -> Response {
@@ -3075,7 +3085,7 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
     let Some(c) = crate::nearby::parse_change(&body) else {
         return jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be one of {"visible": true|false}, {"asks": true|false}, {"here": true}"#,
+            r#"body must be one of {"visible": true|false}, {"asks": true|false}, {"here": true}, {"here": true, "for": 60 to 600}"#,
         );
     };
     let here = here_net();
@@ -3086,7 +3096,8 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
             (Change::Asks(take), _) => d.asks = *take,
             // visible means visible somewhere: here
             (Change::Visible(true) | Change::Here, Some(net)) => d.show_on(&net),
-            (Change::Visible(true) | Change::Here, None) => {
+            (Change::HereFor(secs), Some(net)) => d.show_for(&net, *secs, play_now(&app)),
+            (Change::Visible(true) | Change::Here | Change::HereFor(_), None) => {
                 return Err(jerr(
                     StatusCode::CONFLICT,
                     "this computer is not on a home network",
@@ -5109,7 +5120,8 @@ mod tests {
         for want in [
             "leton=ifstun{app.meet.lock().unwrap().on()}else{port.is_some()};if!on{returnNone;}",
             "ifstun{letmutm=app.meet.lock().unwrap();returnm.answer(mono(app),b,src,here).map(Vec::from);}",
-            "n.discovery(mono(app),b,*src.ip(),&here.nets,name,port?)",
+            // a time to be visible for is over by either clock before anyone is answered, and ends in the file
+            "n.settle(play_now(app));n.discovery(mono(app),b,*src.ip(),&here.nets,name,port?)",
             "letsharing=share_port(app).is_some()&&app.nearby.is_some();",
             "app.meet.lock().unwrap().set_on(s.meet);",
             "r.meet=s.meet;",
@@ -5122,6 +5134,8 @@ mod tests {
             "app.keep.lock().unwrap().share.want(true);",
             "app.keep.lock().unwrap().share.want(false);",
             "x.on=false;",
+            "n.settle(play_now(&app));n.knock(mono(&app),src,&nets,&k)",
+            "answer_udp(app).await;save_settled(app);",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
         }
@@ -5140,23 +5154,6 @@ mod tests {
         assert_eq!(code.matches("answer_udp(app).await;").count(), 3);
         assert_eq!(code.matches("answer_udp(&app).await;").count(), 1);
         assert!(include_str!("lib.rs").contains("api::answer_udp(&app).await;"));
-    }
-
-    #[test]
-    fn a_share_request_waits_only_when_it_says_so() {
-        for (body, want) in [
-            (r#"{"on":true}"#, Some((true, false))),
-            (r#"{"on":true,"wait":false}"#, Some((true, false))),
-            (r#"{"on":true,"wait":true}"#, Some((true, true))),
-            (r#"{"on":false}"#, Some((false, false))),
-            (r#"{"on":true,"wait":1}"#, None),
-            (r#"{"on":true,"wait":null}"#, None),
-            (r#"{"wait":true}"#, None),
-            (r#"{"on":"true"}"#, None),
-            ("", None),
-        ] {
-            assert_eq!(share_ask(body.as_bytes()), want, "{body}");
-        }
     }
 
     /// What is saved and what is still served when each step of it fails, and when none does.
@@ -5301,10 +5298,98 @@ mod tests {
             (&json!(false), &json!(true))
         );
         assert!(shown["waiting"] == "port" || shown["waiting"] == "network");
+        // without a link: kept with the wish, for when it opens; the last request counts
+        let no_link = || app.shares.as_ref().unwrap().lock().unwrap().no_link;
+        assert!(!no_link());
+        let bare = r#"{"on":true,"wait":true,"link":false}"#;
+        assert_eq!(put(bare).await.status(), StatusCode::OK);
+        assert!(no_link() && state() == (true, true));
+        let saved = crate::share::Shares::parse_file(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(saved.no_link && saved.links.is_empty());
+        assert_ne!(put(r#"{"on":true}"#).await.status(), StatusCode::OK);
+        assert!(no_link(), "a request that failed changed nothing");
+        assert_eq!(put(r#"{"on":true,"wait":true}"#).await.status(), 200);
+        assert!(!no_link(), "an older page's");
+        assert_eq!(put(r#"{"on":true,"link":1}"#).await.status(), 400);
         // and it can be taken back
         assert_eq!(put(r#"{"on":false}"#).await.status(), StatusCode::OK);
         assert_eq!(state(), (false, false));
         assert!(share_port(&app).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Over the whole `App`, with no listener: the time ends in the answer and in the file without a page,
+    /// and stopping sharing ends it at once.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn being_visible_for_a_time_ends_in_memory_and_in_the_file() {
+        use crate::nearby::{Data, Nearby};
+        let d = std::env::temp_dir().join(format!("mote-brief-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        {
+            let a = Arc::get_mut(&mut app).unwrap();
+            a.shares = Some(Mutex::default());
+            a.nearby = Some(Mutex::new(Nearby::new(Data::default()).unwrap().0));
+        }
+        let file = d.join("index").join(crate::nearby::FILE);
+        let on_disk = || Data::parse_file(&std::fs::read(&file).unwrap()).unwrap();
+        let show = |from: u64| {
+            change_nearby(&app, |x| {
+                x.show_for("192.168.1.0/24", 60, (mono(&app), from));
+                Ok(())
+            })
+            .unwrap_or_else(|_| panic!("not saved"))
+        };
+        let brief = || {
+            app.nearby
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .data
+                .brief
+                .clone()
+        };
+        show(now());
+        save_settled(&app);
+        assert!(brief().is_some() && on_disk().brief.is_some());
+        // the wall clock says it is over
+        show(now() - 60);
+        assert!(on_disk().brief.is_some());
+        save_settled(&app);
+        assert!(brief().is_none() && on_disk().brief.is_none());
+        // sharing stopped
+        show(now());
+        let peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000)));
+        let off = share_put(
+            State(app.clone()),
+            peer,
+            Bytes::from_static(br#"{"on":false}"#),
+        );
+        assert_eq!(off.await.status(), StatusCode::OK);
+        assert!(brief().is_none() && on_disk().brief.is_none());
+        // the route: refused out of range, else visible here for that long, or on no network at all
+        let put =
+            |b: &'static str| nearby_put(State(app.clone()), Bytes::from_static(b.as_bytes()));
+        for bad in [r#"{"here":true,"for":59}"#, r#"{"here":true,"for":601}"#] {
+            assert_eq!(put(bad).await.status(), StatusCode::BAD_REQUEST);
+        }
+        assert!(brief().is_none());
+        let good = put(r#"{"here":true,"for":600}"#).await;
+        if here_net().is_some() {
+            assert_eq!(good.status(), StatusCode::OK);
+            let b = axum::body::to_bytes(good.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            assert!((590..=600).contains(&v["left"].as_u64().unwrap()), "{v}");
+            assert!(on_disk().brief.is_some() && !on_disk().visible);
+        } else {
+            assert_eq!(good.status(), StatusCode::CONFLICT);
+            assert!(brief().is_none());
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
