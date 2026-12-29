@@ -7,7 +7,7 @@ import { EXAMPLE, SHELF } from './network-facts.js'
 import { createNetworkBridge } from './network-bridge.js'
 
 const NOW = 5000
-const now = more => ({ id: 'example', on: true, state: 'ready', why: null, whyUser: null, since: 10, retryAt: null, account: { kind: 'kept', user: 'example-owner' }, saved: true, share: { on: false, why: null, songs: 0 }, shares: false, ...more })
+const now = more => ({ id: 'example', on: true, state: 'ready', why: null, whyUser: null, since: 10, retryAt: null, account: { kind: 'kept', user: 'example-owner' }, saved: true, leftSaved: true, share: { on: false, why: null, songs: 0 }, shares: false, ...more })
 const net = (more = {}, facts = EXAMPLE) => ({ id: facts.id, name: facts.name, said: false, facts, only: null, now: now({ id: facts.id, ...(facts.account === 'none' && { account: null }), ...more }) })
 const gate = more => ({ way: 'closed', why: 'stopped', editable: true, can: { stop: true }, ...more })
 const AT = { own: true, gate: { way: 'direct' }, speaks: ['example', 'shelf'], now: NOW }
@@ -19,7 +19,7 @@ const NAMES = [{ id: 'example', name: 'A name', about: 'x', use: ['search'] }]
 describe('what the bridge says', () => {
   it('is read field by field', () => {
     const [n] = readNets({ networks: [{ id: 'example', on: true, state: 'refused', why: 'wrong-password', whyUser: 'a\u202eb\n', since: 3, retryAt: 9, account: { kind: 'own', user: 'x', accepted: false }, share: { on: true, saved: false } }] })
-    expect(n).toEqual({ id: 'example', on: true, state: 'refused', why: 'wrong-password', whyUser: 'a b', since: 3, retryAt: 9, account: { kind: 'own', user: 'x', waits: true }, saved: false, share: { on: true, why: null, songs: 0 }, shares: true })
+    expect(n).toEqual({ id: 'example', on: true, state: 'refused', why: 'wrong-password', whyUser: 'a b', since: 3, retryAt: 9, account: { kind: 'own', user: 'x', waits: true }, saved: false, leftSaved: true, share: { on: true, why: null, songs: 0 }, shares: true })
   })
   it('and what makes no sense is left out', () => {
     for (const v of [null, {}, { networks: 1 }]) expect(readNets(v)).toBe(null)
@@ -96,6 +96,14 @@ describe('a row', () => {
     expect(ids(is({ on: true, why: 'left-unreadable' }, {}, { own: false }))).toEqual(['off', 'unshare']); expect(ids(is({ on: false }, {}, { own: false }))).toEqual(['off'])
     expect(ids(is({ on: true }, { state: 'stopped' }))).toEqual(['gate', 'off', 'unshare', 'account']); expect(ids(is({ on: false }, { state: 'stopped' }))).toEqual(['gate', 'off', 'account'])
     expect(row(net({}, { ...EXAMPLE, can: ['search'], shares: [] })).words).toBe('Signed in as example-owner.')
+  })
+  it('what was left out of sharing and is not on the disk is another matter than the login', () => {
+    const is = more => row(net({ leftSaved: false, ...more }))
+    expect(is({}).words).toContain(T.leftNotSaved); expect(is({}).words).not.toContain(T.notSavedOn)
+    const off = is({ on: false, state: 'off' }); expect(off.words).toContain(T.leftNotSaved); expect(off.words).not.toContain(T.notSavedOff)
+    const out = is({ on: false, state: 'off', account: null }); expect(out).toMatchObject({ state: 'off' }); expect(out.words).toContain(T.leftNotSaved); expect(out.words).not.toContain(T.leftBehind); expect(ids(out)).toEqual(['signin'])
+    const both = is({ saved: false }).words; expect(both).toContain(T.notSavedOn); expect(both).toContain(T.leftNotSaved)
+    expect(readNets({ networks: [{ id: 'example', on: true, state: 'ready', share: { on: true, saved: true, leftSaved: false } }] })[0]).toMatchObject({ saved: true, leftSaved: false })
   })
   it('that could not be saved', () => {
     expect(row(net({ saved: false })).words).toMatch(T.notSavedOn)

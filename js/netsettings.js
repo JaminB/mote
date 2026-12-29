@@ -16,7 +16,7 @@ const word = v => typeof v === 'string' && /^[a-z-]{1,32}$/.test(v) ? v : null
 // a name there: on one line, without marks that turn the text around it
 const nameOf = v => typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, 100) || null : null
 
-/** GET /net or `_net` of the stream -> [{ id, on, state, why, whyUser, since, retryAt, account, saved, shares }], null when it is no such answer. */
+/** GET /net or `_net` of the stream -> [{ id, on, state, why, whyUser, since, retryAt, account, saved, leftSaved, share, shares }], null when it is no such answer. */
 export function readNets (answer) {
   if (!Array.isArray(answer?.networks)) return null
   return answer.networks.filter(n => isObj(n) && typeof n.id === 'string' && NET_ID.test(n.id) && typeof n.on === 'boolean').map(n => ({
@@ -29,6 +29,7 @@ export function readNets (answer) {
     retryAt: secs(n.retryAt),
     account: isObj(n.account) ? { kind: KINDS.includes(n.account.kind) ? n.account.kind : null, user: nameOf(n.account.user), waits: n.account.accepted === false } : null,
     saved: n.share?.saved !== false,
+    leftSaved: n.share?.leftSaved !== false, // what was left out of sharing: is it on the disk?
     share: isObj(n.share) ? { on: n.share.on === true, why: word(n.share.why), songs: secs(n.share.files) ?? 0 } : null,
     shares: n.on && n.share?.on === true
   }))
@@ -68,6 +69,7 @@ export const NETSET_TEXT = {
   noVpn: 'Mote sends nothing there while it holds to a VPN: networks cannot do that yet.',
   notSavedOn: 'The bridge could not save this. After a restart it may be as it was before.',
   notSavedOff: 'The bridge could not save this and keeps trying. If it ends before that, this network is on again at its next start.',
+  leftNotSaved: 'The bridge could not save what you left out of sharing and keeps trying. If it ends before that, it may be shared again.',
   leftBehind: 'The bridge could not read or change what is saved about it, so a login may still be in a file on that computer.',
   deleteIt: 'delete it',
   traffic: 'torrent traffic',
@@ -205,10 +207,11 @@ export function netRow (n, at) {
   const lost = gives && s.share?.on && s.share.why === 'left-unreadable'
   const shared = !gives ? '' : shareWords(s.share)
   const share = gives && (s.share?.on ? act('unshare', T.unshare) : own && act('share', T.share))
-  const saved = s.saved ? '' : s.on ? T.notSavedOn : T.notSavedOff
+  const leftOut = s.leftSaved ? '' : T.leftNotSaved
+  const saved = [s.saved ? '' : s.on ? T.notSavedOn : T.notSavedOff, leftOut].filter(Boolean).join(' ')
   const left = s.retryAt === null ? 0 : s.retryAt - now
   if (login && !s.account && ['off', 'signed-out'].includes(s.state)) {
-    return row(s.on || !s.saved ? 'missing' : 'off', [T.notSignedIn, !can ? T.noWay : own === false && T.elsewhere, !s.saved && T.leftBehind], [sheet, !s.saved && own && act('delete', T.deleteIt)])
+    return row(s.on || !s.saved ? 'missing' : 'off', [T.notSignedIn, !can ? T.noWay : own === false && T.elsewhere, !s.saved && T.leftBehind, leftOut], [sheet, !s.saved && own && act('delete', T.deleteIt)])
   }
   if (s.state === 'off') return row('off', [login ? T.signedOut : T.isOff, saved], [login ? act('on', T.signIn) : act('signin', T.turnOn), account])
   if (s.state === 'stopped') return row('stopped', [beside(stoppedWords(gate)), saved], [gate && (gate.why === 'choose' && gate.editable ? act('choose', GATE_TEXT.chooseHow) : act('gate', T.traffic)), out, s.share?.on && share, account])
