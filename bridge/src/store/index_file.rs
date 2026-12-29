@@ -201,13 +201,14 @@ impl Store {
 /// waited for no longer than the exit's other writes. One given up on goes on until the runtime's
 /// shutdown ends.
 pub async fn save_at_exit(store: &Store) {
-    if tokio::time::timeout(EXIT_FLUSH_WAIT, store.saved())
-        .await
-        .is_err()
-    {
+    save_at_exit_within(store, EXIT_FLUSH_WAIT).await
+}
+
+async fn save_at_exit_within(store: &Store, limit: std::time::Duration) {
+    if tokio::time::timeout(limit, store.saved()).await.is_err() {
         elogln!(
             "cache: the index was not saved at exit within {} s",
-            EXIT_FLUSH_WAIT.as_secs()
+            limit.as_secs()
         );
     }
 }
@@ -404,6 +405,14 @@ mod tests {
         bed.end();
     }
 
+    #[test]
+    fn the_exit_waits_for_a_save_as_long_as_for_its_other_writes() {
+        let code = include_str!("index_file.rs").split("mod tests {").next();
+        assert!(code
+            .unwrap()
+            .contains("save_at_exit_within(store, EXIT_FLUSH_WAIT).await"));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn an_exit_during_a_save_writes_the_newest() {
         let mut bed = Bed::new("exit");
@@ -412,7 +421,8 @@ mod tests {
         bed.began().await;
         bed.change(2);
         let s = bed.store.clone();
-        let exit = tokio::spawn(async move { save_at_exit(&s).await });
+        // two real syncs have to end: not within the exit's own limit but the longer one of an answer
+        let exit = tokio::spawn(async move { save_at_exit_within(&s, ANSWER_WAIT).await });
         bed.go.send(Ok(())).unwrap();
         bed.go.send(Ok(())).unwrap();
         exit.await.unwrap();
@@ -421,7 +431,7 @@ mod tests {
 
         // a disk slower than the exit waits: given up on, and still written while there is time
         bed.change(3);
-        save_at_exit(&bed.store).await;
+        save_at_exit_within(&bed.store, Duration::from_millis(100)).await;
         assert_eq!(bed.on_disk(), Some(2));
         bed.go.send(Ok(())).unwrap();
         bed.store.saved().await;

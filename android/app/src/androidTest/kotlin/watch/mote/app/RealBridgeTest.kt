@@ -48,6 +48,7 @@ class RealBridgeTest : OnScreen() {
   /** Longer than one message to the page, and nobody has it. */
   @Test fun aTorrentFileFromAnotherAppOpensItsTitle() {
     connected()
+    goOnWithout()
     val info = "d6:lengthi32768000e4:name8:Test.mp412:piece lengthi16384e6:pieces40000:${"x".repeat(40000)}7:privatei1ee".toByteArray()
     val hash = MessageDigest.getInstance("SHA-1").digest(info).joinToString("") { "%02x".format(it) }
     file("d8:announce20:http://127.0.0.1:1/a4:info".toByteArray() + info + "e".toByteArray()) {

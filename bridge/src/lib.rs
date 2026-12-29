@@ -822,6 +822,11 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         log::none();
     }
 
+    // before anything of ours but the log is written: from the next file on it is an existing installation
+    if fresh(&dirs, persistent) {
+        egress::ask_first(&dirs.data);
+    }
+
     let locks = settings::Locks {
         lan: flags.lan,
         cache_limit: flags.cache_limit.is_some(),
@@ -1505,6 +1510,41 @@ async fn choose_dirs(
     );
     let record = Some(dirs.data.clone());
     Ok((dirs, true, limit, Some(lock), None, record))
+}
+
+/// What a run leaves in its data directory. In an app there is never a `pairing.json`.
+const OF_A_RUN: [&str; 15] = [
+    pairing::FILE,
+    settings::FILE,
+    "index.json",
+    "library.json",
+    "torrents",
+    "gate.json",
+    "gate.held",
+    "gate.stop",
+    "gate.hint",
+    DHT_FILE,
+    tracklist::FILE,
+    door::FILE,
+    share::FILE,
+    remotes::FILE,
+    nearby::FILE,
+];
+
+/// Is this the first start of a new installation? Then the owner chooses how torrents connect before any does. Of one
+/// that has been used nothing may be asked, so one file of a run is enough, and so is one that cannot be told.
+/// Where the data directory alone is gone or another one, the engine's list brings the torrents back (`store::reconcile`),
+/// and the folder for kept files is made with the first of them. That one is not read: macOS would ask the owner whether
+/// Mote may look into the downloads. `kept`: the directories are this run's own and stay.
+fn fresh(dirs: &paths::Dirs, kept: bool) -> bool {
+    let not_there = |p: &Path| matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let elsewhere = [
+        dirs.engine.join(SESSION_DIR),
+        dirs.cache.join(SESSION_DIR),
+        dirs.keep.clone(),
+    ];
+    kept && OF_A_RUN.iter().all(|f| not_there(&dirs.data.join(f)))
+        && elsewhere.iter().all(|p| not_there(p))
 }
 
 /// The directory whose record of the gate a run without a cache obeys: the one it would have used. `None` when the usual
@@ -3423,6 +3463,121 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Directories as they are on a desktop, only the first two made.
+    fn new_dirs(name: &str) -> paths::Dirs {
+        let d = std::env::temp_dir().join(format!("mote-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dirs = paths::Dirs {
+            data: d.join("data"),
+            cache: d.join("data").join("Cache"),
+            keep: d.join("Downloads").join("Mote"),
+            engine: d.join("data").join("Cache"),
+        };
+        std::fs::create_dir_all(&dirs.cache).unwrap();
+        dirs
+    }
+
+    #[test]
+    fn only_a_fresh_directory_asks() {
+        let dirs = new_dirs("fresh");
+        let d = &dirs.data;
+        // what a start makes before it asks, also one that ended right after
+        for f in ["lock", paths::PID_FILE, log::FILE] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        assert!(fresh(&dirs, true));
+        assert!(
+            !fresh(&dirs, false),
+            "a second bridge, or a run without a cache"
+        );
+        for f in OF_A_RUN {
+            std::fs::write(d.join(f), "").unwrap();
+            assert!(!fresh(&dirs, true), "{f}");
+            std::fs::remove_file(d.join(f)).unwrap();
+        }
+        // it cannot be told
+        let odd = d.join("a\0b");
+        for bad in [
+            paths::Dirs {
+                data: odd.clone(),
+                ..dirs.clone()
+            },
+            paths::Dirs {
+                cache: odd.clone(),
+                ..dirs.clone()
+            },
+            paths::Dirs {
+                engine: odd.clone(),
+                ..dirs.clone()
+            },
+            paths::Dirs {
+                keep: odd.clone(),
+                ..dirs.clone()
+            },
+        ] {
+            assert!(!fresh(&bad, true), "{bad:?}");
+        }
+        assert!(fresh(&dirs, true));
+        egress::ask_first(d);
+        assert!(!fresh(&dirs, true), "asked once");
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// Somebody whose torrents come back is no new owner.
+    #[test]
+    fn a_new_data_directory_beside_an_old_cache_asks_nothing() {
+        let dirs = new_dirs("fresh-cache");
+        let root = dirs.data.parent().unwrap().to_path_buf();
+        // the cache elsewhere: its own place, or one given by flag
+        let other = |data: &str, cache: &str| paths::Dirs {
+            data: root.join(data),
+            cache: root.join(cache),
+            engine: root.join(cache),
+            ..dirs.clone()
+        };
+        let list = root.join("cache").join(SESSION_DIR);
+        std::fs::create_dir_all(&list).unwrap();
+        std::fs::write(list.join("session.json"), r#"{"torrents":{}}"#).unwrap();
+        // the data directory gone; a new `--data-dir`; a new cache too
+        assert!(!fresh(&other("gone", "cache"), true));
+        std::fs::create_dir_all(root.join("new")).unwrap();
+        assert!(!fresh(&other("new", "cache"), true));
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        assert!(fresh(&other("new", "empty"), true));
+        // in an app the list is with the data
+        let app = paths::Dirs {
+            engine: root.join("cache"),
+            ..other("new", "empty")
+        };
+        assert!(!fresh(&app, true));
+        // and files that were kept
+        std::fs::create_dir_all(&dirs.keep).unwrap();
+        assert!(!fresh(&other("new", "empty"), true));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A crash in between leaves a directory that is asked at the next start.
+    #[test]
+    fn the_mark_is_on_the_disk_before_everything_else() {
+        let src = include_str!("lib.rs");
+        let run = &src[src.find("async fn run(").unwrap()..];
+        let at = |what: &str| run.find(what).unwrap_or_else(|| panic!("{what}"));
+        let mark = at("egress::ask_first(&dirs.data)");
+        for later in [
+            "settings::load(",
+            "Door::load(",
+            "place.load(",
+            "Gate::start(",
+            "Store::new(",
+            "dht_state(",
+            "start_session(",
+            "pairing::save(",
+        ] {
+            assert!(mark < at(later), "{later}");
+        }
+        assert!(at("choose_dirs(") < mark);
+    }
+
     /// The engine's options and its handle come from the gate, in one place.
     #[test]
     fn session_options_is_the_only_maker() {
@@ -3544,6 +3699,38 @@ mod tests {
             let limits = "LimitsConfig { upload_bps: None, download_bps: Some(7) }";
             assert_eq!(got, line(dht, lsd, &format!("Some({port})"), up, limits));
         }
+    }
+
+    /// Before the choice: the DHT, local discovery, trackers and a listener are all set up as without a gate, behind a
+    /// handle that is shut. So nothing of them sends, and "go on without" opens this very session.
+    #[test]
+    fn a_new_installations_session_is_todays_and_shut() {
+        let dirs = new_dirs("fresh-options");
+        assert!(fresh(&dirs, true));
+        let d = dirs.data;
+        egress::ask_first(&d);
+        let gate = egress::Gate::at(egress::Place {
+            dir: Some(d.clone()),
+            mine: true,
+        });
+        let s = settings::Settings {
+            dht: true,
+            local_discovery: true,
+            ..Default::default()
+        };
+        let of = |m: &egress::Made| {
+            let o = session_options(&s, m, Path::new("c"), true, None, 250, None);
+            assert!(o.way_out.is_some(), "without one it would be open");
+            on_the_wire(&o)
+        };
+        let made = gate.made();
+        assert!(!made.way_out.is_open());
+        let (shut, today) = (of(&made), of(&direct(&s)));
+        assert!(shut.starts_with("way false, dht true"), "{shut}");
+        assert_eq!(shut.replacen("way false", "way true", 1), today);
+        gate.change(&egress::Ask::Off).unwrap();
+        assert_eq!(of(&made), today, "opened in place");
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 
     #[test]

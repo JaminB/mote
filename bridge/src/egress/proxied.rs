@@ -1744,7 +1744,13 @@ mod tests {
         use super::super::record::Record;
         let s = Stage::new();
         let named = proxy("proxy.example.org");
-        let set = |stop, hold| Loaded::Set(Record { stop, hold });
+        let set = |stop, hold| {
+            Loaded::Set(Record {
+                stop,
+                hold,
+                ask: false,
+            })
+        };
         let of = |p: &Proxy| Hold::Proxy(p.clone());
         let gate = Gate::pinned(set(false, of(&named)), at(1));
         // the name has two, in any order
@@ -1812,7 +1818,15 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let p = proxy("10.1.0.1");
         let hold = Hold::Proxy(p.clone());
-        record::save(&d, &Record { stop: false, hold }).unwrap();
+        record::save(
+            &d,
+            &Record {
+                stop: false,
+                hold,
+                ask: false,
+            },
+        )
+        .unwrap();
         let marks = || match record::read(&d) {
             Loaded::Set(Record {
                 hold: Hold::Proxy(p),

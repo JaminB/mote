@@ -333,7 +333,7 @@ Self-update has not been run from a real signed release yet.
 
 On Windows a running program cannot delete itself: run from the installed copy, `--uninstall` removes the start-at-login entry and names the folder to delete once it has quit (`%LOCALAPPDATA%\Programs\mote`). Uninstalling has not been run by hand yet.
 
-To go back to an older version, see [Troubleshooting](troubleshooting.md#going-back-to-an-older-bridge).
+To go back to an older version, see [Troubleshooting](troubleshooting.md#going-back-to-an-older-bridge). A bridge before 0.11 does not know the choice how torrents connect: it loads them directly, also where you have not chosen yet.
 
 ## Start flags
 

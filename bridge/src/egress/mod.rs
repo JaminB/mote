@@ -11,6 +11,7 @@ mod http;
 pub mod names;
 mod proxied;
 mod record;
+mod remind;
 #[allow(dead_code)]
 // each goes into use with the file that reads it; the line goes with the last one
 mod rules;
@@ -40,6 +41,7 @@ pub use gate::{follow, opens, said, Gate, GateErr, Made, Place};
 pub use http::{own_client, tls, NoDns};
 pub use names::places;
 pub use proxied::{keep, pin_of, url, Tried};
+pub use record::ask_first;
 #[cfg(test)]
 pub(crate) use socks::testkit;
 #[cfg_attr(not(feature = "networks"), allow(unused_imports))]

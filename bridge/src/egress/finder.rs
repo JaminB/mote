@@ -1074,6 +1074,7 @@ mod tests {
 
     fn proxied() -> Loaded {
         Loaded::Set(Record {
+            ask: false,
             stop: false,
             hold: Hold::Proxy(Proxy {
                 host: host_ok("9.9.9.9").unwrap(),
@@ -1100,10 +1101,17 @@ mod tests {
         let vpn = Gate::vpn_set(nowhere());
         vpn.vpn_there(true);
         assert!(!vpn.closed());
+        // a plugin's other requests may go out meanwhile, a test not
+        let unchosen = Loaded::Set(Record {
+            ask: true,
+            stop: false,
+            hold: Hold::Off,
+        });
         for (name, g) in [
             ("stopped", stopped),
             ("a VPN that is not there", Gate::vpn_set(nowhere())),
             ("a VPN that is there", vpn),
+            ("nothing is chosen yet", Gate::with(unchosen, &s)),
             ("a proxy that is not proved", Gate::with(proxied(), &s)),
             ("a proxy that works", Gate::behind(f.addr, None, &s)),
         ] {
