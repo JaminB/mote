@@ -44,6 +44,7 @@ export function checkNearby (json) {
     held: num(own(json, 'held')),
     // 0.9: an allowed bridge may stream from this one (`stream` per pair; off until the owner ticks it)
     lends: own(json, 'lends') === true,
+    timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
       return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true }

@@ -72,7 +72,7 @@ describe('padAction', () => {
 describe('what a remote may not do', () => {
   it('refuses settings, the backup page, dangerous and marked controls', () => {
     // written out, not read from REFUSED_VIEWS: dropping one there must fail here
-    for (const view of ['plugins', 'playback', 'bridge', 'network', 'backup']) {
+    for (const view of ['mote', 'plugins', 'playback', 'bridge', 'network', 'backup']) {
       expect(padMayPress({ view })).toBe(false)
       expect(padMayPress({ view, link: true })).toBe(false)
       expect(padMayPress({ view, frame: true })).toBe(false) // a button up there is still refused

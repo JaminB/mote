@@ -57,7 +57,7 @@ const DEVICE_LABEL = { libraries: 'libraries', nearby: 'nearby', sharing: 'shari
 const NO_BRIDGE_TABS = ['libraries', 'remotes']
 
 // Settings: how this Mote behaves. Each is a view of its own (routes.js) and says so itself without a bridge.
-export const SETTINGS_TABS = ['plugins', 'playback', 'bridge', 'network', 'backup']
+export const SETTINGS_TABS = ['mote', 'plugins', 'playback', 'bridge', 'network', 'backup']
 
 /**
  * The sub-pivots under apps, devices and settings. route: parseRoute(). tabs: plugin tabs. bridge: the page
@@ -86,7 +86,7 @@ export function subnavFor (route, { tabs = [], bridge = false, nearbyKnown = fal
     return {
       id: 'settings',
       label: NAV_TEXT.subnav.settings,
-      links: SETTINGS_TABS.map(t => ({ label: t, href: href[t](), on: v === t }))
+      links: SETTINGS_TABS.map(t => ({ label: t === 'mote' ? 'this mote' : t, href: href[t](), on: v === t }))
     }
   }
   return null

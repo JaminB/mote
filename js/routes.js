@@ -43,6 +43,7 @@ const PIVOT_OF = {
   plugin: 'apps',
   bridges: 'devices',
   on: 'devices',
+  mote: null,
   plugins: null,
   bridge: null,
   network: null,
@@ -167,10 +168,10 @@ export function parseRoute (hash = '') {
     case undefined: return { view: 'home', query }
     case 'videos': return n === 1 ? { view: 'movies', query } : home()
     case 'search': return n === 1 ? { view: 'search', query } : home()
-    // settings: plugins (#/settings, #/settings/plugins), the running bridge, how it connects, the library file
+    // settings: plugins (#/settings, #/settings/plugins), what this Mote is for, the running bridge, how it connects, the library file
     case 'settings':
       if (n === 1 || (n === 2 && a === 'plugins')) return { view: 'plugins', query }
-      if (n === 2 && (a === 'bridge' || a === 'network')) return { view: a, query }
+      if (n === 2 && (a === 'mote' || a === 'bridge' || a === 'network')) return { view: a, query }
       if (n === 2 && a === 'playback') return { view: 'playback', query: {} } // what the page does when it plays
       if (n === 2 && a === 'backup') return { view: 'backup', query: {} } // export and import the library
       return home()
@@ -285,6 +286,7 @@ export const href = {
   search: q => '#/search' + qs({ q }),
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : ''),
   settings: () => '#/settings',
+  mote: () => '#/settings/mote', // what this Mote is for (uses.js)
   plugins: () => '#/settings/plugins',
   bridge: () => '#/settings/bridge',
   network: () => '#/settings/network',

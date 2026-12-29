@@ -850,6 +850,22 @@ describe('library: prefs', () => {
     expect(lib.pref('noBridge')).toBe(1)
   })
 
+  it('freshPref: a second tab sees what the first one saved, and its own change counts first', async () => {
+    await put({ v: 2, items: [], cols: [], prefs: { [USES_PREF]: 'motes away', noBridge: 1 } })
+    await reload()
+    lib.setPref(USES_PREF, 'motes')
+    await lib.flush()
+    const m = JSON.parse(localStorage.getItem(MANIFEST))
+    m.meta.prefs[USES_PREF] = 'tv'
+    localStorage.setItem(MANIFEST, JSON.stringify(m)) // the other tab
+    expect(lib.pref(USES_PREF)).toBe('motes')
+    expect(lib.freshPref(USES_PREF)).toBe('tv')
+    expect(lib.pref(USES_PREF)).toBe('tv')
+    expect(lib.freshPref('nothing')).toBeUndefined()
+    lib.setPref(USES_PREF, 'remote')
+    expect(lib.freshPref(USES_PREF)).toBe('remote')
+  })
+
   it('carries prefs over from the old blob', async () => {
     await put({ v: 2, items: [], cols: [], prefs: { noBridge: 1 } })
     await reload()

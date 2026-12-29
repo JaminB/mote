@@ -1405,6 +1405,39 @@ a.al:hover { color: var(--text); text-decoration: underline; }
   .pl > :is(.grip, .num, .al, .dur) { display: none; }
 }
 
+/* this mote: what it is for (js/uses.js): the settings tab, the first run */
+.ucols { display: grid; gap: var(--s6) var(--s7); align-items: start; margin-bottom: var(--s7); }
+@media (min-width: 1000px) { .ucols { grid-template-columns: minmax(0, 1fr) minmax(300px, 420px); } }
+.uses { border-top: 1px solid var(--line); margin: var(--s3) 0 var(--s5); }
+.use { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 0 var(--s4); padding: var(--s4) 0; border-bottom: 1px solid var(--line); }
+.use > input { width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--accent); }
+.use label, .use > div > b { display: block; font-size: var(--t-lead); font-weight: var(--w-reg); line-height: 1.4; color: var(--text); }
+.use.off label { color: var(--dim); }
+.use p { margin: var(--s1) 0 0; max-width: 72ch; font-size: var(--t-small); line-height: 1.45; color: var(--dim); }
+.use p.opens { color: var(--faint); }
+.use .ustate { margin-top: var(--s2); }
+.ustate b { color: var(--text); margin-right: var(--s1); }
+.ustate:is(.missing) b { color: var(--warn); }
+.ustate .dot.warn { background: var(--warn); }
+.ustate .dot.none { background: none; border: 2px solid var(--faint); }
+.use .uact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin-top: var(--s2); }
+.utag { align-self: start; padding: 2px var(--s2); border: 1px solid var(--line); border-radius: var(--r); color: var(--faint); font-size: var(--t-micro); text-transform: lowercase; }
+.upanel { padding: var(--s5); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.udevs { list-style: none; margin: var(--s3) 0 var(--s4); padding: 0; border-top: 1px solid var(--line); }
+.udevs li { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+.udevs li > div { flex: 1; min-width: 0; font-size: var(--t-small); color: var(--dim); overflow-wrap: anywhere; }
+.udevs b { display: block; font-size: var(--t-body); color: var(--text); }
+.udevs .link:disabled { opacity: .5; cursor: default }
+.ufirst > .uses { max-width: 860px; }
+.ufirst .actions .small { margin: 0; }
+.ufirst { padding-bottom: 80px; } /* a message at the foot of the window ("Bridge connected.") can lie below the last line */
+.ulead { max-width: 56ch; font-size: var(--t-lead); line-height: 1.45; color: var(--dim); }
+.ufirst .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); }
+@media (max-width: 640px) {
+  .use { grid-template-columns: 20px minmax(0, 1fr); }
+  .utag { grid-column: 2; justify-self: start; margin-top: var(--s2); }
+}
+
 /* touch screens (last in the file, so it wins over the rules it overrides): every control is at least 44 px; the seek bar gets a bigger thumb and a taller hit area */
 @media (pointer: coarse) {
   :root { --tap: 44px; }
@@ -1420,7 +1453,7 @@ a.al:hover { color: var(--text); text-decoration: underline; }
   /* the scope switch and its menu (nav.js), and a place tile's actions: 44 px like the rest */
   .scope, .scope-item, .pacts .link { min-height: 44px; }
   /* media uplift: the season heading's mark-watched link and the up-next card's autoplay link */
-  .dsec-h .link, .upnext .un-auto, .lact .lpeers { min-height: 44px; }
+  .uact .link, .udevs .link, .ufirst .actions .link, .dsec-h .link, .upnext .un-auto, .lact .lpeers { min-height: 44px; }
   /* the edit dialogs' fields (album artist, album, year; a film's title and year) */
   .field input, .field select { min-height: 44px; }
   input[type=range] { height: 28px; margin-block: -8px; } /* the hit area grows, the layout keeps 12 px */
