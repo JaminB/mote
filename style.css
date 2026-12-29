@@ -1641,6 +1641,9 @@ p.hline { margin-bottom: 0; }
 .netform p, .netform p.gate-msg { margin: 0 0 var(--s3); }
 .netform .uact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); }
 .netform [hidden], .netform .uact:empty { display: none; }
+.netform .gate-msg:empty { min-height: 0; margin: 0; }
+/* what the screen is for stays in sight, however long it is */
+.netform > .foot { position: sticky; bottom: calc(-1 * var(--s5)); margin: var(--s4) calc(-1 * var(--s5)) calc(-1 * var(--s5)); padding: var(--s3) var(--s5) var(--s5); background: var(--raised); border-top: 1px solid var(--line); }
 .netform .ways { display: grid; gap: var(--s1); margin: 0 0 var(--s3); padding: 0; border: 0; }
 .netform .ways .opt { align-items: baseline; }
 .netform .ways .opt small { display: block; }

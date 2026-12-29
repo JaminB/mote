@@ -111,7 +111,7 @@ export const SENTENCES = [
 
   { id: 'more', at: ['install', 'signin'], when: f => f.more === true, say: w => `Your bridge says more about ${w.name} than this page can show. Reload the page to see it.` },
 
-  { id: 'rules', at: ['signin'], when: f => f.foreign, say: w => `${w.name} is not part of Mote and has rules of its own${w.rules ? `: ${w.rules}` : ''}. Those who run it can refuse Mote.` },
+  { id: 'rules', at: ['signin'], when: f => f.foreign, say: w => `${w.name} is not part of Mote. It has rules of its own${w.rules ? ` (${w.rules})` : ''} and can refuse Mote.` },
   { id: 'newName', at: ['signin'], when: f => f.firstSignInMakesAccount, say: () => 'If nobody has this name yet, it is yours from the first sign-in.' },
   { id: 'newNameTyped', at: ['typed'], when: f => f.firstSignInMakesAccount, say: () => 'If this name is new, it is made now.' },
   { id: 'password', at: ['signin'], when: f => f.clearLogin, say: w => `The password goes to ${w.name} unencrypted: never one you use anywhere else.` },

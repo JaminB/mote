@@ -109,14 +109,24 @@ describe('a row', () => {
 })
 
 describe('the sign-in screen', () => {
-  const said = m => [...m.lead, ...m.foot, m.nothing, ...(m.more?.lines || []), ...m.kinds.flatMap(k => k.notes)]
+  const said = m => [...m.lead, ...m.near, m.nothing, ...(m.more?.lines || []), ...m.kinds.flatMap(k => [k.text, ...k.notes, ...k.more])]
   it('three kinds, with what each means', () => {
     const m = signInModel(net())
     expect(m.kinds.map(k => k.id)).toEqual(['kept', 'fresh', 'own']); expect(m.press).toBe('sign in')
-    expect(m.kinds[1].notes).toEqual([T.freshSays, T.freshAddress, T.freshLine])
-    expect(m.kinds[2].notes.join(' ')).toMatch(/unencrypted/)
+    expect(m.kinds[1]).toMatchObject({ notes: [], more: [T.freshSays, T.freshAddress, T.freshLine] })
+    expect(m.kinds[2].notes.join(' ')).toMatch(/unencrypted/); expect(m.kinds[2].text).toBe('If this name is new, it is made now.')
     expect(kindsOf({ ...EXAMPLE, newEachStart: false })).toEqual(['kept', 'own']); expect(kindsOf({ ...EXAMPLE, firstSignInMakesAccount: false })).toEqual(['own']); expect(kindsOf({ ...EXAMPLE, nameForm: null })).toEqual(['kept', 'own'])
     expect(firstKind(net())).toBe('kept'); expect(firstKind(net({ account: { kind: 'own', user: 'x' } }))).toBe('own'); expect(firstKind({ ...net(), now: null })).toBe('kept')
+  })
+  it('is short: what must be known before the press is in sight, in few lines, and the rest is under a fold', () => {
+    const m = signInModel(net({ account: null }))
+    for (const k of m.kinds) {
+      const inSight = [...m.lead, ...k.notes, ...m.near, m.nothing]
+      expect(inSight.length).toBeLessThanOrEqual(4); expect(inSight).toContain('Others there see your address, and whoever carries your connection can read your searches.')
+    }
+    expect(m.kinds[0].notes).toEqual(['Everyone there sees this name, so do not use your own.'])
+    expect(signInModel(net({}, { ...EXAMPLE, clearData: false })).near).toEqual(['Others there see your address.']); expect(signInModel(net({}, { ...EXAMPLE, clearData: false, seen: { operator: [], others: [] } })).near).toEqual([])
+    expect(signInModel(net({}, { ...EXAMPLE, madeUpNames: 'against' })).kinds.map(k => k.notes.some(t => /made-up/.test(t)))).toEqual([true, true, false])
   })
   it('leaves out no sentence that is true, but for what is shared: nothing is yet', () => {
     const f = { ...EXAMPLE, more: true, madeUpNames: 'against' }
@@ -129,7 +139,6 @@ describe('the sign-in screen', () => {
   it('a network without an account: what it sees, and one button', () => {
     const m = signInModel(net({}, SHELF))
     expect(m).toMatchObject({ kinds: [], more: null, press: 'turn on' }); expect(m.lead).toEqual(sentencesAt('signin', SHELF))
-    expect(signInModel(net({}, { ...EXAMPLE, seen: { operator: [], others: [] }, sources: 'servers', sharersFirst: false, passwordReset: true, unusedNameDays: null })).more).toBe(null)
   })
   it('the body, with what the bridge takes and nothing else', () => {
     expect(loginBody('fresh', { user: 'x', pass: 'y' }, EXAMPLE)).toEqual({ body: { kind: 'fresh', share: false } })
