@@ -134,6 +134,27 @@ const BRIDGE_ERRORS = {
 }
 
 /**
+ * What this browser asks by itself for plugins (their requests, their pictures, repositories): never past a hold (gate.js).
+ * known(): waits until the bridge has said whether it has one, if it can; may(): asked right before the request.
+ * -> { send(url, init), end() }: end() ends all of it that is under way, also a body that is still being read.
+ */
+export function directSender ({ known = async () => {}, may, fetch }) {
+  const heldBack = () => Object.assign(new Error(HELD_BACK), { held: true })
+  let now = new AbortController()
+  return {
+    async send (url, init = {}) {
+      await known()
+      if (!may()) throw heldBack()
+      const mine = now.signal; const outer = init.signal; const ctl = new AbortController()
+      const pass = s => { if (s?.aborted) ctl.abort(s.reason); else s?.addEventListener('abort', () => ctl.abort(s.reason), { once: true }) }
+      pass(mine); pass(outer)
+      return fetch(url, { ...init, signal: ctl.signal }).catch(e => { throw mine.aborted ? mine.reason : e })
+    },
+    end () { const was = now; now = new AbortController(); was.abort(heldBack()) }
+  }
+}
+
+/**
  * The bridge's error text: its plugin routes answer JSON { "error": "..." }, its older routes and the
  * HTTP framework's own 413 plain text. -> the message, or ''.
  */
@@ -205,7 +226,7 @@ export async function send (req, hosts, senders) {
     let final
     try { final = new URL(res.url || req.url) } catch { final = new URL(req.url) }
     if (!hostAllowed(final.hostname, hosts)) throw new PluginError('host', REDIRECT_REFUSED)
-    const { bytes, truncated } = await readCapped(res.body, req.maxBytes)
+    const { bytes, truncated } = await readCapped(res.body, req.maxBytes).catch(err => { throw err?.held ? new PluginError('failed', HELD_BACK) : err })
     return shape({ status: res.status, url: final.href, type: res.headers.get('content-type') || '', bytes, truncated, dropped }, req.as)
   } finally { clearTimeout(timer) }
 }

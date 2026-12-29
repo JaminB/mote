@@ -99,8 +99,24 @@ export const onGate = fn => { gateListeners.add(fn); return () => gateListeners.
 export const held = gate.on
 export const keepGate = () => { gate.keep(); gateMoved() }
 export const dropGate = () => { gate.drop(); gateMoved() }
-function hearGate (raw) { if (raw !== undefined && (HOST || liveToken() === savedNow()?.token) && gate.hear(raw)) gateMoved() }
-const withGate = path => async init => { const base = cfg?.base; const got = await call(path, init); if (cfg?.base === base) hearGate(got?.gate); return got }
+let older = false // a whole /state of this connection came with no `gate` at all, and nothing else said one: a bridge from before it, which goes direct
+let told = false // this connection's bridge has said something of a gate
+let connection = 0
+function setOlder (now) { if (now === older) return; older = now; if (gate.on()) gateMoved() }
+function hearGate (raw) {
+  if (raw === undefined) return
+  told = true; setOlder(false)
+  if ((HOST || liveToken() === savedNow()?.token) && gate.hear(raw)) gateMoved()
+}
+export const knowsNoGate = () => older
+const withGate = path => async init => {
+  const base = cfg?.base; const mine = connection
+  const got = await call(path, init)
+  if (cfg?.base !== base || mine !== connection) return got // what the connection before said is not this one's
+  hearGate(got?.gate)
+  if (path === '/state' && !told && Array.isArray(got?.torrents)) setOlder(true)
+  return got
+}
 globalThis.addEventListener?.('storage', e => { if (e.key === GATE_KEY || e.key === null) gateMoved() }) // another tab heard it, or let it go
 globalThis.addEventListener?.('pageshow', e => { if (e.persisted) gateMoved() }) // what the other tabs did while the browser kept this page aside
 
@@ -185,6 +201,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
         if (events && events !== es) events.close()
         events = es
         tries = 0
+        connection++; older = told = false // perhaps another bridge by now
         resting = false
         reopen = () => open(false)
         cfg = { base, alive: true }

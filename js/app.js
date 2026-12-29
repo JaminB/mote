@@ -105,8 +105,8 @@ import { fromZip, workerSource, assetUrl } from './plugin-package.js'
 import { canonRepo, grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
-import { readCapped, bridgeMessage, RETRY_429, HELD_BACK } from './plugin-net.js'
-import { GATE_TEXT } from './gate.js'
+import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
+import { GATE_TEXT, heldNote } from './gate.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
@@ -2206,32 +2206,33 @@ function headSize () {
   NOTE.size ||= new ResizeObserver(() => { if (!noteBox.hidden || !gateBox.hidden) document.documentElement.style.setProperty('--head-h', $('header.top').offsetHeight + 8 + 'px') })
   NOTE.size.observe($('header.top'))
 }
-// The bridge is away and held torrents to a VPN or a proxy, or stopped them (gate.js). This browser then starts none itself, and says so.
+// The bridge is away and held torrents to a VPN or a proxy, or stopped them (gate.js): this browser starts none itself, and
+// says so. Also beside a bridge from before that setting, where nothing else would say why plugins get no answer.
 const gateBox = $('#gate-note')
 function drawGateNote () {
-  const show = engine.held() && engine.mode !== 'bridge'
+  const show = heldNote({ held: engine.held(), bridge: engine.mode === 'bridge', older: engine.knowsNoGate() })
   if (show) headSize()
-  if (gateBox.hidden === !show) return
+  if ((gateBox.dataset.is || null) === show) return
+  if (show) gateBox.dataset.is = show; else delete gateBox.dataset.is
   const inIt = gateBox.contains(document.activeElement)
   gateBox.hidden = !show
   const msg = h('p', {}) // the box itself is what is read out
   gateBox.replaceChildren(...(show
     ? [h('div', { class: 'in' },
-        h('div', { class: 'say' }, h('p', {}, GATE_TEXT.silent), msg),
+        h('div', { class: 'say' }, h('p', {}, show === 'older' ? GATE_TEXT.older : GATE_TEXT.silent), msg),
         h('div', { class: 'acts' },
-          h('button', { class: 'btn', type: 'button', data: { k: 'gate-again' }, onclick: async ev => {
+          show === 'older' ? h('a', { class: 'btn', href: href.bridge(), data: { k: 'gate-update' } }, GATE_TEXT.update) : h('button', { class: 'btn', type: 'button', data: { k: 'gate-again' }, onclick: async ev => {
             const b = ev.currentTarget
             b.disabled = true; msg.textContent = 'Looking for the bridge…'
             if (!await recheckBridge() && gateBox.contains(b)) { b.disabled = false; msg.textContent = ''; setTimeout(() => { msg.textContent = 'The bridge has not answered yet. Check that it is running; Mote keeps looking.' }); if (document.activeElement === document.body) b.focus() }
           } }, GATE_TEXT.tryAgain),
-          // where this browser cannot play by itself there is nothing to choose
-          !HOST && engine.supported() && h('button', { class: 'btn sec', type: 'button', data: { k: 'gate-without' }, onclick: goWithout }, GATE_TEXT.without)))]
+          !HOST && h('button', { class: 'btn sec', type: 'button', data: { k: 'gate-without' }, onclick: () => goWithout(show) }, GATE_TEXT.without)))]
     : []))
   if (!show && noteBox.hidden) { NOTE.size?.disconnect(); document.documentElement.style.removeProperty('--head-h') }
   if (inIt && !show) view.focus({ preventScroll: true })
 }
-function goWithout () {
-  confirmBox(GATE_TEXT.without + '?', [h('p', {}, GATE_TEXT.withoutHere)], [{ label: GATE_TEXT.without, padNo: true, run: () => { engine.dropGate(); if (engine.mode !== 'bridge') route() } }])
+function goWithout (what) {
+  confirmBox(GATE_TEXT.without + '?', [h('p', {}, what === 'older' ? GATE_TEXT.withoutOlder : GATE_TEXT.withoutHere)], [{ label: GATE_TEXT.without, padNo: true, run: () => { engine.dropGate(); if (engine.mode !== 'bridge') route() } }])
 }
 engine.onGate(drawGateNote)
 // The bridge was heard to hold torrents while this browser had some of its own: they were ended, and what played from them ends too.
@@ -2243,12 +2244,14 @@ engine.whenEnded(hashes => {
   if (seen) toast(GATE_TEXT.ended, 'bad') // background reading ends without a word
 })
 // A plugin's request or picture, or a repository, asked for by this browser itself: never past a hold. A bridge that was
-// just found has not said yet whether it has one.
-async function goDirect (url, init) {
-  if (engine.mode === 'bridge' && !C.state) await soon(refreshCache())
-  if (!engine.mayGo('plugin')) throw Object.assign(new Error(HELD_BACK), { held: true })
-  return fetch(url, init)
-}
+// just found has not said yet whether it has one. What is under way when a hold is heard ends.
+const DIRECT = directSender({
+  known: async () => { if (engine.mode === 'bridge' && !C.state) await soon(refreshCache()) },
+  may: () => engine.mayGo('plugin'),
+  fetch: (url, init) => fetch(url, init)
+})
+const goDirect = DIRECT.send
+engine.onGate(() => { if (engine.held()) DIRECT.end() })
 function noteDone () { NOTE.done = NOTE.token; NOTE.store.drop(); hideNote() }
 // answered in another tab
 addEventListener('storage', e => { if (e.key === DOOR_NOTE && !e.newValue && !noteBox.hidden) { NOTE.done = NOTE.token; hideNote() } })

@@ -44,7 +44,7 @@ export function registerWorker () {
 // A bridge that holds torrents to a VPN or a proxy, or stopped them, is not walked around when it is away (gate.js): this is
 // the one door to the page's own client. It is asked before each use, and right before the client is made.
 export const mayGo = what => mayGoDirect(what, { held: bridge.held(), bridge: mode === 'bridge' })
-export { held, keepGate, dropGate, onGate } from './bridge.js'
+export { held, keepGate, dropGate, onGate, knowsNoGate } from './bridge.js'
 const heldBack = () => Object.assign(new Error(GATE_TEXT.silent), { held: true })
 
 let onEnded = () => {}
