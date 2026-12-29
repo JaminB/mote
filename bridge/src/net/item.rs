@@ -47,6 +47,13 @@ impl File {
     pub fn clear(&mut self) {
         (self.have, self.safe, self.checked) = Default::default();
     }
+    /// A sync failed: only what an earlier one took is still believed, and nothing when the part is `gone`.
+    pub fn lose(&mut self, gone: bool) {
+        if gone {
+            return self.clear();
+        }
+        (self.have, self.checked) = (self.safe.clone(), false);
+    }
     pub fn here(&self) -> u64 {
         if self.kept.is_some() {
             self.length
@@ -288,9 +295,14 @@ impl Item {
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         use std::io::Write;
         std::fs::create_dir_all(dir)?;
+        let new = self.to_json().to_string();
+        // nothing changed: it is on the disk already
+        if std::fs::read(dir.join(FILE)).is_ok_and(|b| b == new.as_bytes()) {
+            return Ok(());
+        }
         let tmp = dir.join("item.tmp");
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(self.to_json().to_string().as_bytes())?;
+        f.write_all(new.as_bytes())?;
         f.sync_all()?;
         drop(f);
         std::fs::rename(&tmp, dir.join(FILE))
@@ -308,10 +320,23 @@ fn still_kept(keep: &Path, rel: &Path, length: u64) -> bool {
 fn sweep(keep: &Path, half: &Path) -> bool {
     use crate::store::{is_keep_part, remove_part_file};
     let at = crate::paths::join_inside(keep, half);
-    let at = at.filter(|p| p.file_name().is_some_and(is_keep_part));
-    match at.map(|p| remove_part_file(&p)) {
-        Some(Err(e)) => e.kind() == std::io::ErrorKind::NotFound,
-        _ => true,
+    let Some(at) = at.filter(|p| p.file_name().is_some_and(is_keep_part)) else {
+        return true;
+    };
+    // The name it was to get, taken by `rename_new` and still empty. Only while the half is there: it goes with the rename
+    let to = at.file_name().and_then(|n| n.to_str()).and_then(|n| {
+        let n = n.strip_prefix('.')?.strip_suffix(crate::store::KEEP_PART)?;
+        Some(at.with_file_name(n))
+    });
+    let empty = |p: &PathBuf| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file() && m.len() == 0)
+    };
+    if let Some(p) = to.filter(|p| at.exists() && empty(p)) {
+        let _ = std::fs::remove_file(p);
+    }
+    match remove_part_file(&at) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(()) => true,
     }
 }
 
@@ -341,6 +366,10 @@ pub fn load_all(cache: &Path, keep: &Path) -> Vec<(String, Item)> {
                             (f.kept, f.mode) = (None, Mode::Stream);
                             f.clear();
                         }
+                    }
+                    // its record was written, and then the bridge ended
+                    if f.kept.is_some() {
+                        let _ = std::fs::remove_file(d.path().join(format!("{n}.part")));
                     }
                     // a part that is shorter than what was noted: nothing of it is believed
                     let long = std::fs::metadata(d.path().join(format!("{n}.part")))
@@ -387,7 +416,7 @@ pub fn begins_right(name: &str, b: &[u8]) -> bool {
 }
 
 /// Puts a whole file into the keep directory under a name that is still free. -> where, below it. `part` stays, and is the
-/// caller's to delete. Nothing there is ever replaced; a copy to another disk that breaks off leaves nothing. `copies` hears of such a copy, below `keep`, before it begins.
+/// caller's to sync before and to delete after. Nothing there is ever replaced; a copy to another disk that breaks off leaves nothing. `copies` hears of such a copy, below `keep`, before it begins.
 pub fn keep(
     part: &Path,
     keep: &Path,
@@ -395,11 +424,6 @@ pub fn keep(
     name: &str,
     copies: impl Fn(&Path),
 ) -> std::io::Result<PathBuf> {
-    // a link is as safe as what it links to
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(part)?
-        .sync_all()?;
     let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AlreadyExists;
     for n in 0..1000 {
         let rel = crate::paths::keep_rel_path(folder, &[name.to_string()], true, n);
