@@ -3093,6 +3093,61 @@ mod tests {
         }
     }
 
+    /// Whatever the options can make of the network, as one line.
+    fn on_the_wire(o: &SessionOptions) -> String {
+        let c = o.connect.as_ref().expect("connect options");
+        format!(
+            "dht {} at {:?} port {:?}, lsd {}, listen {:?}, tcp {} proxy {}, device {:?}, trackers {} own {}, v4 only {}, \
+             lists {}, id {}, name {:?}, upload {}, limits {:?}",
+            o.dht.is_some(),
+            o.dht.as_ref().and_then(|d| d.bootstrap_addrs.clone()),
+            o.dht.as_ref().and_then(|d| d.port),
+            !o.disable_local_service_discovery,
+            o.listen.as_ref().map(|l| l.listen_addr),
+            c.enable_tcp,
+            c.proxy_url.is_some(),
+            o.bind_device_name,
+            !o.disable_trackers,
+            o.trackers.len(),
+            o.ipv4_only,
+            o.blocklist_url.is_some() || o.allowlist_url.is_some(),
+            o.peer_id.is_some(),
+            o.client_name_and_version,
+            !o.disable_upload,
+            o.ratelimits,
+        )
+    }
+
+    /// Written before the gate made the session's options, and unchanged since.
+    #[test]
+    fn direct_is_todays_session() {
+        let none = "LimitsConfig { upload_bps: None, download_bps: None }";
+        let line = |dht: bool, lsd: bool, listen: &str, up: bool, limits: &str| {
+            format!(
+                "dht {dht} at None port None, lsd {lsd}, listen {listen}, tcp true proxy false, device None, trackers \
+                 true own 0, v4 only false, lists false, id false, name None, upload {up}, limits {limits}"
+            )
+        };
+        let s = settings::Settings::default();
+        let got = on_the_wire(&session_options(&s, Path::new("c"), true, None, 250, None));
+        assert_eq!(got, line(s.dht, s.local_discovery, "None", s.upload, none));
+        for (dht, lsd, up) in [(true, true, true), (false, false, false), (true, false, true)] {
+            let s = settings::Settings {
+                dht,
+                local_discovery: lsd,
+                upload: up,
+                incoming: true,
+                down_limit: Some(7),
+                ..Default::default()
+            };
+            let at = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
+            let port = at.as_ref().expect("incoming").listen_addr;
+            let got = on_the_wire(&session_options(&s, Path::new("c"), true, None, 250, at));
+            let limits = "LimitsConfig { upload_bps: None, download_bps: Some(7) }";
+            assert_eq!(got, line(dht, lsd, &format!("Some({port})"), up, limits));
+        }
+    }
+
     #[test]
     fn the_files_line_says_the_limit_and_when_it_cut_the_peers() {
         let line = |o: OpenFiles, setting, files| files_line(&o, setting, files, 0);

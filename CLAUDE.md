@@ -1567,8 +1567,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   that names both, never in silence. `utp_opts` can then only be `None`.
   Cargo then takes librqbit's 9 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms; all 9.1.0) from that commit too, since they are path
-  dependencies in that workspace: their code there is the published code, and
-  `librqbit-dualstack-sockets` still comes from crates.io. `Cargo.lock` records the commit for those 10 instead of a
+  dependencies in that workspace. A second line of the patch takes `librqbit-dualstack-sockets`, which makes every socket
+  of the engine, from the same commit: with it the engine has a way out that can be shut (`WayOut`, for the gate in
+  `egress/`), and then sends nothing. `Cargo.lock` records the commit for those 11 instead of a
   checksum, so the branch must never be rewritten or deleted: a new patch is new commits and a new `rev`. Every build
   that has not got that commit in cargo's own cache fetches it from the fork (CI and the release builds too), and there
   is no fallback: with the fork gone, private or unreachable, the bridge does not build. The fork and the crates from it
