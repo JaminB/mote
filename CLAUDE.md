@@ -382,7 +382,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10, which `API_LEVEL` does not offer yet; it goes to 10 with the first released bridge that has the layer, that one number and the docs).
    What a plugin does on a network goes through `plugin-networks.js` alone: each call for a declared network and use, a search
    only with typed words or after a press and then shown, a fetch only after Mote's own sheet. A plugin gets handles and cut
-   paths (`forPlugin`, a list of allowed keys), never a user name, an address, the bridge's words or whether the name is a kept one. Network access goes only to
+   paths (`forPlugin`, a list of allowed keys), never a user name, an address, the bridge's words or whether the name is a kept one.
+   Free proxies go through `plugin-proxy.js` alone (permission `proxy`, API level 11, offered with the first released bridge that has `can.test`): a test only on the bridge's own computer and the
+   first after a start only after a press, a proxy put to use only by a press in Mote's own dialog, stored as `plugin:<id>`. The plugin gets words and numbers about the addresses it named, never which proxy is in use or why none can be tried. Network access goes only to
    declared https hosts (`plugin-net.js`), without credentials or referrer; through the bridge only via
    `/fetch` with the plugin's declared `hosts` (checked on every redirect), which refuses private addresses.
    Plugin messages are walked as trees with node and depth caps before anything reads them. Every link
@@ -511,6 +513,7 @@ js/networks.js  networks beside torrents, the page's side: the bridge's facts ch
                 networks in the dialog, which networks appear, a network's last plugin leaving, those left on at a bridge that did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,
                 net rows; over given functions, so tested with `test/network-bridge.js`, a scripted stand-in of the bridge's layer (tested)
+js/plugin-proxy.js  `mote.proxy` for plugins: who may have free proxies tried or suggest one and when, what the plugin is told, the dialog's words (tested)
 js/libfile.js   library files (.mote): gzip'd v2 JSON, playlists with the edits, limits, cleaning a stranger's file, plugin entries, their settings only when asked (tested)
 js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)

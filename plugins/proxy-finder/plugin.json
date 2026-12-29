@@ -1,0 +1,16 @@
+{
+  "mote": 1,
+  "id": "io.github.jaminb.proxy-finder",
+  "name": "Proxy Finder",
+  "version": "1.0.0",
+  "description": "Looks for free SOCKS5 proxies when you press a button: it reads public lists, has your bridge try the addresses, and shows those that answered twice and were not caught tampering. You decide whether one is used. A free proxy is a stranger's computer.",
+  "author": "Mote",
+  "license": "MIT",
+  "homepage": "https://github.com/JaminB/mote/tree/main/plugins/proxy-finder",
+  "api": 11,
+  "main": "main.js",
+  "files": ["main.js", "method.json", "lib/lists.js", "lib/book.js", "lib/round.js", "lib/page.js", "README.md"],
+  "permissions": ["net", "proxy", "storage", "ui"],
+  "hosts": ["raw.githubusercontent.com", "api.proxyscrape.com"],
+  "contributes": { "tabs": [{ "id": "find", "label": "free proxies" }] }
+}
