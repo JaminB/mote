@@ -9,12 +9,19 @@
 //! `Nearby::play_knock`, which keeps nothing until a reveal is right: its nonce is made from a secret of
 //! this run and the knock, so a recorded knock or reveal gains nothing and nothing can be filled up.
 //!
+//! **Both directions** (0.11): a claim may ask that its own bridge lends to the link's as well (`Back`). That
+//! claim's messages have labels of their own and cover it, so nobody can add it or take it off on the way, and
+//! it is only asked of the very bridge that made the link: its page puts `pin_of` that bridge's key into the
+//! link, and who merely read the link cannot answer for it. What the other direction is worth is decided on
+//! each side alone: the claimer stores a pair of its own, the link's owner says "it is mine" before that
+//! bridge is ever asked (`Nearby::mine`).
+//!
 //! Pure, with time and addresses passed in; `claim` is a thin loop over a request it is given.
 
 use crate::{
     nearby::{
         bid_ok, commitment, derive_with, hex, mac, mac_ok, object, on_route, pid_ok, random,
-        sent_name, tag_msg, text, unhex, Host, KeyPair, Net, Parties, KNOCK_BODY_LIMIT,
+        sent_name, tag_msg, text, unhex, Host, KeyPair, Net, Pair, Parties, KNOCK_BODY_LIMIT,
     },
     share::{clean_name, v4_cgnat},
 };
@@ -53,13 +60,77 @@ pub fn new_key() -> Result<String, String> {
     Ok(format!("p{}", hex(&random::<16>()?)))
 }
 
-/// `POST /share/links`: no body or `{"play": false}` is an ordinary link, `{"play": true}` a play link.
-pub fn parse_new(b: &[u8]) -> Option<bool> {
+/// What `POST /share/links` makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum New {
+    Link,
+    /// `stream`: the device that claims it may play from here, else it sees the list only.
+    Play {
+        stream: bool,
+    },
+}
+
+/// `POST /share/links`: no body or `{"play": false}` is an ordinary link, `{"play": true}` a play link, with
+/// `"stream": false` one whose pair does not play.
+pub fn parse_new(b: &[u8]) -> Option<New> {
     if b.is_empty() {
-        return Some(false);
+        return Some(New::Link);
     }
-    let m = object(b).filter(|m| m.len() == 1)?;
-    m.get("play")?.as_bool()
+    let m = object(b)?;
+    let play = m.get("play")?.as_bool()?;
+    match (play, m.get("stream")) {
+        (false, None) if m.len() == 1 => Some(New::Link),
+        (true, None) if m.len() == 1 => Some(New::Play { stream: true }),
+        (true, Some(s)) if m.len() == 2 => Some(New::Play {
+            stream: s.as_bool()?,
+        }),
+        _ => None,
+    }
+}
+
+/// What a link's page says of the bridge that made it: 16 bytes of a hash of its public key of this run,
+/// as 32 hex. A link lives no longer than the run.
+pub fn pin_of(pk: &[u8; 32]) -> String {
+    let h = digest::digest(
+        &digest::SHA256,
+        &[&b"mote-play-host-1"[..], &pk[..]].concat(),
+    );
+    hex(&h.as_ref()[..16])
+}
+
+/// The claimer lends to the link's bridge too: under which pair, and at which port it is asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Back {
+    pub pid: String,
+    pub port: u16,
+}
+
+impl Back {
+    /// Exactly `pid` and `port`, as a knock and `nearby.json` have them.
+    pub fn parse(v: &Value) -> Option<Back> {
+        let m = v.as_object().filter(|m| m.len() == 2)?;
+        Some(Back {
+            pid: text(m, "pid").filter(|p| pid_ok(p))?.to_string(),
+            port: m
+                .get("port")?
+                .as_u64()
+                .and_then(crate::remotes::port_in_range)?,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({ "pid": self.pid, "port": self.port })
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        [self.pid.as_bytes(), &self.port.to_be_bytes()].concat()
+    }
+}
+
+/// The other direction's secret. Another key than the pair's: nothing one direction seals or signs means
+/// anything in the other.
+pub fn back_secret(secret: &[u8; 32]) -> [u8; 32] {
+    mac(secret, b"mote-play-back-1")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +157,8 @@ impl Mark {
 pub struct Play {
     pub id: String,
     pub key: String,
+    /// Its pair may play from here. Never saved: after a start no link is open, and a pair has its own.
+    pub stream: bool,
     /// Unix seconds.
     pub made: u64,
     pub mark: Mark,
@@ -99,6 +172,7 @@ impl Play {
         Play {
             id,
             key,
+            stream: true,
             made: secs,
             mark: Mark::Fresh,
             until: mono + LIFE_S * 1000,
@@ -151,6 +225,7 @@ impl Play {
                 .filter(|i| crate::share::link_id_ok(i))?
                 .to_string(),
             key: of("key").filter(|k| key_ok(k))?.to_string(),
+            stream: true,
             made: v.get("made")?.as_u64()?,
             mark: match mark {
                 "fresh" | "void" => Mark::Void,
@@ -202,10 +277,11 @@ pub struct PlayKnock {
     pub name: String,
     pub c: [u8; 32],
     pub gn: Option<[u8; 16]>,
+    pub back: Option<Back>,
     pub m: [u8; 32],
 }
 
-/// Exactly `v` (2), `pk`, `bid`, `name`, `c`, `m`, and `gn` in a reveal. The name must be clean as
+/// Exactly `v` (2), `pk`, `bid`, `name`, `c`, `m`, `gn` in a reveal, and `both` when it asks for both directions. The name must be clean as
 /// sent: the MAC is over it.
 pub fn parse_knock(b: &[u8]) -> Option<PlayKnock> {
     if b.len() > KNOCK_BODY_LIMIT {
@@ -216,7 +292,12 @@ pub fn parse_knock(b: &[u8]) -> Option<PlayKnock> {
         None => None,
         Some(g) => Some(unhex(g.as_str()?)?),
     };
-    if m.len() != 6 + usize::from(gn.is_some()) || m.get("v") != Some(&json!(2)) {
+    let back = match m.get("both") {
+        None => None,
+        Some(b) => Some(Back::parse(b)?),
+    };
+    let fields = 6 + usize::from(gn.is_some()) + usize::from(back.is_some());
+    if m.len() != fields || m.get("v") != Some(&json!(2)) {
         return None;
     }
     let name = sent_name(&m)?;
@@ -229,13 +310,22 @@ pub fn parse_knock(b: &[u8]) -> Option<PlayKnock> {
         name,
         c: unhex(text(&m, "c")?)?,
         gn,
+        back,
         m: unhex(text(&m, "m")?)?,
     })
 }
 
-fn knock_msg(pk: &[u8; 32], c: &[u8; 32], bid: &str, name: &str) -> Vec<u8> {
+/// A message's label, and what a claim for both directions adds right after it (10 bytes).
+fn head(one: &str, back: Option<&Back>) -> Vec<u8> {
+    match back {
+        None => format!("{one}-1").into_bytes(),
+        Some(b) => [format!("{one}-2").as_bytes(), &b.bytes()].concat(),
+    }
+}
+
+fn knock_msg(pk: &[u8; 32], c: &[u8; 32], bid: &str, name: &str, back: Option<&Back>) -> Vec<u8> {
     [
-        &b"mote-play-knock-1"[..],
+        &head("mote-play-knock", back)[..],
         pk,
         c,
         bid.as_bytes(),
@@ -244,9 +334,9 @@ fn knock_msg(pk: &[u8; 32], c: &[u8; 32], bid: &str, name: &str) -> Vec<u8> {
     .concat()
 }
 
-fn open_msg(who: &Parties, c: &[u8; 32], hn: &[u8; 16]) -> Vec<u8> {
+fn open_msg(who: &Parties, c: &[u8; 32], hn: &[u8; 16], back: Option<&Back>) -> Vec<u8> {
     [
-        &b"mote-play-open-1"[..],
+        &head("mote-play-open", back)[..],
         &who.gpk,
         c,
         who.gbid.as_bytes(),
@@ -257,9 +347,9 @@ fn open_msg(who: &Parties, c: &[u8; 32], hn: &[u8; 16]) -> Vec<u8> {
     .concat()
 }
 
-fn reveal_msg(who: &Parties, gn: &[u8; 16], hn: &[u8; 16]) -> Vec<u8> {
+fn reveal_msg(who: &Parties, gn: &[u8; 16], hn: &[u8; 16], back: Option<&Back>) -> Vec<u8> {
     [
-        &b"mote-play-reveal-1"[..],
+        &head("mote-play-reveal", back)[..],
         &who.gpk,
         &who.hpk,
         who.gbid.as_bytes(),
@@ -286,6 +376,7 @@ pub fn host_nonce(run: &[u8; 32], link: &str, src: Ipv4Addr, k: &PlayKnock) -> [
             &k.pk,
             &k.c,
             k.bid.as_bytes(),
+            &k.back.as_ref().map(Back::bytes).unwrap_or_default(),
             k.name.as_bytes(),
         ]
         .concat(),
@@ -299,22 +390,24 @@ impl PlayKnock {
     /// Made with this link's key, by whoever chose `pk`? A reveal only for `hn`, and only with the value
     /// its knock was committed to.
     pub fn proves(&self, key: &LinkKey, who: &Parties, hn: &[u8; 16]) -> bool {
+        let back = self.back.as_ref();
         match &self.gn {
             None => key.ok(
-                &knock_msg(&self.pk, &self.c, &self.bid, &self.name),
+                &knock_msg(&self.pk, &self.c, &self.bid, &self.name, back),
                 &self.m,
             ),
             Some(gn) => {
-                key.ok(&reveal_msg(who, gn, hn), &self.m) && commitment(&self.pk, gn) == self.c
+                key.ok(&reveal_msg(who, gn, hn, back), &self.m)
+                    && commitment(&self.pk, gn) == self.c
             }
         }
     }
 }
 
 /// The host's answer to a knock.
-pub fn opened(key: &LinkKey, who: &Parties, c: &[u8; 32], hn: &[u8; 16]) -> Value {
+pub fn opened(key: &LinkKey, who: &Parties, k: &PlayKnock, hn: &[u8; 16]) -> Value {
     json!({ "v": 2, "state": "open", "hpk": hex(&who.hpk), "hbid": who.hbid, "hn": hex(hn),
-            "m": key.tag(&open_msg(who, c, hn)) })
+            "m": key.tag(&open_msg(who, &k.c, hn, k.back.as_ref())) })
 }
 
 /// The host's answer when this key opens nothing (any more), told only to who has the key.
@@ -322,8 +415,21 @@ pub fn ended(key: &LinkKey, k: &PlayKnock, state: &str) -> Value {
     json!({ "v": 2, "state": state, "m": key.tag(&end_msg(&k.pk, &k.c, state)) })
 }
 
-pub fn yes(pid: &str, tag: &[u8; 32]) -> Value {
-    json!({ "v": 2, "state": "yes", "pid": pid, "tag": hex(tag) })
+/// `both`: only to a claim for both directions, whether this bridge noted the other one.
+pub fn yes(secret: &[u8; 32], pid: &str, both: Option<bool>) -> Value {
+    let tag = hex(&mac(secret, &yes_msg(pid, both)));
+    let mut v = json!({ "v": 2, "state": "yes", "pid": pid, "tag": tag });
+    if let Some(b) = both {
+        v["both"] = b.into();
+    }
+    v
+}
+
+fn yes_msg(pid: &str, both: Option<bool>) -> Vec<u8> {
+    match both {
+        None => tag_msg(pid),
+        Some(b) => format!("ok-both\n{pid}\n{}", u8::from(b)).into_bytes(),
+    }
 }
 
 // ---- the asking side ----
@@ -335,7 +441,8 @@ const ENDS: [&str; 5] = ["used", "expired", "void", "full", "no"];
 #[derive(Debug, PartialEq, Eq)]
 enum Said {
     Open,
-    Yes(String),
+    /// The pair's id, and whether the other direction was noted there.
+    Yes(String, bool),
     End(&'static str),
     Busy,
     /// It does not know the key, or is a bridge from before 0.10.
@@ -354,10 +461,24 @@ pub struct Claimer {
     name: String,
     gn: [u8; 16],
     c: [u8; 32],
+    pin: Option<String>,
+    back: Option<Back>,
     host: Option<(Parties, [u8; 16], [u8; 32])>,
 }
 
 impl Claimer {
+    /// The link says whose it is: no other bridge is taken for the one that made it.
+    pub fn pinned(mut self, pin: Option<String>) -> Claimer {
+        self.pin = pin;
+        self
+    }
+
+    /// Ask for both directions. Only with the pin: without it whoever read the link could be let in here.
+    pub fn both(mut self, back: Option<Back>) -> Claimer {
+        self.back = back.filter(|_| self.pin.is_some());
+        self
+    }
+
     pub fn new(key: &str, own_bid: &str, own_name: &str) -> Result<Claimer, String> {
         let own = KeyPair::new()?;
         let gn = random()?;
@@ -368,16 +489,21 @@ impl Claimer {
             name: clean_name(own_name),
             own,
             gn,
+            pin: None,
+            back: None,
             host: None,
         })
     }
 
     pub fn knock(&self) -> Value {
-        let m = self
-            .link
-            .tag(&knock_msg(&self.own.pk, &self.c, &self.gbid, &self.name));
-        json!({ "v": 2, "pk": hex(&self.own.pk), "bid": self.gbid, "name": self.name,
-                "c": hex(&self.c), "m": m })
+        let back = self.back.as_ref();
+        let msg = knock_msg(&self.own.pk, &self.c, &self.gbid, &self.name, back);
+        let mut v = json!({ "v": 2, "pk": hex(&self.own.pk), "bid": self.gbid, "name": self.name,
+                "c": hex(&self.c), "m": self.link.tag(&msg) });
+        if let Some(b) = back {
+            v["both"] = b.to_json();
+        }
+        v
     }
 
     /// Once the host proved itself (`heard` said `Open`).
@@ -385,7 +511,8 @@ impl Claimer {
         let (who, hn, _) = self.host.as_ref()?;
         let mut v = self.knock();
         v["gn"] = hex(&self.gn).into();
-        v["m"] = self.link.tag(&reveal_msg(who, &self.gn, hn)).into();
+        let msg = reveal_msg(who, &self.gn, hn, self.back.as_ref());
+        v["m"] = self.link.tag(&msg).into();
         Some(v)
     }
 
@@ -417,13 +544,17 @@ impl Claimer {
                 ) else {
                     return Said::Bad;
                 };
+                if self.pin.as_ref().is_some_and(|p| *p != pin_of(&hpk)) {
+                    return Said::Bad;
+                }
                 let who = Parties {
                     gpk: self.own.pk,
                     hpk,
                     gbid: self.gbid.clone(),
                     hbid: hbid.to_string(),
                 };
-                if !self.link.ok(&open_msg(&who, &self.c, &hn), &t) {
+                let msg = open_msg(&who, &self.c, &hn, self.back.as_ref());
+                if !self.link.ok(&msg, &t) {
                     return Said::Bad;
                 }
                 let Some(secret) = self.link.secret(&self.own, &hpk, &who) else {
@@ -434,9 +565,13 @@ impl Claimer {
             }
             ("yes", Some((_, _, secret))) => {
                 let pid = field("pid").filter(|p| pid_ok(p));
+                let both = v.get("both").and_then(Value::as_bool);
                 match (pid, field("tag").and_then(unhex::<32>)) {
-                    (Some(p), Some(t)) if mac_ok(secret, &tag_msg(p), &t) => {
-                        Said::Yes(p.to_string())
+                    (Some(p), Some(t))
+                        if both.is_some() == self.back.is_some()
+                            && mac_ok(secret, &yes_msg(p, both), &t) =>
+                    {
+                        Said::Yes(p.to_string(), both == Some(true))
                     }
                     _ => Said::Bad,
                 }
@@ -452,9 +587,28 @@ pub struct Claimed {
     pub secret: [u8; 32],
     pub bid: String,
     pub at: Ipv4Addr,
+    /// Both directions were asked for: whether that bridge noted this one's.
+    pub both: Option<bool>,
 }
 
 impl Claimed {
+    /// This bridge's own pair for the one that made the link: it may read the list here and play. `back` is
+    /// what the claim said.
+    pub fn pair(&self, back: Back, name: String, made: u64) -> Pair {
+        Pair {
+            pid: back.pid,
+            secret: back_secret(&self.secret),
+            name,
+            bid: self.bid.clone(),
+            ip: self.at,
+            made,
+            stream: true,
+            via: None,
+            new: false,
+            back: None,
+        }
+    }
+
     /// What is stored. Only the address that proved itself: what else the link names is anybody's word
     /// (a home address is another machine's on another network).
     pub fn host(self, id: String, port: u16, name: String, added: u64) -> Host {
@@ -468,6 +622,7 @@ impl Claimed {
             alt: None,
             name,
             added,
+            pair: None,
         }
     }
 }
@@ -577,12 +732,13 @@ where
                 continue;
             };
             match (c.heard(status, &v), &c.host) {
-                (Said::Yes(pid), Some((who, _, secret))) => {
+                (Said::Yes(pid, both), Some((who, _, secret))) => {
                     return Ok(Claimed {
                         pid,
                         secret: *secret,
                         bid: who.hbid.clone(),
                         at: *to,
+                        both: c.back.is_some().then_some(both),
                     })
                 }
                 (Said::End(e), _) => return Err(Fail::End(e)),
@@ -622,6 +778,8 @@ pub mod tests {
         wrote: Vec<&'static str>,
         spend_fails: bool,
         save_fails: bool,
+        /// How many bridges it is connected to by a link.
+        linked: usize,
         mono: u64,
         now: u64,
     }
@@ -637,6 +795,7 @@ pub mod tests {
             wrote: vec![],
             spend_fails: false,
             save_fails: false,
+            linked: 0,
             mono: 0,
             now: T0 + 5,
         }
@@ -657,7 +816,7 @@ pub mod tests {
             let (code, v) = self.n.play_knock(
                 (self.mono, self.now),
                 ip(src),
-                &links,
+                (&links, self.linked),
                 &k,
                 |id| {
                     if spend_fails {
@@ -705,7 +864,7 @@ pub mod tests {
         let mut c = phone();
         let said = d.whole(&mut c, "127.0.0.1");
         std::mem::swap(&mut d.n, n);
-        let Said::Yes(pid) = said else {
+        let Said::Yes(pid, _) = said else {
             panic!("claimed")
         };
         (pid, c.host.unwrap().2)
@@ -725,6 +884,27 @@ pub mod tests {
         let body = format!(r#"{{"ip":"192.168.1.20","port":6683,"key":"{KEY}"}}"#);
         assert!(crate::remotes::parse_remote(body.as_bytes()).is_err());
         assert!(crate::remotes::parse_play(body.as_bytes()).is_ok());
+        let with = |more: &str| body.replace('}', &format!(",{more}}}"));
+        let pin = &KEY[1..];
+        let got =
+            crate::remotes::parse_play(with(&format!(r#""pin":"{pin}","both":true"#)).as_bytes());
+        let got = got.unwrap();
+        assert!(got.both && got.pin.as_deref() == Some(pin) && got.at.key == KEY);
+        for bad in [
+            r#""both":true"#.to_string(),
+            format!(r#""pin":"{pin}","both":1"#),
+            r#""pin":"3f9c""#.to_string(),
+            r#""pin":null"#.to_string(),
+            format!(r#""pin":"{pin}","x":1"#),
+        ] {
+            assert!(
+                crate::remotes::parse_play(with(&bad).as_bytes()).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            crate::remotes::parse_remote(with(&format!(r#""pin":"{pin}""#)).as_bytes()).is_err()
+        );
         let plain = body.replace(KEY, &KEY[1..]);
         assert!(crate::remotes::parse_play(plain.as_bytes()).is_err());
         assert_eq!(key_in_path(&format!("/guest/{KEY}/list")), Some(KEY));
@@ -735,13 +915,20 @@ pub mod tests {
 
     #[test]
     fn a_link_is_a_play_link_only_when_asked_for() {
-        assert_eq!(parse_new(b""), Some(false));
-        assert_eq!(parse_new(br#"{"play":false}"#), Some(false));
-        assert_eq!(parse_new(br#"{"play":true}"#), Some(true));
+        let play = |stream| Some(New::Play { stream });
+        assert_eq!(parse_new(b""), Some(New::Link));
+        assert_eq!(parse_new(br#"{"play":false}"#), Some(New::Link));
+        assert_eq!(parse_new(br#"{"play":true}"#), play(true));
+        assert_eq!(parse_new(br#"{"play":true,"stream":true}"#), play(true));
+        assert_eq!(parse_new(br#"{"play":true,"stream":false}"#), play(false));
         for bad in [
             &br#"{"play":1}"#[..],
             br#"{"play":"true"}"#,
             br#"{"play":true,"x":1}"#,
+            br#"{"play":true,"stream":1}"#,
+            br#"{"play":true,"stream":false,"x":1}"#,
+            br#"{"play":false,"stream":true}"#,
+            br#"{"stream":true}"#,
             br#"{}"#,
             b"true",
         ] {
@@ -820,7 +1007,15 @@ pub mod tests {
     #[test]
     fn knock_bodies_are_closed_and_fit_the_limit() {
         let mut d = desk();
-        let mut c = Claimer::new(KEY, GUEST, &"\u{1f600}".repeat(32)).unwrap();
+        let pin = pin_of(&d.n.public_key());
+        let long = Back {
+            port: 65535,
+            ..back()
+        };
+        let mut c = Claimer::new(KEY, GUEST, &"\u{1f600}".repeat(32))
+            .unwrap()
+            .pinned(Some(pin))
+            .both(Some(long));
         let k = c.knock();
         assert!(k.get("hpk").is_none(), "the host's key is not asked for");
         assert!(!k.to_string().contains(&KEY[1..]), "never the key itself");
@@ -853,7 +1048,7 @@ pub mod tests {
     fn the_first_right_reveal_makes_one_new_pair_that_may_play() {
         let mut d = desk();
         let mut c = phone();
-        let Said::Yes(pid) = d.whole(&mut c, HOME) else {
+        let Said::Yes(pid, _) = d.whole(&mut c, HOME) else {
             panic!("claimed")
         };
         assert_eq!(d.wrote, ["link", "pair"], "the link is spent first");
@@ -865,7 +1060,7 @@ pub mod tests {
         assert_eq!(p.secret, c.host.as_ref().unwrap().2, "both have one secret");
         // its answer was lost: the same reveal again, for a minute
         let (s, v) = d.hear(HOME, &c.reveal().unwrap());
-        assert_eq!(c.heard(s, &v), Said::Yes(pid.clone()));
+        assert_eq!(c.heard(s, &v), Said::Yes(pid.clone(), false));
         assert_eq!(d.n.data.pairs.len(), 1, "never a second pair");
         assert_eq!(d.wrote.len(), 2);
         d.mono += 60_001;
@@ -874,6 +1069,220 @@ pub mod tests {
         // a second device: told, and nothing changes
         assert_eq!(d.whole(&mut phone(), "192.168.1.34"), Said::End("used"));
         assert_eq!(d.n.data.pairs.len(), 1);
+    }
+
+    fn back() -> Back {
+        Back {
+            pid: "p0000abc".into(),
+            port: 6683,
+        }
+    }
+
+    /// A claim for both directions, of the bridge that made the link.
+    fn laptop(d: &Desk) -> Claimer {
+        let pin = pin_of(&d.n.public_key());
+        phone().pinned(Some(pin)).both(Some(back()))
+    }
+
+    fn pair_of(d: &Desk, i: usize) -> crate::nearby::Pair {
+        d.n.data.pairs[i].clone()
+    }
+
+    #[test]
+    fn one_claim_makes_both_directions_and_the_owner_starts_the_second() {
+        let mut d = desk();
+        let mut c = laptop(&d);
+        let Said::Yes(pid, true) = d.whole(&mut c, HOME) else {
+            panic!("claimed")
+        };
+        let p = pair_of(&d, 0);
+        assert!(p.stream && p.new && p.back == Some(back()));
+        // nothing to ask before the owner's word, in memory, in the file, or for the page
+        assert!(d.n.data.hosts.is_empty());
+        let file = d.n.data.file_bytes();
+        assert!(Data::parse_file(&file).unwrap() == d.n.data);
+        // the answer again is the same one
+        let (s, v) = d.hear(HOME, &c.reveal().unwrap());
+        assert_eq!(c.heard(s, &v), Said::Yes(pid.clone(), true));
+        // "seen" alone, as an older page says it: still nothing
+        assert_eq!(d.n.seen(&pid, |_| Ok::<(), ()>(())), Ok(true));
+        assert!(d.n.data.hosts.is_empty() && pair_of(&d, 0).back.is_some());
+        // a write that fails changes nothing
+        let id = || "a1b2c3d4".to_string();
+        assert!(d.n.mine(&pid, id(), 0, T0, |_| Err(())).is_err());
+        assert!(d.n.data.hosts.is_empty() && pair_of(&d, 0).back.is_some());
+        assert!(matches!(
+            d.n.mine("p0000000", id(), 0, T0, |_| Ok::<(), ()>(())),
+            Ok(false)
+        ));
+        assert!(matches!(
+            d.n.mine(&pid, id(), 0, T0, |_| Ok::<(), ()>(())),
+            Ok(true)
+        ));
+        let h = d.n.data.hosts[0].clone();
+        assert_eq!((h.ip, h.port, h.name.as_str()), (ip(HOME), 6683, "pocket"));
+        assert_eq!((h.pid.as_str(), h.pair.as_ref()), ("p0000abc", Some(&pid)));
+        assert!(pair_of(&d, 0).back.is_none() && !pair_of(&d, 0).new);
+        // once only
+        assert!(matches!(
+            d.n.mine(&pid, id(), 0, T0, |_| Ok::<(), ()>(())),
+            Ok(true)
+        ));
+        assert_eq!(d.n.data.hosts.len(), 1);
+        assert!(Data::parse_file(&d.n.data.file_bytes()).unwrap() == d.n.data);
+
+        // the claimer's side: its pair opens to what the maker signs, and to nothing of the first direction
+        let secret = c.host.as_ref().unwrap().2;
+        let got = Claimed {
+            pid: pid.clone(),
+            secret,
+            bid: HOST.into(),
+            at: ip("192.168.1.20"),
+            both: Some(true),
+        };
+        let mine = got.pair(back(), "DESK-PC".into(), T0);
+        assert!(mine.secret == h.secret && mine.secret != p.secret);
+        assert!(mine.stream && !mine.new && mine.back.is_none());
+        let mut laptop = Nearby::new(Data {
+            bid: GUEST.into(),
+            pairs: vec![mine],
+            ..Data::default()
+        })
+        .unwrap()
+        .0;
+        let n = "000102030405060708090a0b";
+        let mut asks = |secret: &[u8; 32]| {
+            let path = crate::nearby::list_path(secret, "p0000abc", n, None);
+            let m = path.rsplit_once("&m=").unwrap().1.to_string();
+            laptop.check_pair(5000, "p0000abc", (n, "", &m))
+        };
+        assert_eq!(asks(&p.secret), Err(404), "the other direction's key");
+        assert_eq!(asks(&h.secret), Ok(h.secret));
+    }
+
+    #[test]
+    fn a_claim_without_both_is_as_before() {
+        let mut d = desk();
+        let mut c = phone().both(Some(back()));
+        assert!(c.knock().get("both").is_none(), "never without the pin");
+        let k = c.knock();
+        let msg = [
+            &b"mote-play-knock-1"[..],
+            &c.own.pk,
+            &c.c,
+            GUEST.as_bytes(),
+            b"pocket",
+        ];
+        assert_eq!(k["m"], c.link.tag(&msg.concat()));
+        let (s, v) = d.hear(HOME, &k);
+        assert_eq!(c.heard(s, &v), Said::Open);
+        let (_, v) = d.hear(HOME, &c.reveal().unwrap());
+        assert_eq!(v.as_object().unwrap().len(), 4, "no word of it: {v}");
+        assert!(matches!(c.heard(200, &v), Said::Yes(_, false)));
+        assert!(pair_of(&d, 0).back.is_none());
+    }
+
+    #[test]
+    fn nobody_on_the_way_adds_takes_off_or_changes_the_other_direction() {
+        let mut d = desk();
+        let mut c = laptop(&d);
+        let (s, v) = d.hear(HOME, &c.knock());
+        assert_eq!(c.heard(s, &v), Said::Open);
+        let reveal = c.reveal().unwrap();
+        let without = |v: &Value| {
+            let mut v = v.clone();
+            v.as_object_mut().unwrap().remove("both");
+            v
+        };
+        let mut other = reveal.clone();
+        other["both"]["port"] = 7000.into();
+        for bad in [without(&reveal), other, without(&c.knock())] {
+            assert_eq!(d.hear(HOME, &bad).0, 404);
+        }
+        // onto a claim that did not ask
+        let mut plain = phone();
+        let mut more = plain.knock();
+        more["both"] = back().to_json();
+        assert_eq!(d.hear(HOME, &more).0, 404);
+        assert!(d.wrote.is_empty());
+        // the answer's word is signed as well
+        let (s, v) = d.hear(HOME, &reveal);
+        let mut no = v.clone();
+        no["both"] = false.into();
+        for bad in [no, without(&v)] {
+            assert_eq!(c.heard(s, &bad), Said::Bad);
+        }
+        assert!(matches!(c.heard(s, &v), Said::Yes(_, true)));
+        // and an answer for both means nothing to a claim for one
+        d.plays = vec![play(T0)];
+        let (s, v) = d.hear(HOME, &plain.knock());
+        assert_eq!(plain.heard(s, &v), Said::Open);
+        let (s, mut v) = d.hear(HOME, &plain.reveal().unwrap());
+        v["both"] = true.into();
+        assert_eq!(plain.heard(s, &v), Said::Bad);
+        for bad in [
+            json!(true),
+            json!({ "pid": "p0000abc" }),
+            json!({ "pid": "p0000abc", "port": 80 }),
+            json!({ "pid": "k0000abc", "port": 6683 }),
+            json!({ "pid": "p0000abc", "port": 6683, "ip": "192.168.1.9" }),
+        ] {
+            assert_eq!(Back::parse(&bad), None, "{bad}");
+        }
+    }
+
+    /// Somebody who read the link answers in place of the bridge that made it: with the pin nothing is
+    /// revealed to them, so nothing is given to them either.
+    #[test]
+    fn who_read_the_link_cannot_stand_in_for_its_bridge() {
+        let (d, mut thief) = (desk(), desk());
+        assert_ne!(pin_of(&d.n.public_key()), pin_of(&thief.n.public_key()));
+        let mut c = laptop(&d);
+        let (s, v) = thief.hear(HOME, &c.knock());
+        assert_eq!((s, &v["state"]), (200, &json!("open")));
+        assert_eq!(c.heard(s, &v), Said::Bad);
+        assert!(c.reveal().is_none());
+        // a claim one way takes the pin too
+        let mut c = phone().pinned(Some(pin_of(&d.n.public_key())));
+        let (s, v) = thief.hear(HOME, &c.knock());
+        assert_eq!(c.heard(s, &v), Said::Bad);
+    }
+
+    #[test]
+    fn the_other_direction_needs_a_place_and_an_address_to_ask() {
+        // eight bridges by a link already: one way, and said so
+        let mut d = desk();
+        d.linked = 8;
+        let mut c = laptop(&d);
+        assert!(matches!(d.whole(&mut c, HOME), Said::Yes(_, false)));
+        assert!(pair_of(&d, 0).back.is_none() && pair_of(&d, 0).stream);
+        // one that waits for the owner holds a place
+        let mut d = desk();
+        d.linked = 7;
+        for (i, want) in [(1u8, true), (2, false)] {
+            d.plays = vec![play(T0)];
+            let mut c = laptop(&d);
+            let said = d.whole(&mut c, &format!("192.168.1.{}", 40 + i));
+            assert!(matches!(said, Said::Yes(_, b) if b == want), "{i}");
+        }
+        // the place was taken meanwhile: the owner is told, and the pair waits on
+        let pid = pair_of(&d, 0).pid;
+        let id = || "a1b2c3d4".to_string();
+        let full = d.n.mine(&pid, id(), 8, T0, |_| Ok::<(), ()>(()));
+        assert!(matches!(full, Err(crate::nearby::AnswerErr::Full)));
+        assert!(pair_of(&d, 0).new && pair_of(&d, 0).back.is_some());
+        // this computer itself is no bridge to ask
+        let mut d = desk();
+        let mut c = laptop(&d);
+        assert!(matches!(d.whole(&mut c, "127.0.0.1"), Said::Yes(_, false)));
+    }
+
+    #[test]
+    fn a_link_may_be_for_the_list_only() {
+        let mut d = desk();
+        d.plays[0].stream = false;
+        assert!(matches!(d.whole(&mut phone(), HOME), Said::Yes(..)));
+        assert!(!pair_of(&d, 0).stream && pair_of(&d, 0).new);
     }
 
     #[test]
@@ -885,7 +1294,7 @@ pub mod tests {
             assert_eq!(c.heard(s, &v), Said::Open);
         }
         let (s, v) = d.hear("192.168.1.34", &b.reveal().unwrap());
-        assert!(matches!(b.heard(s, &v), Said::Yes(_)));
+        assert!(matches!(b.heard(s, &v), Said::Yes(..)));
         let (s, v) = d.hear(HOME, &a.reveal().unwrap());
         assert_eq!(a.heard(s, &v), Said::End("used"));
         assert_eq!(d.n.data.pairs.len(), 1);
@@ -894,7 +1303,7 @@ pub mod tests {
     #[test]
     fn an_existing_pair_is_never_replaced_whatever_id_is_claimed() {
         let mut d = desk();
-        assert!(matches!(d.whole(&mut phone(), HOME), Said::Yes(_)));
+        assert!(matches!(d.whole(&mut phone(), HOME), Said::Yes(..)));
         let old = d.n.data.pairs[0].clone();
         d.plays.push(Play {
             id: "k0000002".into(),
@@ -902,7 +1311,7 @@ pub mod tests {
             ..play(T0)
         });
         let mut again = Claimer::new(&d.plays[1].key, GUEST, "pocket").unwrap();
-        assert!(matches!(d.whole(&mut again, HOME), Said::Yes(_)));
+        assert!(matches!(d.whole(&mut again, HOME), Said::Yes(..)));
         assert_eq!(d.n.data.pairs.len(), 2, "beside it");
         assert!(d.n.data.pairs[0] == old, "untouched");
         assert_ne!(d.n.data.pairs[1].secret, old.secret);
@@ -940,7 +1349,7 @@ pub mod tests {
         assert!(d.wrote.is_empty());
         // after the claim the replayer gets what the winner got, which says nothing without its key
         let (s, v) = d.hear(HOME, &reveal);
-        let Said::Yes(_) = c.heard(s, &v) else {
+        let Said::Yes(..) = c.heard(s, &v) else {
             panic!("claimed")
         };
         assert_eq!(d.hear(HOME, &reveal), (s, v));
@@ -981,7 +1390,7 @@ pub mod tests {
         assert_eq!(d.whole(&mut c, HOME), Said::Failed);
         assert!(d.n.data.pairs.is_empty());
         d.spend_fails = false;
-        assert!(matches!(d.whole(&mut phone(), HOME), Said::Yes(_)));
+        assert!(matches!(d.whole(&mut phone(), HOME), Said::Yes(..)));
         // the pair could not be stored (or the bridge ended here): spent, and no pair
         let mut d = desk();
         d.save_fails = true;
@@ -1004,7 +1413,7 @@ pub mod tests {
         d.n.data.blocked.clear();
         let mut me = Claimer::new(KEY, HOST, "x").unwrap();
         assert_eq!(d.whole(&mut me, HOME), Said::End("no"), "this bridge's id");
-        assert!(matches!(d.whole(&mut phone(), HOME), Said::Yes(_)));
+        assert!(matches!(d.whole(&mut phone(), HOME), Said::Yes(..)));
         let one = d.n.data.pairs[0].clone();
         d.plays = vec![play(T0)];
         for i in 1..MAX_PAIRS {
@@ -1030,7 +1439,7 @@ pub mod tests {
             bad(&format!("192.168.1.{}", 40 + i), &mut d);
         }
         // the MAC goes first: a right one passes from the same address, with every limit reached
-        assert!(matches!(d.whole(&mut phone(), HOME), Said::Yes(_)));
+        assert!(matches!(d.whole(&mut phone(), HOME), Said::Yes(..)));
         // and the limit for four-digit knocks is as it was
         assert_eq!(d.n.knocks_counted(), 0);
     }
@@ -1062,7 +1471,7 @@ pub mod tests {
         let mut bad = v.clone();
         bad["pid"] = json!("p0000000");
         assert_eq!(c.heard(s, &bad), Said::Bad);
-        assert!(matches!(c.heard(s, &v), Said::Yes(_)));
+        assert!(matches!(c.heard(s, &v), Said::Yes(..)));
         for (code, want) in [
             (400, Said::Refused),
             (403, Said::Refused),

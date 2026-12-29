@@ -247,7 +247,7 @@ pub fn name_ok(s: &str) -> bool {
     s.chars().count() <= MAX_NAME && !s.chars().any(char::is_control)
 }
 
-fn port_in_range(p: u64) -> Option<u16> {
+pub(crate) fn port_in_range(p: u64) -> Option<u16> {
     (1024..=65535)
         .contains(&p)
         .then_some(p as u16)
@@ -264,13 +264,36 @@ pub fn parse_remote(body: &[u8]) -> Result<NewRemote, String> {
     )
 }
 
-/// The same body for a play link (`POST /remotes/play`), and only for one.
-pub fn parse_play(body: &[u8]) -> Result<NewRemote, String> {
-    parse_link(
-        body,
+/// `POST /remotes/play`: the same body for a play link, and only for one. `pin`, optional: which bridge made it
+/// (`playlink::pin_of`). `both`: that one may see this bridge's list and play from it too, only beside a `pin`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPlay {
+    pub at: NewRemote,
+    pub pin: Option<String>,
+    pub both: bool,
+}
+
+pub fn parse_play(body: &[u8]) -> Result<NewPlay, String> {
+    let mut v: Value = serde_json::from_slice(body).map_err(|_| "body must be JSON")?;
+    let mut take = |k: &str| v.as_object_mut().and_then(|m| m.remove(k));
+    let pin = match take("pin") {
+        None => None,
+        Some(Value::String(s)) if crate::share::key_ok(&s) => Some(s),
+        Some(_) => return Err("pin must be 32 lowercase hex characters".into()),
+    };
+    let both = match take("both") {
+        None => false,
+        Some(b) => b.as_bool().ok_or("both must be true or false")?,
+    };
+    if both && pin.is_none() {
+        return Err("both needs the pin of the bridge that made the code".into());
+    }
+    let at = parse_link(
+        &serde_json::to_vec(&v).unwrap_or_default(),
         crate::playlink::key_ok,
         "key must be p and 32 lowercase hex characters",
-    )
+    )?;
+    Ok(NewPlay { at, pin, both })
 }
 
 fn parse_link(body: &[u8], key_ok: fn(&str) -> bool, not_a_key: &str) -> Result<NewRemote, String> {
@@ -1515,6 +1538,7 @@ mod tests {
             alt: None,
             name: "DESK".into(),
             added: 0,
+            pair: None,
         };
         let t = std::time::Instant::now();
         let got = fetch_sealed(Scope::TestLoopback, &h, None, None, ms(300)).await;
