@@ -55,6 +55,8 @@ const ANSWER: Duration = Duration::from_secs(5);
 const SILENT: u64 = 120_000;
 /// One that takes the connection and says nothing about the file is given up sooner. In its line a file may wait.
 const UNHEARD: u64 = 60_000;
+/// Before that: a place among the sources and the connection, as long as `NetGate::source` allows for both.
+const UNASKED: u64 = 50_000;
 /// A sign-in that is not answered for so long is given up, and after so many nobody tries it again by himself.
 const NO_ANSWER: u64 = 30_000;
 const SILENCES: u32 = 3;
@@ -2533,13 +2535,14 @@ impl Net {
             .and_then(|x| x.remote(i))
             .ok_or("gone")?;
         let (me, key) = (Arc::downgrade(self), h.to_string());
-        let heard = Arc::new(AtomicU64::new(self.ms()));
+        let heard = Arc::new(AtomicU64::new(self.ms() + UNASKED));
         let (said, line) = (heard.clone(), self.facts(n).line);
         let ev = Events(Box::new(move |t| {
             if let Some(me) = me.upgrade() {
                 let waits = line && matches!(t, Turn::Queued(_));
                 said.store(if waits { u64::MAX } else { me.ms() }, Ordering::Relaxed);
                 match t {
+                    Turn::Asked => {}
                     Turn::Queued(p) => me.turned(&key, i, job, "queued", p),
                     Turn::Started => me.turned(&key, i, job, "fetching", None),
                 }

@@ -147,6 +147,8 @@ impl<T> Rows<T> {
 }
 
 pub enum Turn {
+    /// The question about it went out: from now on an answer is waited for.
+    Asked,
     /// In their line, at this place when they say it.
     Queued(Option<u32>),
     Started,

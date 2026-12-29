@@ -227,6 +227,7 @@ impl Driver for Example {
         let who = f.source.clone();
         Box::pin(async move {
             let mut r = self.ask(&who, ask).await?;
+            ev.say(Turn::Asked);
             while let Some(v) = line(&mut r).await? {
                 if let Some(e) = wrong(&v) {
                     return Err(e);
