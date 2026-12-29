@@ -354,7 +354,11 @@ mod tests {
             suspect: None,
         });
         let g = Gate::with(
-            Loaded::Set(Record { stop: false, hold }),
+            Loaded::Set(Record {
+                stop: false,
+                hold,
+                ask: false,
+            }),
             &Settings::default(),
         );
         assert!(matches!(go(&g, &to).await, Err(NoStream::Gate(_))));
@@ -387,6 +391,18 @@ mod tests {
         g.vpn_there(false);
         assert!(matches!(go(&g, &to).await, Err(NoStream::Gate(_))));
         nobody(&l).await;
+    }
+
+    #[tokio::test]
+    async fn in_a_new_installation_it_waits_for_the_choice() {
+        let (l, to) = here().await;
+        let g = Gate::unasked();
+        assert_eq!(g.streams(Purpose::Net), (false, "closed"));
+        assert!(matches!(go(&g, &to).await, Err(NoStream::Gate(_))));
+        nobody(&l).await;
+        // as good as "go on without" here
+        g.stop(false);
+        assert!(go(&g, &to).await.is_ok());
     }
 
     #[tokio::test]

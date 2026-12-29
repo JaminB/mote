@@ -14,7 +14,7 @@ describe('plugin-net: checking a request', () => {
   it('refuses everything but https to a declared host on the default port', () => {
     const cases = {
       'http://archive.org/': 'only https', 'https://u:p@archive.org/': 'credentials', 'https://archive.org:8443/': 'default https port',
-      'https://evil.org/': 'not one of', 'https://127.0.0.1/': 'not one of', 'https://localhost/': 'not one of', 'https://[::1]/': 'not one of',
+      'https://evil.org/': 'not one of', 'https://127.0.0.1/': 'not one of', 'http://127.0.0.1:6683/token/gate': 'only https', 'https://127.0.0.1:6683/token/gate': 'default https port', 'https://localhost/': 'not one of', 'https://[::1]/': 'not one of',
       'https://archive.org.evil.org/': 'not one of', 'https://2130706433/': 'not one of', 'file:///etc/passwd': 'only https', 'nope': 'not a valid url'
     }
     for (const [url, why] of Object.entries(cases)) expect(() => checkRequest({ url }, HOSTS), url).toThrow(why)

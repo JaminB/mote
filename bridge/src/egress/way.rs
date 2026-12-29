@@ -24,6 +24,8 @@ pub enum Why {
     Stopped,
     /// The record cannot be read, is newer than this bridge, or is gone while its witness stands.
     Unreadable,
+    /// A new installation: how torrents connect is still to be chosen.
+    Choose,
     /// Nothing certain yet: no look, an old one, or not enough of them in agreement.
     Starting,
     VpnGone,
@@ -49,6 +51,7 @@ impl Why {
         match self {
             Why::Stopped => "stopped",
             Why::Unreadable => "unreadable",
+            Why::Choose => "choose",
             Why::Starting => "starting",
             Why::VpnGone => "vpn-gone",
             Why::VpnAside => "vpn-aside",
@@ -133,6 +136,9 @@ pub fn decide(f: &Facts) -> Way {
     };
     if record.stop {
         return Way::Closed(Why::Stopped);
+    }
+    if record.ask {
+        return Way::Closed(Why::Choose);
     }
     match &record.hold {
         // nothing else is read here: whoever asked for nothing waits for nothing
@@ -225,6 +231,7 @@ fn ms(d: std::time::Duration) -> u64 {
 struct Rules {
     upkeep_held: bool,
     plugins_held: bool,
+    choose_holds_plugins: bool,
     own_motes_held: bool,
     stop_holds_upkeep: bool,
     bound_v6: bool,
@@ -235,6 +242,7 @@ struct Rules {
 const RULES: Rules = Rules {
     upkeep_held: rules::UPKEEP_HELD,
     plugins_held: rules::PLUGINS_HELD,
+    choose_holds_plugins: rules::CHOOSE_HOLDS_PLUGINS,
     own_motes_held: rules::OWN_MOTES_HELD,
     stop_holds_upkeep: rules::STOP_HOLDS_UPKEEP,
     bound_v6: rules::BOUND_V6,
@@ -272,7 +280,9 @@ pub fn policy(who: Purpose, way: &Way) -> Route {
 fn policy_by(r: &Rules, who: Purpose, way: &Way) -> Route {
     let held = match who {
         Purpose::Torrent | Purpose::Net => true,
-        Purpose::Plugin => r.plugins_held,
+        Purpose::Plugin => {
+            r.plugins_held && (r.choose_holds_plugins || *way != Way::Closed(Why::Choose))
+        }
         Purpose::Own => r.own_motes_held,
         Purpose::Upkeep => {
             r.upkeep_held || (r.stop_holds_upkeep && *way == Way::Closed(Why::Stopped))
@@ -458,7 +468,20 @@ mod tests {
     }
 
     fn set(stop: bool, hold: Hold) -> Loaded {
-        Loaded::Set(Record { stop, hold })
+        Loaded::Set(Record {
+            stop,
+            hold,
+            ask: false,
+        })
+    }
+
+    /// A new installation.
+    fn asked(stop: bool) -> Loaded {
+        Loaded::Set(Record {
+            stop,
+            hold: Hold::Off,
+            ask: true,
+        })
     }
 
     fn vpn() -> Hold {
@@ -716,6 +739,7 @@ mod tests {
         for h in holds {
             records.extend([set(false, h.clone()), set(true, h)]);
         }
+        records.extend([asked(false), asked(true)]);
         let mut ways = vec![
             Way::Direct,
             Way::Bound(a()),
@@ -795,6 +819,7 @@ mod tests {
                 Loaded::None => &Hold::Off,
                 Loaded::Unreadable(_) => return assert!(got == Way::Closed(Why::Unreadable)),
                 Loaded::Set(r) if r.stop => return assert!(got == Way::Closed(Why::Stopped)),
+                Loaded::Set(r) if r.ask => return assert!(got == Way::Closed(Why::Choose)),
                 Loaded::Set(r) => &r.hold,
             };
             match (&got, hold) {
@@ -854,7 +879,8 @@ mod tests {
     fn loaded_none_is_direct() {
         // and so is a record that holds nothing, with whatever look, proxy and way before: `off_never_waits`
         walk(|f| {
-            let off = matches!(f.record, Loaded::Set(r) if !r.stop && r.hold == Hold::Off);
+            let off =
+                matches!(f.record, Loaded::Set(r) if !r.stop && !r.ask && r.hold == Hold::Off);
             if off || *f.record == Loaded::None {
                 assert!(decide(f) == Way::Direct);
             }
@@ -985,6 +1011,32 @@ mod tests {
         Purpose::Own,
         Purpose::Upkeep,
     ];
+
+    #[test]
+    fn choose_refuses_torrents_and_nets_not_plugins() {
+        let choose = Way::Closed(Why::Choose);
+        let held = Route::Refuse(Why::Choose);
+        for who in WHO {
+            let peers = matches!(who, Purpose::Torrent | Purpose::Net);
+            let want = if peers { held } else { Route::Plain };
+            assert_eq!(policy(who, &choose), want, "{who:?}");
+        }
+        let turned = Rules {
+            choose_holds_plugins: true,
+            ..RULES
+        };
+        assert_eq!(policy_by(&turned, Purpose::Plugin, &choose), held);
+    }
+
+    /// Made as one that nothing holds, so that "go on without" opens it as it is.
+    #[test]
+    fn a_session_before_the_choice_is_shut() {
+        let (choose, s) = (Way::Closed(Why::Choose), Settings::default());
+        let shut = engine_opts(&choose, &Hold::Off, None, None, &s);
+        assert!(!shut.open);
+        let open = engine_opts(&Way::Direct, &Hold::Off, None, None, &s);
+        assert!(open == EngineOpts { open: true, ..shut });
+    }
 
     #[test]
     fn policy_table() {

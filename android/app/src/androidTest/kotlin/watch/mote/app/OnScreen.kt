@@ -36,6 +36,12 @@ abstract class Screen {
     }
   }
 
+  /** The real bridge of a new installation starts no torrent, and the page opens none, before it is chosen how they connect. */
+  protected fun goOnWithout() {
+    val way = later("fetch(`http://127.0.0.1:\${moteHost.port}/\${moteHost.token}/gate`, { method: 'PUT', body: '{\"off\":true}' }).then(r => r.json()).then(g => g.way || g.error)")
+    if (way != "\"direct\"") throw AssertionError("the choice was not taken: $way")
+  }
+
   /** The value of an expression, as JSON. */
   protected fun now(js: String): String {
     val done = CountDownLatch(1)
