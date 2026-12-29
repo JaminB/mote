@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, holdQuestion, offerWords, holdSeen, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody } from '../js/gate.js'
+import { GATE_TEXT, gateOf, gateModel, markOf, adviceOf, whyWords, holdQuestion, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody } from '../js/gate.js'
 
 const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
 const ALL = { stop: true, vpn: true, proxy: true, ask: false, why: null }
@@ -68,6 +68,13 @@ describe('what the browser itself may do', () => {
     expect(mayGoDirect('plugin')).toBe(true); expect(mayGoDirect('plugin', { bridge: true })).toBe(true)
     for (const what of ['torrent', 'plugin']) for (const bridge of [true, false]) expect(mayGoDirect(what, { held: true, bridge })).toBe(false)
     expect(mayGoDirect('other')).toBe(false)
+  })
+})
+
+describe('what the page says while it holds back', () => {
+  it('without a bridge, and beside one that knows no gate; else nothing', () => {
+    expect(heldNote({ held: true, bridge: false, older: false })).toBe('away'); expect(heldNote({ held: true, bridge: false, older: true })).toBe('away'); expect(heldNote({ held: true, bridge: true, older: true })).toBe('older')
+    expect(heldNote({ held: true, bridge: true, older: false })).toBeNull(); for (const bridge of [true, false]) for (const older of [true, false]) expect(heldNote({ held: false, bridge, older })).toBeNull()
   })
 })
 
@@ -187,7 +194,92 @@ describe('what the page sends', () => {
   })
 })
 
+describe('whose answer counts, and what is remembered of it', () => {
+  const mine = { port: '50100', token: 'a'.repeat(32) }; const other = { port: '50200', token: 'b'.repeat(32) }
+  const store = new Map(); const made = []; let bridge; let answer; let moved
+  beforeEach(async () => {
+    store.clear(); made.length = 0; moved = 0; store.set('mote:bridge', JSON.stringify(mine))
+    vi.stubGlobal('localStorage', { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) })
+    vi.stubGlobal('location', { protocol: 'https:', hostname: 'mote.watch' })
+    vi.stubGlobal('EventSource', class { constructor (url) { made.push(this); this.url = url; this.readyState = 0 } close () {} })
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(answer)))
+    vi.resetModules(); bridge = await import('../js/bridge.js'); bridge.onGate(() => { moved++ })
+    const look = bridge.probe(); made[0].onopen(); await look
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+  const says = x => made[0].onmessage({ data: JSON.stringify(x) })
+  const HELD = { way: 'vpn', why: null, n: 2 }; const OPEN = { way: 'direct', why: null, n: 3 }
+
+  it('a bridge of today writes nothing', async () => {
+    says({}); says({ _lib: 3, ['c'.repeat(40)]: { peers: 1 } }); answer = { version: '0.10.2', settings: {} }; await bridge.info(); await bridge.state()
+    expect([bridge.held(), moved, [...store.keys()]]).toEqual([false, 0, ['mote:bridge']])
+  })
+  it('the stream, /state and /bridge all say it, and all lift it', async () => {
+    says({ _gate: HELD }); expect([bridge.held(), store.get(GATE_KEY)]).toEqual([true, '1']); says({ _gate: OPEN }); expect(bridge.held()).toBe(false)
+    says({ gate: HELD }); expect(bridge.held()).toBe(true); says({ gate: OPEN }); expect(bridge.held()).toBe(false)
+    expect([bridge.live('_gate'), bridge.live('gate')]).toEqual([null, null]) // no torrent
+    for (const ask of [bridge.info, bridge.state]) {
+      answer = { gate: raw({ way: 'closed', why: 'starting' }) }; expect(await ask()).toEqual(answer); expect(bridge.held()).toBe(true)
+      for (const x of [{}, { gate: null }, { gate: { way: 'direct' } }]) { answer = x; await ask(); expect(bridge.held()).toBe(true) }
+      answer = { gate: raw() }; await ask(); expect(bridge.held()).toBe(false)
+    }
+    expect(moved).toBe(8)
+  })
+  it('no link, new pairing or older bridge takes it away', () => {
+    says({ _gate: HELD }); bridge.pair(other.port, other.token); bridge.restorePairing(null); bridge.forgetPairing(); says({ _gate: OPEN }); expect(bridge.held()).toBe(true)
+  })
+  it('a bridge from before the gate is told by a whole /state without any, for this connection only, and lifts nothing', async () => {
+    store.set(GATE_KEY, '1'); expect(bridge.knowsNoGate()).toBe(false)
+    for (const x of [{}, { torrents: [], gate: null }, { torrents: [], gate: { way: 'new' } }, { torrents: [], gate: 'x' }]) { answer = x; await bridge.state(); expect(bridge.knowsNoGate(), JSON.stringify(x)).toBe(false) }
+    answer = { torrents: [] }; await bridge.state(); expect(bridge.knowsNoGate()).toBe(false) // it has said something of one
+    let look = bridge.probe(); made.at(-1).onopen(); await look; made[0] = made.at(-1)
+    answer = { settings: {} }; await bridge.info(); expect(bridge.knowsNoGate()).toBe(false)
+    answer = { torrents: [] }; await bridge.state(); expect([bridge.knowsNoGate(), bridge.held(), moved]).toEqual([true, true, 1]); await bridge.state(); expect(moved).toBe(1)
+    made.at(-1).onmessage({ data: '{"_gate":{}}' }); expect(bridge.knowsNoGate()).toBe(false)
+    const late = bridge.state(); look = bridge.probe(); made.at(-1).onopen(); await look; await late; expect(bridge.knowsNoGate()).toBe(false) // an answer of the connection before says nothing of this one
+    await bridge.state(); expect(bridge.knowsNoGate()).toBe(true); made.at(-1).onmessage({ data: '{"_gate":{}}' }); expect(bridge.knowsNoGate()).toBe(false)
+    answer = { torrents: [], gate: { way: 'vpn', why: null, n: 1 } }; await bridge.state(); expect(bridge.knowsNoGate()).toBe(false)
+  })
+  it('the bridge is updated while the page is open: a new stream, and the page is told that it is older no more', async () => {
+    store.set(GATE_KEY, '1'); answer = { torrents: [] }; await bridge.state(); expect([bridge.knowsNoGate(), moved]).toEqual([true, 1])
+    const look = bridge.probe(); made.at(-1).onopen(); await look; expect([bridge.knowsNoGate(), moved]).toEqual([true, 1]) // not before it has answered
+    made.at(-1).onmessage({ data: JSON.stringify({ _gate: HELD }) }); expect([bridge.knowsNoGate(), bridge.held(), moved]).toEqual([false, true, 2])
+  })
+  it('an older bridge answers on a stream the browser opened again by itself: the page is told', async () => {
+    says({ _gate: HELD }); expect(moved).toBe(1); answer = { torrents: [] }; await bridge.state(); expect([bridge.knowsNoGate(), moved]).toEqual([false, 1])
+    made[0].onerror(); made[0].onopen(); await bridge.state(); expect([bridge.knowsNoGate(), bridge.held(), moved]).toEqual([true, true, 2])
+  })
+  it('another address starts afresh', async () => {
+    store.set(GATE_KEY, '1'); answer = { torrents: [] }; await bridge.state(); expect(bridge.knowsNoGate()).toBe(true)
+    bridge.pair(other.port, other.token); const look = bridge.probe(); made.at(-1).onopen(); await look; expect(bridge.knowsNoGate()).toBe(false)
+  })
+  it('a tab that is still on another bridge does not count', () => {
+    store.set('mote:bridge', JSON.stringify(other)); says({ _gate: HELD }); expect(bridge.held()).toBe(false)
+    store.set(GATE_KEY, '1'); says({ _gate: OPEN }); expect(bridge.held()).toBe(true)
+  })
+  it('an answer to the pairing before does not count', async () => {
+    answer = { gate: raw({ stop: true }) }; const late = bridge.info(); bridge.forgetPairing(); await late; expect(bridge.held()).toBe(false)
+  })
+})
+
 describe('where it is used', () => {
+  it('only a whole answer and the owner\'s press take the mark away', () => {
+    const src = Object.fromEntries(readdirSync('js').filter(f => f.endsWith('.js')).map(f => [f, readFileSync('js/' + f, 'utf8')])); const count = (f, re) => (src[f].match(re) || []).length; const having = re => Object.keys(src).filter(f => re.test(src[f]))
+    expect(having(/mote:gate/)).toEqual(['gate.js']); expect(having(/\bGATE_KEY\b/)).toEqual(['bridge.js', 'gate.js']); expect(having(/\bgateMemory\(/)).toEqual(['bridge.js'])
+    expect(count('bridge.js', /\bGATE_KEY\b/g)).toBe(2) // the import, and what another tab wrote
+    expect(count('bridge.js', /\bgate\.drop\(/g)).toBe(1); expect(count('bridge.js', /\bgate\.hear\(/g)).toBe(1); expect(having(/localStorage\.clear\(/)).toEqual([])
+    expect(having(/\bdropGate\b/)).toEqual(['app.js', 'bridge.js', 'engine.js']); expect(count('app.js', /\bdropGate\b/g)).toBe(1); expect(count('engine.js', /\bdropGate\b/g)).toBe(1); expect(count('bridge.js', /\bdropGate\b/g)).toBe(1)
+    const from = src['app.js'].indexOf('function goWithout ('); expect(src['app.js'].slice(from, src['app.js'].indexOf('\n}\n', from))).toMatch(/run: \(\) => \{ engine\.dropGate\(\)/)
+  })
+  it('nothing in the page asks for a plugin past it, and one place makes the client', () => {
+    const app = readFileSync('js/app.js', 'utf8'); const part = (from, to) => { const i = app.indexOf(from); expect(i, from).toBeGreaterThan(0); return app.slice(i, app.indexOf(to, i)) }
+    expect(part('function pluginDeps ()', 'lib: {')).toContain('fetch: goDirect }')
+    expect(part('function fillPluginImages', '\n}\n')).not.toMatch(/(?<!Plugins\.)\bfetch\(/)
+    expect(part('async function repoFetch', '\n}\n')).toContain('await (loop ? fetch : goDirect)(url')
+    expect(part('async function repoFetch', '\n}\n')).not.toMatch(/(?<!Plugins\.)\bfetch\(/)
+    const files = readdirSync('js').filter(f => f.endsWith('.js'))
+    expect(files.filter(f => readFileSync('js/' + f, 'utf8').includes('new WebTorrent('))).toEqual(['engine.js'])
+  })
   it('no remote and no plugin code has it', () => {
     const src = f => readFileSync(f, 'utf8')
     const files = [...readdirSync('js').filter(f => /^(plugin|pad)-/.test(f)).map(f => 'js/' + f), 'remote/remote.js']
