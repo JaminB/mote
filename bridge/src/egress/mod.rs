@@ -34,6 +34,7 @@ mod sample_windows;
 mod socks;
 #[cfg(test)]
 mod sources;
+mod stream;
 mod tamper;
 mod tie;
 #[allow(dead_code)]
@@ -47,4 +48,6 @@ pub use ask::{own_computer, parse_ask, Ask, No, BODY_LIMIT};
 pub use gate::{follow, opens, said, Gate, GateErr, Made, Place, CAN};
 pub use http::{own_client, tls, NoDns};
 pub use names::places;
+#[allow(unused_imports)] // until the layer dials (net/)
+pub use stream::{Dest, Never, NoStream, Stream};
 pub use way::{Pass, Purpose};
