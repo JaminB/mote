@@ -1,6 +1,18 @@
 // The watch's decisions: is the chosen connection there, and does Mote's traffic go through it? Pure.
+//
+// A look (`Sample`) holds what the system says of its adapters, and for each address in `rules::PROBES_*` which way a
+// socket of this process would leave. "Through" is said only when every sign is there, one by one: what is missing,
+// doubtful or shared with another adapter is one of the other three, and all of those are closed.
 
-use std::net::Ipv4Addr;
+use super::rules::{ASIDE_CLOSES, MAC_FOLLOW_TUNNEL, PROBES_V4, PROBES_V6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Os {
+    Windows,
+    Linux,
+    Mac,
+}
 
 /// What sort of connection an adapter is, as far as the system says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +53,44 @@ pub struct AdapterId {
     pub kind: Kind,
 }
 
+/// One look.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sample {
+    pub ifaces: Vec<IfaceNow>,
+    /// Plain sockets: the way the system sends.
+    pub routes: Vec<Probe>,
+    /// Sockets tied to the chosen adapter, as the engine's are. None while nothing is held.
+    pub tied: Vec<Probe>,
+}
+
+/// An adapter, as it is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IfaceNow {
+    pub id: Option<String>,
+    pub name: String,
+    pub descr: Option<String>,
+    pub index: u32,
+    pub kind: Kind,
+    pub up: bool,
+    pub v4: Vec<Ipv4Addr>,
+    pub v6: Vec<Ipv6Addr>,
+}
+
+/// A socket pointed at `to`. Nothing was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Probe {
+    pub to: IpAddr,
+    pub got: Got,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Got {
+    /// `index`: the adapter's number where the system said it, else 0. Two VPNs may give out the same address.
+    Left { local: IpAddr, index: u32 },
+    /// The socket could not be connected.
+    NoAnswer,
+}
+
 /// The chosen adapter as it is now, with what a socket is tied to. Two that differ in anything are two ties.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adapter {
@@ -65,9 +115,826 @@ pub enum Verdict {
     Unclear,
 }
 
+/// Why this computer seems to send through a VPN.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reason {
+    pub name: String,
+    pub kind: Kind,
+}
+
+/// A connection the owner may choose. The page gets a name made for this run in place of `who.id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub who: AdapterId,
+    /// Why it cannot be held to, though it is a way out.
+    pub no: Option<NoUse>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoUse {
+    Ipv6Only,
+}
+
+impl IfaceNow {
+    pub fn who(&self) -> AdapterId {
+        AdapterId {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            descr: self.descr.clone(),
+            kind: self.kind,
+        }
+    }
+
+    fn has(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(a) => self.v4.contains(&a),
+            IpAddr::V6(a) => self.v6.contains(&a),
+        }
+    }
+}
+
+/// Does `now` count as the chosen connection? On Windows also one made anew, which has another id: `find` takes that
+/// only when the id itself is nowhere.
+pub fn same(chosen: &AdapterId, now: &IfaceNow, os: Os) -> bool {
+    match os {
+        Os::Windows => {
+            let id = chosen.id.is_some() && chosen.id == now.id;
+            id || (chosen.name == now.name && chosen.descr.is_some() && chosen.descr == now.descr)
+        }
+        // the name is all there is. Another VPN's `tun0` of the same kind counts too, and the docs say so
+        Os::Linux => chosen.name == now.name && chosen.kind == now.kind,
+        Os::Mac => chosen.name == now.name,
+    }
+}
+
+/// The chosen connection in a look, up or not.
+fn find<'a>(chosen: &AdapterId, s: &'a Sample, os: Os) -> Option<&'a IfaceNow> {
+    let its = |i: &&IfaceNow| same(chosen, i, os);
+    match os {
+        Os::Windows => {
+            let by_id = |i: &&IfaceNow| chosen.id.is_some() && chosen.id == i.id;
+            s.ifaces.iter().find(by_id).or(s.ifaces.iter().find(its))
+        }
+        Os::Linux => s.ifaces.iter().find(its),
+        Os::Mac => {
+            // the system has tunnels of its own, without an IPv4 address, and may give one of them the old number
+            let there = s.ifaces.iter().find(|i| its(i) && !i.v4.is_empty());
+            there.or_else(|| the_one_tunnel(chosen, s))
+        }
+    }
+}
+
+/// On macOS a tunnel gets a new number at each connect. With one tunnel only, and all going through it, it counts as
+/// the chosen one; with two nobody can tell.
+fn the_one_tunnel<'a>(chosen: &AdapterId, s: &'a Sample) -> Option<&'a IfaceNow> {
+    let tunnel = |i: &&IfaceNow| i.kind == Kind::Tunnel && i.up && !i.v4.is_empty();
+    let mut all = s.ifaces.iter().filter(tunnel);
+    let one = all.next()?;
+    let alone = all.next().is_none();
+    (MAC_FOLLOW_TUNNEL && chosen.kind == Kind::Tunnel && alone && carries(one, &V4, s))
+        .then_some(one)
+}
+
+/// Whose way a socket went.
+#[derive(Debug, PartialEq)]
+enum Went<'a> {
+    His,
+    Other(Option<&'a IfaceNow>),
+    /// By an address that two adapters have.
+    Unsure,
+    /// It got no way out, or was not asked.
+    Nowhere,
+}
+
+fn went<'a>(to: IpAddr, probes: &[Probe], him: &IfaceNow, all: &'a [IfaceNow]) -> Went<'a> {
+    // one that was not asked is no sign either
+    let got = probes.iter().find(|p| p.to == to).map(|p| p.got);
+    let Some(Got::Left { local, index }) = got else {
+        return Went::Nowhere;
+    };
+    let told = |i: &&IfaceNow| index == 0 || i.index == index;
+    let mut owners = all.iter().filter(|i| i.up && i.has(local)).filter(told);
+    let is_him = |i: &IfaceNow| std::ptr::eq(i, him);
+    match (owners.next(), owners.next()) {
+        (Some(one), None) if is_him(one) => Went::His,
+        (Some(one), None) => Went::Other(Some(one)),
+        (Some(_), Some(_)) => Went::Unsure,
+        // an address that nobody has, or not the one the number says
+        (None, _) => Went::Other(
+            all.iter()
+                .find(|i| index != 0 && i.index == index && !is_him(i)),
+        ),
+    }
+}
+
+const V4: [IpAddr; 2] = [IpAddr::V4(PROBES_V4[0]), IpAddr::V4(PROBES_V4[1])];
+const V6: [IpAddr; 2] = [IpAddr::V6(PROBES_V6[0]), IpAddr::V6(PROBES_V6[1])];
+
+fn carries(i: &IfaceNow, to: &[IpAddr; 2], s: &Sample) -> bool {
+    let his = |to: &IpAddr| went(*to, &s.routes, i, &s.ifaces) == Went::His;
+    i.up && to.iter().all(his)
+}
+
+/// IPv6 decides nothing: under a hold Mote sends none.
+pub fn judge(chosen: &AdapterId, s: &Sample, os: Os) -> Verdict {
+    judge_by(ASIDE_CLOSES, chosen, s, os)
+}
+
+/// Without `aside_closes` it is enough that the tied sockets leave by it, wherever the system sends the others.
+fn judge_by(aside_closes: bool, chosen: &AdapterId, s: &Sample, os: Os) -> Verdict {
+    let Some(him) = find(chosen, s, os).filter(|i| i.up) else {
+        return Verdict::Gone;
+    };
+    let all = |probes| V4.map(|to| went(to, probes, him, &s.ifaces));
+    let (routes, tied) = (all(&s.routes), all(&s.tied));
+    if routes == [Went::Nowhere, Went::Nowhere] {
+        return Verdict::Gone;
+    }
+    let count = if aside_closes { &routes[..] } else { &[] };
+    for w in count.iter().chain(&tied) {
+        if let Went::Other(by) = w {
+            let by = by.map(|i| i.name.clone());
+            return Verdict::Aside { by };
+        }
+    }
+    if count.iter().chain(&tied).any(|w| *w != Went::His) {
+        return Verdict::Unclear;
+    }
+    // what the tied sockets are bound to
+    match V4.map(|to| local_v4(&s.tied, to)) {
+        [Some(a), Some(b)] if a == b => Verdict::Through(adapter(him, a)),
+        _ => Verdict::Unclear,
+    }
+}
+
+/// The chosen connection's number, while it is up. Another one than at the last look: it went and came back in
+/// between, which is a new appearance (`Adapter::seen`). Never to tie by, since the next adapter may get the same.
+pub fn number(chosen: &AdapterId, s: &Sample, os: Os) -> Option<u32> {
+    find(chosen, s, os).filter(|i| i.up).map(|i| i.index)
+}
+
+/// What to tie the sockets to that `Sample::tied` asks for: the chosen connection, if it is up and has an IPv4 address.
+/// It says nothing of whether anything goes through it. `seen` is 0 here too.
+pub fn to_tie(chosen: &AdapterId, s: &Sample, os: Os) -> Option<Adapter> {
+    let him = find(chosen, s, os).filter(|i| i.up)?;
+    // of several, the one the system itself sends with
+    let used = V4
+        .iter()
+        .find_map(|to| local_v4(&s.routes, *to).filter(|a| him.v4.contains(a)));
+    let v4 = used.or(him.v4.first().copied())?;
+    Some(adapter(him, v4))
+}
+
+fn adapter(i: &IfaceNow, v4: Ipv4Addr) -> Adapter {
+    Adapter {
+        id: i.who(),
+        v4,
+        seen: 0,
+    }
+}
+
+fn local_v4(probes: &[Probe], to: IpAddr) -> Option<Ipv4Addr> {
+    match probes.iter().find(|p| p.to == to)?.got {
+        Got::Left {
+            local: IpAddr::V4(a),
+            ..
+        } => Some(a),
+        _ => None,
+    }
+}
+
+/// A VPN, probably: a tunnel, or a net of one's own devices with a way out, takes everything. `None` is "cannot tell"
+/// and never "no VPN": one on the router is not seen from here.
+pub fn likely(s: &Sample) -> Option<Reason> {
+    let vpn = |i: &&IfaceNow| matches!(i.kind, Kind::Tunnel | Kind::Mesh) && carries(i, &V4, s);
+    s.ifaces.iter().find(vpn).map(|i| Reason {
+        name: i.name.clone(),
+        kind: i.kind,
+    })
+}
+
+/// What the owner may choose now: whatever carries everything, the ordinary connection too when no VPN runs (its kind
+/// says so). And, to say why not, a connection that carries IPv6 only.
+pub fn offer(s: &Sample) -> Vec<Offer> {
+    let one = |i: &IfaceNow| {
+        let no = if carries(i, &V4, s) {
+            None
+        } else if carries(i, &V6, s)
+            && !V4
+                .iter()
+                .any(|to| went(*to, &s.routes, i, &s.ifaces) == Went::His)
+        {
+            Some(NoUse::Ipv6Only)
+        } else {
+            return None;
+        };
+        Some(Offer { who: i.who(), no })
+    };
+    s.ifaces.iter().filter_map(one).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- invented computers, with addresses from the documentation ranges ----
+
+    const HOME: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
+    const VPN: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
+    const VPN2: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
+    const HOME6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+    const VPN6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 1);
+    const ALL_OS: [Os; 3] = [Os::Windows, Os::Linux, Os::Mac];
+
+    fn iface(name: &str, index: u32, kind: Kind, v4: &[Ipv4Addr]) -> IfaceNow {
+        IfaceNow {
+            id: None,
+            name: name.into(),
+            descr: None,
+            index,
+            kind,
+            up: true,
+            v4: v4.to_vec(),
+            v6: vec![],
+        }
+    }
+
+    /// The ordinary connection, and a VPN beside it.
+    fn wifi() -> IfaceNow {
+        iface("home", 2, Kind::Wifi, &[HOME])
+    }
+
+    fn vpn(os: Os) -> IfaceNow {
+        let name = match os {
+            Os::Windows => "Some VPN",
+            Os::Linux => "tun0",
+            Os::Mac => "utun4",
+        };
+        let windows = |t: &str| (os == Os::Windows).then(|| t.to_string());
+        IfaceNow {
+            id: windows("{id-1}"),
+            descr: windows("Some Tunnel"),
+            ..iface(name, 7, Kind::Tunnel, &[VPN])
+        }
+    }
+
+    fn left(to: [IpAddr; 2], by: [Option<IpAddr>; 2]) -> Vec<Probe> {
+        let got = |a: Option<IpAddr>| match a {
+            Some(local) => Got::Left { local, index: 0 },
+            None => Got::NoAnswer,
+        };
+        (0..2)
+            .map(|i| Probe {
+                to: to[i],
+                got: got(by[i]),
+            })
+            .collect()
+    }
+
+    fn v4(a: Ipv4Addr, b: Ipv4Addr) -> Vec<Probe> {
+        left(V4, [Some(a.into()), Some(b.into())])
+    }
+
+    fn sample(ifaces: Vec<IfaceNow>, routes: Vec<Probe>, tied: Vec<Probe>) -> Sample {
+        Sample {
+            ifaces,
+            routes,
+            tied,
+        }
+    }
+
+    /// All goes through the VPN.
+    fn good(os: Os) -> Sample {
+        sample(vec![wifi(), vpn(os)], v4(VPN, VPN), v4(VPN, VPN))
+    }
+
+    fn on(s: &Sample, os: Os) -> Verdict {
+        judge(&vpn(os).who(), s, os)
+    }
+
+    fn aside(by: &str) -> Verdict {
+        Verdict::Aside {
+            by: Some(by.into()),
+        }
+    }
+
+    fn through(i: &IfaceNow) -> Verdict {
+        Verdict::Through(adapter(i, i.v4[0]))
+    }
+
+    #[test]
+    fn all_through_it_is_through() {
+        for os in ALL_OS {
+            assert_eq!(on(&good(os), os), through(&vpn(os)));
+        }
+    }
+
+    /// Each sign taken away or turned, one at a time and two at a time: never through.
+    #[test]
+    fn through_needs_every_sign() {
+        let other = |p: &mut Probe| {
+            p.got = Got::Left {
+                local: HOME.into(),
+                index: 0,
+            }
+        };
+        let none = |p: &mut Probe| p.got = Got::NoAnswer;
+        let foreign = |p: &mut Probe| {
+            p.got = Got::Left {
+                local: VPN2.into(),
+                index: 0,
+            }
+        };
+        let elsewhere = |p: &mut Probe| p.to = IpAddr::V4(Ipv4Addr::new(96, 0, 0, 2));
+        let v6 = |p: &mut Probe| {
+            p.got = Got::Left {
+                local: VPN6.into(),
+                index: 0,
+            }
+        };
+        let wrong_number = |p: &mut Probe| {
+            p.got = Got::Left {
+                local: VPN.into(),
+                index: 2,
+            }
+        };
+        let turns: [&dyn Fn(&mut Probe); 6] =
+            [&other, &none, &foreign, &elsewhere, &v6, &wrong_number];
+        for os in ALL_OS {
+            for a in 0..4 {
+                for b in 0..4 {
+                    for x in turns {
+                        for y in turns {
+                            let mut s = good(os);
+                            let mut at = s.routes.iter_mut().chain(&mut s.tied).collect::<Vec<_>>();
+                            x(at[a]);
+                            y(at[b]);
+                            let v = on(&s, os);
+                            assert!(!matches!(v, Verdict::Through(_)), "{a} {b} {s:?}");
+                        }
+                    }
+                }
+                let mut s = good(os);
+                if a < 2 {
+                    s.routes.remove(a);
+                } else {
+                    s.tied.remove(a - 2);
+                }
+                assert_eq!(on(&s, os), Verdict::Unclear, "{s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_sample_is_gone() {
+        for os in ALL_OS {
+            assert_eq!(on(&Sample::default(), os), Verdict::Gone);
+        }
+    }
+
+    #[test]
+    fn no_probe_answered_is_not_through() {
+        for os in ALL_OS {
+            for none in [vec![], left(V4, [None, None])] {
+                let mut s = good(os);
+                s.routes = none;
+                assert_eq!(on(&s, os), Verdict::Gone);
+            }
+        }
+    }
+
+    #[test]
+    fn one_half_unanswered_is_not_through() {
+        for os in ALL_OS {
+            for half in [[Some(VPN.into()), None], [None, Some(VPN.into())]] {
+                let mut s = good(os);
+                s.routes = left(V4, half);
+                assert_eq!(on(&s, os), Verdict::Unclear);
+                let mut s = good(os);
+                s.tied = left(V4, half);
+                assert_eq!(on(&s, os), Verdict::Unclear);
+            }
+        }
+    }
+
+    #[test]
+    fn no_tied_probe_is_not_through() {
+        for os in ALL_OS {
+            for none in [vec![], left(V4, [None, None])] {
+                let mut s = good(os);
+                s.tied = none;
+                assert_eq!(on(&s, os), Verdict::Unclear);
+            }
+        }
+    }
+
+    #[test]
+    fn gone() {
+        for os in ALL_OS {
+            let mut s = sample(vec![wifi()], v4(HOME, HOME), vec![]);
+            assert_eq!(on(&s, os), Verdict::Gone);
+            // off, but still listed, even with every other sign
+            s = good(os);
+            s.ifaces[1].up = false;
+            assert_eq!(on(&s, os), Verdict::Gone);
+        }
+    }
+
+    #[test]
+    fn back() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            let who = vpn(os).who();
+            assert_eq!(number(&who, &s, os), Some(7));
+            s.ifaces[1].up = false;
+            assert_eq!((on(&s, os), number(&who, &s, os)), (Verdict::Gone, None));
+            s.ifaces[1].up = true;
+            s.ifaces[1].index = 9;
+            assert_eq!(on(&s, os), through(&vpn(os)));
+            assert_eq!(number(&who, &s, os), Some(9));
+        }
+    }
+
+    /// The rule turned: the tied sockets alone decide, and still need every sign of their own.
+    #[test]
+    fn aside_need_not_close() {
+        for os in ALL_OS {
+            let who = vpn(os).who();
+            let mut s = good(os);
+            s.routes = v4(HOME, HOME);
+            assert_eq!(judge_by(true, &who, &s, os), aside("home"));
+            assert_eq!(judge_by(false, &who, &s, os), through(&vpn(os)));
+            s.tied = v4(VPN, HOME);
+            assert_eq!(judge_by(false, &who, &s, os), aside("home"));
+            s.tied = vec![];
+            assert_eq!(judge_by(false, &who, &s, os), Verdict::Unclear);
+        }
+    }
+
+    #[test]
+    fn renamed() {
+        for (os, name) in [(Os::Windows, "Work"), (Os::Linux, "tun9")] {
+            let mut s = good(os);
+            s.ifaces[1].name = name.into();
+            let want = match os {
+                Os::Windows => through(&s.ifaces[1]), // under its new name
+                _ => Verdict::Gone,
+            };
+            assert_eq!(on(&s, os), want);
+        }
+    }
+
+    #[test]
+    fn made_anew_with_the_same_name() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            let i = &mut s.ifaces[1];
+            i.index = 9;
+            i.id = i.id.as_ref().map(|_| "{id-2}".into());
+            assert_eq!(on(&s, os), through(&s.ifaces[1]));
+        }
+        // the name alone is not enough, nor a description that nobody gave
+        for descr in [Some("Another".to_string()), None] {
+            let mut s = good(Os::Windows);
+            s.ifaces[1].id = Some("{id-2}".into());
+            s.ifaces[1].descr = descr;
+            assert_eq!(on(&s, Os::Windows), Verdict::Gone);
+            let mut chosen = vpn(Os::Windows).who();
+            chosen.descr = None;
+            assert_eq!(judge(&chosen, &s, Os::Windows), Verdict::Gone);
+        }
+    }
+
+    /// The id is there, so nothing else is it, whatever it is called.
+    #[test]
+    fn windows_the_id_comes_before_the_name() {
+        let os = Os::Windows;
+        let mut s = good(os);
+        s.ifaces[1].id = Some("{id-2}".into());
+        let mut own = vpn(os);
+        (own.name, own.up, own.index, own.v4) = ("Old".into(), false, 8, vec![]);
+        s.ifaces.push(own);
+        assert_eq!(on(&s, os), Verdict::Gone);
+    }
+
+    #[test]
+    fn another_address() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            s.ifaces[1].v4 = vec![VPN2];
+            // the sockets are still tied to the old one
+            assert!(matches!(on(&s, os), Verdict::Aside { by: None }));
+            s.routes = v4(VPN2, VPN2);
+            assert!(!matches!(on(&s, os), Verdict::Through(_)));
+            s.tied = v4(VPN2, VPN2);
+            assert_eq!(on(&s, os), through(&s.ifaces[1]));
+        }
+    }
+
+    #[test]
+    fn two_vpns_the_other_takes_the_route() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            s.ifaces.push(iface("other", 8, Kind::Tunnel, &[VPN2]));
+            s.routes = v4(VPN2, VPN2);
+            assert_eq!(on(&s, os), aside("other"));
+        }
+    }
+
+    /// VPN services give every customer the same address, so two of them can have it at once.
+    #[test]
+    fn an_address_two_adapters_share_is_unclear_without_a_number() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            s.ifaces.push(iface("other", 8, Kind::Tunnel, &[VPN]));
+            assert_eq!(on(&s, os), Verdict::Unclear);
+            assert_eq!(offer(&s), []);
+            let told = |s: &mut Sample, n| {
+                for p in s.routes.iter_mut().chain(&mut s.tied) {
+                    p.got = Got::Left {
+                        local: VPN.into(),
+                        index: n,
+                    };
+                }
+            };
+            told(&mut s, 7);
+            assert_eq!(on(&s, os), through(&s.ifaces[1]));
+            told(&mut s, 8);
+            assert_eq!(on(&s, os), aside("other"));
+            // the other is off: its address leads nowhere
+            told(&mut s, 0);
+            s.ifaces[2].up = false;
+            assert_eq!(on(&s, os), through(&s.ifaces[1]));
+        }
+    }
+
+    #[test]
+    fn up_but_no_route() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            s.routes = v4(HOME, HOME);
+            s.tied = left(V4, [None, None]);
+            assert_eq!(on(&s, os), aside("home"));
+        }
+    }
+
+    #[test]
+    fn half_the_address_space() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            s.routes = v4(HOME, VPN);
+            assert_eq!(on(&s, os), aside("home"));
+            s.routes = v4(VPN, HOME);
+            assert_eq!(on(&s, os), aside("home"));
+            assert_eq!(offer(&s), []);
+            assert_eq!(likely(&s), None);
+        }
+    }
+
+    #[test]
+    fn tied_probe_has_a_foreign_address() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            s.tied = v4(VPN, HOME);
+            assert_eq!(on(&s, os), aside("home"));
+            s.tied = v4(VPN, VPN2);
+            assert_eq!(on(&s, os), Verdict::Aside { by: None });
+        }
+    }
+
+    #[test]
+    fn ipv6_probes_decide_nothing() {
+        for os in ALL_OS {
+            for by in [[Some(HOME6.into()); 2], [None; 2]] {
+                let mut s = good(os);
+                s.ifaces[0].v6 = vec![HOME6];
+                s.routes.extend(left(V6, by));
+                s.tied.extend(left(V6, by));
+                assert_eq!(on(&s, os), through(&vpn(os)));
+            }
+        }
+    }
+
+    #[test]
+    fn an_adapter_without_ipv4_is_never_through() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            s.ifaces[1].v4 = vec![];
+            s.ifaces[1].v6 = vec![VPN6];
+            for local in [IpAddr::from(VPN6), VPN.into(), HOME.into()] {
+                (s.routes, s.tied) = (left(V4, [Some(local); 2]), left(V4, [Some(local); 2]));
+                assert!(!matches!(on(&s, os), Verdict::Through(_)));
+                assert_eq!(to_tie(&vpn(os).who(), &s, os), None);
+            }
+        }
+    }
+
+    #[test]
+    fn linux_same_name_another_kind_is_gone() {
+        let mut s = good(Os::Linux);
+        s.ifaces[1].kind = Kind::Wired;
+        assert_eq!(on(&s, Os::Linux), Verdict::Gone);
+    }
+
+    #[test]
+    fn linux_same_name_same_kind_is_the_same() {
+        let mut s = good(Os::Linux);
+        s.ifaces[1].index = 31;
+        s.ifaces[1].descr = Some("another VPN's".into());
+        assert_eq!(on(&s, Os::Linux), through(&s.ifaces[1]));
+    }
+
+    /// The chosen tunnel came back as `utun6`.
+    fn moved() -> Sample {
+        let mut s = good(Os::Mac);
+        s.ifaces[1].name = "utun6".into();
+        s
+    }
+
+    #[test]
+    fn mac_follows_the_one_tunnel() {
+        let mut s = moved();
+        // the system's own tunnels have no IPv4 address, and one may have got the old number
+        s.ifaces.push(iface("utun0", 5, Kind::Tunnel, &[]));
+        s.ifaces.push(iface("utun4", 6, Kind::Tunnel, &[]));
+        assert_eq!(on(&s, Os::Mac), through(&s.ifaces[1]));
+        for os in [Os::Windows, Os::Linux] {
+            assert_eq!(on(&s, os), Verdict::Gone, "only there");
+        }
+        // not all goes through it
+        s.routes = v4(HOME, VPN);
+        assert_eq!(on(&s, Os::Mac), Verdict::Gone);
+    }
+
+    #[test]
+    fn mac_two_tunnels_is_gone() {
+        let mut s = moved();
+        s.ifaces.push(iface("utun7", 8, Kind::Tunnel, &[VPN2]));
+        assert_eq!(on(&s, Os::Mac), Verdict::Gone);
+    }
+
+    #[test]
+    fn mac_follows_no_other_kind_and_from_no_other_kind() {
+        let mut s = moved();
+        s.ifaces[1].kind = Kind::Mesh;
+        assert_eq!(on(&s, Os::Mac), Verdict::Gone);
+        // the cable was chosen and is out; the tunnel is not it
+        let cable = iface("en7", 9, Kind::Wired, &[VPN2]).who();
+        assert_eq!(judge(&cable, &moved(), Os::Mac), Verdict::Gone);
+        // the chosen one is there, only off
+        let mut s = moved();
+        let mut off = vpn(Os::Mac);
+        (off.up, off.v4) = (false, vec![VPN2]);
+        s.ifaces.push(off);
+        assert_eq!(on(&s, Os::Mac), Verdict::Gone);
+    }
+
+    #[test]
+    fn what_to_tie_to() {
+        for os in ALL_OS {
+            let who = vpn(os).who();
+            let mut s = sample(vec![wifi(), vpn(os)], v4(VPN, VPN), vec![]);
+            assert_eq!(to_tie(&who, &s, os), Some(adapter(&vpn(os), VPN)));
+            s.ifaces[1].v4 = vec![VPN2, VPN];
+            assert_eq!(to_tie(&who, &s, os).unwrap().v4, VPN, "the one in use");
+            s.routes = v4(HOME, HOME);
+            assert_eq!(to_tie(&who, &s, os).unwrap().v4, VPN2);
+            s.ifaces[1].up = false;
+            assert_eq!(to_tie(&who, &s, os), None);
+        }
+    }
+
+    #[test]
+    fn likely_never_says_no() {
+        // there is no such answer: only a reason, or nothing
+        assert_eq!(likely(&Sample::default()), None);
+        let s = sample(vec![wifi()], v4(HOME, HOME), vec![]);
+        assert_eq!(likely(&s), None);
+        for os in ALL_OS {
+            let why = Reason {
+                name: vpn(os).name,
+                kind: Kind::Tunnel,
+            };
+            assert_eq!(likely(&good(os)), Some(why));
+        }
+    }
+
+    #[test]
+    fn mesh_alone_is_not_likely() {
+        let mesh = iface("tailscale0", 5, Kind::Mesh, &[VPN]);
+        let mut s = sample(vec![wifi(), mesh], v4(HOME, HOME), vec![]);
+        assert_eq!(likely(&s), None);
+        // with a way out through one of the owner's other computers it takes everything
+        s.routes = v4(VPN, VPN);
+        assert_eq!(likely(&s).map(|r| r.kind), Some(Kind::Mesh));
+        assert_eq!(offer(&s).len(), 1);
+    }
+
+    #[test]
+    fn offer_only_what_carries_the_probes() {
+        for os in ALL_OS {
+            let mut s = good(os);
+            s.ifaces.push(iface("other", 8, Kind::Tunnel, &[VPN2]));
+            let all = offer(&s);
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].who, vpn(os).who());
+            s.ifaces[1].up = false;
+            assert_eq!(offer(&s), []);
+        }
+        assert_eq!(offer(&Sample::default()), []);
+    }
+
+    #[test]
+    fn offer_includes_the_normal_connection() {
+        let s = sample(vec![wifi()], v4(HOME, HOME), vec![]);
+        let who = wifi().who();
+        assert_eq!(offer(&s), [Offer { who, no: None }]);
+    }
+
+    #[test]
+    fn offer_carries_the_kind() {
+        for (_, w) in Kind::ALL {
+            let kind = Kind::of_word(w).unwrap();
+            let s = sample(vec![iface("any", 2, kind, &[HOME])], v4(HOME, HOME), vec![]);
+            assert_eq!(offer(&s)[0].who.kind, kind);
+        }
+    }
+
+    #[test]
+    fn an_ipv6_only_vpn_is_offered_unusable_with_the_reason() {
+        let mut six = iface("tun6", 8, Kind::Tunnel, &[]);
+        six.v6 = vec![VPN6];
+        let mut s = sample(vec![wifi(), six.clone()], v4(HOME, HOME), vec![]);
+        s.routes.extend(left(V6, [Some(VPN6.into()); 2]));
+        let want = [
+            Offer {
+                who: wifi().who(),
+                no: None,
+            },
+            Offer {
+                who: six.who(),
+                no: Some(NoUse::Ipv6Only),
+            },
+        ];
+        assert_eq!(offer(&s), want);
+        // half of IPv4 as well: that is no IPv6-only one, and none to hold to
+        s.ifaces[1].v4 = vec![VPN];
+        s.routes[0].got = Got::Left {
+            local: VPN.into(),
+            index: 0,
+        };
+        assert_eq!(offer(&s), []);
+    }
+
+    /// VPN and DNS programs give these routes of their own.
+    #[test]
+    fn probes_are_no_public_resolvers() {
+        let v4 = [
+            "1.1.1.1",
+            "1.0.0.1",
+            "8.8.8.8",
+            "8.8.4.4",
+            "9.9.9.9",
+            "149.112.112.112",
+            "208.67.222.222",
+            "208.67.220.220",
+            "94.140.14.14",
+            "94.140.15.15",
+            "4.2.2.1",
+            "4.2.2.2",
+            "76.76.2.0",
+            "76.76.10.0",
+            "185.228.168.9",
+            "64.6.64.6",
+            "77.88.8.8",
+            "114.114.114.114",
+            "223.5.5.5",
+            "194.242.2.2",
+        ];
+        for a in v4 {
+            let net = |a: Ipv4Addr| [a.octets()[0], a.octets()[1], a.octets()[2]];
+            let a: Ipv4Addr = a.parse().unwrap();
+            assert!(PROBES_V4.iter().all(|p| net(*p) != net(a)), "{a}");
+        }
+        for a in [
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+            "2620:fe::fe",
+            "2a10:50c0::ad1:ff",
+        ] {
+            let a: Ipv6Addr = a.parse().unwrap();
+            assert!(PROBES_V6
+                .iter()
+                .all(|p| p.segments()[..2] != a.segments()[..2]));
+        }
+    }
+
+    #[test]
+    fn one_probe_per_half() {
+        let mut halves = PROBES_V4.map(|p| p.octets()[0] >> 7);
+        halves.sort();
+        assert_eq!(halves, [0, 1]);
+    }
 
     #[test]
     fn a_kind_is_read_back_from_its_word() {
