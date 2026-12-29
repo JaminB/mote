@@ -603,7 +603,7 @@ struct Unreadable(std::path::PathBuf);
 #[cfg(unix)]
 fn unreadable(p: &std::path::Path) -> Unreadable {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
     Unreadable(p.into())
 }
 
