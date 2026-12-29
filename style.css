@@ -1581,4 +1581,11 @@ p.hline { margin-bottom: 0; }
 .nowgate { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); margin-top: var(--s5); padding-top: var(--s3); border-top: 1px solid var(--line); }
 .nowgate > p { flex: 1 1 320px; max-width: 72ch; margin: 0; }
 #gate-note .acts { flex-wrap: wrap; }
-#gate-group .small.bad { color: var(--bad); }
+#gate-group .bfield > p { display: flex; flex-wrap: wrap; gap: var(--s2); }
+#gate-group .small.bad, .gate-msg.bad { color: var(--bad); }
+.dlg .gate-msg { min-height: 1.4em; margin: 0; }
+.gate-list { list-style: none; margin: 0; padding: 0; }
+.gate-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.gate-list li > span { min-width: 0; overflow-wrap: anywhere; }
+.gate-list small { display: block; color: var(--faint); font-size: var(--t-small); }
+.gate-list .btn { flex: none; }
