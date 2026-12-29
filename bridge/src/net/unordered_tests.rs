@@ -16,6 +16,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
+use tokio::sync::Notify;
 
 const SIZE: usize = 24 << 20;
 
@@ -29,6 +30,8 @@ pub(super) struct Plain {
     pub spoil: Mutex<u32>,
     /// Of each transfer only so much, then it waits.
     pub most: Mutex<usize>,
+    /// A transfer waits for this before its question goes out, and then for ever.
+    pub asks: Mutex<Option<Arc<Notify>>>,
 }
 
 impl Driver for Plain {
@@ -69,8 +72,15 @@ impl Driver for Plain {
         }
         Box::pin(async { Ok(()) })
     }
-    fn open(&self, _: &Remote, from: u64, _: Events) -> BoxFut<'_, Result<Incoming, NetErr>> {
+    fn open(&self, _: &Remote, from: u64, ev: Events) -> BoxFut<'_, Result<Incoming, NetErr>> {
         self.opened.lock().unwrap().push(from);
+        if let Some(go) = self.asks.lock().unwrap().clone() {
+            return Box::pin(async move {
+                go.notified().await;
+                ev.say(Turn::Asked);
+                std::future::pending().await
+            });
+        }
         let mut b = self.bytes[from as usize..].to_vec();
         let mut spoil = self.spoil.lock().unwrap();
         if *spoil > 0 {
@@ -127,6 +137,7 @@ pub(super) async fn kit(size: usize) -> Kit {
         opened: Mutex::default(),
         spoil: Mutex::default(),
         most: Mutex::new(usize::MAX),
+        asks: Mutex::default(),
     });
     let (dir, gate) = (folder(), Gate::direct(&Default::default()));
     let places = Places {
@@ -334,4 +345,36 @@ async fn a_start_that_forgets_bytes_writes_it_down_before_the_fetch() {
     let record: Value = serde_json::from_slice(&record).unwrap();
     assert_eq!(record["files"][0]["have"], json!([[0, 1 << 20]]));
     beat.abort();
+}
+
+#[tokio::test]
+async fn the_minute_for_an_answer_begins_when_the_question_is_out() {
+    let k = kit(1 << 20).await;
+    let go = Arc::new(Notify::new());
+    *k.driver.asks.lock().unwrap() = Some(go.clone());
+    let h = k.film(Mode::Warm).await;
+    until("opened", || k.driver.opened.lock().unwrap().len() == 1).await;
+    let status = || {
+        let all = k.net.downloads().0;
+        all.iter()
+            .find(|r| r["infoHash"] == *h)
+            .map(|r| r["files"][0]["status"].clone())
+    };
+    // longer than the layer waits between two looks at its clock
+    let look = || tokio::time::sleep(Duration::from_millis(1200));
+    let ahead = |ms| k.net.ahead.fetch_add(ms, Ordering::Relaxed);
+    // a place and the connection may take 50 s, and then the minute is whole
+    ahead(45_000);
+    look().await;
+    ahead(45_000);
+    look().await;
+    assert_eq!(status().unwrap(), "asking");
+    go.notify_one();
+    look().await;
+    ahead(55_000);
+    look().await;
+    assert_eq!(status().unwrap(), "asking");
+    ahead(5_000);
+    until("given up", || status().unwrap() == "waiting").await;
+    assert_eq!(k.driver.opened.lock().unwrap().len(), 1);
 }
