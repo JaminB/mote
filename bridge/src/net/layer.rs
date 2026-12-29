@@ -659,6 +659,10 @@ impl Net {
             let x = &mut self.st().nets[n];
             x.unread = false;
             x.who.join(was.who);
+            // as at a start: that it was set aside, never what is in it
+            if let Some(n) = was.note {
+                log::line(log::Level::Error, &n);
+            }
         }
         !was.unread
     }
