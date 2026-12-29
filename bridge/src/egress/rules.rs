@@ -20,6 +20,10 @@ pub const OWN_MOTES_HELD: bool = false;
 /// Does the stop by hand also stop the update and the tracker list? It does not.
 pub const STOP_HOLDS_UPKEEP: bool = false;
 
+/// Do plugin requests wait too until the owner of a new installation has chosen how torrents connect? They do not:
+/// nothing is loaded from peers by them, and the question would stand before somebody who has started nothing.
+pub const CHOOSE_HOLDS_PLUGINS: bool = false;
+
 /// May a page over `--lan` press stop? It changes nothing of the gate.
 pub const LAN_PAGE_MAY_STOP: bool = false;
 
