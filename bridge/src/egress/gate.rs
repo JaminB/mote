@@ -92,6 +92,9 @@ const TRIES: usize = 6;
 pub struct Watched {
     n: u64,
     pub proxy: Proxy,
+    /// The owner set it just now: if it was caught before, it is asked again without a press. It goes with the proxy and
+    /// not through `again`, which the watch before this one could still take for itself.
+    pub ask: bool,
 }
 
 struct Now {
@@ -239,6 +242,7 @@ impl Gate {
             proxy: tokio::sync::watch::Sender::new(watched(&loaded).map(|p| Watched {
                 n: 1,
                 proxy: p.clone(),
+                ask: false,
             })),
             tries: Default::default(),
             offs: AtomicU64::new(0),
@@ -383,13 +387,13 @@ impl Gate {
             now.record = record;
             match same {
                 true => self.turn(now),
-                false => self.anew(now),
+                false => self.anew(now, false),
             }
         });
     }
 
     /// The proxy in the record has to prove itself from the start.
-    fn anew(&self, now: &mut Now) {
+    fn anew(&self, now: &mut Now, ask: bool) {
         now.proxy = None;
         self.turn(now);
         self.0.proxy.send_modify(|p| {
@@ -397,6 +401,7 @@ impl Gate {
             *p = watched(&now.record).map(|p| Watched {
                 n,
                 proxy: p.clone(),
+                ask,
             });
         });
     }
@@ -474,10 +479,7 @@ impl Gate {
         if matches!(ask, Ask::Proxy(_)) {
             // it proves itself from the start; one that was caught before is asked again without a press
             let mut now = self.0.now.lock().unwrap();
-            self.show(&mut now, |now| self.anew(now));
-            if proxy_of(&now.record).is_some_and(|p| p.tampered.is_some() || p.suspect.is_some()) {
-                self.0.again.notify_one();
-            }
+            self.show(&mut now, |now| self.anew(now, true));
         }
         Ok(())
     }
@@ -1821,11 +1823,8 @@ mod tests {
             for same in [&p, &other_login] {
                 g.change(&Ask::Proxy(same.clone())).unwrap();
                 assert!(marks() == (tampered, suspect) && g.closed());
-                // and the watch is told to ask it again
-                let again = g.again();
-                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-                let told = std::pin::pin!(again.notified());
-                assert!(std::future::Future::poll(told, &mut cx).is_ready());
+                // and its watch is to ask it again
+                assert!(g.proxy().borrow().as_ref().is_some_and(|w| w.ask));
             }
             g.change(&Ask::Proxy(other.clone())).unwrap();
             assert_eq!(marks(), (None, None));

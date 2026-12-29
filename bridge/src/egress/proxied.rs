@@ -534,6 +534,8 @@ pub struct Ties {
     pub running: watch::Receiver<bool>,
     /// The owner's **check again**, with `notify_one`, which is kept until the watch looks.
     pub again: Arc<Notify>,
+    /// The same from the start.
+    pub ask: bool,
     pub told: watch::Sender<Told>,
 }
 
@@ -545,6 +547,9 @@ pub async fn run<W: World + Sync>(
     mut ties: Ties,
 ) {
     let mut watch = Watch::of(p);
+    if ties.ask {
+        watch.check_again();
+    }
     let mut at: Option<SocketAddr> = None;
     let login = p.login.as_ref();
     loop {
@@ -716,6 +721,7 @@ async fn keep_by<W: World + Sync>(
             first: gate.engine().opts.proxy.as_ref().map(|p| p.addr),
             running: r,
             again: gate.again(),
+            ask: one.ask,
             told,
         };
         let asks = async {
@@ -1258,6 +1264,7 @@ mod tests {
             let again = Arc::new(Notify::new());
             let ties = Ties {
                 first: None,
+                ask: false,
                 running: r,
                 again: again.clone(),
                 told,
@@ -1718,10 +1725,15 @@ mod tests {
         assert!(run(PASS, PASS, &again, 60).await.0);
         assert_eq!(marks(), (false, None));
         // the owner sets the same one anew, which was tried out before: it is watched from the start
-        assert!(!run(FAIL, FAIL, &nothing, 1).await.0);
+        // (many times: which of the watch's ends is looked at first is drawn)
         let anew = |g: &Gate, _: &Arc<Stage>| g.change(&Ask::Proxy(p.clone())).unwrap();
-        assert!(run(PASS, PASS, &anew, 60).await.0);
-        assert_eq!(marks(), (false, None));
+        for _ in 0..20 {
+            assert!(!run(FAIL, FAIL, &nothing, 1).await.0);
+            assert!(!run(DULL, DULL, &anew, 60).await.0, "silent to the check");
+            assert_eq!(marks(), (true, None));
+            assert!(run(PASS, PASS, &anew, 60).await.0);
+            assert_eq!(marks(), (false, None));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
