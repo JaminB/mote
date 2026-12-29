@@ -22,6 +22,12 @@ wait || true
 
 echo "heard, by adapter, source and destination:"
 sed -i '/^$/d' "$heard"
+# tcpdump asks for an adapter's name when it prints: `?` is one that was gone by then, and the test removes only its own.
+# With that one's address it was that one; whatever goes by the runner's adapter is also heard at `eth0`, which stays.
+for f in "$heard" "$names"; do
+  awk '$2 == "?" && $5 ~ /^10\.77\.0\./ { $2 = "mote0" } { print }' "$f" >"$f.named"
+  mv "$f.named" "$f"
+done
 awk '{ split($5, f, "."); split($7, t, "."); print $2, f[1]"."f[2]"."f[3]"."f[4], t[1]"."t[2]"."t[3]"."t[4] }' "$heard" | sort | uniq -c
 grep 'mote-gate' "$names" | grep -v 'A? control\.' | awk '{ print $2, $5 }' | sed 's/\.[0-9]*$//' | sort | uniq -c || true
 grep -v ' mote0 ' "$heard" | grep -q '> 192\.0\.2\.9\.9:' || { echo "the capture does not work"; exit 1; }
