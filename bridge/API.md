@@ -1465,7 +1465,7 @@ to hold to and a proxy come later (`can` says what there is).
 owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge must start again first, and does by itself),
 `unsupported`, `starting`, and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
 under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
-while what stands in this run could not be written, so that the next start will not know it. `set`: `false` when the owner never
+while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
 `"android"` there. `hint`: the advice has not been answered.
 
@@ -1489,12 +1489,14 @@ It answers with `GET /gate`'s body. Only a page on this computer may change it: 
 loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
 this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
-that cannot be read), `not-yet` (a VPN or a proxy), `pairing` (anything but the stop between a [new
+that cannot be read; one that only failed to be read for a moment is read again every 30 s, and the stop then counts and is saved),
+`overtaken` (it would have opened, and a stop was pressed after it: nothing was done), `not-yet` (a VPN or a proxy), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped all the same (`saved` is `false`; the same body again tries to write it).
 The next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
 the empty `gate.held` could be written: then the stop ends with this run. After any other body nothing was opened. Going on needs no
 writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
-if `gate.held` could not be taken away, so that this run is open and the next start is not.
+if `gate.held` could not be taken away, so that this run is open and the next start is not. With a full disk, free space first: until
+something can be written, a start that finds that file stays closed. Changes count in the order in which they arrived.
 Errors are `{"error": "<word>"}`.
 
 ### The door: `POST /hello`

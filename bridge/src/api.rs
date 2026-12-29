@@ -1208,8 +1208,10 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         return jerr(StatusCode::CONFLICT, "pairing");
     }
     let gate = app.gate.clone();
+    // numbered here: the threads below may start and end in another order
+    let n = gate.press(&ask);
     // on a thread of its own: a page that closes does not end it halfway
-    let done = tokio::task::spawn_blocking(move || gate.change(&ask)).await;
+    let done = tokio::task::spawn_blocking(move || gate.carry_out(&ask, n)).await;
     match done.unwrap_or(Err(No::NotSaved)) {
         Ok(()) => Json(app.gate.full(own)).into_response(),
         Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
@@ -5416,9 +5418,9 @@ mod tests {
     fn only_the_gates_route_changes_it() {
         let code: String = include_str!("api.rs").split_whitespace().collect();
         let code = code.split("modtests{").next().unwrap();
-        assert_eq!(code.matches("gate.change(").count(), 1);
+        assert_eq!(code.matches("gate.carry_out(").count(), 1);
         let at = code.find("asyncfngate_put(").unwrap();
-        let body = &code[at..code.find("gate.change(").unwrap()];
+        let body = &code[at..code.find("gate.press(").unwrap()];
         assert!(body.contains("if!own{returnjerr(StatusCode::FORBIDDEN"));
         for other in [
             include_str!("lib.rs"),
@@ -5426,7 +5428,9 @@ mod tests {
             include_str!("hello.rs"),
         ] {
             let other: String = other.split_whitespace().collect();
-            assert!(!other.contains(".change(&crate::egress") && !other.contains("gate.change("));
+            assert!(
+                !other.contains(".change(&crate::egress") && !other.contains("gate.carry_out(")
+            );
         }
         // each message of the stream has it, the first too
         assert!(code.contains(r#"out.insert("_gate".into(),app.gate.short());"#));

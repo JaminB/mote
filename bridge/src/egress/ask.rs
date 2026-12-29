@@ -35,6 +35,8 @@ pub enum No {
     /// already, and `Off` is the way out.
     Unreadable,
     NotSaved,
+    /// It would open, and a stop was pressed after it.
+    Overtaken,
 }
 
 impl No {
@@ -44,6 +46,7 @@ impl No {
             No::NotYet => "not-yet",
             No::Unreadable => "unreadable",
             No::NotSaved => "not-saved",
+            No::Overtaken => "overtaken",
         }
     }
 }
