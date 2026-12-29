@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { checkRequest, createLimiter, readCapped, send, bridgeMessage, NET_LIMITS } from '../js/plugin-net.js'
+import { checkRequest, createLimiter, readCapped, send, bridgeMessage, NET_LIMITS, HELD_BACK, directSender } from '../js/plugin-net.js'
 
 const HOSTS = ['archive.org', '*.archive.org']
 const body = (...parts) => new ReadableStream({ start (c) { for (const p of parts) c.enqueue(new TextEncoder().encode(p)); c.close() } })
@@ -78,6 +78,8 @@ describe('plugin-net: sending directly', () => {
   it('refuses a final address off the declared hosts and reports failures plainly', async () => {
     const away = async () => ({ status: 200, url: 'https://evil.org/', headers: new Headers(), body: body('x') })
     await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: away })).rejects.toThrow("the site redirected outside the plugin's declared hosts")
+    const kept = async () => { throw Object.assign(new Error('x'), { held: true }) } // a hold (gate.js)
+    await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: kept })).rejects.toThrow(HELD_BACK)
     const down = async () => { throw new TypeError('Failed to fetch') }
     await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: down })).rejects.toThrow('could not be reached')
     const slow = async () => { const e = new Error('x'); e.name = 'AbortError'; throw e }
@@ -185,5 +187,38 @@ describe('plugin-net: sending through the bridge', () => {
     expect(bridgeMessage('  plain text  ')).toBe('plain text')
     expect(bridgeMessage(null)).toBe('')
     expect(bridgeMessage('x'.repeat(400))).toHaveLength(300)
+  })
+})
+
+describe('what the browser itself asks for plugins', () => {
+  const req = () => checkRequest({ url: 'https://archive.org/' }, HOSTS)
+  const hang = (url, { signal }) => new Promise((resolve, reject) => { if (signal.aborted) reject(signal.reason); signal.addEventListener('abort', () => reject(signal.reason)) })
+  it('not past a hold, asked after the bridge had its say', async () => {
+    let held = false; const fetch = vi.fn(async () => new Response('x'))
+    const d = directSender({ known: async () => { held = true }, may: () => !held, fetch })
+    await expect(d.send('https://archive.org/')).rejects.toMatchObject({ held: true, message: HELD_BACK }); expect(fetch).not.toHaveBeenCalled()
+  })
+  it('leaves nothing on the page\'s own signal, and works where AbortSignal.any is missing', async () => {
+    const add = vi.spyOn(AbortSignal.prototype, 'addEventListener'); const any = AbortSignal.any
+    try {
+      const d = directSender({ may: () => true, fetch: async () => new Response('x') }); await d.send('https://archive.org/', { signal: new AbortController().signal }); expect(add).not.toHaveBeenCalled()
+      AbortSignal.any = undefined; const old = directSender({ may: () => true, fetch: hang }); const got = old.send('https://archive.org/').catch(e => e); await Promise.resolve(); old.end(); expect(await got).toMatchObject({ held: true })
+      const c = new AbortController(); c.abort(new Error('mine')); expect((await old.send('https://archive.org/', { signal: c.signal }).catch(e => e)).message).toBe('mine')
+    } finally { AbortSignal.any = any; add.mockRestore() }
+  })
+  it('a hold ends what is under way, and says why; the next one starts afresh', async () => {
+    const d = directSender({ may: () => true, fetch: hang })
+    const a = send(req(), HOSTS, { fetch: d.send }).catch(e => e); const b = d.send('https://archive.org/x').catch(e => e); await Promise.resolve()
+    d.end(); expect((await a).message).toBe(HELD_BACK); expect(await b).toMatchObject({ held: true })
+    const ok = directSender({ may: () => true, fetch: async (u, { signal }) => { expect(signal.aborted).toBe(false); return new Response('y') } }); ok.end(); expect(await (await ok.send('https://archive.org/')).text()).toBe('y')
+  })
+  it('also a body that is still being read', async () => {
+    const fetch = async (url, { signal }) => ({ status: 200, url, headers: new Headers(), body: new ReadableStream({ start (c) { c.enqueue(new Uint8Array(1)); signal.addEventListener('abort', () => c.error(signal.reason)) } }) })
+    const d = directSender({ may: () => true, fetch }); const got = send(req(), HOSTS, { fetch: d.send }).catch(e => e); await new Promise(resolve => setTimeout(resolve)); d.end()
+    expect((await got).message).toBe(HELD_BACK)
+  })
+  it('the caller\'s own end stays the caller\'s', async () => {
+    const d = directSender({ may: () => true, fetch: hang }); const c = new AbortController(); const got = d.send('https://archive.org/', { signal: c.signal }).catch(e => e); await Promise.resolve()
+    c.abort(new Error('mine')); expect((await got).message).toBe('mine'); expect((await d.send('https://archive.org/', { signal: c.signal }).catch(e => e))).toBeInstanceOf(Error)
   })
 })
