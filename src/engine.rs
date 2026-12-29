@@ -9,13 +9,15 @@ use librqbit::{
 use std::{future::Future, pin::Pin, sync::Arc};
 
 /// The last number of the far end's address says what it does (`tun::answer`): 16 and 17 take everything and say
-/// nothing, 18 answers no TCP, so uTP is tried, 14 is a DHT node. The rest echo.
-const ASKED: [(&str, u8, bool); 8] = [
+/// nothing, 18 answers no TCP, so uTP is tried, 14 and 19 are DHT nodes. The rest echo.
+const ASKED: [(&str, u8, bool); 9] = [
     ("UDP tracker", 11, false),
     ("HTTP tracker", 12, true),
     ("HTTPS tracker", 13, true),
     ("HTTP tracker, hanging", 17, true),
     ("DHT first node", 14, false),
+    // Its port has to be two higher.
+    ("DHT node it names", 19, false),
     ("peer by TCP", 15, true),
     ("peer by TCP, stays open", 16, true),
     ("peer by uTP", 18, false),
