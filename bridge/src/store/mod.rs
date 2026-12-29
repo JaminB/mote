@@ -1715,6 +1715,7 @@ pub fn state_json(app: &App) -> Value {
         },
         "keepDir": if app.store.persistent { Some(app.store.dirs.keep.display().to_string()) } else { None },
         "torrents": torrents,
+        "gate": app.gate.short(),
         "library": library_json(app),
         "plugins": {
             "available": app.plugins.is_some(),

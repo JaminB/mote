@@ -23,7 +23,7 @@ mod sample_linux;
 #[allow(dead_code)]
 mod sample_macos;
 #[allow(dead_code)]
-// until the gate looks (G8); with it the systems' own below and above
+// until the connections are watched (G11); with it the systems' own below and above
 mod sample_poll;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(dead_code)]
@@ -43,6 +43,7 @@ mod watch;
 // until every way can be opened (G11, G13)
 mod way;
 
+pub use ask::{own_computer, parse_ask, Ask, No, BODY_LIMIT};
 pub use gate::{follow, opens, said, Gate, GateErr, Made, Place, CAN};
 pub use http::{own_client, tls, NoDns};
 pub use names::places;
