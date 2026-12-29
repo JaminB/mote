@@ -1339,7 +1339,7 @@ dependencies = [
 [[package]]
 name = "librqbit"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1399,7 +1399,7 @@ dependencies = [
 [[package]]
 name = "librqbit-bencode"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -1415,7 +1415,7 @@ dependencies = [
 [[package]]
 name = "librqbit-buffers"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "bytes",
  "librqbit-clone-to-owned",
@@ -1426,7 +1426,7 @@ dependencies = [
 [[package]]
 name = "librqbit-clone-to-owned"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "bytes",
 ]
@@ -1434,7 +1434,7 @@ dependencies = [
 [[package]]
 name = "librqbit-core"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1463,7 +1463,7 @@ dependencies = [
 [[package]]
 name = "librqbit-dht"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "anyhow",
  "backon",
@@ -1493,8 +1493,7 @@ dependencies = [
 [[package]]
 name = "librqbit-dualstack-sockets"
 version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7189f1ff66ca75055137a38b062ba7df9691d071b7172e5090997c62eb4b4de"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "axum",
  "backon",
@@ -1510,7 +1509,7 @@ dependencies = [
 [[package]]
 name = "librqbit-lsd"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "anyhow",
  "atoi",
@@ -1529,7 +1528,7 @@ dependencies = [
 [[package]]
 name = "librqbit-peer-protocol"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "anyhow",
  "bitvec",
@@ -1549,7 +1548,7 @@ dependencies = [
 [[package]]
 name = "librqbit-sha1-wrapper"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "assert_cfg",
  "aws-lc-rs",
@@ -1558,7 +1557,7 @@ dependencies = [
 [[package]]
 name = "librqbit-tracker-comms"
 version = "9.1.0"
-source = "git+https://github.com/JaminB/rqbit?rev=a13446951354d63c7b618b5cb8d12cb9e41b810f#a13446951354d63c7b618b5cb8d12cb9e41b810f"
+source = "git+https://github.com/JaminB/rqbit?rev=7d1999e27b3d19223c20d2cacb166216ea1a4b31#7d1999e27b3d19223c20d2cacb166216ea1a4b31"
 dependencies = [
  "anyhow",
  "async-stream",

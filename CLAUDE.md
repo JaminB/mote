@@ -202,7 +202,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`egress/record.rs`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
    the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json` (on Windows both have the directory's own rights), with the empty
    `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, is gone
-   or holds nothing while `gate.held` stands means closed, never direct. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
+   or holds nothing while `gate.held` stands means closed, never direct. It is read before the engine's session is made, and that
+   session has its way out from the gate alone (`session_options`, `egress/gate.rs`). A bridge without the lock, or with `--no-cache`,
+   obeys the record of the directory it would have used (`choose_dirs`) and only reads it. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -615,7 +617,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), index_file.rs (index.json's one writer), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
-                egress/ one gate for all traffic, built up in steps and not in use yet: rules.rs (every rule that can be turned, one
+                egress/ one gate for all traffic, built up in steps: gate.rs (what holds now and its number; it shuts and opens the engine's
+                way out), rules.rs (every rule that can be turned, one
                 constant each), sources.rs (tests only: the only files that may open a socket, look a name up or start a program;
                 new crates and functions of the system too), record.rs (what the owner
                 asked for: gate.json and gate.held, a proxy's host, address and login), way.rs (pure: what holds now, who is held, what the engine
@@ -627,9 +630,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 adapter; tested on loopback), proxied.rs (the watch over the proxy: greetings, pauses, tampering checks; trying one out
                 before it is stored; tested against `testkit` in paused time), the others hold a comment that says what comes there
                 library.rs the page's library mirror: merge, limits, library.json (tested)
-                names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
+                egress/names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
-                The thread itself holds the place it counts for: 128 for tracker names in the whole process, 8 for `/fetch` apart
+                Only the gate calls it. The thread itself holds the place it counts for: 128 for tracker names in the whole process, 8 for `/fetch` apart
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 ../build.rs the Windows program's name, version, icon (mote.ico) and manifest (`asInvoker`), written as a .res
@@ -1573,8 +1576,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   that names both, never in silence. `utp_opts` can then only be `None`.
   Cargo then takes librqbit's 9 sibling crates (bencode, buffers, clone-to-owned, core, dht,
   lsd, peer-protocol, sha1-wrapper, tracker-comms; all 9.1.0) from that commit too, since they are path
-  dependencies in that workspace: their code there is the published code, and
-  `librqbit-dualstack-sockets` still comes from crates.io. `Cargo.lock` records the commit for those 10 instead of a
+  dependencies in that workspace. A second line of the patch takes `librqbit-dualstack-sockets`, which makes every socket
+  of the engine, from the same commit: with it the engine has a way out that can be shut (`WayOut`, for the gate in
+  `egress/`), and then sends nothing. `Cargo.lock` records the commit for those 11 instead of a
   checksum, so the branch must never be rewritten or deleted: a new patch is new commits and a new `rev`. Every build
   that has not got that commit in cargo's own cache fetches it from the fork (CI and the release builds too), and there
   is no fallback: with the fork gone, private or unreachable, the bridge does not build. The fork and the crates from it

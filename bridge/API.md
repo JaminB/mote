@@ -359,7 +359,7 @@ The bridge cannot change that; its own public list is UDP only, so it adds no su
 
 An `http(s)://` `.torrent` URL is now downloaded under the `/fetch` rules (public addresses only,
 redirects checked, at most 8 MiB, 30 s) instead of by librqbit: a URL on the LAN or this machine
-is refused with `400` and the `/fetch` block message.
+is refused with `400` and the `/fetch` block message. While [the gate](#the-gate) is closed it is not asked for (`504`).
 
 ### `GET /{token}/state`
 
@@ -929,6 +929,10 @@ because of CORS. What it cannot do: reach this machine, the LAN, link-local clou
 other non-public address; send cookies, credentials, `Origin` or `Referer`; keep any state
 between calls. It is an anonymous, size- and time-bounded HTTP client, nothing more. Note that
 upstream sites see the user's IP address, as with any fetch from the user's machine.
+
+While [the gate](#the-gate) is closed nothing is looked up or sent: `502` `torrent traffic and plugin requests are
+stopped in the bridge`. A request under way ends with the same answer when the gate closes or its way changes. `lan`
+requests to one's own devices go on.
 
 ```json
 { "url": "https://example.org/search?q=sintel",
@@ -1519,7 +1523,7 @@ start flag or a link.
 `POST /{token}/health` (the ordinary guard; body at most 8 KiB). The facts the page scores "will this
 stream" with (`js/health.js`): how many share each torrent by the public trackers' own counts (a BEP 15
 scrape over UDP), and what this bridge measured itself. The bridge never scores. Answered in a
-temporary run and while everything is stopped; `403` `turned off in the bridge settings` with the
+temporary run and after stop all; `503` `unavailable: torrent traffic is stopped` while [the gate](#the-gate) is closed; `403` `turned off in the bridge settings` with the
 setting `health` off; `429` after 30 requests in a minute.
 
 ```json
@@ -2434,6 +2438,14 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                trackers.json.tmp then renamed); read strictly, every entry checked again; one that
                                is not the bridge's own is renamed trackers.json.unusable-<time>. None in a temporary run
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
+<data>/gate.json               what the owner asked of the gate (0.11.0): {"v":1,…}, a stop, a VPN's connection or a proxy with
+                               its login; owner-only (as pairing.json; on Windows it has the directory's rights). Only
+                               there once something was asked. Read before the engine starts, and while it says stop, or
+                               cannot be read, nothing goes out for torrents. One that is no record is renamed
+                               gate.json.unusable-<time> and torrents stay stopped; one of a newer bridge, or that could
+                               not be read, stays, and is read again every 30 s. A bridge that did not get the lock, and
+                               one with --no-cache, obey the record of the directory they would have used and never write it
+<data>/gate.held               empty; there while gate.json holds something. gate.json gone with this still here is closed
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
                                dht.json.tmp.<pid> then renamed); none in a temporary run. One that is not JSON is
                                set aside as dht.json.unusable-<time> and the table starts empty; one that cannot be

@@ -6,12 +6,12 @@
 //! ever resolved a second time between the check and the connect (DNS rebinding). One client
 //! per hop: no connection reuse, no cookie jar, no proxy, no redirects of its own.
 
+use crate::egress::{Gate, GateErr, Purpose};
 use crate::netguard::{
     addrs_ok, check_url, headers_after_redirect, host_matches, local_or_on_link, redirect, Block,
     Dest, FetchReq, Method, Scope, MAX_REDIRECTS,
 };
 use reqwest::{
-    dns::{Name, Resolve, Resolving},
     header::{HeaderName, HeaderValue, CONTENT_TYPE, LOCATION},
     Url,
 };
@@ -41,45 +41,17 @@ pub struct Outcome {
     pub truncated: bool,
 }
 
-/// reqwest's resolver for every name we did not pin: refuse.
-pub(crate) struct NoDns;
-
-impl Resolve for NoDns {
-    fn resolve(&self, _: Name) -> Resolving {
-        Box::pin(async { Err("name resolution is pinned by the bridge".into()) })
-    }
-}
-
-/// rustls with the bundled Mozilla roots (webpki-roots): the platform verifier needs a Java
-/// runtime on Android, which Termux does not have.
-pub(crate) fn tls() -> rustls::ClientConfig {
-    static CFG: OnceLock<rustls::ClientConfig> = OnceLock::new();
-    CFG.get_or_init(|| {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let mut c = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("aws-lc-rs supports the default TLS versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        c.alpn_protocols = vec![b"http/1.1".to_vec()];
-        c
-    })
-    .clone()
-}
-
 /// Resolve (when the host is a name) and check every address.
 async fn destination(
     url: &Url,
     scope: &Scope,
+    gate: &Gate,
+    who: Purpose,
 ) -> Result<(Option<String>, Vec<SocketAddr>), FetchErr> {
     let (name, addrs) = match check_url(url, scope).map_err(FetchErr::Blocked)? {
         Dest::Addr(a) => (None, vec![a]),
         Dest::Name(host, port) => {
-            let addrs = lookup(&host, port).await?;
+            let addrs = lookup(&host, port, gate, who).await?;
             addrs_ok(&host, &addrs, scope).map_err(FetchErr::Blocked)?;
             (Some(host), addrs)
         }
@@ -103,32 +75,34 @@ const MAX_LOOKUPS: usize = 8;
 /// The OS lookup runs on a thread that nothing can cancel (`names`). The thread has the permit, so
 /// a fetch that times out still counts against `MAX_LOOKUPS` until its lookup has ended. A name that does not resolve gets the same
 /// answer as one that resolves somewhere refused.
-async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchErr> {
+async fn lookup(
+    host: &str,
+    port: u16,
+    gate: &Gate,
+    who: Purpose,
+) -> Result<Vec<SocketAddr>, FetchErr> {
     static SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
     let permit = SLOTS
         .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_LOOKUPS)))
         .clone()
         .try_acquire_owned()
         .map_err(|_| FetchErr::Busy)?;
-    crate::names::lookup(permit, host, port)
+    gate.lookup(permit, host, port, who)
         .await
-        .map_err(|_| FetchErr::Blocked(Block::Resolves))
+        .map_err(|e| match e {
+            GateErr::Io(_) => FetchErr::Blocked(Block::Resolves),
+            _ => stopped(e),
+        })
 }
 
-pub fn client(name: Option<&str>, addrs: &[SocketAddr]) -> Result<reqwest::Client, FetchErr> {
-    let mut b = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .referer(false)
-        .http1_only()
-        .pool_max_idle_per_host(0)
-        .tls_backend_preconfigured(tls())
-        .dns_resolver(NoDns);
-    if let Some(n) = name {
-        b = b.resolve_to_addrs(n, addrs);
-    }
-    b.build()
-        .map_err(|_| FetchErr::Upstream("could not set up the HTTP client".into()))
+/// What a request is told that the gate refused or ended. Never which way there is.
+pub const STOPPED: &str = "torrent traffic and plugin requests are stopped in the bridge";
+
+fn stopped(e: GateErr) -> FetchErr {
+    FetchErr::Upstream(match e {
+        GateErr::Setup(m) => m,
+        _ => STOPPED.into(),
+    })
 }
 
 fn upstream(e: &reqwest::Error) -> FetchErr {
@@ -145,15 +119,28 @@ fn upstream(e: &reqwest::Error) -> FetchErr {
     )
 }
 
-pub async fn run(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
+/// One exchange by the way the gate has now; it ends when that changes. A plugin's request to a device at home that was
+/// found here (`Scope::Lan`) is the owner's own traffic, which the gate does not hold.
+pub async fn run(req: FetchReq, scope: Scope, gate: &Gate) -> Result<Outcome, FetchErr> {
+    let who = match scope {
+        Scope::Lan(_) => Purpose::Own,
+        _ => Purpose::Plugin,
+    };
     let ms = req.timeout.as_millis() as u64;
-    match tokio::time::timeout(req.timeout, exchange(req, scope)).await {
-        Ok(r) => r,
-        Err(_) => Err(FetchErr::Timeout(ms)),
+    let all = tokio::time::timeout(req.timeout, exchange(req, scope, gate, who));
+    match gate.run(who, all).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(_)) => Err(FetchErr::Timeout(ms)),
+        Err(e) => Err(stopped(e)),
     }
 }
 
-async fn exchange(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
+async fn exchange(
+    req: FetchReq,
+    scope: Scope,
+    gate: &Gate,
+    who: Purpose,
+) -> Result<Outcome, FetchErr> {
     let mut url = req.url;
     url.set_fragment(None);
     let mut method = req.method;
@@ -167,8 +154,8 @@ async fn exchange(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
         }
     }
     loop {
-        let (name, addrs) = destination(&url, &scope).await?;
-        let c = client(name.as_deref(), &addrs)?;
+        let (name, addrs) = destination(&url, &scope, gate, who).await?;
+        let c = gate.http(who, name.as_deref(), &addrs).map_err(stopped)?;
         let m = reqwest::Method::from_bytes(method.as_str().as_bytes()).expect("fixed methods");
         let mut rb = c.request(m, url.clone());
         for (k, v) in &headers {
@@ -234,7 +221,8 @@ async fn exchange(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
 /// on `hosts` (checked before anything is resolved), resolved and pinned like `/fetch`, at most
 /// `max` bytes, the whole exchange within `total` and no `stall` without a byte. `sink` hears the
 /// bytes so far and the length the server announced (0 when it did not). Anything but a final 200
-/// is an error. The messages never carry an address.
+/// is an error. The messages never carry an address. The bridge's own upkeep, which the gate does not hold.
+#[allow(clippy::too_many_arguments)] // each named where it is called
 pub async fn get_capped(
     url: &str,
     hosts: &[&str],
@@ -242,11 +230,12 @@ pub async fn get_capped(
     total: std::time::Duration,
     stall: std::time::Duration,
     scope: Scope,
+    gate: &Gate,
     sink: &mut (dyn FnMut(u64, u64) + Send),
 ) -> Result<Vec<u8>, String> {
     match tokio::time::timeout(
         total,
-        get_capped_inner(url, hosts, max, stall, scope, None, sink),
+        get_capped_inner(url, hosts, max, stall, scope, gate, None, sink),
     )
     .await
     {
@@ -269,6 +258,7 @@ pub enum Got {
 /// `get_capped` with `If-None-Match: <etag>` when one is given (the tracker list, `tracklist.rs`):
 /// a `304` answer to it is `Got::Same`, a `200` the body and its `ETag`. Every other rule as
 /// `get_capped`.
+#[allow(clippy::too_many_arguments)]
 pub async fn get_capped_if(
     url: &str,
     hosts: &[&str],
@@ -276,11 +266,12 @@ pub async fn get_capped_if(
     total: std::time::Duration,
     stall: std::time::Duration,
     scope: Scope,
+    gate: &Gate,
     etag: Option<&str>,
 ) -> Result<Got, String> {
     match tokio::time::timeout(
         total,
-        get_capped_inner(url, hosts, max, stall, scope, etag, &mut |_, _| {}),
+        get_capped_inner(url, hosts, max, stall, scope, gate, etag, &mut |_, _| {}),
     )
     .await
     {
@@ -289,12 +280,14 @@ pub async fn get_capped_if(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn get_capped_inner(
     url: &str,
     hosts: &[&str],
     max: u64,
     stall: std::time::Duration,
     scope: Scope,
+    gate: &Gate,
     etag: Option<&str>,
     sink: &mut (dyn FnMut(u64, u64) + Send),
 ) -> Result<Got, String> {
@@ -313,10 +306,12 @@ async fn get_capped_inner(
         if !host_matches(&url, &hosts) {
             return Err("an address outside the allowed hosts".into());
         }
-        let (name, addrs) = destination(&url, &scope)
+        let (name, addrs) = destination(&url, &scope, gate, Purpose::Upkeep)
             .await
             .map_err(|_| "could not reach the host".to_string())?;
-        let c = client(name.as_deref(), &addrs).map_err(|_| "no HTTP client".to_string())?;
+        let c = gate
+            .http(Purpose::Upkeep, name.as_deref(), &addrs)
+            .map_err(|_| "no HTTP client".to_string())?;
         let mut rb = c.get(url.clone()).header(
             reqwest::header::USER_AGENT,
             crate::netguard::DEFAULT_USER_AGENT,
@@ -474,9 +469,13 @@ mod tests {
         }
     }
 
+    fn open() -> Gate {
+        Gate::direct(&Default::default())
+    }
+
     async fn go(port: u16, json: String) -> Result<Outcome, FetchErr> {
         let r = parse_request(json.replace("PORT", &port.to_string()).as_bytes()).unwrap();
-        run(r, Scope::TestLoopback).await
+        run(r, Scope::TestLoopback, &open()).await
     }
 
     #[tokio::test]
@@ -640,13 +639,13 @@ mod tests {
         let r =
             parse_request(format!(r#"{{"url":"http://127.0.0.1:{p}/hello"}}"#).as_bytes()).unwrap();
         assert_eq!(
-            run(r, Scope::Public).await.unwrap_err(),
+            run(r, Scope::Public, &open()).await.unwrap_err(),
             FetchErr::Blocked(Block::Address)
         );
         let r =
             parse_request(format!(r#"{{"url":"http://localhost:{p}/hello"}}"#).as_bytes()).unwrap();
         assert_eq!(
-            run(r, Scope::Public).await.unwrap_err(),
+            run(r, Scope::Public, &open()).await.unwrap_err(),
             FetchErr::Blocked(Block::Resolves)
         );
     }
@@ -695,21 +694,29 @@ mod tests {
             .unwrap()
         };
         // Allowed host, redirect to the same allowed host: followed.
-        let r = run(req("/to-self", r#"["localhost"]"#), Scope::TestLoopback)
-            .await
-            .unwrap();
+        let r = run(
+            req("/to-self", r#"["localhost"]"#),
+            Scope::TestLoopback,
+            &open(),
+        )
+        .await
+        .unwrap();
         assert_eq!(r.body, b"ok");
         // Redirect to an IP literal or an unlisted name: refused before it is resolved or requested.
         for path in ["/to-ip", "/to-name"] {
-            let e = run(req(path, r#"["localhost"]"#), Scope::TestLoopback)
+            let e = run(req(path, r#"["localhost"]"#), Scope::TestLoopback, &open())
                 .await
                 .unwrap_err();
             assert_eq!(e, FetchErr::Blocked(Block::HostsRedirect), "{path}");
         }
         // The initial URL must match too.
-        let e = run(req("/ok", r#"["*.localhost"]"#), Scope::TestLoopback)
-            .await
-            .unwrap_err();
+        let e = run(
+            req("/ok", r#"["*.localhost"]"#),
+            Scope::TestLoopback,
+            &open(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e, FetchErr::Blocked(Block::Hosts));
         assert_eq!(
             OTHER_HITS.load(std::sync::atomic::Ordering::SeqCst),
@@ -719,7 +726,10 @@ mod tests {
         // Without hosts the same redirect is followed (control: the counter does count).
         let r =
             parse_request(format!(r#"{{"url":"http://localhost:{p}/to-ip"}}"#).as_bytes()).unwrap();
-        assert_eq!(run(r, Scope::TestLoopback).await.unwrap().status, 200);
+        assert_eq!(
+            run(r, Scope::TestLoopback, &open()).await.unwrap().status,
+            200
+        );
         assert_eq!(OTHER_HITS.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
@@ -757,6 +767,7 @@ mod tests {
             std::time::Duration::from_secs(10),
             std::time::Duration::from_millis(stall_ms),
             Scope::TestLoopback,
+            &open(),
             &mut |n, _| seen = n,
         )
         .await;
@@ -797,6 +808,7 @@ mod tests {
             std::time::Duration::from_secs(5),
             std::time::Duration::from_secs(5),
             Scope::TestLoopback,
+            &open(),
             &mut |_, _| {},
         )
         .await
@@ -810,6 +822,7 @@ mod tests {
             std::time::Duration::from_secs(5),
             std::time::Duration::from_secs(5),
             Scope::Public,
+            &open(),
             &mut |_, _| {},
         )
         .await
@@ -844,6 +857,7 @@ mod tests {
                     std::time::Duration::from_secs(5),
                     std::time::Duration::from_secs(5),
                     Scope::TestLoopback,
+                    &open(),
                     etag,
                 )
                 .await
@@ -886,6 +900,7 @@ mod tests {
             std::time::Duration::from_secs(5),
             std::time::Duration::from_secs(5),
             Scope::TestLoopback,
+            &open(),
             &mut |_, _| {},
         )
         .await
@@ -936,6 +951,7 @@ mod tests {
                     std::time::Duration::from_secs(5),
                     std::time::Duration::from_secs(5),
                     Scope::TestLoopback,
+                    &open(),
                     None,
                 )
                 .await
@@ -960,7 +976,7 @@ mod tests {
         let mut r =
             parse_request(format!(r#"{{"url":"http://127.0.0.1:{p}/slow"}}"#).as_bytes()).unwrap();
         r.timeout = std::time::Duration::from_millis(100); // under the request floor, for speed
-        let e = run(r, Scope::TestLoopback).await.unwrap_err();
+        let e = run(r, Scope::TestLoopback, &open()).await.unwrap_err();
         assert_eq!(e, FetchErr::Timeout(100));
         // A port nobody listens on (bound then dropped).
         let free = std::net::TcpListener::bind("127.0.0.1:0")
@@ -972,5 +988,75 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(e, FetchErr::Upstream(_)));
+    }
+
+    /// How many connections came.
+    async fn counting() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = n.clone();
+        tokio::spawn(async move {
+            let mut open = vec![];
+            while let Ok((s, _)) = l.accept().await {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                open.push(s); // and never an answer
+            }
+        });
+        (port, n)
+    }
+
+    #[tokio::test]
+    async fn closed_fetch_opens_nothing() {
+        let gate = open();
+        gate.stop(true);
+        let (port, n) = counting().await;
+        for host in ["127.0.0.1", "localhost"] {
+            let json = format!(r#"{{"url":"http://{host}:{port}/hello"}}"#);
+            let r = parse_request(json.as_bytes()).unwrap();
+            let got = run(r, Scope::TestLoopback, &gate).await.unwrap_err();
+            assert_eq!(got, FetchErr::Upstream(STOPPED.into()));
+        }
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_under_way_is_cut_at_a_change() {
+        let gate = open();
+        let (port, n) = counting().await;
+        let json = format!(r#"{{"url":"http://127.0.0.1:{port}/hello"}}"#);
+        let r = parse_request(json.as_bytes()).unwrap();
+        let stop = async {
+            while n.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            gate.stop(true);
+        };
+        let all = async { tokio::join!(run(r, Scope::TestLoopback, &gate), stop).0 };
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), all).await;
+        assert_eq!(
+            got.unwrap().unwrap_err(),
+            FetchErr::Upstream(STOPPED.into())
+        );
+    }
+
+    /// The update and the tracker list still come while torrents are stopped.
+    #[tokio::test]
+    async fn upkeep_is_not_held() {
+        let gate = open();
+        gate.stop(true);
+        let p = server(release).await;
+        let got = get_capped(
+            &format!("http://localhost:{p}/asset"),
+            &["localhost"],
+            3000,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(5),
+            Scope::TestLoopback,
+            &gate,
+            &mut |_, _| {},
+        )
+        .await;
+        assert!(got.is_ok(), "{got:?}");
     }
 }

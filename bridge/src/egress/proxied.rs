@@ -385,7 +385,7 @@ impl World for Here {
         static PLACES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(4)));
         let place = PLACES.clone().acquire_owned().await;
         let place = place.map_err(std::io::Error::other)?;
-        crate::names::lookup(place, name, port).await
+        super::names::lookup(place, name, port).await
     }
 
     async fn dial(&self, to: SocketAddr) -> std::io::Result<Self::S> {

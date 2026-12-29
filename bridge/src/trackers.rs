@@ -10,6 +10,7 @@
 //! no resolver, connector or address hook, so a name that is public when checked and private
 //! later still reaches the private address. See API.md.
 
+use crate::egress::{Gate, Purpose};
 pub use crate::netguard::TrackerDecision;
 use crate::netguard::{
     decide_trackers, decide_trackers_by_form, local_or_on_link, tracker_is_udp, tracker_target,
@@ -53,14 +54,16 @@ fn names_looked_up<'a>(lists: impl IntoIterator<Item = &'a [String]>) -> Vec<Tra
 
 /// Resolve the distinct names among `lists` (`names_looked_up`), concurrently, within `DEADLINE`.
 async fn resolve_all<'a>(
+    gate: &Gate,
     lists: impl IntoIterator<Item = &'a [String]>,
 ) -> HashMap<TrackerTarget, Vec<SocketAddr>> {
-    resolve_in(crate::names::places(), lists).await
+    resolve_in(gate, crate::egress::places(), lists).await
 }
 
 /// `resolve_all` with these places, shared with every other pass. A name still without one at the
-/// deadline did not resolve, like one still without an answer.
+/// deadline did not resolve, like one still without an answer, and every one while the gate is closed.
 async fn resolve_in<'a>(
+    gate: &Gate,
     places: Arc<tokio::sync::Semaphore>,
     lists: impl IntoIterator<Item = &'a [String]>,
 ) -> HashMap<TrackerTarget, Vec<SocketAddr>> {
@@ -68,14 +71,14 @@ async fn resolve_in<'a>(
     let slots = Arc::new(tokio::sync::Semaphore::new(CONCURRENT));
     let mut set = tokio::task::JoinSet::new();
     for n in names {
-        let (slots, places) = (slots.clone(), places.clone());
+        let (slots, places, gate) = (slots.clone(), places.clone(), gate.clone());
         set.spawn(async move {
             let _p = slots.acquire_owned().await.ok()?;
             let TrackerTarget::Name(h, port) = &n else {
                 return None;
             };
             let place = places.acquire_owned().await.ok()?;
-            let addrs = crate::names::lookup(place, h, *port).await.ok()?;
+            let addrs = gate.lookup(place, h, *port, Purpose::Torrent).await.ok()?;
             Some((n, addrs))
         });
     }
@@ -94,23 +97,23 @@ async fn resolve_in<'a>(
 }
 
 /// One torrent's trackers: which to store and which librqbit may use now.
-pub async fn filter(list: &[String]) -> TrackerDecision {
+pub async fn filter(gate: &Gate, list: &[String]) -> TrackerDecision {
     if proxied() {
         return decide_trackers_by_form(list, &is_self);
     }
-    let resolved = resolve_all([list]).await;
+    let resolved = resolve_all(gate, [list]).await;
     decide_trackers(list, &resolved, &is_self)
 }
 
 /// Several torrents at once (start-up): one resolution pass over the distinct names, and whether
 /// the network answered. `false` when there were names and not one of them answered: the network
 /// is not up (a login start before Wi-Fi or a VPN is), and such a pass must change nothing stored.
-pub async fn filter_many(lists: &[Vec<String>]) -> (Vec<TrackerDecision>, bool) {
+pub async fn filter_many(gate: &Gate, lists: &[Vec<String>]) -> (Vec<TrackerDecision>, bool) {
     if proxied() {
         let by_form = |l: &Vec<String>| decide_trackers_by_form(l, &is_self);
         return (lists.iter().map(by_form).collect(), true);
     }
-    let resolved = resolve_all(lists.iter().map(Vec::as_slice)).await;
+    let resolved = resolve_all(gate, lists.iter().map(Vec::as_slice)).await;
     decide_pass(lists, &resolved, &is_self)
 }
 
@@ -284,6 +287,10 @@ impl Public {
 /// Is this run behind a proxy? Then its trackers go through it, over TCP only. Set at every start of the bridge, before
 /// the first load, and not again: a change of the proxy starts it anew.
 static PROXIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_proxied(on: bool) {
+    PROXIED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub fn proxied() -> bool {
     #[cfg(test)]
@@ -579,6 +586,8 @@ pub enum At {
     BeforeStart,
     /// An upkeep pass (`refresh_trackers`), and a pause waking one.
     Upkeep,
+    /// The upkeep passes after the gate opened: what was loaded or restored meanwhile got no tracker checked.
+    Opened,
 }
 
 /// What `action` says to do with a loaded handle.
@@ -598,6 +607,7 @@ pub enum Act {
 /// - Before a start, one with the paused flag set (paused, or checking and not to run after) that
 ///   holds a refused tracker and that nobody else reads (an open stream holds the old handle).
 /// - In upkeep, a paused unread one for any reason but `Keep`; a running or read one later.
+/// - Once the gate opened, a running unread one too: it was given its trackers while no name could be asked for.
 pub fn action(need: Reload, run: crate::store::Run, other_readers: bool, at: At) -> Act {
     use crate::store::Run;
     let reload = |yes: bool| if yes { Act::Reload } else { Act::Leave };
@@ -608,9 +618,10 @@ pub fn action(need: Reload, run: crate::store::Run, other_readers: bool, at: At)
                 && matches!(run, Run::Paused | Run::Checking { will_run: false })
                 && !other_readers,
         ),
-        At::Upkeep if need == Reload::Keep => Act::Leave,
-        At::Upkeep if run == Run::Paused && !other_readers => Act::Reload,
-        At::Upkeep => Act::Later,
+        At::Upkeep | At::Opened if need == Reload::Keep => Act::Leave,
+        At::Upkeep | At::Opened if run == Run::Paused && !other_readers => Act::Reload,
+        At::Opened if run.runs() && !other_readers => Act::Reload,
+        At::Upkeep | At::Opened => Act::Later,
     }
 }
 
@@ -2409,7 +2420,7 @@ mod tests {
         let l = Run::Live;
         let e = Run::Errored;
         #[rustfmt::skip]
-        let lines: [(At, Run, [Act; 6]); 15] = [
+        let lines: [(At, Run, [Act; 6]); 20] = [
             //                  Keep            Refused          Gain
             (Start, ct,       [Leave, Leave, Reload, Reload, Leave, Leave]),
             (Start, cf,       [Leave, Leave, Leave, Leave, Leave, Leave]),
@@ -2426,6 +2437,11 @@ mod tests {
             (Upkeep, p,       [Leave, Leave, Reload, Later, Reload, Later]),
             (Upkeep, l,       [Leave, Leave, Later, Later, Later, Later]),
             (Upkeep, e,       [Leave, Leave, Later, Later, Later, Later]),
+            (Opened, ct,      [Leave, Leave, Reload, Later, Reload, Later]),
+            (Opened, cf,      [Leave, Leave, Later, Later, Later, Later]),
+            (Opened, p,       [Leave, Leave, Reload, Later, Reload, Later]),
+            (Opened, l,       [Leave, Leave, Reload, Later, Reload, Later]),
+            (Opened, e,       [Leave, Leave, Later, Later, Later, Later]),
         ];
         let mut n = 0;
         for (at, run, acts) in lines {
@@ -2444,7 +2460,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(n, 90);
+        assert_eq!(n, 120);
     }
 
     /// Every name of `list` answers `ip`.
@@ -2593,11 +2609,33 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn closed_tracker_names_are_not_asked() {
+        use crate::egress::names::tests::{Stuck, ASKED};
+        let asked = Stuck::new(ASKED);
+        let gate = Gate::direct(&Default::default());
+        let list = [vec![format!("udp://t{ASKED}:1337/announce")]];
+        gate.stop(true);
+        let (got, answered) = filter_many(&gate, &list).await;
+        assert!(!answered);
+        assert_eq!((got[0].refused, got[0].skipped), (0, 1), "kept for later");
+        assert_eq!(asked.count(), 0);
+        // the same one with the gate open
+        gate.stop(false);
+        let wait = Duration::from_millis(500);
+        let _ = tokio::time::timeout(wait, filter_many(&gate, &list)).await;
+        assert_eq!(asked.count(), 1);
+    }
+
     /// A lookup nobody waits for any more (a client that left, the deadline, the end of a bridge in
     /// its app) keeps its place until the system answers: silent names cannot pile up threads.
     #[test]
     fn abandoned_lookups_keep_their_places() {
-        use crate::names::tests::{Stuck, HANGS};
+        use crate::egress::names::{
+            self,
+            tests::{Stuck, HANGS},
+        };
+        let gate = Gate::direct(&Default::default());
         const PLACES: usize = 40;
         let stuck = Stuck::new(HANGS);
         let places = Arc::new(tokio::sync::Semaphore::new(PLACES));
@@ -2607,7 +2645,7 @@ mod tests {
                 .collect();
             let rt = tokio::runtime::Runtime::new().unwrap();
             let got = rt.block_on(async {
-                let all = resolve_in(places.clone(), [list.as_slice()]);
+                let all = resolve_in(&gate, places.clone(), [list.as_slice()]);
                 tokio::time::timeout(wait, all).await
             });
             rt.shutdown_background();
@@ -2633,7 +2671,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let again = rt.block_on(async {
             let place = places.acquire_owned().await.unwrap();
-            crate::names::lookup(place, "localhost", 7).await
+            names::lookup(place, "localhost", 7).await
         });
         assert!(!again.unwrap().is_empty());
     }
@@ -3034,6 +3072,7 @@ mod tests {
     #[test]
     fn no_name_is_looked_up_while_proxied() {
         use std::future::Future;
+        let gate = Gate::direct(&Default::default());
         let l: Vec<String> = [
             "http://a.invalid:80/announce",
             "https://b.invalid/x?passkey=1",
@@ -3046,14 +3085,14 @@ mod tests {
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         with_proxied(|| {
             // one poll and no runtime: a lookup would need both a thread and a second one
-            let one = std::pin::pin!(filter(&l)).poll(&mut cx);
+            let one = std::pin::pin!(filter(&gate, &l)).poll(&mut cx);
             let std::task::Poll::Ready(d) = one else {
                 panic!("it waits for something")
             };
             assert_eq!(d.usable, l[..2]);
             assert_eq!((d.keep.len(), d.refused, d.skipped), (5, 3, 0));
             let lists = [l.clone(), vec![]];
-            let many = std::pin::pin!(filter_many(&lists)).poll(&mut cx);
+            let many = std::pin::pin!(filter_many(&gate, &lists)).poll(&mut cx);
             let std::task::Poll::Ready((many, answered)) = many else {
                 panic!("it waits for something")
             };

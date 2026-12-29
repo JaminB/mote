@@ -287,7 +287,7 @@ pub fn description_ok(
 /// proxy, at most 64 KiB and `VERIFY_TIMEOUT`.
 pub async fn verify_at(url: &Url, st: &str) -> Result<(), &'static str> {
     let fetch = async {
-        let c = crate::fetch::client(None, &[]).map_err(|_| "client")?;
+        let c = crate::egress::own_client().map_err(|_| "client")?;
         let mut res = c
             .get(url.clone())
             .header("user-agent", crate::netguard::DEFAULT_USER_AGENT)
