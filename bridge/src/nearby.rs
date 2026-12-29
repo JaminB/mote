@@ -21,7 +21,7 @@
 
 use crate::{
     netguard::v4_private,
-    playlink::{Now, SKEW_S},
+    playlink::{Back, Now, SKEW_S},
     remotes::{etag_ok, ipv4_strict, Scope, MAX_REMOTES},
     share::clean_name,
 };
@@ -909,8 +909,13 @@ pub struct Pair {
     pub stream: bool,
     /// The play link that made it (`playlink.rs`): revoking that link takes the pair away.
     pub via: Option<String>,
-    /// Made by a play link, and the owner has not said yet that they saw it.
+    /// Made by a play link, or by opening another bridge's (0.11, no `via`), and the owner has not said yet
+    /// that they saw it.
     pub new: bool,
+    /// Its claim offered the other direction (0.11): this bridge may play from it too, once the owner says it
+    /// is theirs (`Nearby::mine`). Kept here and not among `hosts`, so nothing can ask it before, and a bridge
+    /// that does not know the field drops it.
+    pub back: Option<Back>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -933,6 +938,8 @@ pub struct Host {
     pub alt: Option<Ipv4Addr>,
     pub name: String,
     pub added: u64,
+    /// The pair here made by the same claim (0.11): the same device, the other way round. It may be gone.
+    pub pair: Option<String>,
 }
 
 impl Host {
@@ -943,7 +950,7 @@ impl Host {
     pub fn to_json(&self, reached: Option<Ipv4Addr>) -> Value {
         json!({ "id": self.id, "name": self.name, "addr": self.addr(), "added": self.added,
                 "via": "nearby", "addrs": crate::remotes::shown_addrs(self.ip, self.alt),
-                "reached": reached.map(|r| r.to_string()) })
+                "reached": reached.map(|r| r.to_string()), "pair": self.pair })
     }
 }
 
@@ -1029,7 +1036,7 @@ impl Data {
             .map(|p| {
                 json!({ "pid": p.pid, "secret": hex(&p.secret), "name": p.name, "bid": p.bid,
                         "ip": p.ip.to_string(), "made": p.made, "stream": p.stream,
-                        "via": p.via, "new": p.new })
+                        "via": p.via, "new": p.new, "back": p.back.as_ref().map(Back::to_json) })
             })
             .collect();
         let blocked: Vec<Value> = self
@@ -1043,7 +1050,8 @@ impl Data {
             .map(|h| {
                 json!({ "id": h.id, "pid": h.pid, "secret": hex(&h.secret), "bid": h.bid,
                         "ip": h.ip.to_string(), "port": h.port,
-                        "alt": h.alt.map(|a| a.to_string()), "name": h.name, "added": h.added })
+                        "alt": h.alt.map(|a| a.to_string()), "name": h.name, "added": h.added,
+                        "pair": h.pair })
             })
             .collect();
         let brief = self
@@ -1227,6 +1235,8 @@ fn parse_pair(e: &Value) -> Option<Pair> {
             None => false,
             Some(v) => v.as_bool()?,
         },
+        // one that cannot be read is none: less access, and no reason to lose the pairs
+        back: e.get("back").and_then(Back::parse),
     })
 }
 
@@ -1257,6 +1267,11 @@ fn parse_host(e: &Value) -> Option<Host> {
         alt,
         name: stored_name(e)?,
         added: e.get("added")?.as_u64()?,
+        pair: e
+            .get("pair")
+            .and_then(Value::as_str)
+            .filter(|p| pid_ok(p))
+            .map(str::to_string),
     })
 }
 
@@ -1328,9 +1343,16 @@ pub fn parse_pair_change(b: &[u8]) -> Option<bool> {
     m.get("stream")?.as_bool()
 }
 
-/// `PUT /nearby/pairs/{pid}` with exactly `{"seen": true}`: the owner saw the new pair.
-pub fn seen_change(b: &[u8]) -> bool {
-    object(b).is_some_and(|m| m.len() == 1 && m.get("seen") == Some(&Value::Bool(true)))
+/// `PUT /nearby/pairs/{pid}` with exactly `{"seen": true}`: the owner saw the new pair. With `"back": true`
+/// beside it: it is theirs, and this bridge plays from it too. -> that `back`
+pub fn seen_change(b: &[u8]) -> Option<bool> {
+    let yes = Some(&Value::Bool(true));
+    let m = object(b).filter(|m| m.get("seen") == yes)?;
+    match m.len() {
+        1 => Some(false),
+        2 if m.get("back") == yes => Some(true),
+        _ => None,
+    }
 }
 
 /// `{"bid"}` of a bridge a search found.
@@ -1430,7 +1452,7 @@ struct Won {
     pk: [u8; 32],
     ip: Ipv4Addr,
     pid: String,
-    tag: [u8; 32],
+    yes: Value,
     until: u64,
 }
 
@@ -2006,7 +2028,7 @@ impl Nearby {
     }
 
     /// A `"v": 2` knock: the claim of a play link. `now`: this run's milliseconds and Unix seconds;
-    /// `links`: the play links, as stored. The MAC is checked before anything else, and a wrong one is
+    /// `links`: the play links, as stored, and how many bridges are connected by a link. The MAC is checked before anything else, and a wrong one is
     /// told nothing. The first right reveal uses the link up (`spend`, saved), then adds a pair that may
     /// play from here (`save`), then is answered: a crash or a failed write in between leaves a used link
     /// and no pair. It never replaces a pair, whatever `bid` it claims, and asks neither `visible` nor
@@ -2015,7 +2037,7 @@ impl Nearby {
         &mut self,
         (now, secs): (u64, u64),
         src: Ipv4Addr,
-        links: &[crate::playlink::Play],
+        (links, linked): (&[crate::playlink::Play], usize),
         k: &crate::playlink::PlayKnock,
         spend: impl FnOnce(&str) -> Result<(), E>,
         save: impl FnOnce(&Data) -> Result<(), E>,
@@ -2044,7 +2066,7 @@ impl Nearby {
         if let Some(w) = self.won.iter().find(mine).filter(|_| k.gn.is_some()) {
             // never a yes for access that was taken away meanwhile
             if self.data.pairs.iter().any(|p| p.pid == w.pid) {
-                return (200, Some(yes(&w.pid, &w.tag)));
+                return (200, Some(w.yes.clone()));
             }
         }
         let mut state = link.stands((now, secs));
@@ -2059,14 +2081,27 @@ impl Nearby {
             return (200, Some(ended(&key, k, state)));
         }
         if k.gn.is_none() {
-            return (200, Some(opened(&key, &who, &k.c, &hn)));
+            return (200, Some(opened(&key, &who, k, &hn)));
         }
-        let Some(secret) = key.secret(&self.key, &k.pk, &who) else {
+        let Some(secret) = key.secret(
+            &self.key,
+            &k.pk,
+            &who,
+            k.back.as_ref().map(|b| (b, k.name.as_str())),
+        ) else {
             return (400, None);
         };
         let Some(pid) = self.new_pid() else {
             return (500, None);
         };
+        // the other direction, if it was offered and there is a place for it among the 8 bridges to ask
+        // (an offer the owner saw and did not take up holds none: `mine` counts again)
+        let waits = |p: &&Pair| p.new && p.back.is_some();
+        let waiting = self.data.pairs.iter().filter(waits).count();
+        let room = self.data.hosts.len() + linked + waiting < MAX_REMOTES;
+        let back = k.back.clone();
+        let back = back.filter(|b| room && crate::remotes::remote_dest_ok(src, b.port, None));
+        let answer = yes(&secret, &pid, k.back.as_ref().map(|_| back.is_some()));
         let pair = Pair {
             pid: pid.clone(),
             secret,
@@ -2074,9 +2109,10 @@ impl Nearby {
             bid: k.bid.clone(),
             ip: src,
             made: secs,
-            stream: true,
+            stream: link.stream,
             via: Some(link.id.clone()),
             new: true,
+            back,
         };
         if spend(&link.id).is_err() {
             return (500, None);
@@ -2088,21 +2124,19 @@ impl Nearby {
         if crate::share::commit(&mut self.data, add, save).is_err() {
             return (500, None);
         }
-        let tag = mac(&secret, &tag_msg(&pid));
-        let answer = yes(&pid, &tag);
         self.won.push(Won {
             link: link.id.clone(),
             pk: k.pk,
             ip: src,
             pid,
-            tag,
+            yes: answer.clone(),
             until: now + YES_MS,
         });
         (200, Some(answer))
     }
 
     /// An id no pair has.
-    fn new_pid(&self) -> Option<String> {
+    pub fn new_pid(&self) -> Option<String> {
         loop {
             let r = random::<4>().ok()?;
             let pid = format!("p{}", &hex(&r)[..7]);
@@ -2133,6 +2167,47 @@ impl Nearby {
             Ok(())
         };
         crate::share::commit(&mut self.data, set, save)?;
+        Ok(true)
+    }
+
+    /// The owner says that a new pair is theirs. If its claim offered the other direction, that bridge is one to
+    /// ask from now on, as entry `id`, in one write with the acknowledgement. `links`: the bridges connected by a
+    /// link. Never an entry in place of another. -> false: no such pair
+    pub fn mine<E>(
+        &mut self,
+        pid: &str,
+        id: String,
+        links: usize,
+        secs: u64,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<bool, AnswerErr<E>> {
+        let Some(p) = self.data.pairs.iter().find(|p| p.pid == pid).cloned() else {
+            return Ok(false);
+        };
+        if p.back.is_some() && self.data.hosts.len() + links >= MAX_REMOTES {
+            return Err(AnswerErr::Full);
+        }
+        let set = |d: &mut Data| {
+            for x in d.pairs.iter_mut().filter(|x| x.pid == pid) {
+                (x.new, x.back) = (false, None);
+            }
+            if let Some(b) = p.back {
+                d.hosts.push(Host {
+                    id,
+                    pid: b.pid,
+                    secret: crate::playlink::back_secret(&p.secret),
+                    bid: p.bid,
+                    ip: p.ip,
+                    port: b.port,
+                    alt: None,
+                    name: p.name,
+                    added: secs,
+                    pair: Some(p.pid),
+                });
+            }
+            Ok(())
+        };
+        crate::share::commit(&mut self.data, set, |d| save(d).map_err(AnswerErr::Save))?;
         Ok(true)
     }
 
@@ -2193,6 +2268,7 @@ impl Nearby {
                 stream: v.stream,
                 via: None,
                 new: false,
+                back: None,
             };
             crate::share::commit(
                 &mut self.data,
@@ -2245,13 +2321,16 @@ impl Nearby {
     }
 
     /// Take a bridge's access away, and any yes still on its way to it. Not saved: nothing changes.
+    /// `both`: in the same write what this bridge has of that one, by the same claim.
     pub fn unpair<E>(
         &mut self,
         pid: &str,
+        both: bool,
         save: impl FnOnce(&Data) -> Result<(), E>,
     ) -> Result<(), E> {
         let without = |d: &mut Data| {
             d.pairs.retain(|p| p.pid != pid);
+            d.hosts.retain(|h| !both || h.pair.as_deref() != Some(pid));
             Ok(())
         };
         crate::share::commit(&mut self.data, without, save)?;
@@ -2325,8 +2404,7 @@ impl Nearby {
         self.knocks.hits.len()
     }
 
-    /// This run's public key, as a search answer carries it (for tests elsewhere that ask in process).
-    #[cfg(test)]
+    /// This run's public key, as a search answer carries it.
     pub fn public_key(&self) -> [u8; 32] {
         self.key.pk
     }
@@ -2475,7 +2553,7 @@ impl Nearby {
                 let u = self.used.get(&p.pid);
                 json!({ "pid": p.pid, "name": p.name, "ip": p.ip.to_string(), "made": p.made,
                         "used": u.map(|x| x.0), "from": u.map(|x| x.1.to_string()),
-                        "stream": p.stream, "via": p.via, "new": p.new })
+                        "stream": p.stream, "via": p.via, "new": p.new, "back": p.back.is_some() })
             })
             .collect();
         let blocked: Vec<Value> = d
@@ -3302,6 +3380,7 @@ mod tests {
             alt: None,
             name: "DESK-PC".into(),
             added: 5,
+            pair: None,
         }
     }
 
@@ -3747,6 +3826,10 @@ mod tests {
             stream: true,
             via: Some("k0000001".into()),
             new: true,
+            back: Some(Back {
+                pid: "p7777777".into(),
+                port: 7001,
+            }),
         });
         d.blocked.push(Blocked {
             bid: "cccccccccccccccc".into(),
@@ -3755,6 +3838,7 @@ mod tests {
         });
         d.hosts.push(Host {
             alt: Some(ip("100.101.102.103")),
+            pair: Some("p2222222".into()),
             ..stored("192.168.1.40")
         });
         d.hosts.push(Host {
@@ -3827,6 +3911,22 @@ mod tests {
             let read = Data::parse_file(bad.as_bytes()).unwrap();
             assert!(read == kept, "{what} -> {with}");
         }
+        // the other direction, offered or made, that cannot be read is none either; so is every file before 0.11
+        for (what, with) in [
+            ("p7777777", "k7777777"),
+            ("\"port\": 7001", "\"port\": 80"),
+            ("\"port\": 7001", "\"door\": 7001"),
+        ] {
+            let bad = ok.replacen(what, with, 1);
+            assert_ne!(bad, ok, "{what}");
+            let mut kept = full_data();
+            kept.pairs[0].back = None;
+            assert!(Data::parse_file(bad.as_bytes()).unwrap() == kept, "{what}");
+        }
+        let mut kept = full_data();
+        kept.hosts[0].pair = None;
+        let bad = ok.replacen("p2222222", "..", 1);
+        assert!(Data::parse_file(bad.as_bytes()).unwrap() == kept);
         // a file from before 0.9 has no `stream`: it loads, with streaming off
         let old = ok.replacen(",\n      \"stream\": true", "", 1);
         assert!(!old.contains("stream"), "{old}");
@@ -4252,12 +4352,12 @@ mod tests {
         let r = rid(&mut n, 2);
         n.answer(2, 1, &verdict(&r, true, false), saved).unwrap();
         let pid = n.data.pairs[0].pid.clone();
-        assert_eq!(n.unpair(&pid, |_| Err("disk full")), Err("disk full"));
+        assert_eq!(n.unpair(&pid, true, |_| Err("disk full")), Err("disk full"));
         assert_eq!(n.data.pairs.len(), 1);
         assert_eq!(turn(&mut n, &mut a, 2000, src), Step::Yes(pid.clone()));
-        assert_eq!(n.unpair("p0000000", saved), Ok(()));
+        assert_eq!(n.unpair("p0000000", true, saved), Ok(()));
         assert_eq!(turn(&mut n, &mut a, 4000, src), Step::Yes(pid.clone()));
-        assert_eq!(n.unpair(&pid, saved), Ok(()));
+        assert_eq!(n.unpair(&pid, false, saved), Ok(()));
         assert!(n.data.pairs.is_empty() && n.asks.is_empty());
         assert_eq!(turn(&mut n, &mut a, 6000, src), Step::Silent);
     }
@@ -4415,14 +4515,19 @@ mod tests {
         assert_eq!(n.new_pairs(), 1);
         let p = n.view(0, &facts())["pairs"][0].clone();
         assert_eq!((&p["new"], &p["via"]), (&json!(true), &json!("k0000001")));
-        assert!(seen_change(br#"{"seen":true}"#));
+        assert_eq!(p["back"], true, "offered, and nothing of how");
+        assert_eq!(seen_change(br#"{"seen":true}"#), Some(false));
+        assert_eq!(seen_change(br#"{"seen":true,"back":true}"#), Some(true));
         for bad in [
             &br#"{"seen":false}"#[..],
             br#"{"seen":true,"stream":true}"#,
+            br#"{"seen":true,"back":false}"#,
+            br#"{"seen":true,"back":true,"stream":true}"#,
+            br#"{"back":true}"#,
             b"{}",
             b"",
         ] {
-            assert!(!seen_change(bad));
+            assert_eq!(seen_change(bad), None);
         }
         assert_eq!(n.seen("p3f9c0a6", |_| Err(7)), Err(7));
         assert_eq!(n.new_pairs(), 1, "not saved: still new");
@@ -4473,6 +4578,7 @@ mod tests {
                 stream: false,
                 via: None,
                 new: false,
+                back: None,
             });
         }
         assert_eq!(n.view(3, &facts())["asking"][0]["clash"], true);

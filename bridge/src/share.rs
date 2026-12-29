@@ -168,6 +168,7 @@ impl Shares {
         &mut self,
         id: String,
         key: String,
+        stream: bool,
         now: Now,
         paired: impl Fn(&str) -> bool,
     ) -> Result<(), ()> {
@@ -177,7 +178,10 @@ impl Shares {
             let i = self.plays.iter().position(over).ok_or(())?;
             self.plays.remove(i);
         }
-        self.plays.push(Play::new(id, key, now));
+        self.plays.push(Play {
+            stream,
+            ..Play::new(id, key, now)
+        });
         Ok(())
     }
 
@@ -293,7 +297,7 @@ impl Shares {
         if !f.available {
             return json!({ "available": false, "on": false, "wanted": false, "waiting": null,
                            "port": null, "addr": null, "tailscale": null, "vpn": false, "vpnAddr": null, "addrVpn": false, "site": f.site, "name": f.name,
-                           "torrents": 0, "links": [], "plays": [] });
+                           "torrents": 0, "links": [], "plays": [], "pin": null });
         }
         let links: Vec<Value> = self
             .links
@@ -309,7 +313,7 @@ impl Shares {
                 "waiting": f.waiting, "port": f.listening.or(self.port),
                 "addr": f.addr, "tailscale": f.tailscale, "vpn": f.vpn, "vpnAddr": f.vpn_addr, "addrVpn": f.addr_vpn,
                 "site": f.site, "name": f.name,
-                "torrents": f.torrents, "links": links, "plays": plays })
+                "torrents": f.torrents, "links": links, "plays": plays, "pin": f.pin })
     }
 
     /// The `/state` summary.
@@ -341,6 +345,8 @@ pub struct ShareFacts {
     /// The name other bridges see.
     pub name: String,
     pub torrents: usize,
+    /// Which bridge a play link made in this run is from (`playlink::pin_of`).
+    pub pin: Option<String>,
     /// For the play links' age.
     pub now: Now,
     /// The page that asks runs on this computer: only it is given a play link's key.
@@ -1662,12 +1668,13 @@ pub(crate) mod tests {
         let mut s = shares_with(0);
         for i in 0..MAX_PLAYS as u8 {
             let id = format!("k000000{i}");
-            s.add_play(id.clone(), play(i), at(1000), |_| true).unwrap();
+            s.add_play(id.clone(), play(i), true, at(1000), |_| true)
+                .unwrap();
             assert!(s.spend(&id, at(1000)));
         }
         let before = s.clone();
         let new = |s: &mut Shares, paired: &dyn Fn(&str) -> bool| {
-            s.add_play("k0000020".into(), play(20), at(9000), paired)
+            s.add_play("k0000020".into(), play(20), true, at(9000), paired)
         };
         assert_eq!(new(&mut s, &|_| true), Err(()));
         assert_eq!(s, before, "refused: nothing dropped");
@@ -1682,7 +1689,7 @@ pub(crate) mod tests {
     fn a_play_link_is_spent_once_and_ended_by_a_request_that_names_it() {
         let play = |n: u8| format!("p{}", key(n));
         let mut s = shares_with(1);
-        s.add_play("k0000011".into(), play(1), at(1000), |_| false)
+        s.add_play("k0000011".into(), play(1), true, at(1000), |_| false)
             .unwrap();
         assert_eq!(s.check(&play(1)), None, "never a guest's key");
         assert_eq!(s.check(&key(1)), Some("k0000000"), "beside the same hex");
@@ -1698,7 +1705,7 @@ pub(crate) mod tests {
         assert_eq!(s.plays[0].mark, Mark::Used);
         assert_eq!(Shares::parse_file(&s.file_bytes()).unwrap(), s);
         // ended by its key in the clear
-        s.add_play("k0000012".into(), play(2), at(1000), |_| false)
+        s.add_play("k0000012".into(), play(2), true, at(1000), |_| false)
             .unwrap();
         assert!(!s.burn(&play(9)) && !s.burn(&key(2)));
         assert!(s.burn(&play(2)));
@@ -1708,7 +1715,7 @@ pub(crate) mod tests {
         assert!(!s.burn(&play(2)));
         assert!(!s.spend("k0000012", at(1000)));
         // too old
-        s.add_play("k0000013".into(), play(3), at(1000), |_| false)
+        s.add_play("k0000013".into(), play(3), true, at(1000), |_| false)
             .unwrap();
         let mut late = s.clone();
         assert!(s.spend("k0000013", at(1599)));
@@ -1718,16 +1725,18 @@ pub(crate) mod tests {
         assert_eq!((s.plays.len(), s.links.len()), (2, 1));
         // only what is over makes room
         for i in 0..MAX_PLAYS as u8 - 2 {
-            s.add_play(format!("k000002{i}"), play(20 + i), at(2000), |_| false)
-                .unwrap();
+            s.add_play(format!("k000002{i}"), play(20 + i), true, at(2000), |_| {
+                false
+            })
+            .unwrap();
         }
         assert_eq!(s.plays.len(), MAX_PLAYS);
-        s.add_play("k0000030".into(), play(30), at(2000), |_| false)
+        s.add_play("k0000030".into(), play(30), true, at(2000), |_| false)
             .unwrap();
-        s.add_play("k0000031".into(), play(31), at(2000), |_| false)
+        s.add_play("k0000031".into(), play(31), true, at(2000), |_| false)
             .unwrap();
         assert_eq!(
-            s.add_play("k0000032".into(), play(32), at(2000), |_| false),
+            s.add_play("k0000032".into(), play(32), true, at(2000), |_| false),
             Err(())
         );
         assert!(s.plays.iter().all(|p| p.mark == Mark::Fresh));
@@ -1758,7 +1767,7 @@ pub(crate) mod tests {
         }
         let mut s = shares_with(0);
         let k = format!("p{}", key(1));
-        s.add_play("k0000011".into(), k.clone(), at(1000), |_| false)
+        s.add_play("k0000011".into(), k.clone(), true, at(1000), |_| false)
             .unwrap();
         for own in [true, false] {
             let f = ShareFacts {
@@ -1866,6 +1875,7 @@ pub(crate) mod tests {
                 site: "https://jaminb.github.io/mote".into(),
                 name: "DESK-PC".into(),
                 torrents: 4,
+                pin: Some("ab".repeat(16)),
                 now: at(1010),
                 own: true,
             },
@@ -1875,6 +1885,7 @@ pub(crate) mod tests {
         assert_eq!((&v["wanted"], &v["waiting"]), (&json!(true), &Value::Null));
         assert_eq!(v["tailscale"], "100.101.102.103");
         assert_eq!(v["addrVpn"], true);
+        assert_eq!(v["pin"], "ab".repeat(16));
         assert_eq!(
             (&v["vpn"], &v["vpnAddr"]),
             (&json!(true), &json!("10.13.7.9"))

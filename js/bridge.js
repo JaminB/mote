@@ -557,9 +557,11 @@ export const remotes = {
     return pcall('/remotes', jbody('POST', { ip, port, key, name, ...(alt && { alt }) }))
   },
   // a play link (0.10): one request, up to about 25 s, never sent twice (playlink.js)
-  play: ({ ip, port, key, name, alt }) => pcall('/remotes/play', jbody('POST', { ip, port, key, name, ...(alt && { alt }) })),
+  // pin, both (0.11): which bridge made it, and the other direction too; an older bridge refuses the fields (connect.js canBoth)
+  play: ({ ip, port, key, name, alt, pin, both = false }) => pcall('/remotes/play', jbody('POST', { ip, port, key, name, ...(alt && { alt }), ...(pin && { pin, both }) })),
   rename: (id, name) => pcall('/remotes/' + encodeURIComponent(id), jbody('PUT', { name })),
-  remove: id => call('/remotes/' + encodeURIComponent(id), { method: 'DELETE' }),
+  // both (0.11): the device's own access here goes with it, in one write
+  remove: (id, both = false) => call('/remotes/' + encodeURIComponent(id) + (both ? '?both=1' : ''), { method: 'DELETE' }),
   // the other bridge's list, as JSON: js/remotes.js checkListing() reads it as a stranger's data
   listing: (id, etag) => pcall('/remotes/' + encodeURIComponent(id) + '/list' + (etag ? '?etag=' + encodeURIComponent(etag) : ''))
 }
@@ -567,7 +569,8 @@ export const share = {
   get: () => pcall('/share'),
   // wait (0.10): keep the wish when sharing cannot start now. Only for a page that shows it and can take it back (js/remotes.js shareChange).
   set: change => pcall('/share', jbody('PUT', change)),
-  newLink: ({ play = false } = {}) => pcall('/share/links', play ? jbody('POST', { play: true }) : { method: 'POST' }),
+  // stream false (0.11): a code whose device sees the list only
+  newLink: ({ play = false, stream = true } = {}) => pcall('/share/links', play ? jbody('POST', { play: true, ...(!stream && { stream: false }) }) : { method: 'POST' }),
   revoke: id => pcall('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
 }
 // Bridges on the same network (bridge/API.md, "Bridges nearby"): js/nearby.js reads and words the answers.
@@ -587,7 +590,9 @@ export const nearby = {
   // body: answerBody in js/nearby.js
   answer: body => pcall('/nearby/answer', jbody('POST', body)),
   stream: (pid, on) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { stream: !!on })),
-  seen: pid => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { seen: true })),
-  unpair: pid => call('/nearby/pairs/' + encodeURIComponent(pid), { method: 'DELETE' }),
+  // back (0.11): this bridge asks that device too, where its claim offered it
+  seen: (pid, back = false) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { seen: true, ...(back && { back: true }) })),
+  // both (0.11): what this bridge has of that one goes with it
+  unpair: (pid, both = false) => call('/nearby/pairs/' + encodeURIComponent(pid) + (both ? '?both=1' : ''), { method: 'DELETE' }),
   unblock: bid => call('/nearby/blocked/' + encodeURIComponent(bid), { method: 'DELETE' })
 }
