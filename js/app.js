@@ -89,7 +89,7 @@ import {
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading, lineItem
 } from './labels.js'
 import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
-import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, askFirst, devices, firstRows, greet, press, readAll, readWishes, removal, send as sendUses, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
+import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, devices, firstRows, greet, press, readAll, readWishes, removal, send as sendUses, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -9088,13 +9088,14 @@ function useRow (x, ready, asked) {
   const id = 'use-' + x.key
   const at = switchAt(x.setting)
   return h('div', { class: 'use' + (x.ticked || x.fixed ? '' : ' off'), data: { use: x.key } },
-    x.fixed ? h('span', {}) : h('input', { type: 'checkbox', id, checked: x.ticked || null, disabled: !ready || null, 'aria-describedby': id + '-s', data: { k: id }, onclick: ev => { ev.preventDefault(); askUse(x.key, !x.ticked, asked) } }),
+    x.fixed ? h('span', {}) : h('input', { type: 'checkbox', id, checked: x.ticked || null, disabled: !ready || null, 'aria-describedby': (x.opens ? id + '-o ' : '') + id + '-s', data: { k: id }, onclick: ev => { ev.preventDefault(); askUse(x.key, !x.ticked, asked) } }),
     h('div', {},
       h(x.fixed ? 'b' : 'label', x.fixed ? {} : { for: id }, x.name),
       !x.fixed && h('p', {}, x.does),
+      x.opens && h('p', { class: 'opens', id: id + '-o' }, x.opens),
       h('p', { class: 'ustate ' + x.state, id: id + '-s' }, h('span', { class: 'dot ' + ({ works: 'live', off: 'none' }[x.state] ?? 'warn'), 'aria-hidden': 'true' }), h('b', {}, x.label), ' ', x.words),
       (x.action || x.setting) && h('p', { class: 'uact' },
-        x.action && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: 'ua:' + x.key }, onclick: () => fixUse(x) }, x.action.label),
+        x.action && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: 'ua:' + x.key }, onclick: () => doUses(x.action.requests) }, x.action.label),
         x.setting && (at ? fieldLink(at, 'network', { k: 'un:' + x.key }) : h('a', { class: 'link', href: href.devices('sharing'), data: { k: 'un:' + x.key } }, 'sharing')))))
 }
 // Up and down go from tick to tick, as in a list; Tab still reaches everything.
@@ -9110,11 +9111,9 @@ function useKeys (ev) {
 const askLines = (ask, run, danger = false) => confirmBox(ask.title, ask.lines.map(t => h('p', {}, t)), [{ label: ask.yes, danger, padNo: true, run }])
 function askUse (key, on, asked) {
   const p = !UC.busy && press(key, on, asked, useFacts())
-  if (p) askLines(p.ask, () => doUses(p.requests, p.wishes))
-}
-function fixUse (x) {
-  const ask = askFirst(x.key, x.action, useFacts())
-  if (ask) askLines(ask, () => doUses(x.action.requests)); else doUses(x.action.requests)
+  if (!p) return
+  if (p.ask) return askLines(p.ask, () => doUses(p.requests, p.wishes))
+  doUses(p.requests, p.wishes).then(done => { if (done && p.keeps.length) toast(p.keeps.join(' ')) })
 }
 function askRemoval (d) {
   askLines({ ...removal(d), yes: 'remove' }, () => busyUses(async () => {
@@ -9146,11 +9145,13 @@ const USE_IO = {
 // One change at a time, then everything is read again: also after a failure, so the rows show what is.
 async function busyUses (change) {
   if (UC.busy) return false
+  const fk = focusKeyOf(document.activeElement) // a disabled control lets go of the keyboard
   UC.busy = true; showMote({ quiet: true })
   let done = false
   try { await change(); done = true } catch (e) { toast(e.message || 'not saved', 'bad') }
   await readUses().catch(() => {})
   UC.busy = false; showMote({ quiet: true })
+  if (fk && pageRoute().view === 'mote' && [document.body, view, null].includes(document.activeElement)) byFocusKey(fk)?.focus({ preventScroll: true })
   return done
 }
 // wishes: the ticks afterwards, saved only once the bridge did its part

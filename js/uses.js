@@ -293,6 +293,14 @@ const ENDS = {
   lan: () => ['After a restart of the bridge only this computer can use it.']
 }
 
+/** Is somebody or something cut off by it? Only then is the owner asked. */
+const LOSES = {
+  share: f => pairsOf(f).length > 0 || list(f.share.links).length > 0,
+  fromMotes: f => remotesOf(f).length > 0,
+  meet: f => padsOf(f).length > 0,
+  lan: () => false
+}
+
 function planOff (u, f) {
   const wishes = list(f.wishes).filter(k => k !== u.key)
   const on = u.holds.filter(w => isOn(f, w))
@@ -307,7 +315,7 @@ function planOff (u, f) {
   if (on.includes('lan') && locked(f, 'lan')) keeps.push(`${word('lan')} stays on: it was set when the bridge was started.`)
   return {
     requests: ends.map(w => w === 'share' ? put('/share', shareChange(false, f.share)) : put('/settings', { [w]: false })),
-    ask: { title: 'turn this off?', lines: [quoted(u.name), ...ends.flatMap(w => ENDS[w](f)).filter(Boolean), ...keeps], yes: 'turn it off' },
+    ask: ends.some(w => LOSES[w](f)) ? { title: 'turn this off?', lines: [quoted(u.name), ...ends.flatMap(w => ENDS[w](f)).filter(Boolean), ...keeps], yes: 'turn it off' } : null,
     keeps,
     wishes
   }
@@ -320,15 +328,16 @@ function planOn (u, f) {
   const requests = due.length ? [put('/settings', Object.fromEntries(due.map(k => [k, true])))] : []
   // what lets others in goes last. Never a pair's own “can play from here”: which may play is asked for each
   if (u.holds.includes('share') && pairsOf(f).length && !sharing(f)) requests.push(shareOn(f))
-  const also = u.with.filter(k => !wished(f, k)).map(k => `This also ticks ${quoted(useOf(k).name)}.`)
-  return { requests, ask: { title: 'turn this on?', lines: [quoted(u.name), u.opens, ...also], yes: 'turn it on' }, keeps: [], wishes }
+  // no question: the row says what it opens before it is ticked
+  return { requests, ask: null, keeps: [], wishes }
 }
 
 /**
  * What ticking (on) or unticking a use case comes to -> { requests, ask, keeps, wishes }, or null: it is no switch, or this
  * bridge does not have it, or how sharing stands is not read yet.
  * requests: { method, path, body }, one after the other, the next only once the last was answered well; paths follow the
- * bridge's token. ask: { title, lines, yes }, the confirm dialog. keeps: the sentences in it about what stays on, and why.
+ * bridge's token. ask: { title, lines, yes }, the confirm dialog, or null: only what cuts off a
+ * connected device or a link is asked about. keeps: the sentences about what stays on, and why.
  * wishes: the ticked keys afterwards (writeWishes).
  */
 export function plan (key, on, facts) {
@@ -359,7 +368,7 @@ export function tickedOf (asked, facts) {
 }
 
 /**
- * The tab's rows -> { ready, rows: [{ key, name, does, ticked, ...useState() }], fewer }.
+ * The tab's rows -> { ready, rows: [{ key, name, does, opens, ticked, ...useState() }], fewer }.
  * ready: may a tick be changed; not while something is still being read, since a tick would then be made without knowing
  * what is on. fewer: this bridge does not have them all. What is not in this version is left out.
  */
@@ -367,20 +376,17 @@ export function tabModel (asked, facts) {
   const ticked = tickedOf(asked, facts)
   const uses = USES.filter(u => !u.soon)
   const rows = uses.map(u => ({ u, s: useState(u.key, facts) })).filter(r => r.s)
-    .map(({ u, s }) => ({ key: u.key, name: u.name, does: u.does, fixed: !!u.fixed, ticked: ticked.includes(u.key), ...s }))
+    .map(({ u, s }) => ({ key: u.key, name: u.name, does: u.does, opens: opensOf(u, s, ticked.includes(u.key), asked, facts), fixed: !!u.fixed, ticked: ticked.includes(u.key), ...s }))
   return { ready: !facts.share?.unread, rows, fewer: rows.length < uses.length }
 }
 
-/** plan() for a press in the tab: with what an owner who was never asked has on already, and what an older bridge does beside it. */
-export function press (key, on, asked, facts) {
-  const p = plan(key, on, { ...facts, wishes: tickedOf(asked, facts) })
-  return p && { ...p, ask: { ...p.ask, lines: [...p.ask.lines, ...linkMade(facts, p.requests)] } }
-}
+/** plan() for a press in the tab: with what an owner who was never asked has on already. */
+export const press = (key, on, asked, facts) => plan(key, on, { ...facts, wishes: tickedOf(asked, facts) })
 
-/** What to ask before a row's "turn it on" -> { title, lines, yes }, or null: it lets nobody in, so nothing is asked. */
-export function askFirst (key, action, facts) {
-  if (!action.requests.some(gives)) return null
-  return { title: `${action.label}?`, lines: [useOf(key).opens, ...linkMade(facts, action.requests)], yes: action.label }
+/** What stands in a row before the press that opens something: beside an empty tick, and beside a button that lets others in. */
+function opensOf (u, state, ticked, asked, f) {
+  const requests = ticked ? state.action?.requests ?? [] : press(u.key, true, asked, f)?.requests ?? []
+  return u.fixed || (ticked && !requests.some(gives)) ? '' : [u.opens, ...linkMade(f, requests)].join(' ')
 }
 
 /** Where the switch that a row names is: its key under settings, network, or null (it is under devices, sharing). */
