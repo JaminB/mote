@@ -105,7 +105,7 @@ Open **settings**, then **bridge** (or select the `bridge` dot in the header). I
 
 - whether it runs, its version, system and address;
 - figures: download and upload speed, peers, torrents, and what was fetched and sent since it started;
-- **fetching now**: what the bridge is fetching, with pause and resume for each file, **stop all** and **resume all**;
+- **fetching now**: what the bridge is fetching, with pause and resume for each file, **stop all** and **resume all**, and from bridge 0.11 on [**stop all torrent traffic**](#stopping-all-torrent-traffic);
 - **on disk**: the cache's size against its limit, the **cache limit** itself, and the folders for the cache, kept files, and library and settings;
 - **this program**: where it runs from, **start at login**, **restart the bridge**, **quit the bridge** and **new pairing**;
 - **updates**.
@@ -140,7 +140,7 @@ On the **bridge** tab, under **this program**.
 
 ### Network
 
-Everything about how the bridge connects is on the **network** tab, in four groups. Each switch has one line that says what it does; **more** beside it leads here.
+Everything about how the bridge connects is on the **network** tab, in four groups (five from bridge 0.11 on). Each switch has one line that says what it does; **more** beside it leads here.
 
 ### Speed
 
@@ -156,6 +156,18 @@ Who is connected is under **devices** (see [Other devices and sharing](devices.m
 - **play from your other Motes** (bridge 0.9): off by default. When another of your computers running Mote has ticked **can play from here** for this one, the parts of a torrent it has downloaded come from it over your home network or Tailscale, and the rest from peers as usual. That computer learns which of its torrents you play and which parts you fetch. Never for a private torrent; the torrent's peers learn nothing of it. Applies at once. With a 0.9 bridge not on macOS or Android: there the page shows one line instead of the switch. See [Streaming between your Motes](motes.md) and [Privacy](privacy.md#the-bridge).
 - **browsers on this computer** (bridge 0.10.2, Windows and Linux): on by default; applies at once. Every browser of your user account on this computer can connect at `https://mote.watch` without the link: see [Browsers that connect by themselves](#browsers-that-connect-by-themselves). Under it the page says how many did and when the last one did, and which of the three ports another program had. Turned off, browsers that are already connected stay connected; the button below it closes them out too. A bridge that cannot do this has no such switch.
 - **tell your other Motes your plugins** (bridge 0.10.1): off by default; applies at once. The bridges you allowed see which plugins are installed here, by id, version and checksum, so that their owner can add them there too. Never the plugins, their settings or their data. An id can show which sites you use. A computer that only has a link never sees them. See [Plugins on your other Motes](plugins.md#plugins-on-your-other-motes).
+
+### Stopping all torrent traffic
+
+From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab under **torrent traffic**, and on the **bridge** tab under **fetching now**.
+
+- It stops everything torrents send and receive (peers, trackers, the DHT) and every request of a plugin, until you press **go on**. It stays stopped after a restart of the bridge or the computer.
+- Updates of Mote, and your other Motes, go on. What is already on your disk still plays.
+- **stop all** beside **fetching now** is something else: it pauses what is being fetched, and the next film you play fetches again. **resume all**, and pause or resume of a file, never lift the stop. What you had paused is still paused after **go on**.
+- A browser that has seen the stop starts no torrents itself either while the bridge is away. It says so at the top of the page, with **use Mote without it** for that browser alone.
+- Only a browser on the bridge's own computer can stop or go on. Another device sees that it is stopped.
+- If the bridge cannot save the stop, the page says so: torrents are then stopped until the bridge restarts.
+- If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
 
 ### Finding peers
 

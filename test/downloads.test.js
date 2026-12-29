@@ -85,6 +85,15 @@ describe('words', () => {
 })
 
 describe('panelModel', () => {
+  it('while the bridge lets no torrent out: the reason, never the peers, and no button that seems to lift it', () => {
+    const it0 = { infoHash: 'a'.repeat(40), name: 'One', state: 'live', peers: 0, down: 0, up: 0, have: 5, length: 10, eta: null, more: 0, files: [{ index: 0, path: 'One.mp4', length: 10, have: 5, why: 'watching', mode: 'stream', status: 'fetching', down: 0, eta: null }] }
+    const s = checkSnapshot({ at: 1, quiet: true, down: 0, up: 0, held: 1, items: [it0, { infoHash: 'b'.repeat(40), name: '', state: 'resolving', since: 9 }] })
+    const m = panelModel(s, { closed: { word: 'stopped', text: 'Stopped: x is off.', own: false } })
+    expect(m).toMatchObject({ note: 'Stopped: x is off.', stopAll: false, resumeAll: false }); expect(JSON.stringify(m)).not.toMatch(/peers/)
+    expect(m.groups.map(g => g.line)).toEqual(['stopped', 'getting file details · stopped']); expect(m.groups[0].files[0]).toMatchObject({ text: '50% · 5 of 10 B · stopped', label: 'pause' })
+    expect(panelModel(s, { closed: { word: 'stopped', text: 'You stopped it.', own: true } }).note).toBe('') // the line with "go on" says it
+    expect(panelModel(s)).toMatchObject({ note: NOTE.stopped, stopAll: true, resumeAll: true }) // a bridge without a gate: as before
+  })
   it('nothing fetching', () => {
     expect(panelModel(null)).toBe(null)
     expect(panelModel(checkSnapshot(snap({ items: [] })))).toEqual({ empty: true, more: '', note: '', stopAll: false, resumeAll: false, groups: [] })

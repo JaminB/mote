@@ -1525,3 +1525,7 @@ p.hline { margin-bottom: 0; }
 .sec-h .acts { margin-left: auto; }
 .sec-h .acts .hsort { font-size: var(--t-small); }
 .sec-h .acts .hsort[aria-pressed="true"] { color: var(--text); text-decoration-color: var(--accent); text-decoration-thickness: 2px; }
+/* ==== what the bridge holds back (js/gate.js): the stop by hand under "fetching now" ==== */
+.nowgate { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); margin-top: var(--s5); padding-top: var(--s3); border-top: 1px solid var(--line); }
+.nowgate > p { flex: 1 1 320px; max-width: 72ch; margin: 0; }
+#gate-group .small.bad { color: var(--bad); }

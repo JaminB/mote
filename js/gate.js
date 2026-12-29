@@ -18,16 +18,20 @@ const portOk = v => Number.isInteger(v) && v >= 1 && v <= 65535
 
 /**
  * Does the bridge hold anything back? raw: the `gate` of /bridge and /state or `_gate` of the events stream, as it came.
- * The short form ({ way, why, n } of the stream and /state) counts like the whole one (with `v`): `direct` there means no hold
- * and no stop. What says a hold or a stop counts, whatever else is missing or new in that answer (a later `v`); only an
- * answer with every part it must have clears, one cut short keeps.
- * -> 'set' | 'clear' (it says that nothing is held) | 'keep' (no answer, or none this page understands: nothing changes).
+ * The short form ({ way, why, n, rev, set } of the stream and /state) counts like the whole one (with `v`): `direct` there means
+ * no hold and no stop. What says a hold or a stop counts, whatever else is missing or new in that answer (a later `v`); only an
+ * answer with every part it must have clears, one cut short keeps. `set`: the owner has set something in this bridge at some
+ * time, also when it is off again. Without that an open gate is no answer to what this browser remembers (the bridge lost its
+ * record, or it is a new one), and a closed one is a bridge that has only just started.
+ * -> 'set' | 'clear' (the owner turned it off) | 'unset' (nothing is held, and nothing was ever set) | 'keep' (no answer, or
+ *    none this page understands: nothing changes).
  */
 export function holdSeen (raw) {
   if (!isObj(raw)) return 'keep'
-  if (['closed', 'vpn', 'proxy'].includes(raw.way) || raw.stop === true || raw.hold != null || raw.proxy != null) return 'set'
+  if (raw.stop === true || raw.hold != null || raw.proxy != null || ['vpn', 'proxy'].includes(raw.way)) return 'set'
+  if (raw.way === 'closed') return raw.set === false && raw.why !== 'stopped' ? 'keep' : 'set'
   const whole = raw.way === 'direct' && raw.why === null && count(raw.n) !== null && (raw.v === undefined ? raw.stop === undefined || raw.stop === false : raw.v === 1 && raw.stop === false)
-  return whole ? 'clear' : 'keep'
+  return !whole ? 'keep' : raw.set === true ? 'clear' : raw.set === false ? 'unset' : 'keep'
 }
 
 export const GATE_KEY = 'mote:gate'
@@ -44,7 +48,7 @@ export function gateMemory (storage) {
   /** raw: as in holdSeen. -> did it change? */
   const hear = raw => {
     const says = holdSeen(raw)
-    if (says === 'keep' || on() === (says === 'set')) return false
+    if (says === 'keep' || says === 'unset' || on() === (says === 'set')) return false
     if (says === 'set') keep(); else drop()
     return true
   }
@@ -52,10 +56,50 @@ export function gateMemory (storage) {
 }
 
 /**
- * What the page says while this browser holds back: 'away' (no bridge), 'older' (the connected one's whole /state had no `gate`
- * at all: it goes direct, and this browser has no other way out) or null.
+ * The whole gate of the connected bridge. The stream says every second only the short form; when its `rev` is another one than
+ * that of the gate the page has, the whole one is asked for. ask(): GET /gate; moved(): there is another gate to draw.
+ * A bridge that sends no `rev` is never asked.
  */
-export const heldNote = ({ held, bridge, older }) => !held ? null : !bridge ? 'away' : older ? 'older' : null
+export function gateWatch ({ ask, moved }) {
+  let now = null; let rev = null; let want = null
+  let asking = null; let asked = 0; let taken = 0; let line = 0
+  /** Before a request that answers with the whole gate -> take(raw), for its answer: one asked for before the last one taken says nothing new. */
+  const begin = () => {
+    const at = ++asked; const mine = line
+    return raw => {
+      if (mine !== line || at < taken) return
+      taken = at
+      const had = now
+      now = gateOf({ gate: raw }); rev = isObj(raw) ? count(raw.rev) : null // also of a gate this page does not understand: it is not asked for each second
+      if (JSON.stringify(now) !== JSON.stringify(had)) moved()
+    }
+  }
+  async function look () {
+    const mine = line
+    // another change while the answer was under way: again, but not without end (the next message asks as well)
+    for (let i = 0; i < 3 && mine === line && want !== rev; i++) { const take = begin(); try { take(await ask()) } catch { return } }
+  }
+  return {
+    begin,
+    now: () => now,
+    short (raw) {
+      want = isObj(raw) ? count(raw.rev) : null
+      if (want === null || want === rev || asking) return
+      const mine = asking = look().finally(() => { if (asking === mine) asking = null })
+    },
+    /** The stream opened again: perhaps another run, whose numbers start afresh. What is shown stays until it has answered. */
+    again () { rev = null; line++; asking = null },
+    /** Another bridge, or none. */
+    lost () { const had = now; now = rev = want = null; line++; asking = null; if (had) moved() }
+  }
+}
+
+/**
+ * What the page says while this browser holds back: 'away' (no bridge), 'older' (the connected one's whole /state had no `gate`
+ * at all: it goes direct, and this browser has no other way out), 'unset' (the connected one holds nothing and says that nothing
+ * was ever set: its record is lost, or it is a new one, so the owner is asked) or null.
+ */
+export const heldNote = ({ held, bridge, older, unset = false }) => !held ? null : !bridge ? 'away' : older ? 'older' : unset ? 'unset' : null
 
 /**
  * May this browser itself do it? held: the page's bridge holds something back, or did when it was last heard; bridge: this page
@@ -88,6 +132,7 @@ export function gateOf (info) {
   return {
     can: { stop: can('stop'), vpn: can('vpn'), proxy: can('proxy'), android: g.can.why === 'android' },
     editable: g.editable === true,
+    rev: count(g.rev),
     way: g.way,
     why: g.way !== 'closed' ? null : WHYS.includes(g.why) ? g.why : 'other', // a newer bridge's reason: closed all the same
     stop: g.stop === true,
@@ -99,6 +144,12 @@ export function gateOf (info) {
     offer
   }
 }
+/** The gate as this page shows it: none before the bridge can keep a stop (0.11), so nothing of it is seen beside an older one. */
+export const shownGate = g => g?.can.stop ? g : null
+/** What this page can already do. The switch for the VPN and the proxy's form are not built yet: their buttons and rows are left out. */
+const BUILT = { acts: ['go', 'stop', 'off', 'restart', 'more', 'hint'], rows: ['android', 'stop', 'without'] }
+export const builtActs = acts => acts.filter(a => BUILT.acts.includes(a.id))
+export const builtRows = rows => rows.filter(r => BUILT.rows.includes(r.k)).map(r => ({ ...r, acts: builtActs(r.acts) }))
 
 /* ---- words ---- */
 
@@ -118,12 +169,23 @@ export const GATE_TEXT = {
   go: 'go on',
   stopSays: 'Stops all torrent traffic and plugin requests until you press go on, also after a restart. Updates and your own Motes go on.',
   stopped: 'All torrent traffic and plugin requests are stopped until you press go on, also after a restart. Updates and your own Motes go on.',
+  stoppedOnce: 'All torrent traffic and plugin requests are stopped, but the bridge could not save it: after a restart of the bridge they go on. Updates and your own Motes go on.',
+  // asking the bridge for a change that did not come about
+  notHere: 'This bridge keeps nothing in this run, so this cannot be changed.',
+  notYet: 'This bridge cannot do that yet.',
+  unreadable: 'Torrents are stopped already: Mote could not read its setting for the VPN or proxy. To go on, use Mote without it.',
+  notSaved: 'The bridge could not save it, so nothing has changed.',
+  notDone: 'The bridge did not do it, so nothing has changed.',
+  notStopped: 'The bridge did not do it: torrents are not stopped.',
+  unsure: 'The bridge did not answer, so Mote does not know whether it was done.',
+  unsureStop: 'The bridge did not answer, so Mote does not know whether torrents are stopped.',
   without: 'use Mote without it',
   withoutBody: 'Torrents will use this computer’s normal connection. Peers and trackers can then see its address.',
   still: 'What was already downloaded still plays.',
   again: 'set it again',
   restart: 'start again now',
   other: 'choose another',
+  check: 'check again',
   off: 'turn off',
   elsewhere: 'This can be changed only on the bridge’s own computer.',
   advice: 'Peers and trackers can see the address this computer uses.',
@@ -137,6 +199,11 @@ export const GATE_TEXT = {
   older: 'This bridge is older than the VPN or proxy setting and does not follow it: its torrents use this computer’s normal connection. This browser still holds back what it would send itself.',
   update: 'update the bridge',
   withoutOlder: 'This browser then sends plugin requests itself again, over this computer’s normal connection, and fetches torrents itself when no bridge is there. Peers, trackers and those sites can see its address. If a newer bridge holds torrents again, this browser follows it again.',
+  // beside a connected bridge that never had anything set, while this browser remembers a hold or a stop
+  unset: 'This browser remembers a VPN, a proxy or a stop, but the bridge has none: its torrents use this computer’s normal connection. This browser still holds back what it would send itself.',
+  withoutUnset: 'This browser then sends plugin requests itself again, over this computer’s normal connection, and fetches torrents itself when no bridge is there. Peers, trackers and those sites can see its address. If the bridge holds torrents again, this browser follows it again.',
+  nowStopped: 'All torrent traffic and plugin requests are stopped.',
+  nowOn: 'Torrents and plugin requests go on.',
   withoutHere: 'This browser then fetches torrents and sends plugin requests itself, over this computer’s normal connection. Peers, trackers and those sites can see its address. The bridge keeps its setting, and the next time it answers this browser follows it again.'
 }
 const VPN = 'your VPN'
@@ -161,11 +228,12 @@ const CLOSED = {
   starting: g => g.proxy ? 'Checking the proxy.' : 'Looking at your VPN.',
   'vpn-gone': g => `Stopped: ${vpnName(g)} is off. ${GATE_TEXT.still} Mote goes on by itself when it is back.`,
   'vpn-aside': g => `Stopped: this computer now sends through another connection, not ${vpnName(g)}.`,
-  retie: () => 'Stopped: your VPN came back changed. Mote starts again in a few minutes.',
+  retie: g => g.hold ? 'Stopped: your VPN came back changed. Mote starts again in a few minutes.' : 'Stopped for a moment: the bridge is starting again.',
   unsupported: () => 'Stopped: a VPN is set, and this bridge cannot hold to it here.',
   'proxy-down': () => 'Stopped: the proxy is not answering.',
   'proxy-refused': () => 'Stopped: the proxy did not take the login.',
-  'proxy-tampered': () => 'This proxy changed what was sent through it. Mote stopped using it.',
+  // a company's network or a program that opens such connections looks the same: the proxy is not called a tamperer
+  'proxy-tampered': () => 'Stopped: https connections through this proxy did not reach the real sites. The proxy, or a network or program on the way, opens them. Mote stopped using it.',
   other: () => 'Stopped, for a reason this page does not know. Reload the page.'
 }
 /** Why nothing is fetched, for the player, "fetching now" and the sheet; '' while the gate is open. */
@@ -182,9 +250,9 @@ function closedActs (g) {
   if (g.why === 'stopped') return g.can.stop ? [act('go', GATE_TEXT.go)] : []
   const without = act('off', GATE_TEXT.without)
   if (g.why === 'starting') return []
-  if (g.why.startsWith('proxy-')) return [g.can.proxy && act('proxy', GATE_TEXT.other), act('off', GATE_TEXT.off)].filter(Boolean)
+  if (g.why.startsWith('proxy-')) return [g.can.proxy && g.why === 'proxy-tampered' && act('check', GATE_TEXT.check), g.can.proxy && act('proxy', GATE_TEXT.other), act('off', GATE_TEXT.off)].filter(Boolean)
   if (g.why === 'other') return []
-  if (g.why === 'retie') return [act('restart', GATE_TEXT.restart), without]
+  if (g.why === 'retie') return g.hold ? [act('restart', GATE_TEXT.restart), without] : []
   return [(g.can.vpn || g.can.proxy) && act('set', GATE_TEXT.again), without].filter(Boolean)
 }
 
@@ -208,9 +276,10 @@ export const adviceOf = g => g?.way === 'direct' && g.hint && g.editable && !g.l
 
 /**
  * The group in the settings, or null when there is nothing to show. rows: { k, label, text, on (a switch) or absent, locked, acts }.
- * Where the page may not change anything the rows say how it stands and have no buttons.
+ * Where the page may not change anything the rows say how it stands and have no buttons. unsaved: this page was told that the
+ * bridge could not save the stop.
  */
-export function gateModel (g) {
+export function gateModel (g, { unsaved = false } = {}) {
   if (!g) return null
   const rows = []
   const row = (k, label, text, more = {}) => rows.push({ k, label, text: Array.isArray(text) ? text.filter(Boolean).join(' ') : text, locked: !g.editable, ...more, acts: g.editable ? (more.acts || []).filter(Boolean) : [] })
@@ -221,12 +290,30 @@ export function gateModel (g) {
     row('hold', GATE_TEXT.hold, text, { on, locked: !g.editable || viaProxy(g) || (!on && !(g.can.vpn && usable(g).length)) })
   } else if (g.can.android) row('android', GATE_TEXT.hold, GATE_TEXT.android, { locked: true })
   if (g.can.proxy) row('proxy', GATE_TEXT.proxy, g.proxy ? [`${g.proxy.host}, port ${g.proxy.port}.`, checkWords(g.proxy)] : viaProxy(g) ? 'A proxy is in use.' : GATE_TEXT.proxyNone, { acts: [act('proxy', viaProxy(g) ? GATE_TEXT.other : 'set a proxy'), viaProxy(g) && act('off', GATE_TEXT.off)] })
-  if (g.can.stop) row('stop', GATE_TEXT.stop, g.stop ? GATE_TEXT.stopped : GATE_TEXT.stopSays, { acts: [g.stop ? act('go', GATE_TEXT.go) : act('stop', GATE_TEXT.stop)] })
+  if (g.can.stop) row('stop', GATE_TEXT.stop, g.stop ? unsaved ? GATE_TEXT.stoppedOnce : GATE_TEXT.stopped : GATE_TEXT.stopSays, { acts: [g.stop ? act('go', GATE_TEXT.go) : act('stop', GATE_TEXT.stop)] })
   if (held(g) && !viaProxy(g)) row('without', GATE_TEXT.without, GATE_TEXT.withoutBody, { acts: [act('off', GATE_TEXT.without)] }) // also where the bridge can no longer keep it: there is always a way out
   return rows.length ? { rows, note: g.editable ? '' : GATE_TEXT.elsewhere } : null
 }
 
-/* ---- the bodies of PUT /gate ---- */
+/** Why nothing is fetched while the gate is closed, in one word and a sentence, own: the owner stopped it. -> { word, text, own } or null. */
+export const closedNow = g => g?.way === 'closed' ? { word: g.why === 'starting' ? 'checking' : 'stopped', text: whyWords(g), own: g.why === 'stopped' } : null
+
+/* ---- PUT /gate: the bodies, and what is said when it did not work ---- */
+
+const CODES = new Map([['not-this-computer', 'elsewhere'], ['not-here', 'notHere'], ['not-yet', 'notYet'], ['unreadable', 'unreadable'], ['not-saved', 'notSaved']])
+/**
+ * kind: as in askBody. code: the word of the bridge's error, status: its number (0: no answer), gate: the gate as it was read
+ * afterwards, or null. -> { text ('' when it was done after all), unsaved: stopped, but only for this run }
+ */
+export function askFailed (kind, { code = '', status = 0, gate = null } = {}) {
+  const said = (text, unsaved = false) => ({ text, unsaved })
+  if (kind === 'stop' && code === 'not-saved' && gate?.stop) return said(GATE_TEXT.stoppedOnce, true)
+  const done = gate && { stop: gate.stop, go: !gate.stop, off: !held(gate), hint: !gate.hint }[kind]
+  if (done) return said('')
+  if (CODES.has(code)) return said(GATE_TEXT[CODES.get(code)])
+  if (gate || status) return said(kind === 'stop' ? GATE_TEXT.notStopped : GATE_TEXT.notDone)
+  return said(kind === 'stop' ? GATE_TEXT.unsureStop : GATE_TEXT.unsure)
+}
 
 const idOk = v => typeof v === 'string' && /^[a-z][0-9]{1,4}$/.test(v)
 const bytes = s => new TextEncoder().encode(s).length

@@ -288,6 +288,7 @@ function statusOf (r, f, w) {
   const live = w.liveOf(r.h)
   if (live?.state === 'error') return 'error'
   if (f.held) return 'paused'
+  if (w.stopped) return 'stopped' // the bridge lets no torrent out: that is no want of peers
   const row = w.rows.get(refKey(r.h, r.i))
   if (row) { if (row.status !== 'fetching') return row.status } else if (w.dl?.starved) return 'waiting' // the bridge lists 50 files a torrent
   if (live?.state === 'checking') return 'checking'
@@ -297,7 +298,7 @@ function statusOf (r, f, w) {
 }
 // What a set says when its files differ: something arriving first, then what will go on by itself, then what needs
 // the user. A torrent in error beside one still fetching is said once the other is done.
-const ORDER = ['fetching', 'checking', 'starting', 'resolving', 'queued', 'waiting', 'error', 'peers', 'stalled', 'paused']
+const ORDER = ['fetching', 'checking', 'starting', 'resolving', 'queued', 'waiting', 'stopped', 'error', 'peers', 'stalled', 'paused']
 
 // The bridge's list by file, made once per list: a grid asks about many sets of the same one.
 const rowsBy = new WeakMap()
@@ -311,7 +312,7 @@ function rowsOf (dl) {
 
 /**
  * How a set of files stands. refs: targetsOf's; fileOf(h, i): fileState or null (the bridge does not know it);
- * liveOf(h): its events-stream entry or null; dl: checkSnapshot's list or null; pending: the asks above;
+ * liveOf(h): its events-stream entry or null; dl: checkSnapshot's list or null; stopped: the bridge lets no torrent out; pending: the asks above;
  * since(h): seconds without peers or growth; now: ms.
  * -> { state, mode, status, waited, files, units, done, wanted, open, size, have, need, left, fraction, eta, down, live, hashes, place }
  *   state: 'none' | 'partial' | 'fetching' | 'cached' | 'kept' | 'mixed' (some whole, some not) | 'unknown' (the bridge
@@ -320,9 +321,9 @@ function rowsOf (dl) {
  *   need: bytes missing of everything; left: of what is being fetched; rest: the size of the units not kept;
  *   cacheable: the bytes that would lie in the cache; longest: the length of the longest file not whole yet; resume: the paused or errored files; place: keptPlace's words while a kept file has no place yet
  */
-export function setState (refs, { fileOf, liveOf = () => null, dl = null, pending = null, since = () => 0, now = 0 }) {
+export function setState (refs, { fileOf, liveOf = () => null, stopped = false, dl = null, pending = null, since = () => 0, now = 0 }) {
   const rows = rowsOf(dl)
-  const w = { liveOf, dl, pending, since, rows }
+  const w = { liveOf, dl, stopped, pending, since, rows }
   const units = new Map()
   const t = { size: 0, have: 0, left: 0, open: 0, ready: 0, kept: 0, known: 0, cacheable: 0, longest: 0 }
   const going = []
@@ -496,6 +497,7 @@ function progressWords (st, live, noun) {
   switch (st.status) {
     case 'waiting': return 'waiting for the stream'
     case 'paused': return 'paused'
+    case 'stopped': return 'stopped'
     case 'checking': return 'checking data on disk'
     case 'starting': return 'starting'
     case 'peers':
