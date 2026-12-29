@@ -1157,7 +1157,7 @@ mod tests {
             assert!(app.store.entry(&hex(id)).unwrap().trackers.is_empty());
             assert_no_tracker_asked(&app);
             // in no other list, and lent to nobody else
-            assert_eq!(shown(&app, Some(A), id).0, true);
+            assert!(shown(&app, Some(A), id).0);
             assert_eq!(shown(&app, Some(B), id), (false, false));
             assert_eq!(shown(&app, None, id), (false, false));
             let t = torrent_json(&app, &hex(id)).unwrap();
@@ -1276,11 +1276,7 @@ mod tests {
             turn(&app, &[&info]).await;
             assert_eq!(modes(&app, id), [Mode::Stream, Mode::Warm, Mode::Stream]);
             assert_eq!(app.store.entry(&hex(id)).unwrap().last_used, was.last_used);
-            assert_eq!(
-                shown(&app, Some(B), id).0,
-                true,
-                "it was in the list before"
-            );
+            assert!(shown(&app, Some(B), id).0, "it was in the list before");
             arrives(&app, id, &[("b.mkv", &b), ("c.mkv", &c)]).await;
             step(&app, &host(&app)).await;
             assert_eq!(state(&app, A, id), "there");
@@ -1421,7 +1417,7 @@ mod tests {
             }
             assert_eq!(modes(&app, id), [Mode::Stream], "it is his now, and stays");
             assert_eq!(state(&app, A, id), "no removed");
-            assert_eq!(shown(&app, Some(B), id).0, true);
+            assert!(shown(&app, Some(B), id).0);
             let _ = std::fs::remove_dir_all(&d);
         }
 

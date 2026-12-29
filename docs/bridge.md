@@ -302,7 +302,7 @@ A bridge does not start when `--site`, `--data-dir`, `--cache-dir` or `--keep-di
 
 On Linux, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_DOWNLOAD_DIR` move them. Only the Windows folders have been used by a running bridge; the others are tested in code only. The bridge's page shows the folders it uses. The page can never name a folder: only the flags above can.
 
-The library-and-settings folder holds the bridge's index of torrents, a copy of your library (so every browser paired with it shows the same library), its settings, the pairing, its sharing and tracker-list files, and the log.
+The library-and-settings folder holds the bridge's index of torrents, a copy of your library (so every browser paired with it shows the same library), its settings, the pairing, its sharing and tracker-list files, what other Motes asked it to download (0.11), and the log.
 
 ## The log
 

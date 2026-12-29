@@ -6209,6 +6209,7 @@ mod tests {
         let put = |body: &'static str| {
             nearby_pair_put(
                 State(app.clone()),
+                Own(true),
                 Path((String::new(), got.pid.clone())),
                 Bytes::from_static(body.as_bytes()),
             )
@@ -6278,6 +6279,7 @@ mod tests {
         let put = |body: &'static str| {
             nearby_pair_put(
                 State(app.clone()),
+                Own(true),
                 at(),
                 Bytes::from_static(body.as_bytes()),
             )
