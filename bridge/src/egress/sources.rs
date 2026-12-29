@@ -101,7 +101,13 @@ const MAY_NETWORK: &[Row] = &[
         "egress/names.rs",
         &["to_socket\x5faddrs", "ToSocket\x41ddrs"],
         "T, P, U",
-        "the one place that asks the system for a name; only the gate calls it",
+        "the one place that asks the system for a name; the gate calls it, and the watch over the proxy",
+    ),
+    (
+        "egress/proxied.rs",
+        &["TcpStream", "names::lookup"],
+        "-",
+        "the watch over the proxy: to the proxy alone, and its own name",
     ),
     (
         "egress/sample_poll.rs",
