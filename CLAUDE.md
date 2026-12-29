@@ -589,7 +589,7 @@ js/gate.js      what the bridge says of its hold on torrent traffic (`gate`, fro
                 said when a change did not come about, and when the whole gate is asked for (`gateWatch`: only when the stream's `rev` is another one; while it cannot be had, the stream's short form is laid over what is shown). Beside a bridge
                 without `can.stop` the page shows nothing of it and asks nothing. The switch for the VPN and the proxy's form need `can.vpn` and
                 `can.proxy`; which connections there are comes from `GET /gate` alone, asked for when the group or the choice is opened. A press is the answer: no
-                question after it, what happens stands beside the button. The proxy's password leaves its field as it is sent, and is kept nowhere (tested)
+                question after it, what happens stands beside the button. A reason or a kind of connection this page does not know stays closed, or is called unknown, and always has a way out. The proxy's password leaves its field as it is sent, and is kept nowhere (tested)
 js/protect.js   before the first torrent (`gate.why: choose`): the choice's rows and words, what a press that starts a torrent meets, the press that
                 waits (done once; 2 minutes, not counted while the choice is open or a proxy is tried, 10 at most), what the torrent's page, another device and a remote are told, and when the reminder is due (not drawn yet). Nothing is
                 preselected, and a browser never loads a torrent itself while the choice is open (tested)

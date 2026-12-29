@@ -2344,7 +2344,7 @@ function gateAct (id, ev) {
   if (id === 'vpn') return holdTo()
   if (id === 'proxy' || (id === 'set' && !gateHere()?.can.vpn)) return proxyForm()
   if (id === 'set') return chooseVpn()
-  askGate(id === 'saveGo' ? 'go' : id) // also off: what then happens stands beside each such button
+  askGate(['saveGo', 'useAgain'].includes(id) ? 'go' : id) // also off: what then happens stands beside each such button
 }
 // The press is the answer: with one VPN connected it is held to at once, else the owner chooses. Which there are is asked now.
 async function holdTo () {
