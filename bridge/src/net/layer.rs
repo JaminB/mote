@@ -5,7 +5,7 @@ use super::driver::*;
 use super::facts::{ending, largest, sound, Can, Facts};
 use super::handles::{random, Asker, Handles, Thing, What};
 use super::id::Listed;
-use super::item::{self, Bad, Item, Items};
+use super::item::{self, Bad, Item};
 use super::registry::ANY;
 use super::rules::{folder_ok, name_ok, query_ok, size_ok, source_ok, FOLDER_FILES, RAW_BYTES};
 use super::Remote;
@@ -13,7 +13,7 @@ use crate::cache::Mode;
 use crate::egress::{Gate, Never, Purpose};
 use crate::log;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -165,7 +165,7 @@ struct State {
     handles: Handles,
     searches: HashMap<String, Search>,
     lists: HashMap<String, (Arc<List>, usize, u64)>,
-    items: Items,
+    items: BTreeMap<String, Item>,
     live: HashMap<(String, usize), Live>,
 }
 
@@ -1068,7 +1068,7 @@ impl Net {
     // ---- items ----
 
     pub fn is_item(&self, h: &str) -> bool {
-        self.st().items.get(h).is_some()
+        self.st().items.contains_key(h)
     }
 
     /// `limit`: the cache's; a list to keep there that is larger is refused.
@@ -1301,7 +1301,7 @@ impl Net {
         let _one = self.save_lock(h);
         {
             let st = self.st();
-            if st.items.get(h).is_some() {
+            if st.items.contains_key(h) {
                 return Ok(());
             }
             self.still(&st, n, gate)?;
@@ -1511,8 +1511,8 @@ impl Net {
 
     /// Every item for `/state`, and what they take in the cache.
     pub fn state(&self) -> (Vec<Value>, u64) {
-        let all: Vec<String> = self.st().items.ids();
-        let used = self.st().items.iter().map(|x| x.1.bytes()).sum();
+        let all: Vec<String> = self.st().items.keys().cloned().collect();
+        let used = self.st().items.values().map(Item::bytes).sum();
         (all.iter().filter_map(|h| self.item_json(h)).collect(), used)
     }
 
@@ -1628,7 +1628,7 @@ impl Net {
     }
 
     pub fn hold_all(self: &Arc<Self>, held: bool) {
-        let mut all: Vec<String> = self.st().items.ids();
+        let mut all: Vec<String> = self.st().items.keys().cloned().collect();
         all.retain(|h| self.hold_now(h, None, held).unwrap_or(false));
         self.note_later(all);
         self.poke.notify_one();
@@ -1641,7 +1641,7 @@ impl Net {
         {
             let mut st = self.st();
             let State { items, live, .. } = &mut *st;
-            for (h, item) in items.iter_mut() {
+            for (h, item) in items {
                 let before = paused + later;
                 for (i, f) in item.files.iter_mut().enumerate() {
                     let key = (h.clone(), i);
@@ -1769,7 +1769,7 @@ impl Net {
 
     /// The page is gone and there is no cache to keep them in.
     pub fn forget_all(self: &Arc<Self>) {
-        let all: Vec<String> = self.st().items.ids();
+        let all: Vec<String> = self.st().items.keys().cloned().collect();
         if all.is_empty() || self.forgets.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -1900,7 +1900,7 @@ impl Net {
             }
         }
         let (mut out, mut down) = (Vec::new(), 0);
-        for (h, item) in st.items.iter() {
+        for (h, item) in &st.items {
             let mut files = Vec::new();
             let (mut have, mut length, mut rate, mut peers) = (0, 0, 0, 0);
             for (i, f) in item.files.iter().enumerate() {
@@ -1942,7 +1942,7 @@ impl Net {
                 "eta": crate::downloads::eta(length.saturating_sub(have), rate),
             }));
         }
-        let files = st.items.iter().flat_map(|x| &x.1.files);
+        let files = st.items.values().flat_map(|x| &x.files);
         let held = files.filter(|f| f.held && !f.whole()).count() as u64;
         (out, down, held)
     }
@@ -1964,7 +1964,7 @@ impl Net {
         }
         // what somebody reads comes first
         let (mut all, mut rest): (Vec<(String, usize)>, Vec<_>) = Default::default();
-        for (h, item) in st.items.iter() {
+        for (h, item) in &st.items {
             for (i, f) in item.files.iter().enumerate() {
                 let l = st.live.get(&(h.clone(), i));
                 if f.mode != Mode::Stream
@@ -2403,7 +2403,7 @@ impl Net {
                 self.end(&mut st, n);
             }
         }
-        let all: Vec<String> = self.st().items.iter().map(|x| x.0.clone()).collect();
+        let all: Vec<String> = self.st().items.keys().cloned().collect();
         for h in all {
             self.save(&h, true);
         }

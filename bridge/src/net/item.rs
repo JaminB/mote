@@ -340,45 +340,6 @@ fn sweep(keep: &Path, half: &Path) -> bool {
     }
 }
 
-/// Every item by its id, in the order of the ids. A list and not a tree: there are few, and a tree's code is large.
-#[derive(Default)]
-pub struct Items(Vec<(String, Item)>);
-
-impl Items {
-    fn at(&self, h: &str) -> Result<usize, usize> {
-        self.0.binary_search_by(|x| x.0.as_str().cmp(h))
-    }
-    pub fn get(&self, h: &str) -> Option<&Item> {
-        self.at(h).ok().map(|i| &self.0[i].1)
-    }
-    pub fn get_mut(&mut self, h: &str) -> Option<&mut Item> {
-        self.at(h).ok().map(|i| &mut self.0[i].1)
-    }
-    pub fn insert(&mut self, h: String, item: Item) {
-        match self.at(&h) {
-            Ok(i) => self.0[i].1 = item,
-            Err(i) => self.0.insert(i, (h, item)),
-        }
-    }
-    pub fn remove(&mut self, h: &str) {
-        if let Ok(i) = self.at(h) {
-            self.0.remove(i);
-        }
-    }
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Item)> {
-        self.0.iter().map(|x| (&x.0, &x.1))
-    }
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut Item)> {
-        self.0.iter_mut().map(|x| (&x.0, &mut x.1))
-    }
-    pub fn ids(&self) -> Vec<String> {
-        self.0.iter().map(|x| x.0.clone()).collect()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
 /// The items under the cache folder. One that cannot be read, or whose id is not that of its folder, is set aside.
 pub fn load_all(cache: &Path, keep: &Path) -> Vec<(String, Item)> {
     // a disk that is not there today says nothing about what is on it
