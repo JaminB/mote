@@ -643,7 +643,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 egress/names.rs the only place that asks the system for a name's addresses: each on a plain thread, so no end of the bridge
                 waits for a lookup without an answer (a test scans for others; tests ask the network for no name).
-                Only the gate calls it. The thread itself holds the place it counts for: 128 for tracker names in the whole process, 8 for `/fetch` apart
+                Only the gate and the watch over the proxy call it. The thread itself holds the place it counts for: 128 for tracker names in the whole process, 8 for `/fetch` apart
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 ../build.rs the Windows program's name, version, icon (mote.ico) and manifest (`asInvoker`), written as a .res
@@ -1583,7 +1583,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * One piece holding a player (0.9.2: a patched librqbit; `stuck.rs` and `note_held` in `store/mod.rs` only say it).
   **The bridge builds against a fork**: `[patch.crates-io]` in `bridge/Cargo.toml` takes librqbit from
-  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-6`): upstream commit
+  https://github.com/JaminB/rqbit at one full commit on its branch `mote-helpers` (tag `mote-helpers-7`): upstream commit
   `4309d38769ef93f6ee4f01a1ab147009a197fa8f`, which crates.io's 9.1.0 was built from, plus the patch's own commits under
   `crates/librqbit/src` (on Android the session's HTTP client brings Mozilla's roots, `mozilla_roots.rs`,
   since the platform verifier panics there without Java). In the fork the file regex, uTP, UPnP port forwarding and the

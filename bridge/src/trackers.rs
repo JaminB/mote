@@ -3120,6 +3120,7 @@ mod tests {
         .map(String::from)
         .into();
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let gate = Gate::direct(&Default::default());
         with_proxied(|| {
             // one poll and no runtime: a lookup would need both a thread and a second one
             let one = std::pin::pin!(filter(&gate, &l)).poll(&mut cx);
