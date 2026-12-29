@@ -10082,7 +10082,7 @@ function useRow (x, ready, asked) {
       x.opens && h('p', { class: 'opens', id: id + '-o' }, x.opens),
       useState(x),
       (x.action || x.setting || x.guide || x.traffic) && h('p', { class: 'uact' },
-        x.action && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: 'ua:' + x.key }, onclick: () => doUses(x.action.requests) }, x.action.label),
+        x.action && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: 'ua:' + x.key }, onclick: ev => x.action.act ? gateAct(x.action.act, ev) : doUses(x.action.requests) }, x.action.label),
         x.setting && (at ? fieldLink(at, 'network', { k: 'un:' + x.key }) : h('a', { class: 'link', href: href.devices('sharing'), data: { k: 'un:' + x.key } }, 'sharing')),
         x.traffic && h('button', { class: 'link', type: 'button', data: { k: 'ut:' + x.key }, onclick: ev => gateAct('more', ev) }, 'torrent traffic'),
         x.guide && h('button', { class: 'link', type: 'button', data: { k: 'ug:' + x.key }, onclick: showAwayGuide }, 'what to do'))))
@@ -10123,7 +10123,7 @@ function askAddress (on, ev) {
   if (!on) return gateAct('off', ev)
   if (g.why === 'choose') return gateAct('choose', ev)
   if (!g.can.vpn) return gateAct('proxy', ev)
-  if (g.way === 'direct') openHow(true); else gateAct('more', ev)
+  if (!secondClick(ev)) openHow('row')
 }
 function askRemoval (d) {
   askLines({ ...removal(d), yes: 'remove' }, () => busyUses(async () => {

@@ -288,15 +288,25 @@ const guarded = g => !!(g.hold || g.proxy || ['vpn', 'proxy'].includes(g.way) ||
 /** Why it is closed, beside the label "stopped", which is then not said twice. */
 const because = g => { const s = whyWords(g).replace(/^Stopped: /, ''); return s[0].toUpperCase() + s.slice(1) }
 const DIRECT = 'Your own Motes still talk to each other directly.'
+const STAY = ' They stay stopped until you press “go on”.'
+const UNKNOWN = say('off', GATE_TEXT.notKnown, { label: 'not known' })
 function address ({ gate: g }) {
+  if (g.silent) return UNKNOWN
   if (g.trying) return say('checking', g.calledOff ? GATE_TEXT.calledOff : GATE_TEXT.proxyStill)
-  if (!guarded(g)) return say('off', whyWords(g) || (g.likely ? markOf(g).text : GATE_TEXT.holdOff))
-  if (g.way !== 'closed') return say('works', `${markOf(g).text} ${DIRECT}`)
-  return g.why === 'starting' ? say('checking', whyWords(g)) : say('missing', because(g), { label: 'stopped' })
+  if (!guarded(g)) return say('off', (whyWords(g) && whyWords(g) + (g.why === 'stopped' ? STAY : '')) || (g.likely ? markOf(g).text : GATE_TEXT.holdOff))
+  const recheck = g.proxy?.caught && g.editable && (g.way !== 'closed' || g.why === 'proxy-tampered') ? { action: { label: GATE_TEXT.check, act: 'check' } } : {}
+  if (g.way !== 'closed') {
+    const words = `${markOf(g).text} ${DIRECT}`
+    if (g.way === 'vpn') return say('works', words)
+    if (g.proxy?.caught) return say('missing', words, recheck)
+    // no check ever passed: nothing is known of this proxy
+    return !g.proxy || (g.proxy.check !== 'pass' && g.proxy.checkedAgo === null) ? say('checking', words, { label: 'not checked yet' }) : say('works', words)
+  }
+  return g.why === 'starting' ? say('checking', whyWords(g)) : say('missing', because(g) + (g.why === 'stopped' ? STAY : ''), { label: 'stopped', ...recheck })
 }
 
 const mayFetch = f => pairsOf(f).filter(p => p.fetch)
-const own = f => f.gate?.editable === true
+const own = f => f.gate?.editable === true && !f.gate.silent
 function fetch (f) {
   if (f.share.unread) return say('checking', 'Reading how sharing stands.')
   const may = mayFetch(f); const pairs = pairsOf(f)
@@ -310,6 +320,7 @@ function fetch (f) {
     return say('missing', p ? `“${WANT_TEXT.box}” is off for ${names(pairs)} under devices, sharing.` : `Say under devices, sharing that ${names(pairs)} ${verb(pairs, 'is', 'are')} yours first.`,
       { setting, action: p && own(f) ? { label: `let ${nameOf(p)} download`, requests: [put(`/nearby/pairs/${p.pid}`, { fetch: true })] } : null })
   }
+  if (f.gate?.silent) return { ...UNKNOWN, setting }
   const can = `${names(may)} can download on this computer`
   if (f.gate?.way === 'closed') return say('missing', `${can}, but nothing starts now. ${because(f.gate)}`, { label: 'stopped', setting })
   const asks = may.every(p => p.fetchAsk) ? ' Mote asks you each time.' : ''
@@ -392,7 +403,7 @@ function planOff (u, f) {
   if (u.key === 'fetch') { // sharing stays as it is: only the permissions go
     const may = mayFetch(f)
     return {
-      requests: may.map(p => put(`/nearby/pairs/${p.pid}`, { fetch: false })),
+      requests: may.map(p => ({ ...put(`/nearby/pairs/${p.pid}`, { fetch: false }), name: nameOf(p) })),
       ask: may.length ? { title: 'turn this off?', lines: [quoted(u.name), `${names(may)} can no longer download here. What waits or runs for ${verb(may, 'it', 'them')} ends at once.`, 'What has come stays until its room is needed.'], yes: 'turn it off' } : null,
       keeps: [],
       wishes
@@ -480,7 +491,7 @@ export function tickedOf (asked, facts) {
 export function tabModel (asked, facts) {
   const ticked = tickedOf(asked, facts)
   const rows = USES.map(u => ({ u, s: useState(u.key, facts) })).filter(r => r.s)
-    .map(({ u, s }) => ({ guide: u.key === 'away' && ticked.includes('away') && (['missing', 'waits'].includes(s.state) || (s.state === 'works' && facts.share.vpn === true)), key: u.key, name: u.name, does: u.derived && !facts.gate.can.vpn ? 'Torrents go through a proxy, or not at all.' : u.does, locked: ['address', 'fetch'].includes(u.key) && !own(facts), traffic: !!u.derived && (ticked.includes(u.key) || facts.gate.way === 'closed'), opens: opensOf(u, s, ticked.includes(u.key), asked, facts), fixed: !!u.fixed, ticked: ticked.includes(u.key), ...s }))
+    .map(({ u, s }) => ({ guide: u.key === 'away' && ticked.includes('away') && (['missing', 'waits'].includes(s.state) || (s.state === 'works' && facts.share.vpn === true)), key: u.key, name: u.name, does: u.derived && !facts.gate.can.vpn ? 'Torrents go through a proxy, or not at all.' : u.does, locked: ['address', 'fetch'].includes(u.key) && !own(facts), traffic: !!u.derived && !facts.gate.silent && (ticked.includes(u.key) || facts.gate.way === 'closed'), opens: opensOf(u, s, ticked.includes(u.key), asked, facts), fixed: !!u.fixed, ticked: ticked.includes(u.key), ...s }))
   if (facts.lost) {
     const rest = r => ({ ...r, opens: '', action: null, setting: undefined, guide: false, traffic: false, ...(r.fixed ? say('missing', 'The bridge does not answer.') : { state: 'off', label: 'not known', words: '' }) })
     return { ready: false, rows: rows.map(rest), fewer: false }
@@ -496,8 +507,8 @@ export const press = (key, on, asked, facts) => plan(key, on, { ...facts, wishes
 
 /** What stands in a row before the press that opens something: beside an empty tick, and beside a button that lets others in. */
 function opensOf (u, state, ticked, asked, f) {
-  if (['address', 'fetch'].includes(u.key) && !own(f)) return GATE_TEXT.elsewhere
-  if (u.key === 'address') return ticked ? offWords(f.gate) : f.gate.can.vpn ? u.opens : 'Ticking it asks for a proxy. Fewer torrents start with one, and its owner can see what passes.'
+  if (['address', 'fetch'].includes(u.key) && !own(f)) return f.gate?.silent ? '' : GATE_TEXT.elsewhere
+  if (u.key === 'address') return ticked ? offWords(f.gate) + (f.gate.proxy?.auth ? ' Mote then forgets the proxy’s login.' : '') : f.gate.can.vpn ? u.opens : 'Ticking it asks for a proxy. Fewer torrents start with one, and its owner can see what passes.'
   const requests = ticked ? state.action?.requests ?? [] : press(u.key, true, asked, f)?.requests ?? []
   if (u.fixed || (ticked && !requests.some(gives))) return ''
   const also = ticked ? [] : u.with.filter(k => !tickedOf(asked, f).includes(k)).map(k => `This also turns on ${quoted(useOf(k).name)}${u.key === 'away' ? ', at home too' : ''}.`)
@@ -728,16 +739,24 @@ export async function readAll (io) {
 }
 
 /**
- * Sends requests one after the other, the next only once the last was answered well (the first failure is thrown).
+ * Sends requests one after the other, the next only once the last was answered well (the first failure is thrown). A permission
+ * is taken from every device, whatever one of them answered; the failure then names those that keep it.
  * io: { settings(body), share(body), stream(pid, on), may(pid, change) }
  */
 export async function send (requests, io) {
-  for (const { path, body } of requests) {
+  const left = []
+  for (const { path, body, name } of requests) {
     if (path === '/settings') await io.settings(body)
     else if (path === '/share') await io.share(body)
     else if ('stream' in body) await io.stream(path.slice('/nearby/pairs/'.length), body.stream)
-    else await io.may(path.slice('/nearby/pairs/'.length), body)
+    else {
+      try { await io.may(path.slice('/nearby/pairs/'.length), body) } catch (e) {
+        if (body.fetch !== false) throw e
+        if (e.status !== 404) left.push({ name }) // 404: that device is gone, and its permission with it
+      }
+    }
   }
+  if (left.length) throw new Error(`This could not be changed for ${names(left)}. Try again.`)
 }
 
 /** The words of the tab, the first run and the line. */
