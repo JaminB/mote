@@ -466,7 +466,9 @@ async fn a_source_that_says_nothing_about_a_file_is_given_up() {
     k.fake.script(|s| s.until = Some(0));
     let (h, _) = k.fetch(Mode::Warm).await;
     until("asked", || k.fake.count("get") == 1).await;
-    // it told the size, and then nothing
+    // it told the size, and then nothing; the wait begins once the file is open, which a busy disk holds up
+    let part = k.dir.join("cache").join(&h).join("0.part");
+    until("opened", || part.exists()).await;
     some().await;
     k.later(120_000);
     until("the body given up", || k.row(&h)["status"] == "waiting").await;
