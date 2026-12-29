@@ -645,7 +645,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
                 resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), index_file.rs (index.json's one writer), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
-                (trackers checked, reloads, `tracker_upkeep`), watched.rs (what was watched to the end: the page's word, and all that takes it back), asked.rs (what other Motes asked for: the runner that starts, clears and undoes it), test_support.rs (helpers its tests share)
+                (trackers checked, reloads, `tracker_upkeep`), watched.rs (what was watched to the end: the page's word, and all that takes it back), asked.rs (what other Motes asked for: the runner that starts, clears and undoes it), hole.rs (a hole in a file, by the system's own call), test_support.rs (helpers its tests share)
                 egress/ one gate for all traffic, built up in steps: ask.rs (what a page may ask, and is it on this computer?), http.rs (the only maker of
                 a client for torrents and plugins), gate.rs (what holds now and its number; it shuts and opens the engine's
                 way out), rules.rs (every rule that can be turned, one

@@ -2340,18 +2340,23 @@ What the bridge does with a request:
 
 - It starts by itself, unless the owner wants to be asked each time. Then it waits, except for what is whole here already and in the pair's list: nothing is
   downloaded for that.
-- One that gets nothing for 5 minutes lets another that waits go first, and comes back later.
+- One that gets nothing for 5 minutes, without a pause, lets another that waits go first, and comes back later.
 - It never keeps a file, and never starts one that the owner paused.
 - It starts only if there is room. For it the bridge clears what was asked for before, and torrents of the owner's only where every file is known to be watched to
-  the end. While the owner watches something that is not whole, it waits.
+  the end; if the disk does not get freer by at least half of that, or it would take more than the request needs and one torrent, the request ends as `full`.
+- It waits (`held`) while the owner watches something that is not whole, and while a download of the owner's own (warm, or to be kept) goes on: one
+  that got nothing for 60 s does not count until something comes again.
+- A file that lies between others in a torrent of the owner's is cleared by a hole in it. On a disk that can make none (exFAT, for example) it stays, still
+  as asked for.
 - When the cache is over its limit, or its disk has less than 2 GiB free, what was asked for goes first.
-- A torrent that is here only because of a request is in no other pair's list and in no link's, and is lent to nobody else, until the owner keeps, plays or changes it.
+- A torrent that is here only because of a request is, but for the pairs that asked for it, in no pair's list and in no link's, and is lent to nobody else, until the owner keeps, plays or changes it.
 
 A pair's list says `"fetch": 1` while it may ask (beside `relay`, outside the etag).
 
 #### `GET /{token}/wants`
 
-What other Motes asked for: `{"wait", "new", "wants": [...], "left": [...]}`. `wants` has every request of every pair with the pair's name (`who`); `left` the torrents with something
+What other Motes asked for: `{"wait", "new", "wants": [...], "left": [...]}`. `wants` has every request of every pair with the pair's name (`who`); one that its asker took back stays here for a day (`no`, `withdrawn`; the latest 128 of each pair), counts in no limit, is never in the asker's
+own book, and cannot be removed. `left` has the torrents with something
 that was asked for by a request no book has any more. `409` where nothing can be asked.
 
 The changes below answer the same, are saved to `wants.json` first, and are taken only from a page on the computer the bridge runs on (else `403`). `404` for an id that is gone.
@@ -2649,7 +2654,7 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/nearby.json             this install's id, where it is visible and until when (0.11), allowed and blocked bridges (and whether each
                                may stream from this one, 0.9), and those that allowed this one, with the pairs'
                                secrets (owner-only like pairing.json)
-<data>/wants.json              what other bridges asked this one to download (0.11): {"v":1,"lines":[…],"marks":{…}},
+<data>/wants.json              what other bridges asked this one to download (0.11): {"v":1,"lines":[…],"withdrawn":[…],"marks":{…}},
                                the requests and, per torrent and file, whose the bytes are; owner-only; one that cannot be read is renamed wants.json.unusable-<time>
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",
                                "list":[{"u","since"}],"ever":[…]}, the bridge's own serialisation (written to

@@ -16,10 +16,10 @@ use crate::{
 /// How long after one failed look for file details the next one begins at the earliest.
 const LOOK_PAUSE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Nothing another Mote asked for may run now: all is stopped, the way out is shut, or somebody watches something
-/// that is not whole yet. The asker hears one word for all of them.
+/// Nothing another Mote asked for may run now: all is stopped, the way out is shut, somebody watches something
+/// that is not whole yet, or a download of the owner's own gets something. The asker hears one word for all of them.
 fn held(app: &App) -> bool {
-    app.stopped() || app.level.borrow().stream_first
+    app.stopped() || app.level.borrow().asked_waits()
 }
 
 // ---- what the store and the routes tell the book ----
@@ -92,6 +92,37 @@ pub(super) fn now_asked(app: &App) -> HashMap<Id20, Asked> {
     host.map(|h| h.read(|w| w.asked_now())).unwrap_or_default()
 }
 
+/// The torrents in which files of the owner's own are being fetched (warm, or to be kept), and the bytes they got.
+/// Not one he paused, and nothing while no other Mote asked for anything.
+pub(super) fn his_downloads(app: &App) -> Vec<([u8; 20], u64)> {
+    if app.wants.as_ref().is_none_or(|h| h.read(|w| w.is_empty())) {
+        return vec![];
+    }
+    let alive = page_alive(app);
+    let all: Vec<Handle> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    let his = |h: Handle| {
+        let id = h.info_hash();
+        let e = app.store.entry(&hex(id))?;
+        let ours = warm_files(app, &id);
+        let have = file_bytes(&app.session, &h);
+        let open: Vec<usize> = facts(app, id, &have, &e, alive)
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| downloads::to_park(f) && !ours.contains(&(*i as u32)))
+            .map(|(i, _)| i)
+            .collect();
+        let got = match ours.is_empty() {
+            true => app.store.fetched(&h),
+            // what came for the others is not his
+            false => open.iter().filter_map(|i| have.get(*i)).sum(),
+        };
+        (!open.is_empty()).then_some((id.0, got))
+    };
+    all.into_iter().filter_map(his).collect()
+}
+
 /// What is here of each file, a kept one whole. `None`: the engine does not know now.
 fn have_now(app: &App, id: Id20, e: &TorrentEntry) -> Option<Vec<u64>> {
     let h = app.session.get(TorrentIdOrHash::Hash(id));
@@ -124,7 +155,8 @@ pub fn known(app: &App, w: &Want) -> Known {
     };
     let len = |i: &usize| e.files.get(*i).map_or(0, |f| f.length);
     Known {
-        private: app.store.has_info(&hx) && app.store.private_of(&app.session, w.hash),
+        private: (in_session(app, w.hash) || app.store.has_info(&hx))
+            && app.store.private_of(&app.session, w.hash),
         whole: !picked.is_empty() && picked.iter().all(there),
         name: Some(e.name.clone()),
         total: Some(picked.iter().map(len).sum()),
@@ -168,6 +200,12 @@ pub(super) async fn step(app: &App, host: &Host) -> Vec<Line> {
         s.refresh(std::time::Instant::now());
     }
     let held = held(app);
+    let looks = |w: &crate::wants::Wants, rid: &Rid| {
+        let l = w.line(rid);
+        l.is_some_and(|l| matches!(l.state, State::Details(_)))
+    };
+    let of = |s: &mut HashMap<Rid, _>| host.read(|w| s.retain(|rid, _| looks(w, rid)));
+    of(&mut host.spent.lock().unwrap());
     {
         let _g = app.store.ops.lock().await;
         if app.store.exiting() {
@@ -231,13 +269,21 @@ fn measure(app: &App, host: &Host) -> HashSet<Id20> {
 }
 
 /// Undoes what the book says is to be undone, saved first. What cannot be done now stays for the next turn.
+/// On a full disk the book may not be saved: asked files in a torrent of the owner's go all the same, since after a
+/// crash their marks are still there, and only say of too much that it was asked for.
 async fn carry_out(app: &App, host: &Host) {
-    let all = host.read(|w| w.pending());
-    if all.is_empty() || !host.save(&app.store) {
-        return;
-    }
-    for u in all {
-        if !app.store.saves.begun(u.hash)
+    let all: Vec<Id20> = host.read(|w| w.pending().iter().map(|u| u.hash).collect());
+    let saved = all.is_empty() || host.save(&app.store);
+    for id in all {
+        if app.store.exiting() {
+            return;
+        }
+        // as it is now: the owner may have made it his while another one was undone
+        let Some(u) = host.read(|w| w.pending_of(&id)) else {
+            continue;
+        };
+        if (saved || !u.remove)
+            && !app.store.saves.begun(u.hash)
             && !app.store.any_readers(u.hash)
             && undo(app, host, &u).await
         {
@@ -299,8 +345,14 @@ async fn undo(app: &App, host: &Host, u: &Undo) -> bool {
         app.store.clear_holds(&hx, &back); // a hold on that download, which is no more
         app.store.mark_dirty();
     }
-    if !clear.is_empty() && !clear_files(app, id, &clear).await {
-        return false;
+    if !clear.is_empty() {
+        let Some(left) = clear_files(app, host, id, &clear).await else {
+            return false;
+        };
+        if !left.is_empty() {
+            logln!("Asked downloads: some files of {hx} cannot be cleared alone here; they stay");
+            host.must(&app.store, |w| w.stays(&id, &left));
+        }
     }
     apply(app, id).await;
     true
@@ -315,65 +367,131 @@ pub(super) async fn clear_part(app: &App, hx: &str) {
 }
 
 /// The data of these files goes, but for the pieces that another file has a part of (`cache::clear_lone_pieces`). Its
-/// pieces are taken from what the engine knows first, then from the disk. -> done
-async fn clear_files(app: &App, id: Id20, files: &[u32]) -> bool {
+/// pieces are taken from what the engine knows first, then from the disk. -> the files that stay after all, since this
+/// disk cannot cut them; `None`: not now
+async fn clear_files(app: &App, host: &Host, id: Id20, files: &[u32]) -> Option<Vec<u32>> {
     let hx = hex(id);
     let h = match ensure_loaded(app, &hx, true, vec![]).await {
         Ok(h) if run_of(&h).settled() => h,
-        Ok(_) => return false, // being checked
+        Ok(_) => return None, // being checked
         Err(e) => {
             elogln!("cache: clearing files of {hx}: {}", e.logged());
-            return false;
+            return None;
         }
     };
-    let Ok(geo) = geo_of(&h) else {
-        return false;
-    };
+    let geo = geo_of(&h).ok()?;
     let rels = h.with_metadata(|m| {
         let of = m.file_infos.iter();
         of.map(|f| f.relative_filename.clone()).collect::<Vec<_>>()
     });
-    let Ok(rels) = rels else {
-        return false;
-    };
+    let rels = rels.ok()?;
     drop(h);
+    let dir = app.store.torrent_dir(&hx);
+    let of = files.iter().map(|f| {
+        let rel = rels.get(*f as usize)?;
+        Some((*f, join_inside(&dir, rel)?))
+    });
+    let paths: HashMap<u32, PathBuf> = of.flatten().collect();
+    let layout = (geo.piece, geo.total, geo.offsets.clone());
+    let all = files.to_vec();
+    let plan = move || plan_cuts(&layout, &all, &paths, hole::can);
+    let cuts = tokio::task::spawn_blocking(plan).await.ok()?;
+    let goes: Vec<u32> = cuts.iter().map(|c| c.0).collect();
+    let stay = |not: &[u32]| {
+        let f = files.iter().filter(|f| !not.contains(f));
+        f.copied().collect::<Vec<_>>()
+    };
+    if goes.is_empty() {
+        return Some(files.to_vec());
+    }
+    // the owner may have taken it over while it was loaded
+    let now = host.read(|w| w.pending_of(&id));
+    if app.store.any_readers(id) || !now.is_some_and(|u| goes.iter().all(|f| u.clear.contains(f))) {
+        return None;
+    }
     let mut out = take_out(&app.session, &app.store, id, Resume::Keep).await;
     let Some(have) = out.resume.as_mut() else {
         let _ = out.load(app).await; // its pieces are not known: checked again, then cleared
-        return false;
+        return None;
     };
-    let gone = clear_lone_pieces(have, geo.piece, geo.total, &geo.offsets, files);
+    clear_lone_pieces(have, geo.piece, geo.total, &geo.offsets, &goes);
     // on the disk before their data goes, or a crash between would leave pieces that are claimed and not there
     if let Err(e) = put_resume_off(&app.store.dirs.engine, &hx, have).await {
         elogln!("cache: resume data of {hx}: {e}");
-        let _ = out.load(app).await;
-        return false;
-    }
-    let dir = app.store.torrent_dir(&hx);
-    let mut cuts = Vec::new();
-    for f in files.iter().map(|f| *f as usize) {
-        if let (Some(&(off, len)), Some(rel)) = (geo.offsets.get(f), rels.get(f)) {
-            if let (Some(p), Some(c)) = (join_inside(&dir, rel), cut_of(&gone, off, len)) {
-                cuts.push((p, c));
-            }
+        // a full disk, perhaps, and then this is what helps: with no such file a crash means that all is checked
+        remove_resume_files(&app.store.dirs.engine, &hx);
+        if resume_path(&app.store.dirs.engine, &hx).exists() {
+            let _ = out.load(app).await;
+            return None;
         }
     }
     let cut = tokio::task::spawn_blocking(move || {
-        let mut bad = None;
-        for (p, c) in &cuts {
-            bad = cut_file(p, *c).err().or(bad); // the others still go
+        let mut bad = Vec::new();
+        for (f, c) in cuts {
+            if let Some(Err(e)) = c.map(|(p, c)| cut_file(&p, c)) {
+                bad.push((f, e.kind())); // the others still go
+            }
         }
         bad
     });
-    if let Ok(Some(e)) = cut.await {
-        elogln!("cache: clearing files of {hx}: {:?}", e.kind());
+    let bad = match cut.await {
+        Ok(bad) => bad,
+        Err(_) => goes
+            .iter()
+            .map(|f| (*f, std::io::ErrorKind::Other))
+            .collect(),
+    };
+    if !bad.is_empty() {
+        // nobody knows what is there now: every piece is checked
+        elogln!(
+            "cache: clearing files of {hx}: {:?}; checking it again",
+            bad[0].1
+        );
+        remove_resume_files(&app.store.dirs.engine, &hx);
+        out.resume = None;
     }
-    let idx: Vec<usize> = files.iter().map(|f| *f as usize).collect();
+    let done: Vec<u32> = goes
+        .into_iter()
+        .filter(|f| !bad.iter().any(|(b, _)| b == f))
+        .collect();
+    let idx: Vec<usize> = done.iter().map(|f| *f as usize).collect();
     app.store.unwatch(&hx, &idx);
     if let Err(e) = out.load(app).await {
         elogln!("cache: loading {hx} again: {}", e.logged());
     }
-    true
+    Some(stay(&done))
+}
+
+/// A file that goes, and where it is and what of it (`cut_of`); `None`: there is nothing to cut.
+type Cut = (u32, Option<(PathBuf, (u64, u64))>);
+
+/// Which of `files` can go, and what of each. One whose end stays needs a hole: where the disk can make none (`hole`)
+/// the file stays, and with it the pieces it shares with another that goes. `layout`: the length of a piece and of
+/// the torrent, and every file's (offset, length).
+fn plan_cuts(
+    layout: &(u64, u64, Vec<(u64, u64)>),
+    files: &[u32],
+    paths: &HashMap<u32, PathBuf>,
+    hole: impl Fn(&Path) -> bool,
+) -> Vec<Cut> {
+    let (piece, total, at) = layout;
+    let mut goes = files.to_vec();
+    loop {
+        let gone = clear_lone_pieces(&mut [], *piece, *total, at, &goes);
+        let cut = |f: &u32| {
+            let (&(off, len), p) = (at.get(*f as usize)?, paths.get(f)?);
+            Some((p.clone(), cut_of(&gone, off, len)?))
+        };
+        let cuts: Vec<Cut> = goes.iter().map(|f| (*f, cut(f))).collect();
+        let ok = |c: &Cut| {
+            let c = c.1.as_ref();
+            c.is_none_or(|(p, (_, rest))| *rest == u64::MAX || hole(p))
+        };
+        goes = cuts.iter().filter(|c| ok(c)).map(|c| c.0).collect();
+        if goes.len() == cuts.len() {
+            return cuts;
+        }
+    }
 }
 
 /// What stays of a file at its two ends: (bytes of its start, where the rest begins), its length for no rest.
@@ -386,30 +504,26 @@ fn cut_of(gone: &[(u64, u64)], off: u64, len: u64) -> Option<(u64, u64)> {
         .map(|(a, b)| (a, if b >= len { u64::MAX } else { b }))
 }
 
-/// A file without its middle; the ends hold parts of pieces that its neighbours need.
+/// A file without its middle; the ends hold parts of pieces that its neighbours need. One whose end stays is never
+/// made shorter: nothing that stays is written again.
 fn cut_file(p: &Path, (head, rest): (u64, u64)) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom, Write};
-    if head == 0 && rest == u64::MAX {
-        return match std::fs::remove_file(p) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+    let cut = || {
+        if rest < u64::MAX {
+            return hole::punch(p, head, rest);
+        }
+        if head == 0 {
+            return std::fs::remove_file(p);
+        }
+        let f = std::fs::OpenOptions::new().write(true).open(p)?;
+        if head < f.metadata()?.len() {
+            f.set_len(head)?;
+        }
+        f.sync_all()
+    };
+    match cut() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
     }
-    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(p)?;
-    let len = f.metadata()?.len();
-    let mut tail = Vec::new(); // at most one piece
-    if rest < len {
-        f.seek(SeekFrom::Start(rest))?;
-        f.read_to_end(&mut tail)?;
-    }
-    if head < len {
-        f.set_len(head)?;
-    }
-    if !tail.is_empty() {
-        f.seek(SeekFrom::Start(rest))?;
-        f.write_all(&tail)?;
-    }
-    f.sync_all()
 }
 
 /// Sets the files that are being fetched for requests to `warm`: not one the owner holds, keeps, or set otherwise.
@@ -465,6 +579,9 @@ async fn room_on_disk(app: &App, host: &Host) {
     }
     let rows = cache_rows(app);
     for go in pick_for_disk(&items_of(&rows), short) {
+        if app.store.exiting() {
+            return;
+        }
         logln!(
             "The disk is nearly full: clearing what other Motes asked for in {}",
             go.hash
@@ -519,8 +636,14 @@ struct Found {
 /// Finds the file details of a line that has its turn, then starts it if there is room.
 async fn find(app: &Arc<App>, host: &Host, l: &Line) {
     let hx = hex(l.hash);
-    let stored = app.store.entry(&hx).is_some()
+    let e = app.store.entry(&hx);
+    let stored = e.is_some()
         && std::fs::read(app.store.info_path(&hx)).is_ok_and(|b| info_usable(&b, l.hash).is_some());
+    if !stored && e.is_some_and(|e| !e.trackers.is_empty()) {
+        // the owner's, and its trackers may be a private torrent's: nobody can say now, so it is asked of no one
+        host.must(&app.store, |w| w.fail(&l.rid, Why::NoDetails));
+        return;
+    }
     let found = if stored {
         prepare_load(app, &hx).await;
         None
@@ -583,7 +706,7 @@ async fn from_peers(app: &App, l: &Line) -> Option<Found> {
     let mut level = app.level.subscribe();
     let lr = tokio::select! {
         r = list_magnet(app, build_magnet(&hx, "", &given)) => r.ok()?,
-        _ = level.wait_for(|l| l.stream_first) => return None,
+        _ = level.wait_for(|l| l.asked_waits()) => return None,
         _ = &mut stop => return None,
     };
     let (info, _) = split_torrent(&lr.torrent_bytes).ok()?;
@@ -723,15 +846,26 @@ async fn begin(app: &App, host: &Host, l: &Line, found: Option<&Found>) {
             return; // it may not ask any more: `pairs_changed` ends the line
         };
         let mut rows = cache_rows(app);
-        for r in &mut rows {
-            r.watched = r.asked == Asked::No && !r.pinned && his_watched(app, r.id);
-        }
-        let room = Room {
+        let base = Room {
             own_limit,
             limit: app.store.limit(),
-            items: &items_of(&rows),
+            items: &[],
             own_coming: own_coming(app, host),
             disk_free,
+        };
+        let without = Room {
+            items: &items_of(&rows),
+            ..base
+        };
+        if host.read(|w| w.clone().details(&l.rid, &d, &without)) == Next::Ended {
+            // what is watched is looked up only if it may have to go
+            for r in &mut rows {
+                r.watched = r.asked == Asked::No && !r.pinned && his_watched(app, r.id);
+            }
+        }
+        let room = Room {
+            items: &items_of(&rows),
+            ..base
         };
         let next = host.change(&app.store, |w| match w.details(&l.rid, &d, &room) {
             Next::Fetch { clear, .. } if !clear.is_empty() => Err(clear),
@@ -740,13 +874,45 @@ async fn begin(app: &App, host: &Host, l: &Line, found: Option<&Found>) {
         match next {
             Err(e) => return elogln!("asked downloads: the book is not saved ({:?})", e.kind()),
             Ok(Err(clear)) => {
-                for go in &clear {
+                let bytes = |go: &Go| {
+                    let r = rows.iter().find(|r| r.hx == go.hash);
+                    r.map_or(0, |r| match r.asked {
+                        Asked::Part { alone, .. } => alone,
+                        _ => r.bytes,
+                    })
+                };
+                let goes: Vec<u64> = clear.iter().map(bytes).collect();
+                let mine = |i: usize| l.files.as_ref().is_none_or(|f| f.contains(&(i as u32)));
+                let files = d.files.iter().enumerate().filter(|(i, _)| mine(*i));
+                let need = files.fold(0u64, |s, (_, (len, have))| {
+                    s.saturating_add(len.saturating_sub(*have))
+                });
+                let mut spent = host.spent.lock().unwrap().get(&l.rid).copied();
+                let spent = spent.get_or_insert_default();
+                if !spent.allows(&goes, need, disk_free) {
+                    logln!("Asked downloads: no room for {hx}, and nothing more is cleared for it");
+                    host.must(&app.store, |w| w.fail(&l.rid, Why::Full));
+                    return;
+                }
+                for (go, bytes) in clear.iter().zip(goes) {
+                    let looks = |w: &crate::wants::Wants| {
+                        let l = w.line(&l.rid);
+                        l.is_some_and(|l| matches!(l.state, State::Details(_)))
+                    };
+                    // taken back, stopped or at the end meanwhile: what is left stays
+                    if app.store.exiting() || held(app) || !host.read(looks) {
+                        return;
+                    }
                     if !clear_one(app, host, go).await {
                         return; // something changed meanwhile: from the beginning, at the next turn
                     }
+                    spent.went(bytes);
+                    host.spent.lock().unwrap().insert(l.rid, *spent);
+                    if disk_free.is_some() {
+                        *host.cleared.lock().unwrap() = Some(std::time::Instant::now());
+                    }
                 }
                 if disk_free.is_some() {
-                    *host.cleared.lock().unwrap() = Some(std::time::Instant::now());
                     return; // the disk is read again first
                 }
             }
@@ -795,13 +961,42 @@ mod tests {
             cut_file(&p, cut).unwrap();
             std::fs::read(&p).ok()
         };
-        let mut mid = all.clone();
-        mid[5..25].fill(0);
-        assert_eq!(left((5, 25)), Some(mid));
         assert_eq!(left((5, u64::MAX)), Some(all[..5].to_vec()));
         assert_eq!(left((0, u64::MAX)), None);
-        cut_file(&p, (0, u64::MAX)).unwrap(); // there is no such file any more
+        for rest in [25, u64::MAX] {
+            cut_file(&p, (0, rest)).unwrap(); // there is no such file any more
+        }
+        // its end stays: a hole or nothing, and never shorter
+        std::fs::write(&p, &all).unwrap();
+        let could = hole::can(&p);
+        let done = cut_file(&p, (5, 25)).is_ok();
+        assert!(!done || could);
+        let now = std::fs::read(&p).unwrap();
+        assert_eq!((&now[..5], &now[25..]), (&all[..5], &all[25..]));
+        assert!(done || now == all);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_that_needs_a_hole_the_disk_cannot_make_stays() {
+        // pieces of 10: a 0..15, b 15..35, c 35..58, d 58..70, e 70..80
+        let at = vec![(0, 15), (15, 20), (35, 23), (58, 12), (70, 10)];
+        let layout = (10, 80, at);
+        let paths: HashMap<u32, PathBuf> = (0..5).map(|i| (i, i.to_string().into())).collect();
+        let plan = |files: &[u32], hole: bool| {
+            let cuts = plan_cuts(&layout, files, &paths, |_| hole);
+            let of = |c: Cut| (c.0, c.1.map(|(p, c)| (p.display().to_string(), c)));
+            cuts.into_iter().map(of).collect::<Vec<_>>()
+        };
+        let all = u64::MAX;
+        let cut = |f: u32, a, b| (f, Some((f.to_string(), (a, b))));
+        assert_eq!(plan(&[1, 2], true), [cut(1, 5, all), cut(2, 0, 15)]);
+        assert!(plan(&[1, 2], false).is_empty(), "b's end is c's start then");
+        assert_eq!(plan(&[1, 3, 4], false), [cut(3, 2, all), cut(4, 0, all)]);
+        assert_eq!(plan(&[4], false), [cut(4, 0, all)]);
+        // nothing of it is in a piece of its own: nothing to cut, and no hole asked for
+        let layout = (10, 30, vec![(0, 12), (12, 6), (18, 12)]);
+        assert_eq!(plan_cuts(&layout, &[1], &paths, |_| false), [(1, None)]);
     }
 
     /// The engine gets the hash, and the only mode a request sets is `warm`.
@@ -1149,6 +1344,14 @@ mod tests {
                 codes.push(says(&app, B, look.clone()).await.0);
             }
             assert!(codes[0] == 200 && codes.contains(&429), "{codes:?}");
+            // a pair whose owner has not said yet that it is theirs, with the right MAC
+            let new = |on| app.nearby.as_ref().unwrap().lock().unwrap().data.pairs[1].new = on;
+            let (_, b, uri) = sealed(B, [0; 8], 0, &look);
+            new(true);
+            let (code, got) = send(&app, &uri, plain(), b.clone()).await;
+            assert_eq!((code.as_u16(), got.len()), (404, 0));
+            new(false);
+            assert_eq!(send(&app, &uri, plain(), b).await.0, StatusCode::CONFLICT);
             // the switch
             let n = app.nearby.as_ref().unwrap();
             let off = |d: &Data| {
@@ -1285,6 +1488,28 @@ mod tests {
             assert_eq!(state(&app, A, id), "no private");
             assert!(app.store.entry(&hex(id)).is_none());
             assert!(app.session.get(TorrentIdOrHash::Hash(id)).is_none());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        /// Its trackers may be a private torrent's, and nothing here says whether it is one.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_owners_torrent_with_trackers_and_no_info_is_asked_of_nobody() {
+            let (d, app) = app("noinfo", 1 << 30).await;
+            let id = Id20::new([7; 20]);
+            let mut e = entry(vec![file(Mode::Stream, false, false)]);
+            e.trackers = vec!["udp://tracker.example:1".into()];
+            let put = |e| app.store.index.lock().unwrap().torrents.insert(hex(id), e);
+            put(e);
+            asks(&app, A, id, Value::Null).await;
+            let host = host(&app);
+            step(&app, &host).await;
+            let looks = step(&app, &host).await;
+            assert_eq!(looks.len(), 1);
+            app.gate.stop(true); // so that this test asks nobody either if it is wrong
+            find(&app, &host, &looks[0]).await;
+            assert_eq!(state(&app, A, id), "no nodetails");
+            assert!(app.store.entry(&hex(id)).is_some(), "it stays the owner's");
+            assert_no_tracker_asked(&app);
             let _ = std::fs::remove_dir_all(&d);
         }
 
@@ -1433,6 +1658,348 @@ mod tests {
             assert!(app.store.entry(&hex(id)).is_none());
             let e = app.store.entry(&hex(hid)).unwrap();
             assert_eq!(have_now(&app, hid, &e).unwrap(), [40 * KB as u64]);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        fn rid(app: &App, pid: &str, id: Id20) -> Rid {
+            crate::nearby::unhex(line(app, pid, id)["rid"].as_str().unwrap()).unwrap()
+        }
+
+        /// The owner takes a request away, with its data.
+        fn removed(app: &App, pid: &str, id: Id20) {
+            let rid = rid(app, pid, id);
+            host(app).must(&app.store, |w| w.remove(&rid, true));
+        }
+
+        fn chmod(p: &Path, mode: &str) {
+            let c = std::process::Command::new("chmod")
+                .arg(mode)
+                .arg(p)
+                .status();
+            assert!(c.unwrap().success());
+        }
+
+        /// The owner has watched all of it; last used at `at`.
+        fn has_watched(app: &App, id: Id20, at: u64) {
+            let files = (0..modes(app, id).len()).collect();
+            let told = watched::Told {
+                files,
+                watched: true,
+            };
+            let done = app
+                .store
+                .tell_watched(id, &told, now(), |_| watched::Open::Nobody);
+            done.unwrap();
+            let mut idx = app.store.index.lock().unwrap();
+            idx.torrents.get_mut(&hex(id)).unwrap().last_used = at;
+        }
+
+        fn have(app: &App, id: Id20) -> Vec<u64> {
+            have_now(app, id, &app.store.entry(&hex(id)).unwrap()).unwrap_or_default()
+        }
+
+        fn kb(n: &[u64]) -> Vec<u64> {
+            n.iter().map(|n| n * KB as u64).collect()
+        }
+
+        /// The owner's a.mkv, and b.mkv and c.mkv beside it that were asked for; all of it is here. Pieces of 16 KiB.
+        async fn his_and_asked(app: &Arc<App>, d: &Path, n: u8, files: Value) -> Id20 {
+            let of = |x: u8, len: usize| vec![x + n; len * KB];
+            let (a, b, c) = (of(1, 40), of(2, 60), of(3, 40));
+            let all = [
+                ("a.mkv", a.clone()),
+                ("b.mkv", b.clone()),
+                ("c.mkv", c.clone()),
+            ];
+            let (info, id) = info_of(d, &all);
+            owns(app, &info, &[("a.mkv", &a)]).await;
+            asks(app, A, id, files).await;
+            turn(app, &[&info]).await;
+            arrives(app, id, &[("b.mkv", &b), ("c.mkv", &c)]).await;
+            step(app, &host(app)).await;
+            assert_eq!(state(app, A, id), "there");
+            id
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn what_the_owner_plays_while_another_is_undone_stays() {
+            let (d, app) = app("anew", 1 << 30).await;
+            let b = vec![9u8; 40 * KB];
+            let (info, tid) = info_of(&d, &[("t.mkv", b.clone())]);
+            asks(&app, A, tid, Value::Null).await;
+            turn(&app, &[&info]).await;
+            arrives(&app, tid, &[("t.mkv", &b)]).await;
+            step(&app, &host(&app)).await;
+            // one that is undone before it, in the order of the hashes
+            let mut n = 0;
+            let first = loop {
+                let id = his_and_asked(&app, &d, n, json!([1])).await;
+                if id.0 < tid.0 {
+                    break id;
+                }
+                n += 1;
+            };
+            removed(&app, A, first);
+            removed(&app, A, tid);
+            let host = host(&app);
+            {
+                let _g = app.store.ops.lock().await;
+                // the second begins when the first waits for the disk
+                tokio::join!(carry_out(&app, &host), async {
+                    assert!(host.read(|w| w.pending().len()) == 2);
+                    played(&app, &hex(tid), 0);
+                });
+            }
+            settled(&app, first).await;
+            assert!(have(&app, first)[1] < 60 * KB as u64);
+            assert_eq!(have(&app, tid), kb(&[40]));
+            for _ in 0..3 {
+                step(&app, &host).await;
+            }
+            assert_eq!(have(&app, tid), kb(&[40]));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_file_the_disk_cannot_cut_stays_whole_and_is_not_tried_for_ever() {
+            let (d, app) = app("nohole", 1 << 30).await;
+            let id = his_and_asked(&app, &d, 0, json!([1])).await;
+            let b = app.store.torrent_dir(&hex(id)).join("b.mkv");
+            chmod(&b, "444");
+            removed(&app, A, id);
+            step(&app, &host(&app)).await;
+            settled(&app, id).await;
+            assert_eq!(have(&app, id), kb(&[40, 60, 40]));
+            assert_eq!(std::fs::read(&b).unwrap(), vec![2; 60 * KB]);
+            assert_eq!(modes(&app, id), [Mode::Stream; 3]);
+            assert!(host(&app).read(|w| w.pending().is_empty()));
+            let left = Asked::Part {
+                bytes: 60 * KB as u64,
+                alone: 0,
+                run: None,
+            };
+            assert_eq!(now_asked(&app)[&id], left, "asked for, and no room");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn after_a_cut_that_failed_every_piece_is_checked() {
+            let (d, app) = app("cutfails", 1 << 30).await;
+            let id = his_and_asked(&app, &d, 0, json!([1, 2])).await;
+            let dir = app.store.torrent_dir(&hex(id));
+            chmod(&dir, "555"); // c.mkv cannot be deleted, b.mkv can be cut
+            removed(&app, A, id);
+            step(&app, &host(&app)).await;
+            chmod(&dir, "755");
+            settled(&app, id).await;
+            let now = have(&app, id);
+            assert_eq!(now[0], 40 * KB as u64);
+            assert!(now[1] < 32 * KB as u64 && now[2] > 0, "{now:?}");
+            assert_eq!(std::fs::read(dir.join("c.mkv")).unwrap(), vec![3; 40 * KB]);
+            assert!(host(&app).read(|w| w.pending().is_empty()));
+            arrives(&app, id, &[]).await;
+            assert_eq!(have(&app, id), now, "what it claims is there");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn what_was_asked_for_is_cleared_also_when_the_book_cannot_be_saved() {
+            let (d, app) = app("fullbook", 1 << 30).await;
+            let id = his_and_asked(&app, &d, 0, json!([1])).await;
+            let book = d.join("index").join("wants.json");
+            std::fs::remove_file(&book).unwrap();
+            std::fs::create_dir_all(book.join("x")).unwrap(); // nothing can take its place
+            {
+                let _g = app.store.ops.lock().await;
+                clear_part(&app, &hex(id)).await;
+            }
+            assert!(!host(&app).save(&app.store));
+            settled(&app, id).await;
+            let now = have(&app, id);
+            assert_eq!((now[0], now[2]), (40 * KB as u64, 40 * KB as u64));
+            assert!(now[1] < 32 * KB as u64, "{now:?}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        /// What is watched to the end goes, the oldest first, and what is not stays, though it is older.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_watched_torrent_makes_room_and_no_other() {
+            let (d, app) = app("watched", 130 * KB as u64).await;
+            let one = |n: u8| ("x.mkv", vec![n; 40 * KB]);
+            let mut ids = vec![];
+            for n in 0..3 {
+                let (info, _) = info_of(&d, &[one(n)]);
+                ids.push(owns(&app, &info, &[("x.mkv", &one(n).1)]).await);
+            }
+            has_watched(&app, ids[1], 5);
+            has_watched(&app, ids[2], 9);
+            if let Some(t) = app
+                .store
+                .index
+                .lock()
+                .unwrap()
+                .torrents
+                .get_mut(&hex(ids[0]))
+            {
+                t.last_used = 1;
+            }
+            let (info, id) = info_of(&d, &[one(7)]);
+            asks(&app, A, id, Value::Null).await;
+            turn(&app, &[&info]).await;
+            assert_eq!(state(&app, A, id), "fetching");
+            assert!(!app.store.torrent_dir(&hex(ids[1])).exists());
+            assert!(!app.store.entry(&hex(ids[1])).unwrap().cached);
+            assert_eq!(have(&app, ids[0]), kb(&[40]));
+            assert_eq!(have(&app, ids[2]), kb(&[40]), "no more than needed");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_request_that_ends_while_it_makes_room_clears_no_more() {
+            let (d, app) = app("ends", 100 * KB as u64).await;
+            let one = |n: u8, len: usize| ("x.mkv", vec![n; len * KB]);
+            let mut ids = vec![];
+            for n in 0..2 {
+                let (info, id) = info_of(&d, &[one(n, 40)]);
+                ids.push(owns(&app, &info, &[("x.mkv", &one(n, 40).1)]).await);
+                has_watched(&app, id, 5 + u64::from(n));
+            }
+            let (info, id) = info_of(&d, &[one(7, 90)]);
+            asks(&app, A, id, Value::Null).await;
+            let host = host(&app);
+            let looks = step(&app, &host).await;
+            let f = Found {
+                info,
+                peers: vec![],
+            };
+            {
+                let _g = app.store.ops.lock().await;
+                let first = TorrentIdOrHash::Hash(ids[0]);
+                tokio::join!(begin(&app, &host, &looks[0], Some(&f)), async {
+                    while app.session.get(first).is_some() {
+                        tokio::task::yield_now().await;
+                    }
+                    host.must(&app.store, |w| w.drop_own(A, &looks[0].rid, 5));
+                });
+            }
+            assert!(!app.store.entry(&hex(ids[0])).unwrap().cached);
+            assert_eq!(have(&app, ids[1]), kb(&[40]), "for nothing");
+            assert!(app.store.entry(&hex(id)).is_none());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_disk_that_does_not_get_freer_costs_one_watched_torrent() {
+            let (d, mut app) = app("snapshots", 1 << 30).await;
+            let free = DISK_MARGIN + 10 * KB as u64;
+            let space = crate::space::Space::counting(move || (free, 0));
+            Arc::get_mut(&mut app).unwrap().space = Some(space);
+            let one = |n: u8, len: usize| ("x.mkv", vec![n; len * KB]);
+            let mut ids = vec![];
+            for n in 0..3 {
+                let (info, id) = info_of(&d, &[one(n, 40)]);
+                ids.push(owns(&app, &info, &[("x.mkv", &one(n, 40).1)]).await);
+                has_watched(&app, id, 5 + u64::from(n));
+            }
+            let (info, id) = info_of(&d, &[one(7, 30)]);
+            asks(&app, A, id, Value::Null).await;
+            let t0 = std::time::Instant::now();
+            for n in 0..4 {
+                let at = t0 + crate::space::EVERY * 2 * n;
+                app.space.as_ref().unwrap().refresh(at);
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                turn(&app, &[&info]).await;
+            }
+            assert_eq!(state(&app, A, id), "no full");
+            assert!(!app.store.entry(&hex(ids[0])).unwrap().cached);
+            assert_eq!(have(&app, ids[1]), kb(&[40]));
+            assert_eq!(have(&app, ids[2]), kb(&[40]));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_file_the_owner_keeps_of_an_asked_torrent_stays() {
+            let (d, app) = app("keeps", 1 << 30).await;
+            let (a, b) = (vec![1u8; 48 * KB], vec![2u8; 60 * KB]);
+            let (info, id) = info_of(&d, &[("a.mkv", a.clone()), ("b.mkv", b.clone())]);
+            asks(&app, A, id, Value::Null).await;
+            turn(&app, &[&info]).await;
+            arrives(&app, id, &[("a.mkv", &a), ("b.mkv", &b)]).await;
+            step(&app, &host(&app)).await;
+            assert!(!shown(&app, Some(B), id).0);
+            set_mode(&app, &hex(id), Some(0), Mode::Keep).await.unwrap();
+            let kept = || {
+                let e = app.store.entry(&hex(id)).unwrap();
+                app.store.kept_path(&e.files[0])
+            };
+            for _ in 0..200 {
+                if kept().is_some() {
+                    break;
+                }
+                tick(&app).await;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let path = kept().expect("kept");
+            settled(&app, id).await;
+            assert!(shown(&app, Some(B), id).0, "his torrent now");
+            removed(&app, A, id);
+            for _ in 0..3 {
+                step(&app, &host(&app)).await;
+                settled(&app, id).await;
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), a);
+            let e = app.store.entry(&hex(id)).unwrap();
+            assert_eq!(
+                (e.files[0].mode, e.files[1].mode),
+                (Mode::Keep, Mode::Stream)
+            );
+            let now = have(&app, id);
+            assert!(
+                now[0] == 48 * KB as u64 && now[1] < 16 * KB as u64,
+                "{now:?}"
+            );
+            assert!(host(&app).read(|w| w.pending().is_empty() && !w.marked(&id, None)));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_owners_download_goes_first_while_it_gets_something() {
+            let (d, mut app) = app("first", 1 << 30).await;
+            let start = std::time::Instant::now() - std::time::Duration::from_secs(100);
+            Arc::get_mut(&mut app).unwrap().clock = start;
+            let (his, hid) = info_of(&d, &[("his.mkv", vec![1; 40 * KB])]);
+            let (info, id) = info_of(&d, &[("a.mkv", vec![2; 40 * KB])]);
+            owns(&app, &his, &[]).await;
+            set_mode(&app, &hex(hid), None, Mode::Warm).await.unwrap();
+            asks(&app, A, id, Value::Null).await;
+            tick(&app).await;
+            turn(&app, &[&info]).await;
+            assert_eq!(state(&app, A, id), "line held");
+            assert!(app.store.entry(&hex(id)).is_none());
+            // nothing came for a minute
+            app.pressure.lock().unwrap().his_wait(60);
+            tick(&app).await;
+            for _ in 0..2 {
+                turn(&app, &[&info]).await;
+            }
+            assert_eq!(state(&app, A, id), "fetching");
+            let wants = |id| {
+                let h = app.session.get(TorrentIdOrHash::Hash(id)).unwrap();
+                h.only_files().is_none_or(|f| !f.is_empty()) && run_of(&h) != Run::Paused
+            };
+            tick(&app).await;
+            assert!(wants(id) && wants(hid));
+            // his gets something again
+            app.store.set_fetched_base(hid, 5);
+            tick(&app).await;
+            step(&app, &host(&app)).await;
+            assert_eq!(state(&app, A, id), "fetching held");
+            assert!(!wants(id) && wants(hid));
+            // he pauses it
+            let mut idx = app.store.index.lock().unwrap();
+            idx.torrents.get_mut(&hex(hid)).unwrap().files[0].held = true;
+            drop(idx);
+            assert!(his_downloads(&app).is_empty());
             let _ = std::fs::remove_dir_all(&d);
         }
 

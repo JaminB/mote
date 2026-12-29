@@ -103,6 +103,47 @@ pub enum Shut {
     Slow,
 }
 
+/// What was cleared for one request, so that a disk that does not get freer for it (snapshots, another program that
+/// fills it) does not cost everything that was watched.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Spent {
+    need: u64,
+    sum: u64,
+    most: u64,
+    /// Since the disk said `free`.
+    round: u64,
+    free: Option<u64>,
+}
+
+impl Spent {
+    /// May these go too, of so many bytes each? Not if the disk shows less than half of what went last, and never more
+    /// in all than the request needs and one torrent. `free`: what the disk says now, `need`: what is still to come.
+    pub fn allows(&mut self, goes: &[u64], need: u64, free: Option<u64>) -> bool {
+        if let (Some(was), Some(now)) = (self.free, free) {
+            if now.saturating_sub(was) < self.round.div_ceil(2) {
+                return false;
+            }
+        }
+        let sum = goes.iter().fold(0u64, |s, b| s.saturating_add(*b));
+        if self.sum == 0 {
+            // the first choice is no larger than needed: without its last it was too little
+            self.need = need.max(sum - goes.last().unwrap_or(&0));
+        }
+        let most = goes.iter().fold(self.most, |m, b| m.max(*b));
+        if self.sum.saturating_add(sum) > self.need.saturating_add(most) {
+            return false;
+        }
+        (self.round, self.free) = (0, free);
+        true
+    }
+
+    pub fn went(&mut self, bytes: u64) {
+        self.sum = self.sum.saturating_add(bytes);
+        self.round = self.round.saturating_add(bytes);
+        self.most = self.most.max(bytes);
+    }
+}
+
 pub struct Host {
     dir: PathBuf,
     book: Mutex<Kept>,
@@ -115,6 +156,8 @@ pub struct Host {
     pub wake: Notify,
     /// When something was last cleared because the disk ran full.
     pub cleared: Mutex<Option<Instant>>,
+    /// Per line that has not begun yet.
+    pub spent: Mutex<HashMap<Rid, Spent>>,
 }
 
 impl Host {
@@ -138,6 +181,7 @@ impl Host {
             looking: Mutex::default(),
             wake: Notify::new(),
             cleared: Mutex::default(),
+            spent: Mutex::default(),
         }
     }
 
@@ -346,7 +390,8 @@ fn serve(app: &App, pid: &str, op: Op) -> Option<(StatusCode, Value)> {
         Op::Ask(w) => crate::store::asked::known(app, w),
         _ => Default::default(),
     };
-    // held until the book has it: a switch turned off meanwhile comes before this, or finds the line and ends it
+    // held until the book has it: a switch turned off meanwhile comes before this, or finds the line and ends it.
+    // The price: while a slow disk writes the book, every route that needs `nearby` waits
     let nearby = app.nearby.as_ref()?.lock().unwrap();
     if !shared(app) {
         return None;
@@ -356,7 +401,7 @@ fn serve(app: &App, pid: &str, op: Op) -> Option<(StatusCode, Value)> {
     let done = match op {
         Op::Look => Ok(Ok(())),
         Op::Drop(rid) => host.change(&app.store, |w| {
-            w.drop_own(pid, &rid);
+            w.drop_own(pid, &rid, now);
             Ok(())
         }),
         Op::Ask(want) => host.change(&app.store, |w| match w.ask(pid, want, &known, ask, now) {
@@ -433,6 +478,41 @@ pub fn names(app: &App) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disk_that_does_not_get_freer_ends_the_clearing() {
+        // it needs 50 and may cost that and one torrent
+        let clears = |goes: &[u64], after: u64| {
+            let mut s = Spent::default();
+            assert!(s.allows(goes, 50, Some(10)));
+            goes.iter().for_each(|b| s.went(*b));
+            (s, Some(after))
+        };
+        let (mut s, free) = clears(&[40, 20], 39);
+        assert!(!s.allows(&[1], 50, free), "29 of 60");
+        let (mut s, free) = clears(&[40, 20], 40);
+        assert!(s.allows(&[20], 50, free), "half of it");
+        s.went(20);
+        assert!(s.allows(&[10], 50, Some(60)));
+        s.went(10);
+        assert!(!s.allows(&[1], 50, Some(100)), "50 and 40 went");
+        // one after the other, not all of it at once
+        let (mut s, _) = clears(&[40, 20], 0);
+        assert!(!s.allows(&[31], 50, Some(70)));
+        // a disk that is far too full may cost more than the request has, but not twice
+        let mut s = Spent::default();
+        assert!(s.allows(&[40, 40, 40], 5, Some(0)));
+        (0..3).for_each(|_| s.went(40));
+        assert!(!s.allows(&[40], 5, Some(120)));
+        // where the disk says nothing the second rule stands alone
+        let mut s = Spent::default();
+        assert!(s.allows(&[50], 50, None));
+        s.went(50);
+        assert!(s.allows(&[50], 50, None));
+        s.went(50);
+        assert!(!s.allows(&[1], 50, None));
+        assert!(Spent::default().allows(&[], 0, None));
+    }
 
     #[test]
     fn android_and_no_data_directory_cannot_be_asked() {

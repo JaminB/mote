@@ -33,6 +33,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 pub mod asked;
 mod holds;
+mod hole;
 mod index_file;
 mod keep;
 pub mod preroll;
@@ -1373,8 +1374,9 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
         }
     }
     let level = *app.level.borrow();
-    if level.stream_first {
-        // what other Motes asked for waits while something is watched, not only while that starves
+    if level.asked_waits() {
+        // what other Motes asked for waits while something is watched, not only while that starves, and while a
+        // download of the owner's own gets something
         v = crate::cache::unasked(&v, &asked::warm_files(app, &id));
     }
     let touched = now().saturating_sub(e.last_used) < READ_GRACE_SECS;
@@ -1898,11 +1900,15 @@ pub async fn tick(app: &App) {
         .sweep_ending(|id, i| watched::open_now(app, id, i));
     {
         let f = all_facts(app);
-        let l = app.pressure.lock().unwrap().tick(
+        let his = asked::his_downloads(app);
+        let mut p = app.pressure.lock().unwrap();
+        p.his(app.clock.elapsed().as_secs(), &his);
+        let l = p.tick(
             now(),
             downloads::stream_incomplete(&f),
             downloads::reader_waiting(&f),
         );
+        drop(p);
         app.level
             .send_if_modified(|cur| std::mem::replace(cur, l) != l);
     }

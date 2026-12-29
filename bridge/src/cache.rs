@@ -240,7 +240,8 @@ pub struct CacheItem<'a> {
     /// Whether another Mote asked for it (`wants.rs`).
     pub asked: Asked,
     /// The bridge knows for certain that its owner has watched all of it that is cached (`watched_out`).
-    /// Only `asked_room` reads it. Always false today: the bridge has no such knowledge yet.
+    /// Only `asked_room` reads it, and only `begin` in `store/asked.rs` asks it (`watched_now`), when nothing else
+    /// makes room; false everywhere else.
     pub watched: bool,
 }
 
