@@ -336,3 +336,188 @@ export function plan (key, on, facts) {
   if (!u || u.fixed || u.soon || !ROW[key](facts) || (u.holds.includes('share') && facts.share.unread)) return null
   return on ? planOn(u, facts) : planOff(u, facts)
 }
+
+/* ---- the tab "this mote" ---- */
+
+const GIVES = new Set(['share', 'stream', 'lan'])
+const gives = r => r.path === '/share' ? r.body.on === true : r.path === '/settings' ? r.body.lan === true : r.body.stream === true
+// A bridge before 0.11 makes a link for the list whenever sharing starts without one.
+const linkMade = (f, requests) => f.nearby?.timed !== true && !list(f.share?.links).length && requests.some(r => r.path === '/share' && r.body.on)
+  ? ['This bridge also makes a link for the list by itself. You can revoke it under devices, sharing.']
+  : []
+
+/**
+ * The ticked keys as the tab shows them. asked: readWishes().asked. An owner who was never asked sees ticked what works by
+ * the switches set before; the first tick or untick then keeps those (they go into plan() as wishes).
+ */
+export function tickedOf (asked, facts) {
+  const wishes = list(facts.wishes)
+  if (asked) return wishes
+  const bare = { ...facts, wishes: [] }
+  // the TV's switch may be on and wait for a restart, which is said as off
+  return WISHES.filter(k => useState(k, bare)?.state === 'works' || (k === 'tv' && ROW.tv(facts) && set(facts, 'lan')))
+}
+
+/**
+ * The tab's rows -> { ready, rows: [{ key, name, does, ticked, ...useState() }], fewer }.
+ * ready: may a tick be changed; not while something is still being read, since a tick would then be made without knowing
+ * what is on. fewer: this bridge does not have them all. What is not in this version is left out.
+ */
+export function tabModel (asked, facts) {
+  const ticked = tickedOf(asked, facts)
+  const uses = USES.filter(u => !u.soon)
+  const rows = uses.map(u => ({ u, s: useState(u.key, facts) })).filter(r => r.s)
+    .map(({ u, s }) => ({ key: u.key, name: u.name, does: u.does, fixed: !!u.fixed, ticked: ticked.includes(u.key), ...s }))
+  return { ready: !facts.share?.unread, rows, fewer: rows.length < uses.length }
+}
+
+/** plan() for a press in the tab: with what an owner who was never asked has on already, and what an older bridge does beside it. */
+export function press (key, on, asked, facts) {
+  const p = plan(key, on, { ...facts, wishes: tickedOf(asked, facts) })
+  return p && { ...p, ask: { ...p.ask, lines: [...p.ask.lines, ...linkMade(facts, p.requests)] } }
+}
+
+/** What to ask before a row's "turn it on" -> { title, lines, yes }, or null: it lets nobody in, so nothing is asked. */
+export function askFirst (key, action, facts) {
+  if (!action.requests.some(gives)) return null
+  return { title: `${action.label}?`, lines: [useOf(key).opens, ...linkMade(facts, action.requests)], yes: action.label }
+}
+
+/** Where the switch that a row names is: its key under settings, network, or null (it is under devices, sharing). */
+export const switchAt = setting => setting && !(GIVES.has(setting) && setting !== 'lan') ? setting : null
+
+/**
+ * The connected Motes and remotes in one list -> [{ k, name, kind, dot, text, pid, rid, pad }].
+ * A Mote that this one lets in (pid) and one whose list this one reads (rid) are one row when one address and one name fit
+ * exactly one of each: that is a guess for the eye only, and removing the row says both.
+ */
+export function devices (f) {
+  const remotes = remotesOf(f)
+  const addrs = x => [x.ip, x.from, x.reached, ...list(x.addrs), typeof x.addr === 'string' ? x.addr.split(':')[0] : null].filter(Boolean)
+  const same = (p, r) => nameOf(p) === nameOf(r) && addrs(p).some(a => addrs(r).includes(a))
+  const taken = new Set()
+  const rows = pairsOf(f).map(p => {
+    const fits = remotes.filter(r => same(p, r))
+    const r = fits.length === 1 && pairsOf(f).filter(q => same(q, fits[0])).length === 1 ? fits[0] : null
+    if (r) taken.add(r.id)
+    return moteRow(f, p, r)
+  })
+  rows.push(...remotes.filter(r => !taken.has(r.id)).map(r => moteRow(f, null, r)))
+  for (const p of padsOf(f)) {
+    const live = !!f.live?.has?.(p.id)
+    rows.push({ k: 'pad:' + p.id, name: nameOf(p), kind: 'remote', dot: live ? 'live' : '', text: 'remote · ' + (live ? 'connected' : p.seen > 0 ? `last here ${since(f, Math.floor(p.seen / 1000))}` : 'not here yet'), pid: null, rid: null, pad: p.id })
+  }
+  return rows
+}
+function moteRow (f, p, r) {
+  const state = r && stateOf(f, r)
+  const online = state === 'online'
+  const takes = online && f.listings?.get?.(r.id)?.relay === true // it lets this one play
+  const gives = !!p?.stream && sharing(f)
+  const out = p && !sharing(f) ? 'sharing is off here' : gives ? 'plays from this one' : p ? 'sees this one’s list' : ''
+  const words = gives && takes ? ['shares both ways'] : [out, r && (takes ? 'this one plays from it' : 'this one sees its list')]
+  if (p?.isNew) words.push('new: say under devices, sharing whether it is yours')
+  if (r && !online) words.push({ asking: 'looking for it', offline: 'not reached now', revoked: 'lets this one in no more', gone: 'lets this one in no more' }[state] ?? 'no list from it now')
+  else if (!r && p.used > 0) words.push(`last asked ${since(f, p.used)}`)
+  return { k: 'mote:' + (p?.pid ?? r.id), name: nameOf(p ?? r), kind: 'Mote', dot: online || (!r && gives && p.used > 0) ? 'live' : state === 'asking' ? 'wait' : '', text: ['Mote', ...words].filter(Boolean).join(' · '), pid: p?.pid ?? null, rid: r?.id ?? null, pad: null }
+}
+
+/** What removing a device ends -> { title, lines }. */
+export function removal (d) {
+  if (d.pad) return { title: `remove ${d.name}?`, lines: ['It loses control at once. It can be paired again.'] }
+  return {
+    title: `remove ${d.name}?`,
+    lines: [d.pid && 'It can no longer see this Mote’s list or play from it, at once.', d.rid && 'This Mote forgets it. Things you opened from it stay in your library.'].filter(Boolean)
+  }
+}
+
+/* ---- the first run, and those who have Mote already ---- */
+
+export const LINE_PREF = 'usesline' // library pref: the line on home was answered
+
+export const FIRST = ['motes', 'away', 'remote'] // ticked when the first run opens
+
+/**
+ * What home shows about this -> 'screen' (the first run) | 'line' | 'wait' (still being read) | null.
+ * f: the facts, null while they are read, or { unread: true }. paired: this page made this browser's first pairing just now.
+ * empty: nothing in the library. kept: the bridge keeps library documents. The screen is for a Mote on which nothing was
+ * ever set up; whatever could not be read counts as set up.
+ */
+export function greet ({ bridge, asked, seen, lan, app, paired, empty, kept, facts: f }) {
+  if (!bridge || asked || lan) return null
+  if (paired && !app && empty) {
+    if (!f) return 'wait'
+    if (!kept && untouched(f)) return 'screen'
+  }
+  return seen ? null : 'line'
+}
+function untouched (f) {
+  return f.info?.torrents?.known === 0 && ['fromMotes', 'meet', 'lan'].every(k => f.info.settings?.[k] === false) &&
+    f.share?.available === true && !sharing(f) && Array.isArray(f.share.links) && !f.share.links.length &&
+    Array.isArray(f.nearby?.pairs) && !f.nearby.pairs.length && Array.isArray(f.remotes) && !f.remotes.length && !list(f.pads).length
+}
+
+/** The first run's rows -> [{ key, name, does, opens, tag }], of those this bridge has. */
+export const firstRows = facts => USES.filter(u => !u.fixed && !u.soon && ROW[u.key](facts)).map(u => ({
+  key: u.key, name: u.name, does: u.does, opens: u.opens, tag: { motes: 'waits for a device', away: 'needs Tailscale', remote: 'waits for a phone', tv: 'needs a plugin' }[u.key]
+}))
+
+/** What "start" sends for the ticked keys -> { requests, wishes }: at most one change of the settings, and never sharing. */
+export function startPlan (keys, facts) {
+  let f = { ...facts, wishes: [] }
+  const body = {}
+  for (const k of keys) {
+    const p = plan(k, true, f)
+    if (!p) continue
+    for (const r of p.requests) if (r.path === '/settings') Object.assign(body, r.body)
+    f = { ...f, wishes: p.wishes }
+  }
+  return { requests: Object.keys(body).length ? [put('/settings', body)] : [], wishes: f.wishes }
+}
+
+/* ---- reading and sending ---- */
+
+/**
+ * Everything the first run is decided by, read once. io: { info, share, nearby, remotes }, each a question to the bridge.
+ * -> { info, share, nearby, remotes }, or { unread: true } when one of them gave no answer.
+ */
+export async function readAll (io) {
+  try {
+    const [info, share, nearby, remotes] = await Promise.all([io.info(), io.share(), io.nearby(), io.remotes()])
+    return { info, share, nearby, remotes }
+  } catch { return { unread: true } }
+}
+
+/**
+ * Sends requests one after the other, the next only once the last was answered well (the first failure is thrown).
+ * io: { settings(body), share(body), stream(pid, on) }
+ */
+export async function send (requests, io) {
+  for (const { path, body } of requests) {
+    if (path === '/settings') await io.settings(body)
+    else if (path === '/share') await io.share(body)
+    else await io.stream(path.slice('/nearby/pairs/'.length), body.stream)
+  }
+}
+
+/** The words of the tab, the first run and the line. */
+export const TEXT = {
+  tab: 'what this mote is for',
+  under: ['These set the switches under ', 'network', ' for you. A switch you change there by hand shows here as “one thing is missing”, with its name.'],
+  fewer: 'This bridge does not have every use. A newer one may.',
+  devices: 'your devices',
+  none: 'No other device is connected.',
+  connect: 'connect a device',
+  connectNote: 'A computer, an Android phone with the Mote app, or any phone as a remote.',
+  connectAsk: 'What do you want to connect?',
+  connectMote: 'another Mote',
+  connectPad: 'a phone as the remote',
+  title: 'what is this mote for?',
+  lead: 'Pick what you want to do. Mote sets the rest. Nothing opens to another device until you connect that device yourself.',
+  start: 'start',
+  startConnect: 'connect a device now',
+  notNow: 'not now',
+  later: 'Change this any time under settings, this mote. Every single switch stays under settings, network.',
+  line: 'New: say what this Mote is for.',
+  lineLink: 'this mote'
+}
