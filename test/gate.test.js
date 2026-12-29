@@ -158,6 +158,8 @@ describe('what may be pressed', () => {
     expect(row(gate({ offer: [{ id: 'a1', name: 'Six', kind: 'tunnel', usable: false, reason: 'ipv6-only' }] }), 'hold').text).toMatch(GATE_TEXT.noV4)
     expect(row(gate({ way: 'vpn', hold: VPN }), 'hold')).toMatchObject({ on: true, locked: false, acts: [], text: expect.stringMatching('only through Tunnel One. When it is off, they stop. Turned off here, torrents use') })
     expect(ids(row(gate({ way: 'vpn', hold: VPN, offer: more }), 'hold').acts)).toEqual(['set'])
+    for (const why of ['vpn-gone', 'vpn-aside', 'retie', 'starting']) expect(row(closed(why), 'hold'), why).toMatchObject({ on: true, text: expect.stringContaining(whyWords(closed(why))) }) // that it is stopped stands here too
+    expect(row(closed('stopped', { hold: VPN }), 'hold').text).toMatch('only through Tunnel One')
     expect(row(gate({ way: 'vpn', hold: { ...VPN, v6: false } }), 'hold').text).toMatch(GATE_TEXT.noV6)
     expect(row(gate({ way: 'proxy', proxy: PROXY }), 'hold')).toMatchObject({ on: false, locked: true, text: GATE_TEXT.holdProxy })
     expect(row(closed('unreadable', { hold: null }), 'hold')).toMatchObject({ on: true, locked: false, text: whyWords(closed('unreadable')) + ' ' + GATE_TEXT.offSays })

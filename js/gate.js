@@ -368,7 +368,7 @@ export function gateModel (g) {
   if (g.can.vpn) {
     const on = held(g) && !viaProxy(g); const press = holdPress(g)
     const text = viaProxy(g) ? GATE_TEXT.holdProxy
-      : toVpn ? [`Torrents connect only through ${vpnName(g)}. When it is off, they stop.`, g.noNames && noNames(vpnName(g)), g.hold && !g.hold.v6 && GATE_TEXT.noV6, GATE_TEXT.offSays]
+      : toVpn ? [g.way === 'closed' && g.why !== 'stopped' ? whyWords(g) : `Torrents connect only through ${vpnName(g)}. When it is off, they stop.`, g.noNames && noNames(vpnName(g)), g.hold && !g.hold.v6 && GATE_TEXT.noV6, GATE_TEXT.offSays]
         : on ? [whyWords(g), GATE_TEXT.offSays]
           : [GATE_TEXT.holdOff, press?.act === 'vpn' ? `Turned on, they connect only through ${press.name}, and stop when it is off.` : g.offer && !usable(g).length && (g.offer.length ? GATE_TEXT.noV4 : GATE_TEXT.holdFirst)]
     row('hold', GATE_TEXT.hold, text, { on, locked: !press, acts: [toVpn && !viaProxy(g) && usable(g).length > 1 && act('set', GATE_TEXT.other)] })
