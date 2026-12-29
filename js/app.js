@@ -109,7 +109,7 @@ import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNamePro
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, choiceOf, markOf, offWords, adviceOf, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, adviceOf, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
 import { choiceModel, notHere, atPress, waitingPress, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
@@ -2289,7 +2289,7 @@ function goWithout (what) {
 /* ---- what the bridge holds back, and the stop by hand (gate.js says what and in which words, this draws it) ---- */
 // Nothing of it is drawn beside a bridge that cannot keep a stop (before 0.11). The buttons are for the person at this
 // computer: no phone presses them (data-pad="no"), and the bridge takes them from this computer alone.
-const GT = { busy: 0, said: null, sheet: null, read: false, trying: false, calledOff: false } // busy: how many changes the bridge has not answered yet; sheet: draws the open sheet anew; read: which VPNs there are was asked for; trying: a proxy, to use it; calledOff: and that was called off
+const GT = { busy: 0, stopping: false, said: null, sheet: null, read: false, trying: false, calledOff: false } // busy: how many changes the bridge has not answered yet; sheet: draws the open sheet anew; read: which VPNs there are was asked for; trying: a proxy, to use it; calledOff: and that was called off
 const gateHere = () => { const g = engine.mode === 'bridge' ? shownGate(engine.gateNow(), engine.alive()) : null; return g && (GT.trying || g.trying) ? { ...g, trying: true, calledOff: GT.calledOff } : g }
 // A key held down presses no button that has come under it: a sheet opens with the focus on its first one.
 document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closest?.('#gate-group, #gate-mark, #gate-note, .nowgate, .gate-sheet, .howconnect')) { ev.preventDefault(); ev.stopPropagation() } }, true)
@@ -2301,10 +2301,10 @@ const gateRow = k => gateModel(gateHere())?.rows.find(r => r.k === k)
 const gateButtons = (acts, at) => acts.map((a, i) => {
   const k = `gate-${at}-${['stop', 'go'].includes(a.id) ? 'stop' : a.id}`
   const note = at === 'note' || at === 'advice'
-  return h('button', { class: 'btn' + (note ? '' : ' sm') + (i || (['stop', 'off'].includes(a.id) && !note) || (a.id === 'set' && at === 'set') ? ' sec' : ''), type: 'button', 'aria-disabled': GT.busy && a.id !== 'stop' ? 'true' : null, data: { k, act: k, pad: 'no' }, onclick: ev => gateAct(a.id, ev) }, a.label)
+  return h('button', { class: 'btn' + (note ? '' : ' sm') + (i || (['stop', 'off'].includes(a.id) && !note) || (a.id === 'set' && at === 'set') ? ' sec' : ''), type: 'button', 'aria-disabled': mustWait(a.id, GT) ? 'true' : null, data: { k, act: k, pad: 'no' }, onclick: ev => gateAct(a.id, ev) }, a.label)
 })
 function gateAct (id, ev) {
-  if ((GT.busy && id !== 'stop') || secondClick(ev)) return // a stop waits for nothing: the bridge takes changes in the order they come
+  if (mustWait(id, GT) || secondClick(ev)) return
   if (id === 'restart') return askRestart()
   if (id === 'choose') return openHow()
   if (id === 'more') {
@@ -2329,14 +2329,16 @@ async function holdTo () {
 }
 /** quiet: what failed is said by the caller. -> its words, '' when it was done */
 async function askGate (kind, more, quiet = false) {
-  if (GT.busy && kind !== 'stop') return GATE_TEXT.busyHere
+  if (mustWait(kind, GT)) return GATE_TEXT.busyHere
   const long = kind === 'proxy' // up to 45 s, and all torrent traffic can be stopped meanwhile: only the proxy waits
   if (long) GT.trying = true; else GT.busy++
+  if (kind === 'stop') GT.stopping = true
   GT.said = null; drawGate()
   const tried = !!gateHere()?.trying
   const r = await engine.askGate(kind, more)
   if (kind === 'off' && tried && !r.text) GT.calledOff = true
   if (long) GT.trying = false; else GT.busy--
+  if (kind === 'stop') GT.stopping = false
   GT.said = { text: r.unsaved ? '' : r.text, of: gateKey(gateHere()) } // a stop that was not saved is said by the group itself
   drawGate(); if (!long) gateFocus()
   if (r.text) { if (!quiet) toast(r.text, 'bad') } else if (kind !== 'hint') toast(gateDone(kind, r.gate)) // of the answer itself: what is shown may still be the one before
@@ -2346,7 +2348,7 @@ async function askGate (kind, more, quiet = false) {
 function gateSheet (key, parts) {
   const box = h('div', { class: 'gate-sheet', data: { pad: 'no' } }); let drawn = null
   const draw = () => {
-    const now = JSON.stringify([key(), GT.busy]); if (now === drawn) return
+    const now = JSON.stringify([key(), GT.busy, GT.stopping]); if (now === drawn) return
     drawn = now
     const k = box.contains(document.activeElement) && document.activeElement.dataset.k
     const inside = parts(() => close())
