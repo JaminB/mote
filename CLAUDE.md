@@ -197,9 +197,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. A fifth kind is built and no route reaches it yet: the gate's record
    (`egress/record.rs`), a stop, a VPN's adapter or a SOCKS5 proxy (an IPv4 literal or a plain name, a port, optionally a login), written as
-   the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json`, with the empty
-   `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, or is gone
-   while `gate.held` stands means closed, never direct. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
+   the bridge's own serialisation into the one fixed file `<data>/gate.json`, owner-only like `pairing.json` (on Windows both have the directory's own rights), with the empty
+   `<data>/gate.held` beside it for as long as something is held. It says "nothing set" only when neither file is there; one that cannot be read, is newer, is gone
+   or holds nothing while `gate.held` stands means closed, never direct. The login is in no answer, no error and no log line. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -2238,7 +2238,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   as its first line; if even that fails nothing is written for a minute, then it is tried again (the cap always holds).
   Every secret the bridge makes is hex, which is what `redact` relies on (32 hex digits or more, glued to letters
   too; 40 only standing alone or written `0x…`, an info-hash): a secret in another format must extend `redact`. What somebody typed (a proxy's login)
-  is told to it with `log::hide`, and then goes from every line, whatever it looks like. Not caught: a passkey
+  is told to it with `log::hide`, and then goes from every line, whatever it looks like
+  (a password under 4 characters, and with `hide_name` a user name, only where it stands alone); `elogln!` prints to the console before that. Not caught: a passkey
   in a tracker written without its scheme, or in a `Debug`-printed `Url`. A peer's address (from 0.8.0, before the
   tag): librqbit's lines go through `log::addresses` (an IPv4 `a.b.c.d[:port]`, exactly four dotted numbers that make an
   address, and a bracketed or plain IPv6 one become `[address]`; a version such as `0.8.0` stays), and its fields

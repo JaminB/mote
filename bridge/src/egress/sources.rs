@@ -201,6 +201,7 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
         "browser.rs",
         &["CoInitializeEx", "CoUninitialize", "ShellExecuteExW"],
     ),
+    ("egress/record.rs", &["MoveFileExW"]),
     ("hello.rs", &["setsockopt"]),
     ("lib.rs", &["RLIMIT_NOFILE", "getrlimit", "rlimit"]),
     (

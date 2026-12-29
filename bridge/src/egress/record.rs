@@ -1,18 +1,19 @@
 // What the owner asked for: `<data>/gate.json`, and beside it `gate.held`, an empty file that stands as long as there
-// is a hold or a stop. Whatever cannot be told is closed: "no record" is said only when both files are certainly not
+// is a hold or a stop. The two have to agree: a record that holds nothing under a standing `gate.held` is an old one that
+// came back (a backup, a power cut), and closed. Whatever cannot be told is closed: "no record" is said only when both files are certainly not
 // there, and nothing here ever turns a hold into none.
 //
-// The file is `{"v":1,"stop","hint","hold"}`, or `{"v":1,"unreadable":true}` where one stood that was no record. Every
+// The file is `{"v":1,"stop","hold"}`, or `{"v":1,"unreadable":true}` where one stood that was no record. Every
 // field is always there and no other is taken, so a new one needs a higher `v`: an older bridge then leaves the
 // file alone and stays closed, instead of setting it aside.
 
 use super::watch::{AdapterId, Kind};
-use crate::pairing::save_private;
+use crate::pairing::private_tmp;
 use serde_json::{json, Map, Value};
 use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const FILE: &str = "gate.json";
 pub const HELD: &str = "gate.held";
@@ -28,8 +29,6 @@ pub struct Record {
     /// The stop by hand. Only the owner's "go on" ends it.
     pub stop: bool,
     pub hold: Hold,
-    /// The one-time advice was answered with "not now".
-    pub hint: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -105,7 +104,7 @@ pub enum Bad {
     ReadFailed,
     /// A newer bridge wrote it. It is where it was.
     Newer,
-    /// `gate.held` stands without it.
+    /// `gate.held` stands without it, or beside one that holds nothing.
     Lost,
 }
 
@@ -142,19 +141,18 @@ pub fn host_ok(s: &str) -> Option<Host> {
 }
 
 /// May the bridge speak SOCKS5 to this address? Asked again after each lookup of a name. A proxy at home or on this
-/// computer (a net of one's own devices such as Tailscale counts as home) only when the owner typed it: a plugin's
-/// must be a public one. Never one of the bridge's own ports.
+/// computer (a net of one's own devices such as Tailscale counts as home) only when the owner typed it, and then not
+/// on one of the bridge's own ports: a plugin's must be a public one.
 pub fn addr_allowed(addr: SocketAddr, by: &By, own_ports: &[u16]) -> bool {
     use crate::netguard::{ip_public, v4_private};
-    if addr.port() == 0 || own_ports.contains(&addr.port()) {
-        return false;
-    }
     let ip = addr.ip().to_canonical();
     let home = match ip {
         IpAddr::V4(a) => a.is_loopback() || v4_private(a) || crate::share::v4_cgnat(a),
         IpAddr::V6(a) => a.is_loopback() || a.is_unique_local(),
     };
-    ip_public(ip) || (home && *by == By::Owner)
+    // at a public address the same number is another computer's
+    let own = || own_ports.contains(&addr.port());
+    addr.port() != 0 && (ip_public(ip) || (home && *by == By::Owner && !own()))
 }
 
 /// RFC 1929 has room for 255 bytes each, and none for an empty one.
@@ -163,7 +161,7 @@ pub fn login_ok(user: &str, pass: &str) -> Option<Login> {
     (ok(user) && ok(pass)).then(|| Login {
         user: user.into(),
         pass: pass.into(),
-        _hidden: [crate::log::hide(user), crate::log::hide(pass)],
+        _hidden: [crate::log::hide_name(user), crate::log::hide(pass)],
     })
 }
 
@@ -220,10 +218,9 @@ pub fn parse_file(bytes: &[u8]) -> Result<Record, NotOurs> {
     if object(&v, &["v", "unreadable"]).is_some_and(|o| o["unreadable"] == true) {
         return Err(NotOurs::Closed);
     }
-    let o = object(&v, &["v", "stop", "hint", "hold"]).ok_or(Not("other fields"))?;
+    let o = object(&v, &["v", "stop", "hold"]).ok_or(Not("other fields"))?;
     Ok(Record {
         stop: o["stop"].as_bool().ok_or(Not("stop"))?,
-        hint: o["hint"].as_bool().ok_or(Not("hint"))?,
         hold: hold(&o["hold"])?,
     })
 }
@@ -277,7 +274,7 @@ pub fn file_bytes(r: &Record) -> Vec<u8> {
             "login": p.login.as_ref().map(|l| json!({ "user": l.user(), "pass": l.pass() })),
         }),
     };
-    json!({ "v": VERSION, "stop": r.stop, "hint": r.hint, "hold": hold })
+    json!({ "v": VERSION, "stop": r.stop, "hold": hold })
         .to_string()
         .into_bytes()
 }
@@ -294,7 +291,7 @@ pub fn to_json(r: &Record) -> Value {
             }),
         ),
     };
-    json!({ "stop": r.stop, "hint": !r.hint, "hold": hold, "proxy": proxy })
+    json!({ "stop": r.stop, "hold": hold, "proxy": proxy })
 }
 
 // ---- the disk ----
@@ -312,33 +309,42 @@ fn there_is(asked: std::io::Result<()>) -> Result<bool, Bad> {
     }
 }
 
-/// The record in `dir`, which is only read: for a bridge that goes by another one's record.
-pub fn read(dir: &Path) -> Loaded {
-    match look(dir) {
-        Ok(Some(b)) => match parse_file(&b) {
-            Ok(r) => Loaded::Set(r),
-            Err(NotOurs::Newer) => Loaded::Unreadable(Bad::Newer),
-            Err(_) => Loaded::Unreadable(Bad::NotARecord),
-        },
-        Ok(None) => Loaded::None,
-        Err(b) => Loaded::Unreadable(b),
-    }
+/// Is `dir` a directory now, or one that is still to be made? A drive or a share that is away says "not found" of
+/// everything on it, too.
+fn at_hand(dir: &Path) -> bool {
+    let whole = std::path::absolute(dir).ok();
+    let there = whole.as_deref().and_then(crate::space::existing);
+    there
+        .and_then(|d| std::fs::canonicalize(d).ok())
+        .is_some_and(|d| d.is_dir())
 }
 
-/// The bytes of `gate.json`; `None` when nothing was ever set.
-fn look(dir: &Path) -> Result<Option<Vec<u8>>, Bad> {
-    // a drive or a share that is away says "not found" as well
-    let whole = std::path::absolute(dir).map_err(|_| Bad::ReadFailed)?;
-    let at = crate::space::existing(&whole).and_then(|d| std::fs::canonicalize(d).ok());
-    if !at.is_some_and(|d| d.is_dir()) {
-        return Err(Bad::ReadFailed);
-    }
+/// What stands in `dir`.
+struct Seen {
+    said: Result<Record, NotOurs>,
+    held: bool,
+}
+
+/// `None` when nothing was ever set.
+fn look(dir: &Path) -> Result<Option<Seen>, Bad> {
+    look_by(dir, at_hand)
+}
+
+fn look_by(dir: &Path, at_hand: impl Fn(&Path) -> bool) -> Result<Option<Seen>, Bad> {
     let file = dir.join(FILE);
     let here = there(&file)?;
     // asked after the record: `save` writes it before, so a hold set meanwhile is not missed
     let held = there(&dir.join(HELD))?;
+    if !here && held {
+        return Err(Bad::Lost);
+    }
     if !here {
-        return if held { Err(Bad::Lost) } else { Ok(None) };
+        // asked last: a drive that went between the two questions has gone by now
+        return if at_hand(dir) {
+            Ok(None)
+        } else {
+            Err(Bad::ReadFailed)
+        };
     }
     let failed = |_| Bad::ReadFailed;
     if !std::fs::metadata(&file).map_err(failed)?.is_file() {
@@ -347,25 +353,62 @@ fn look(dir: &Path) -> Result<Option<Vec<u8>>, Bad> {
     let mut b = Vec::new();
     let f = std::fs::File::open(&file).map_err(failed)?;
     f.take(MOST + 1).read_to_end(&mut b).map_err(failed)?;
-    Ok(Some(b))
+    let said = parse_file(&b);
+    Ok(Some(Seen { said, held }))
+}
+
+impl Record {
+    fn holds(&self) -> bool {
+        self.stop || self.hold != Hold::Off
+    }
+}
+
+fn answer(seen: &Result<Option<Seen>, Bad>) -> Loaded {
+    match seen {
+        Ok(None) => Loaded::None,
+        Err(b) => Loaded::Unreadable(*b),
+        Ok(Some(s)) => match &s.said {
+            Ok(r) if s.held && !r.holds() => Loaded::Unreadable(Bad::Lost),
+            Ok(r) => Loaded::Set(r.clone()),
+            Err(NotOurs::Newer) => Loaded::Unreadable(Bad::Newer),
+            Err(_) => Loaded::Unreadable(Bad::NotARecord),
+        },
+    }
+}
+
+/// The record in `dir`, which is only read: for a bridge that goes by another one's record.
+pub fn read(dir: &Path) -> Loaded {
+    answer(&look(dir))
+}
+
+/// One at a time: a second save would take the first one's witness away, or a good record would be set aside that
+/// was written after the look.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The record in `dir`, this bridge's own directory. A file that was read and is no record goes aside, and a closed
 /// one takes its place; every other one stays where it is, since one bad moment or one start of an older bridge must
-/// not lose a good hold. `now` in Unix seconds, for the name.
+/// not lose a good hold. A hold whose witness is missing gets it back. `now` in Unix seconds, for the name.
 pub fn load(dir: &Path, now: u64) -> Loaded {
-    let got = read(dir);
-    if got != Loaded::Unreadable(Bad::NotARecord) {
+    let _one = alone();
+    let seen = look(dir);
+    let got = answer(&seen);
+    let Ok(Some(Seen { said, held })) = seen else {
         return got;
-    }
-    // once more, for the reason: what stands there now is judged, not what stood there a moment ago
-    let why = match look(dir).map(|b| b.map(|b| parse_file(&b))) {
-        Ok(Some(Err(NotOurs::Not(why)))) => why,
-        _ => return got,
     };
-    match set_aside(dir, now) {
-        Ok(to) => elogln!("{FILE}: not a record ({why}); moved to {to}. Torrents stay stopped until it is set again"),
-        Err(e) => elogln!("{FILE}: not a record ({why}), and it could not be moved ({e}). Torrents stay stopped until it is set again"),
+    match said {
+        Ok(r) if r.holds() && !held => {
+            if let Err(e) = put(dir, HELD, b"") {
+                elogln!("{HELD}: could not be written ({})", e.kind());
+            }
+        }
+        Err(NotOurs::Not(why)) => match set_aside(dir, now) {
+            Ok(to) => elogln!("{FILE}: not a record ({why}); moved to {to}. Torrents stay stopped until it is set again"),
+            Err(e) => elogln!("{FILE}: not a record ({why}), and it could not be moved ({}). Torrents stay stopped until it is set again", e.kind()),
+        },
+        _ => {}
     }
     got
 }
@@ -374,7 +417,7 @@ pub fn load(dir: &Path, now: u64) -> Loaded {
 fn set_aside(dir: &Path, now: u64) -> std::io::Result<String> {
     witness(dir)?;
     let to = format!("{FILE}.unusable-{now}");
-    std::fs::rename(dir.join(FILE), dir.join(&to))?;
+    over(dir, FILE, &to)?;
     #[cfg(unix)]
     {
         // it may still hold a login
@@ -383,46 +426,106 @@ fn set_aside(dir: &Path, now: u64) -> std::io::Result<String> {
     }
     let closed = json!({ "v": VERSION, "unreadable": true }).to_string();
     // without it the witness says the same at the next start
-    let _ = save_private(dir, FILE, closed.as_bytes());
-    settle(dir);
+    let _ = put(dir, FILE, closed.as_bytes());
     Ok(to)
 }
 
-fn witness(dir: &Path) -> std::io::Result<()> {
+/// `true`: it was not there before.
+fn witness(dir: &Path) -> std::io::Result<bool> {
     if there(&dir.join(HELD)) == Ok(true) {
-        return Ok(());
+        return Ok(false);
     }
-    save_private(dir, HELD, b"")?;
+    put(dir, HELD, b"").map(|()| true)
+}
+
+/// Write a file of `dir`, for its owner only, and come back when it is on the disk under its name.
+fn put(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = private_tmp(dir, file, bytes)?;
+    let name = tmp.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    over(dir, name, file)
+}
+
+/// Rename a file of `dir`, over one that is there, and come back when that is on the disk too: a power cut must not
+/// bring back an old "off" after the owner was told that it holds.
+#[cfg(windows)]
+fn over(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    const REPLACE_EXISTING: u32 = 1;
+    const WRITE_THROUGH: u32 = 8;
+    // `\\?\` paths, which may be of any length
+    let dir = std::fs::canonicalize(dir)?;
+    let wide = |name: &str| -> Vec<u16> {
+        let p: PathBuf = dir.join(name);
+        p.as_os_str().encode_wide().chain([0]).collect()
+    };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both are ended by a zero and live until it returns
+    match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), REPLACE_EXISTING | WRITE_THROUGH) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+fn over(dir: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    std::fs::rename(dir.join(from), dir.join(to))?;
     settle(dir);
     Ok(())
 }
 
 /// The names in the directory are on the disk too, not only what is in the files.
-fn settle(_dir: &Path) {
-    #[cfg(unix)]
-    let _ = std::fs::File::open(_dir).and_then(|d| d.sync_all());
+#[cfg(not(windows))]
+fn settle(dir: &Path) {
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
 }
 
-/// After an error the next start finds what was there before, or is closed. The error names no path and nothing of
-/// the record.
+/// The witness goes. First under another name, since only a rename is written through on Windows.
+fn let_go(dir: &Path) -> std::io::Result<()> {
+    if there(&dir.join(HELD)) == Ok(false) {
+        return Ok(());
+    }
+    let gone = format!("{HELD}.tmp");
+    over(dir, HELD, &gone)?;
+    let _ = std::fs::remove_file(dir.join(gone));
+    Ok(())
+}
+
+/// What the owner asked for is on the disk when this says `Ok`. After an error of a hold or a stop nothing was
+/// changed; after one of the way out the next start is closed at worst. No error names a path or anything of the
+/// record.
 pub fn save(dir: &Path, r: &Record) -> Result<(), String> {
+    let _one = alone();
     let bytes = file_bytes(r);
     // one that would not be read again would be closed for good at the next start
     if !parse_file(&bytes).is_ok_and(|b| b == *r) {
-        return Err("it could not be read again".into());
+        return Err("it could not be read again; nothing was changed".into());
     }
-    let said = |e: std::io::Error| format!("could not write it ({})", e.kind());
-    let out = r.hold == Hold::Off && !r.stop;
-    if !out {
-        witness(dir).map_err(said)?;
+    let said =
+        |e: std::io::Error| format!("could not write it ({}); nothing was changed", e.kind());
+    if !r.holds() {
+        put(dir, FILE, &bytes).map_err(said)?;
+        return let_go(dir).map_err(|e| {
+            format!(
+                "could not remove {HELD} ({}); torrents stay stopped",
+                e.kind()
+            )
+        });
     }
-    save_private(dir, FILE, &bytes).map_err(said)?;
-    settle(dir);
-    if out {
-        // one that stays harms nothing while the record is there
-        let _ = std::fs::remove_file(dir.join(HELD));
-    }
-    Ok(())
+    let new = witness(dir).map_err(said)?;
+    put(dir, FILE, &bytes).map_err(|e| {
+        // the witness of a hold that never came to be would close everything
+        if new && let_go(dir).is_err() {
+            return format!(
+                "could not write it ({}); torrents are stopped now",
+                e.kind()
+            );
+        }
+        said(e)
+    })
 }
 
 #[cfg(test)]
@@ -468,7 +571,6 @@ mod tests {
         Record {
             stop: false,
             hold: Hold::Off,
-            hint: false,
         }
     }
 
@@ -518,7 +620,6 @@ mod tests {
     fn parse_file_reads_back_what_was_written() {
         let stopped = Record {
             stop: true,
-            hint: true,
             ..off()
         };
         for r in [off(), stopped, vpn(), proxy()] {
@@ -531,7 +632,6 @@ mod tests {
         let long = "x".repeat(NAME);
         for (r, at, to) in [
             (off(), &["stop"][..], json!(true)),
-            (off(), &["hint"], json!(true)),
             (vpn(), &["hold", "id"], Value::Null),
             (vpn(), &["hold", "name"], json!(long)),
             (vpn(), &["hold", "descr"], json!("Tunnel")),
@@ -581,7 +681,6 @@ mod tests {
                 &["stop"],
                 vec![json!(0), json!("false"), json!(null)],
             ),
-            (off(), &["hint"], vec![json!(1), json!(null)]),
             (
                 off(),
                 &["hold"],
@@ -851,11 +950,22 @@ mod tests {
     fn a_save_that_fails_leaves_what_was_there_or_closed() {
         let d = Tmp::new("fails");
         std::fs::create_dir(d.0.join("gate.json.tmp")).unwrap();
-        // the first hold: the witness stands, the record does not
+        // the first hold: nothing was set, and nothing is closed
+        let e = save(&d.0, &vpn()).unwrap_err();
+        assert!(e.contains("nothing was changed"), "{e}");
+        d.is(Loaded::None);
+        assert_eq!(d.names(), ["gate.json.tmp"]);
+        // over one that holds nothing, the same
+        d.put(FILE, &file_bytes(&off()));
         assert!(save(&d.0, &vpn()).is_err());
-        d.is(bad(Bad::Lost));
-        // the way out: the hold is still there
+        d.is(Loaded::Set(off()));
+        // a witness from before stays
         d.put(FILE, &file_bytes(&vpn()));
+        d.put(HELD, b"");
+        assert!(save(&d.0, &proxy()).is_err());
+        d.is(Loaded::Set(vpn()));
+        assert!(d.names().contains(&HELD.to_string()));
+        // the way out: the hold is still there
         assert!(save(&d.0, &off()).is_err());
         d.is(Loaded::Set(vpn()));
         assert!(d.names().contains(&HELD.to_string()));
@@ -864,6 +974,89 @@ mod tests {
         std::fs::create_dir(d.0.join("gate.held.tmp")).unwrap();
         assert!(save(&d.0, &vpn()).is_err());
         d.is(Loaded::None);
+    }
+
+    /// The two files contradict each other: a backup that was brought back, or a power cut between the two writes.
+    #[test]
+    fn an_old_off_record_under_a_witness_is_closed() {
+        let d = Tmp::new("old");
+        save(&d.0, &off()).unwrap();
+        let old = std::fs::read(d.0.join(FILE)).unwrap();
+        save(&d.0, &vpn()).unwrap();
+        d.put(FILE, &old);
+        for _ in 0..2 {
+            d.is(bad(Bad::Lost));
+            assert!(read(&d.0) == bad(Bad::Lost));
+            assert_eq!(d.names(), [HELD, FILE]);
+        }
+        // both ways to go on from there
+        save(&d.0, &off()).unwrap();
+        d.is(Loaded::Set(off()));
+        save(&d.0, &vpn()).unwrap();
+        d.is(Loaded::Set(vpn()));
+    }
+
+    #[test]
+    fn a_way_out_that_leaves_the_witness_is_an_error() {
+        let d = Tmp::new("stuck");
+        save(&d.0, &vpn()).unwrap();
+        // it cannot be moved away: a directory with something in it is in its way
+        let way = d.0.join("gate.held.tmp");
+        std::fs::create_dir_all(way.join("x")).unwrap();
+        let e = save(&d.0, &off()).unwrap_err();
+        assert!(e.contains("stay stopped"), "{e}");
+        d.is(bad(Bad::Lost));
+        std::fs::remove_dir_all(way).unwrap();
+        save(&d.0, &off()).unwrap();
+        assert_eq!(d.names(), [FILE]);
+        d.is(Loaded::Set(off()));
+    }
+
+    #[test]
+    fn load_puts_a_missing_witness_back() {
+        let d = Tmp::new("back");
+        let stop = Record {
+            stop: true,
+            ..off()
+        };
+        for r in [vpn(), proxy(), stop] {
+            let _ = std::fs::remove_file(d.0.join(HELD));
+            d.put(FILE, &file_bytes(&r));
+            assert!(read(&d.0) == Loaded::Set(r.clone()));
+            assert_eq!(d.names(), [FILE], "read writes nothing");
+            d.is(Loaded::Set(r));
+            assert_eq!(d.names(), [HELD, FILE]);
+        }
+        std::fs::remove_file(d.0.join(FILE)).unwrap();
+        d.is(bad(Bad::Lost));
+        // one that holds nothing gets none
+        std::fs::remove_file(d.0.join(HELD)).unwrap();
+        d.put(FILE, &file_bytes(&off()));
+        d.is(Loaded::Set(off()));
+        assert_eq!(d.names(), [FILE]);
+    }
+
+    #[test]
+    fn a_drive_that_goes_during_the_look_is_no_new_installation() {
+        let d = Tmp::new("goes");
+        assert!(matches!(look_by(&d.0, |_| true), Ok(None)));
+        assert!(matches!(look_by(&d.0, |_| false), Err(Bad::ReadFailed)));
+    }
+
+    #[test]
+    fn saves_at_once_never_part_a_hold_from_its_witness() {
+        let d = Tmp::new("race");
+        for _ in 0..40 {
+            std::thread::scope(|s| {
+                s.spawn(|| save(&d.0, &off()).unwrap());
+                s.spawn(|| save(&d.0, &vpn()).unwrap());
+                s.spawn(|| load(&d.0, 7));
+            });
+            match read(&d.0) {
+                Loaded::Set(r) => assert_eq!(d.names().contains(&HELD.into()), r.holds()),
+                _ => panic!("{:?}", d.names()),
+            }
+        }
     }
 
     #[test]
@@ -889,7 +1082,7 @@ mod tests {
         assert_eq!(to_json(&vpn())["hold"]["name"], "Example VPN");
         assert_eq!(
             to_json(&off()),
-            json!({ "stop": false, "hint": true, "hold": null, "proxy": null })
+            json!({ "stop": false, "hold": null, "proxy": null })
         );
     }
 
@@ -1071,11 +1264,18 @@ mod tests {
 
     #[test]
     fn addr_allowed_never_own_ports() {
+        // the same number at a public address is another computer's
+        for by in [By::Owner, By::Plugin("org.example.x".into())] {
+            assert!(allowed("8.8.8.8:8137", &by));
+        }
+        for a in ["127.0.0.1", "192.168.0.2", "100.64.0.2"] {
+            assert!(allowed(&format!("{a}:8138"), &By::Owner));
+            assert!(!allowed(&format!("{a}:8137"), &By::Owner));
+        }
         for by in [By::Owner, By::Plugin("org.example.x".into())] {
             for a in [
                 "127.0.0.1:8137",
                 "192.168.0.2:50123",
-                "8.8.8.8:8137",
                 "[::1]:8137",
                 "8.8.8.8:0",
                 "0.0.0.0:1080",
