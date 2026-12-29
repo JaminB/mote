@@ -6,6 +6,7 @@ use super::facts::{ending, largest, sound, Can, Facts};
 use super::handles::{random, Asker, Handles, Thing, What};
 use super::id::Listed;
 use super::item::{self, Bad, Item};
+use super::registry::ANY;
 use super::rules::{folder_ok, name_ok, query_ok, size_ok, source_ok, FOLDER_FILES, RAW_BYTES};
 use super::Remote;
 use crate::cache::Mode;
@@ -352,7 +353,7 @@ fn unix() -> u64 {
 impl Net {
     pub fn new(slots: Vec<Slot>, gate: Gate, places: Places) -> Arc<Net> {
         let mut st = State::default();
-        for s in &slots {
+        for s in slots.iter().filter(|_| ANY) {
             let (on, note) = places.data.as_ref().map_or((false, None), |d| {
                 super::settings::load(d, s.driver.facts().id)
             });
@@ -367,16 +368,15 @@ impl Net {
             });
         }
         if places.data.is_some() {
-            st.items = item::load_all(&places.cache, &places.keep)
-                .into_iter()
-                .collect();
-            // what is not here now may still be in the record: a part was found too short, or a kept file gone
-            for (h, item) in &st.items {
+            // one by one: to collect them would bring a sort of its own into the program
+            for (h, item) in item::load_all(&places.cache, &places.keep) {
+                // what is not here now may still be in the record: a part was found too short, or a kept file gone
                 for (i, f) in item.files.iter().enumerate() {
                     if f.kept.is_none() && f.have.sum() == 0 {
                         st.live.entry((h.clone(), i)).or_default().unsaid = 1;
                     }
                 }
+                st.items.insert(h, item);
             }
         }
         Arc::new(Net {
@@ -413,22 +413,29 @@ impl Net {
         let ms = ms + self.ahead.load(Ordering::Relaxed);
         ms
     }
+    /// How many networks. When none is built in, the compiler knows that and leaves out what only a network's work needs.
+    pub fn count(&self) -> usize {
+        match ANY {
+            true => self.slots.len(),
+            false => 0,
+        }
+    }
     pub fn facts(&self, n: usize) -> &'static Facts {
         self.slots[n].driver.facts()
     }
     pub fn slot_of(&self, id: &str) -> Option<usize> {
-        self.slots.iter().position(|s| s.driver.facts().id == id)
+        (0..self.count()).find(|n| self.facts(*n).id == id)
     }
     pub fn ids(&self) -> Vec<&'static str> {
-        self.slots.iter().map(|s| s.driver.facts().id).collect()
+        (0..self.count()).map(|n| self.facts(n).id).collect()
     }
     pub fn drivers(&self) -> Value {
-        let all: Vec<&Facts> = (0..self.slots.len()).map(|n| self.facts(n)).collect();
+        let all: Vec<&Facts> = (0..self.count()).map(|n| self.facts(n)).collect();
         json!({ "drivers": all })
     }
     /// Neither a driver nor anything one left behind.
     pub fn nothing_to_do(&self) -> bool {
-        self.slots.is_empty() && self.st().items.is_empty()
+        self.count() == 0 && self.st().items.is_empty()
     }
     /// Something outside changed: who watches what.
     pub fn look_again(&self) {
@@ -463,7 +470,7 @@ impl Net {
     pub fn json(&self) -> Value {
         let (open, via) = self.gate.streams(Purpose::Net);
         let st = self.st();
-        let nets: Vec<Value> = (0..self.slots.len())
+        let nets: Vec<Value> = (0..self.count())
             .map(|n| {
                 let x = &st.nets[n];
                 let (state, why) = self.state_word(n, x, open);
@@ -629,7 +636,7 @@ impl Net {
         let mut st = self.st();
         // under the lock: nothing in there is younger than this
         let (now, t) = (self.ms(), unix());
-        for n in 0..self.slots.len() {
+        for n in 0..self.count() {
             let x = &st.nets[n];
             let (word, _) = self.state_word(n, x, open);
             if !open && (x.run.is_some() || x.signed != Signed::Out) {
@@ -1986,7 +1993,7 @@ impl Net {
     /// Begins and ends transfers, by what is wanted now.
     fn fetch(self: &Arc<Self>, st: &mut State, open: bool, around: &Around) {
         let now = self.ms();
-        let ready: Vec<bool> = (0..self.slots.len())
+        let ready: Vec<bool> = (0..self.count())
             .map(|n| self.state_word(n, &st.nets[n], open).0 == "ready")
             .collect();
         let mut of: HashMap<(usize, String), usize> = HashMap::new();
@@ -1999,7 +2006,7 @@ impl Net {
             }
         }
         // what somebody reads comes first
-        let mut all: Vec<(bool, String, usize)> = Vec::new();
+        let (mut all, mut rest): (Vec<(String, usize)>, Vec<_>) = Default::default();
         for (h, item) in &st.items {
             for (i, f) in item.files.iter().enumerate() {
                 let l = st.live.get(&(h.clone(), i));
@@ -2007,13 +2014,15 @@ impl Net {
                     || (f.full() && !f.whole())
                     || l.is_some_and(|l| !l.jobs.is_empty() || !l.reads.is_empty() || l.finish)
                 {
-                    all.push((l.is_none_or(|l| l.reads.is_empty()), h.clone(), i));
+                    let read = l.is_some_and(|l| !l.reads.is_empty());
+                    let to = if read { &mut all } else { &mut rest };
+                    to.push((h.clone(), i));
                 }
             }
         }
-        all.sort();
+        all.append(&mut rest);
         let mut unsaid = Vec::new();
-        for (_, h, i) in all {
+        for (h, i) in all {
             let State { items, live, .. } = &mut *st;
             let Some(item) = items.get_mut(&h) else {
                 continue;
@@ -2446,7 +2455,7 @@ impl Net {
     pub fn stop(&self) {
         {
             let mut st = self.st();
-            for n in 0..self.slots.len() {
+            for n in 0..self.count() {
                 self.end(&mut st, n);
             }
         }
