@@ -921,7 +921,8 @@ p.small.mayintro { margin-bottom: var(--s3); }
 .row:has(.pfetch) { align-items: start; }
 .askt + .askacts { margin-top: var(--s3); justify-content: space-between; }
 .row.want { grid-template-columns: minmax(0, 1fr) auto; }
-.row.want .rt { overflow-wrap: anywhere; }
+.row.want .rt { white-space: normal; overflow-wrap: anywhere; }
+.askcard p { overflow-wrap: anywhere; }
 .row.want .ract { align-items: center; gap: var(--s2); }
 .playbox { display: flex; align-items: flex-start; gap: var(--s2); line-height: 1.4; }
 .playbox small, .codelist small { display: block; color: var(--dim); font-size: var(--t-small); }
