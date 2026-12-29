@@ -483,6 +483,18 @@ export async function viewing (client, lease) {
   if (r?.ok && seq === c.seq) c.heldEmpty = bodyEmpty(body)
   return r?.ok ? 'ok' : 'failed'
 }
+// Files watched to the end, or not after all (js/watchtell.js decides). Only to a bridge whose /bridge says `watched`,
+// asked once per connection: an older one is sent nothing. A word that is lost leaves them "not watched".
+export async function tellWatched (hash, files, watched) {
+  const c = cfg
+  if (!c) return
+  if (c.takesWatched == null) {
+    const r = await fetch(c.base + '/bridge', { signal: AbortSignal.timeout(10000) }).catch(() => null)
+    const v = r?.ok ? await r.json().then(i => i?.watched === true, () => undefined) : undefined
+    if (v !== undefined) c.takesWatched = v
+  }
+  if (c.takesWatched) await fetch(`${c.base}/t/${hash}/watched`, { ...json({ files, watched }), signal: AbortSignal.timeout(10000) }).catch(() => {})
+}
 // On pagehide: the request must outlive the page.
 export function release (client) {
   if (!cfg || cfg.leaseGone) return

@@ -15,7 +15,7 @@ Mote has no server and no account. This page lists what is kept on your devices,
 - the page's own files, for offline use (written only by its service worker). Never torrent data.
 - While a file plays in the browser alone, its pieces are held in temporary browser storage and deleted when the torrent closes. Audio being converted is copied there too, and deleted when the player moves on.
 
-**With the bridge**, in its folders (see [The bridge](bridge.md#where-its-files-are)): cached torrent data, kept files, its index of torrents (with the speeds it measured for stream health), a copy of your library (so each paired browser shows the same library), its settings, the pairing, sharing and other bridges' addresses, the public tracker list, whether you stopped torrent traffic, and its log. On macOS, Linux and Android only your user can read the pairing, that stop, the nearby bridges' secrets and the log (mode 0600); on Windows they are as private as your user folder.
+**With the bridge**, in its folders (see [The bridge](bridge.md#where-its-files-are)): cached torrent data, kept files, its index of torrents (with the speeds it measured for stream health, and from 0.11 when a file was watched to its end), a copy of your library (so each paired browser shows the same library), its settings, the pairing, sharing and other bridges' addresses, the public tracker list, whether you stopped torrent traffic, and its log. On macOS, Linux and Android only your user can read the pairing, that stop, the nearby bridges' secrets and the log (mode 0600); on Windows they are as private as your user folder.
 
 Neither the page nor the bridge has analytics or telemetry.
 

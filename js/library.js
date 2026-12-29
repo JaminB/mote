@@ -108,6 +108,7 @@ const listeners = new Set()
 const errorListeners = new Set()
 const stampListeners = new Set()
 const pushedListeners = new Set()
+const watchedListeners = new Set()
 const pushedTold = new Set() // ids of lists the listeners heard of: once each, until it has a place again
 export const onChange = fn => { listeners.add(fn); return () => listeners.delete(fn) }
 export const onError = fn => { errorListeners.add(fn); return () => errorListeners.delete(fn) }
@@ -115,6 +116,9 @@ export const onError = fn => { errorListeners.add(fn); return () => errorListene
 export const onStamp = fn => { stampListeners.add(fn); return () => stampListeners.delete(fn) }
 /** fn(names): these playlists were stored, and the growing library took their room: they are only in memory now. Told once for each list. */
 export const onPushedOut = fn => { pushedListeners.add(fn); return () => pushedListeners.delete(fn) }
+/** fn(h, idx, on): here a file was watched to its end, or marked as watched (on), or it is played again or unmarked. Not what a sync brings, and never an item that is no torrent. */
+export const onWatched = fn => { watchedListeners.add(fn); return () => watchedListeners.delete(fn) }
+const tellWatched = (h, idx, on) => { if (items.get(h)?.nw == null) watchedListeners.forEach(fn => fn(h, idx, on)) }
 const emit = () => listeners.forEach(fn => fn())
 const fail = kind => errorListeners.forEach(fn => fn(kind))
 
@@ -1050,13 +1054,17 @@ export function setProgress (h, idx, t, d, { tail = null } = {}) {
   // a tenth of an hour-long chapter, or of a book in one file, is far more than end credits
   const near = t >= WATCHED_RATIO * d && (e.files?.[idx]?.m?.type !== 'chapter' || d - t <= CHAPTER_TAIL)
   if (d > 0 && (tail != null ? t >= d - Math.min(tail, d / 10) : near || t > d - TAIL)) {
+    const first = !e.w?.[idx] || !!e.pos[idx] // not again every few seconds of the credits
     delete e.pos[idx]
     e.w = e.w || {}
     e.w[idx] = sec()
     changed(h)
+    if (first) tellWatched(h, idx, true)
   } else {
+    const again = e.w?.[idx] && !e.pos[idx]
     e.pos[idx] = [Math.floor(t), Math.floor(d || 0), sec()]
     quiet(h)
+    if (again) tellWatched(h, idx, false)
   }
 }
 
@@ -1067,6 +1075,7 @@ export function setWatched (h, idx, on) {
   else delete e.w[idx]
   if (e.pos) delete e.pos[idx]
   changed(h)
+  tellWatched(h, idx, !!on)
 }
 
 export const setOverride = (h, idx, ov) => setOverrides([{ h, i: idx }], ov)

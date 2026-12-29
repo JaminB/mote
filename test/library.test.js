@@ -536,6 +536,24 @@ describe('library: learning, progress, overrides', () => {
     expect(lib.get(H(1)).w[1]).toBeGreaterThan(0)
   })
 
+  it('says once when a file is watched to its end, and when it is played again', () => {
+    const told = []
+    const off = lib.onWatched((...a) => told.push(a))
+    lib.setProgress(H(1), 0, 100, 1000)
+    lib.setProgress(H(1), 0, 950, 1000)
+    lib.setProgress(H(1), 0, 955, 1000)
+    lib.setProgress(H(1), 0, 1000, 1000)
+    expect(told, 'not at every step of the credits').toEqual([[H(1), 0, true]])
+    lib.setProgress(H(1), 0, 5, 1000)
+    lib.setProgress(H(1), 0, 10, 1000)
+    lib.setProgress(H(1), 0, 960, 1000)
+    lib.setWatched(H(1), 1, true)
+    lib.setWatched(H(1), 0, false)
+    expect(told.slice(1)).toEqual([[H(1), 0, false], [H(1), 0, true], [H(1), 1, true], [H(1), 0, false]])
+    lib.setWatched(H(9), 0, true) // not in the library
+    off(); lib.setWatched(H(1), 0, true)
+    expect(told.length).toBe(5)
+  })
   it('setWatched toggles and always clears the resume point', () => {
     lib.setProgress(H(1), 1, 100, 1000)
     lib.setWatched(H(1), 1, true)

@@ -49,7 +49,8 @@ import { soon, whenFree, mayLook, underWay, createLooker, handOvers, lookWords, 
 import { createStreamGuard, createSoundWatch, exactReader, hasMetadata, headerVerdict, soundVerdict } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
-import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
+import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary, tellWatched } from './bridge.js'
+import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
 import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
@@ -11214,6 +11215,7 @@ hearTabs()
 // Sync with the bridge's copy of the library (bridge/API.md, "library"). The bridge only stores
 // documents; js/sync.js decides what to send and adopt.
 lib.onStamp((id, kind) => sync.changed(id, kind))
+lib.onWatched(watchTeller(tellWatched))
 onLibrary(rev => sync.remoteRev(rev))
 addEventListener('visibilitychange', () => { if (document.hidden) sync.flush() })
 // Where the library is kept, for the files footer.

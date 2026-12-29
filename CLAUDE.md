@@ -223,7 +223,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `POST /quit` and `POST /update` take no body, `POST /pairing/rotate` none or exactly `{"door":false}` (the door
    is saved as off before there is a new token, and nobody turns it on until the restart). The pairing is per install, not per
    run: `<data>/pairing.json` (owner-only, the bridge's own `{"v":1,"port","token"}`) keeps the port and token
-   across starts, and only `POST /pairing/rotate` changes the token. `PUT /viewing` (`viewers.rs`) holds
+   across starts, and only `POST /pairing/rotate` changes the token. `PUT /t/{hash}/watched` holds file numbers and a yes or no, for a torrent that is in the index; only the page sends it. `PUT /viewing` (`viewers.rs`) holds
    leases in memory only (4 KiB, exactly `client`/`watch`/`idle` and an optional `next`, 8 entries each, `next` 2,
    16 clients, 90 s).
    `autostart` in `PUT /settings` is a boolean; the bridge writes only its own fixed start-at-login entry
@@ -346,7 +346,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `peer_given` / `step` / `why` / `no_list` / `list_due` / `list_backoff` / `Motes::silenced` / `slowest_needed` / `geometry_of` /
    `Pull::forget_host` / `Motes::forgotten_since` / `Motes::back` in `relay_pull.rs`, the local peer's
    `fits` / `handshake_ok` / `parse_message` / `Asks` (never a cancelled block, never an unverified piece) in `relay_peer.rs`, `held_in` / `session_bits` (`Lending::held`) in
-   `store/mod.rs`, `put_pair` / `streaming` / `parse_fetch` / `set_fetch` / `check_want` / `fetching` in `nearby.rs`, `Request::parse` / `parse_op` / `parse_file` and every bound of `Wants` in `wants.rs`, `asked_room` / `watched_out` / `unasked` in `cache.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
+   `store/mod.rs`, `put_pair` / `streaming` / `parse_fetch` / `set_fetch` / `check_want` / `fetching` in `nearby.rs`, `Request::parse` / `parse_op` / `parse_file` and every bound of `Wants` in `wants.rs`, `asked_room` / `watched_out` / `unasked` in `cache.rs`, `parse_told` / `takes_old` / `plays_again` / `known` in `store/watched.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` in
    `remotes.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
@@ -544,6 +544,7 @@ js/disk.js      keep and warm without playing: which files an item's press cover
                 and its choice, where that choice opens (tested)
 js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
                 queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
+js/watchtell.js tells the bridge which files were watched to the end: grouped, in order, never twice (tested)
 js/viewing.js   the viewing lease: what this page's players watch, the open title's next and the next song, the 0.8.0 gate (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
@@ -638,7 +639,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
                 resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), index_file.rs (index.json's one writer), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
-                (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
+                (trackers checked, reloads, `tracker_upkeep`), watched.rs (what was watched to the end: the page's word, and all that takes it back), test_support.rs (helpers its tests share)
                 egress/ one gate for all traffic, built up in steps: ask.rs (what a page may ask, and is it on this computer?), http.rs (the only maker of
                 a client for torrents and plugins), gate.rs (what holds now and its number; it shuts and opens the engine's
                 way out), rules.rs (every rule that can be turned, one
@@ -2548,10 +2549,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   played, changed, or the torrent added). After a time with an older bridge, a torrent whose last use is not the one noted in
   its mark at the last save of `wants.json` is the owner's, and so is what he keeps; nothing is undone before `settle` said so. So whoever adds a torrent for a request, or moves
   the last use of a marked one, saves the book after it. Before one starts, `asked_room` may clear torrents of the owner's that are known to be watched to the
-  end (`CacheItem::watched`), and nothing else of the owner's, ever. **The bridge does not know that of any torrent yet**: `lastUsed` also moves when
-  a torrent is added or a mode is set, a viewing lease says that a file is open and not how far, and the library mirror's `w` is what a page said, with no way to
-  tell whether the file was downloaded again since. So `watched` is always false, and a full cache takes nothing. It needs a record of the bridge's own per file: watched to
-  the end, and nothing asked of the file since.
+  end (`CacheItem::watched`), and nothing else of the owner's, ever. The bridge's own record of that
+  is there (`store/watched.rs`, `FileEntry::watched`), but nothing reads it yet: `CacheItem::watched` is false until the runner asks `watched_now`. The page tells it
+  (`js/watchtell.js`, `PUT /t/{hash}/watched`) the moment it marks a file, and the bridge takes it back by itself. In doubt a file is not watched, which only keeps it:
+  a word that is lost, a tab from before 0.11, a mark that came by a sync, an older bridge in between. A torrent counts only when every file with bytes of its own
+  is watched, so the first minute of another episode or a sample keeps all of it; subtitles, pictures and notes up to 20 MiB go along. Not tried with real films.
 * Deferred to 0.8.1 (found by the review before 0.8.0): the reload path (`put_resume`'s rename of `<hash>.bitv.new`
   over `<hash>.bitv`) worked on NTFS in a hand run before 0.8.1, which tries it again after 50, 100, 200 and 400 ms
   (`RESUME_RETRY_MS`; 0.8.0 waited 50 ms twice). On a volume without POSIX rename semantics (exFAT, some shares) it may

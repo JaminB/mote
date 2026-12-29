@@ -41,6 +41,7 @@ mod session;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod tracking;
+pub mod watched;
 
 pub use self::preroll::preroll_holders;
 use self::preroll::{hold_prerolls, picked_prerolls, with_preroll};
@@ -152,6 +153,8 @@ pub struct Store {
     copy_slots: Arc<tokio::sync::Semaphore>,
     /// The pieces of torrents just paused on their way to their resume files (`saves.rs`).
     saves: Arc<Saves>,
+    /// Files marked as watched while a player had them open, and has them open since (`watched.rs`).
+    ending: Mutex<HashSet<(Id20, usize)>>,
 }
 
 /// What this run knows of one torrent beside the index. Memory only.
@@ -508,6 +511,7 @@ impl Store {
             copies: Default::default(),
             copy_slots: Arc::new(tokio::sync::Semaphore::new(COPIES_AT_ONCE)),
             saves: Default::default(),
+            ending: Default::default(),
         }
     }
 
@@ -962,6 +966,7 @@ async fn register(
                         mode: Mode::Stream,
                         kept: None,
                         held: false,
+                        watched: None,
                     })
                     .collect(),
                 last_used: t,
@@ -1456,6 +1461,9 @@ pub async fn set_mode(
             }
         }
         app.store.clear_holds(hx, &idxs);
+        if mode != Mode::Stream {
+            app.store.unwatch(hx, &idxs); // wanted again
+        }
         app.store.mark_dirty();
         if mode != Mode::Keep {
             app.store.cancel_copies(hx, Some(&idxs));
@@ -1499,7 +1507,9 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
         }
         e.files.len()
     };
-    app.store.clear_holds(hx, &(0..n).collect::<Vec<_>>());
+    let all: Vec<usize> = (0..n).collect();
+    app.store.unwatch(hx, &all);
+    app.store.clear_holds(hx, &all);
     app.store.mark_dirty();
     Ok(())
 }
@@ -1837,6 +1847,8 @@ pub async fn tick(app: &App) {
         return;
     }
     app.viewers.lock().unwrap().sweep(now());
+    app.store
+        .sweep_ending(|id, i| watched::open_now(app, id, i));
     {
         let f = all_facts(app);
         let l = app.pressure.lock().unwrap().tick(
@@ -1909,7 +1921,7 @@ pub async fn tick(app: &App) {
                 pinned: *p,
                 saving: *s,
                 asked: crate::cache::Asked::No, // no route asks yet
-                watched: false,                 // nothing tells the bridge so yet
+                watched: false,                 // `watched::watched_now`, asked only when one comes
             })
             .collect();
         let evict: Vec<String> = pick_evictions(&items, app.store.limit())
@@ -2181,6 +2193,7 @@ pub async fn reconcile(app: &App) -> Recheck {
                 for i in gone {
                     t.files[i].kept = None;
                     t.files[i].mode = Mode::Stream;
+                    t.files[i].watched = None;
                 }
             }
             app.store.mark_dirty();
@@ -4086,6 +4099,8 @@ mod tests {
             copies: _,
             // bridge-wide, nothing of one torrent
             copy_slots: _,
+            // per file, swept every tick once no player has it open
+            ending: _,
             // per torrent, ended by its own task, which writes nothing for one that left
             saves: _,
             // not per torrent
@@ -4594,6 +4609,7 @@ mod tests {
             mode: Mode::Stream,
             kept: None,
             held: false,
+            watched: None,
         }]);
         e.cached = cached;
         store.index.lock().unwrap().torrents.insert(hx, e);

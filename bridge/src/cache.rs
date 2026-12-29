@@ -53,6 +53,14 @@ pub struct FileEntry {
     /// Paused by the user ("fetching now"): its background fetch stays off across restarts.
     #[serde(default, skip_serializing_if = "is_false")]
     pub held: bool,
+    /// When it was watched to its end (unix seconds), as far as the bridge knows for certain (`store/watched.rs`).
+    /// An older bridge does not know it and drops it on its next save: then nothing counts as watched.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub watched: Option<u64>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -106,6 +114,14 @@ pub struct Index {
         deserialize_with = "lenient"
     )]
     pub line: Option<crate::health::Line>,
+    /// Since when the bridge keeps its own marks of what was watched: those the library held before were taken
+    /// over then, once (`Store::take_old_marks`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub marks: Option<u64>,
 }
 
 /// An optional field of numbers the bridge measured (`seen`, `line`): one it cannot read (of a
@@ -126,6 +142,7 @@ impl Default for Index {
             torrents: BTreeMap::new(),
             parts: Vec::new(),
             line: None,
+            marks: None,
         }
     }
 }
@@ -353,7 +370,6 @@ pub fn unasked(files: &[FileView], made_warm: &[u32]) -> Vec<FileView> {
 /// May an asked download clear this torrent of the owner's? Only when everything cached of it is known to be
 /// watched to its end (`whole`, per file), and nothing in it is held, watched, shown next or to be kept.
 /// `have`: the cached bytes per file. Whatever is not known, a missing entry too, means no.
-#[allow(dead_code)] // nothing tells the bridge what was watched yet
 pub fn watched_out(files: &[FileView], have: &[u64], whole: &[bool]) -> bool {
     let mut any = false;
     for (i, f) in files.iter().enumerate() {
@@ -517,6 +533,53 @@ pub fn file_have(have: &[u8], piece_len: u64, total_len: u64, files: &[(u64, u64
                 .sum()
         })
         .collect()
+}
+
+/// The cached bytes of each file that stand for themselves. A file that is `loose` (nobody asked for it) has none
+/// when all its pieces that are here also hold a part of a watched file (`whole`): they came with that one.
+pub fn own_bytes(
+    have: &[u8],
+    piece_len: u64,
+    total_len: u64,
+    files: &[(u64, u64)],
+    whole: &[bool],
+    loose: &[bool],
+) -> Vec<u64> {
+    let mut out = file_have(have, piece_len, total_len, files);
+    let pieces = |(off, len): (u64, u64)| {
+        let end = off.saturating_add(len).min(total_len);
+        let none = piece_len == 0 || off >= end;
+        (!none).then(|| off / piece_len..=(end - 1) / piece_len)
+    };
+    let mut with: std::collections::HashSet<u64> = Default::default();
+    for (f, _) in files.iter().zip(whole).filter(|(_, w)| **w) {
+        // only its first and its last piece can hold a part of another file
+        with.extend(pieces(*f).iter().flat_map(|p| [*p.start(), *p.end()]));
+    }
+    for (i, b) in out.iter_mut().enumerate() {
+        if whole.get(i) == Some(&true) || loose.get(i) != Some(&true) {
+            continue;
+        }
+        let bit = |p: u64| {
+            have.get((p / 8) as usize)
+                .is_some_and(|b| b & (0x80 >> (p % 8)) != 0)
+        };
+        if pieces(files[i]).is_some_and(|mut r| r.all(|p| !bit(p) || with.contains(&p))) {
+            *b = 0;
+        }
+    }
+    out
+}
+
+/// A file that nobody watches and that is of no use without the film or the songs beside it: subtitles, pictures, notes.
+pub fn comes_beside(path: &str, len: u64) -> bool {
+    const KINDS: [&str; 20] = [
+        "srt", "vtt", "ass", "ssa", "sub", "idx", "sup", "smi", "nfo", "txt", "jpg", "jpeg", "png",
+        "gif", "webp", "sfv", "md5", "cue", "m3u", "log",
+    ];
+    let name = path.rsplit('/').next().unwrap_or("");
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    len <= 20 << 20 && ext.is_some_and(|e| KINDS.contains(&e.as_str()))
 }
 
 /// Has librqbit's per-file counter (`file_progress`) run ahead of the bitfield: at or past the
@@ -905,6 +968,7 @@ mod tests {
                 mode: Mode::Keep,
                 kept: Some(PathBuf::from("Sintel").join("Sintel.mp4")),
                 held: false,
+                watched: None,
             }],
             last_used: 5,
             added: 1,
@@ -2236,6 +2300,7 @@ pub(crate) mod leak {
                 mode: Mode::Stream,
                 kept: None,
                 held: false,
+                watched: None,
             }],
             last_used: 0,
             added: 1,

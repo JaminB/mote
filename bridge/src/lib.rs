@@ -912,6 +912,10 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     // the files the library's torrents will hold (and the listener's sockets).
     let store = store::Store::new(dirs.clone(), persistent, limit);
     held.index = Some(store.file.clone());
+    let library = persistent
+        .then(|| library::Library::open(&dirs.data, api::now()))
+        .and_then(|r| r.map_err(|e| elogln!("library: {e}")).ok());
+    store.take_old_marks(api::now(), |h| library.as_ref()?.one(h));
     let files = library_files(&store.index.lock().unwrap());
     let open = raise_nofile();
     let reserve = listener_files(listen.is_some());
@@ -995,9 +999,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
             s
         }),
         peers,
-        library: persistent
-            .then(|| library::Library::open(&dirs.data, api::now()))
-            .and_then(|r| r.map_err(|e| elogln!("library: {e}")).ok()),
+        library,
         plugins: persistent
             .then(|| plugins::Plugins::open(&dirs.data))
             .and_then(|r| r.map_err(|e| elogln!("plugins: {e}")).ok()),
