@@ -642,7 +642,8 @@ impl Net {
         else {
             return true;
         };
-        let was = super::settings::read(d, self.facts(n));
+        // with a look at the mark: what was forgotten is not read back
+        let was = super::settings::load(d, self.facts(n));
         if !was.unread {
             let x = &mut self.st().nets[n];
             x.unread = false;

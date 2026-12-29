@@ -805,3 +805,19 @@ fn a_forgotten_login_does_not_come_back_from_a_file_that_is_read_late() {
         assert_eq!(file(&k)["made"], json!([7]), "the times stay");
     });
 }
+
+#[tokio::test]
+async fn a_marked_login_is_not_taken_from_a_file_that_is_read_late() {
+    let mut k = kit().await;
+    let account = json!({ "kind": "own", "share": false, "user": "example-name", "pass": PASS });
+    let was = json!({ "v": 1, "on": true, "account": account, "next": [], "made": [] });
+    super::settings::save(&k.dir.join("data"), "example", &was).unwrap();
+    let held = unreadable(&k.dir.join("data/net-example.json"));
+    restart(&mut k);
+    drop(held);
+    std::fs::write(k.dir.join("data/net-example.forget"), "").unwrap();
+    k.net.turn(0, true);
+    assert_eq!(now(&k)["state"], "signed-out");
+    assert!(!on_disk(&k).contains(PASS));
+    assert!(!k.dir.join("data/net-example.forget").exists());
+}
