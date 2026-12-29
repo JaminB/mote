@@ -42,6 +42,8 @@ import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peer
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
 import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
+import { createNetSearch, FIND_TEXT } from './netsearch.js'
+import { netViews } from './netsearch-view.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
@@ -572,7 +574,7 @@ function drawNow () {
 }
 
 function nowPanel () {
-  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked) })
+  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked), netName: id => FIND.label(id) })
   const btn = (act, label, extra = '') => {
     const busy = DL.busy.has(act)
     return h('button', { class: 'btn sm sec ' + extra, type: 'button', data: { act }, disabled: busy || null, onclick: () => runAct(act) }, label)
@@ -2223,7 +2225,7 @@ function recheckBridge (ms, may, said = () => toast(recheckMessage(true))) {
     if (!found) return false
     const again = moveOver()
     renderMode()
-    healthReset(); NW.list = undefined; NW.asking = null; NETS.reset(); PROXIES.reset() // another bridge, or this one again: ask what it checks
+    healthReset(); NW.list = undefined; NW.asking = null; NETS.reset(); FIND.reset(); PROXIES.reset() // another bridge, or this one again: ask what it checks
     said()
     linkAfterBridge()
     // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
@@ -3827,6 +3829,8 @@ function searchView (text) {
   const hint = h('p', { class: 'qhint', id: 'q-hint' }, HINT)
   const { q, hits } = lib.search(text, { disk: refMark, health: hh => healthScore(hh) })
   if (emptyQuery(q)) return [h('h1', { class: 'sr' }, 'search'), hint]
+  const n = pageRoute().query.n
+  if (n) return [h('h1', { class: 'sr' }, 'search'), netFindSection(text, n)]
   const providers = providerSections(text) // plugins' own sections: filled in as they answer, never waited for
   // other bridges' lists answer too; an entry outside the filter is no hit (byHash: what the merge shows)
   const m = merged()
@@ -3837,7 +3841,8 @@ function searchView (text) {
   // a search by health on a fresh load: most items have no score yet (only tiles seen on screen are asked about)
   const unscoredText = usesHealth(q) && healthHere() && unscoredWords(lib.all().filter(e => isHash(e.h) && healthScore(e.h) == null && HL.cache.get(e.h)?.facts.state !== 'private' && !onDiskByChoice(e.h)).length)
   const unscored = unscoredText && h('p', { class: 'quietline', data: { k: 'unscored' } }, unscoredText)
-  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, unscored, empty('Nothing in the library matches.'), ...providers, hint].filter(Boolean)
+  const found = netFindSection(text)
+  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, unscored, empty('Nothing in the library matches.'), found, ...providers, hint].filter(Boolean)
   const more = n => n > 0 && h('p', { class: 'quietline' }, `${n} more: narrow the search to see them`)
   const sec = (label, list, body) => {
     const c = cap(list)
@@ -3857,7 +3862,7 @@ function searchView (text) {
   if (g.music.length) out.push(sec('music', g.music, rows => tilesThenRows(rows, it => albumTile(it), it => it.tracks.length, trackRow, true)))
   if (g.books.length) out.push(sec('audiobooks', g.books, rows => tilesThenRows(rows, it => bookTile(it), it => Math.max(...it.versions.map(v => v.chapters.length)), foundChapter, true)))
   if (g.files.length) out.push(sec('files', g.files, rows => h('div', { class: 'list' }, rows.map(searchFileRow))))
-  out.push(...providers, hint)
+  out.push(found, ...providers, hint)
   return out
 }
 
@@ -9283,6 +9288,52 @@ function refused (title, errors) {
   toast(`${title} was not installed: it failed the checks.`, 'bad')
 }
 
+/* ---- the owner's search on the networks (netsearch.js decides, netsearch-view.js draws) ---- */
+const FIND = createNetSearch({
+  bridge: engine.networks,
+  facts: netFacts,
+  plugins: () => engine.mode === 'bridge' && PL.host ? PL.host.list() : [],
+  stopped: () => gateClosed()?.text || 'Nothing is sent right now.',
+  timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: t => clearTimeout(t) },
+  changed: () => drawFinds(),
+  take: item => takeNetItem(item),
+  play: (hh, i) => { playFile(hh, i) }, // the press was for this
+  say: text => toast(text)
+})
+const FINDS = netViews(h, {
+  search: () => FIND.search(qInput.value),
+  stop: () => FIND.stop(),
+  more: what => FIND.more(what),
+  fetch: (copy, mode) => FIND.fetch(copy, mode),
+  use: (n, k) => FIND.use(n, k),
+  href: n => href.search(qInput.value.trim(), n),
+  back: () => history.back(),
+  get settings () { return href.mote() }
+})
+/** The section under a search, or the page of one find (n). It is there also while it shows nothing, to be filled when the bridge has answered. */
+function netFindSection (text, n = null) {
+  const el = h('section', { class: 'shelf netfind', id: 'netfind', 'aria-label': FIND_TEXT.head, data: n ? { q: text, n } : { q: text } })
+  fillFinds(el)
+  return el
+}
+function fillFinds (el) {
+  const { q, n } = el.dataset
+  const m = FIND.model(q)
+  el.hidden = !m
+  el.replaceChildren(...(!m ? [] : n ? FINDS.page(FIND.page(Number(n))) : FINDS.section(m)))
+}
+// filled again in place; the button that had the focus keeps it, so rows that arrive do not move a remote or the keyboard away
+function drawFinds () {
+  const el = document.getElementById('netfind')
+  if (!el) return
+  const at = el.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  const open = el.querySelector('.nwords')?.open
+  fillFinds(el)
+  if (open) { const w = el.querySelector('.nwords'); if (w) w.open = true }
+  // a button that went ("use this one" becomes "picked") leaves the focus on the page's play
+  if (at) (el.querySelector(`[data-k="${CSS.escape(at)}"]`) || el.querySelector('[data-k="npage:play"]'))?.focus()
+}
+
 /* ---- networks beside torrents for plugins (plugin-networks.js decides): what the page does for it, in one place ---- */
 const mayFetchNets = m => m.permissions.includes('networks') && m.networks.some(n => n.use.includes('fetch'))
 const NETS = createPluginNetworks({
@@ -9304,6 +9355,7 @@ const NETS = createPluginNetworks({
   changed: () => drawSearches()
 })
 engine.onNet(v => v === null ? NETS.tell() : NETS.states(v))
+engine.onNet(v => FIND.states(statesOf(v)))
 engine.onDownloads(raw => NETS.downloads(raw))
 function hadFile (hh, i) { const fs = fileCache(hh, i); return fs && { whole: fs.ready, mode: fs.mode } }
 /** What the bridge made of a fetch: its state here, and the library's item with where it came from (`nw`). Never one without: that would be a torrent. */

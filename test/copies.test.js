@@ -124,6 +124,21 @@ describe('albums and songs', () => {
     const [album] = group([...folder('aa', { count: 2 }), ...folder('bb')]).albums
     expect(album.copies.map(c => [c.fromName, songsWords(c.songs, album.of)])).toEqual([['bb', 'all 4 songs'], ['aa', '2 of 4 songs']])
   })
+  it('a padded folder does not come first where three people or more have the album', () => {
+    const extra = ['Extra One', 'Extra Two'].map(s => row('aa', ['Ada Wren', 'Paper Lanterns'], `${s}.flac`))
+    const padded = [...folder('aa', { count: 3 }), ...extra]
+    const [three] = group([...padded, ...folder('bb'), ...folder('cc')]).albums
+    expect(three.of).toBe(4)
+    expect(three.copies.map(c => [c.fromName, c.songs])).toEqual([['bb', 4], ['cc', 4], ['aa', 3]])
+    const [two] = group([...padded, ...folder('bb')]).albums
+    expect(two).toMatchObject({ of: 5 })
+    expect(two.pick.fromName).toBe('aa')
+  })
+  it('counts the fullest copy where three people have nothing in common', () => {
+    const of = (who, names) => names.map(x => row(who, ['Ada Wren', 'Salt Roads'], x + '.flac'))
+    const [album] = group([...of('aa', ['A', 'B', 'C']), ...of('bb', ['D', 'E']), ...of('cc', ['F'])]).albums
+    expect(album.of).toBe(3)
+  })
   it('lists as songs what fits no album: no folder, a folder that says nothing, one song alone', () => {
     const got = group([
       row('aa', [], 'Ada Wren - Tide Table.mp3', { audio: { bitrate: 320, duration: 200 } }),
