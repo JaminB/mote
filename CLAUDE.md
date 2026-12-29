@@ -516,6 +516,8 @@ js/networks.js  networks beside torrents, the page's side: the bridge's facts ch
 js/netsettings.js  networks in the settings: a row for each that appears (`netRow`), the sign-in's three kinds of account and its request's body, a sent sign-in's outcome (`since` tells
                 it from the account before), the bridge's refusals in words and what leads on from each, the account's sheet, the one mark in the header. app.js draws it (`NS`, `netSection`, `netSignIn`, `netAccount`). A password is in the field, the
                 request's body and the element that shows it, and nowhere else (tested)
+js/copies.js    the rows of a network search as albums and songs: which copy is which person's, its quality from the file's own facts, the order
+                they are picked in, the words for why (pure; nothing shows it yet) (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,
                 net rows; over given functions, so tested with `test/network-bridge.js`, a scripted stand-in of the bridge's layer (tested)
 js/plugin-proxy.js  `mote.proxy` for plugins: who may have free proxies tried or suggest one and when, what the plugin is told, the dialog's words (tested)
