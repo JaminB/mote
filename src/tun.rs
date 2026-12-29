@@ -141,6 +141,18 @@ fn answer(p: &[u8]) -> Option<Vec<u8>> {
         if matches!(dst.ip(), IpAddr::V4(a) if a.octets()[3] == 200) || matches!(dst.ip(), IpAddr::V6(a) if a.segments()[7] == 0x200) {
             return None;
         }
+        // A DHT node: an answer to the question's number, with an id of its own. An echo would be taken for both.
+        if matches!(dst.ip(), IpAddr::V4(a) if a.octets()[3] == 14) {
+            let q = &l4[8..];
+            let at = q.windows(5).position(|w| w == b"1:t2:")? + 5;
+            let id = if matches!(dst.ip(), IpAddr::V4(a) if a.octets()[0] == 198) { b'a' } else { b'z' };
+            let mut r = b"d1:rd2:id20:".to_vec();
+            r.extend([id; 20]);
+            r.extend(b"5:nodes0:e1:t2:");
+            r.extend(q.get(at..at + 2)?);
+            r.extend(b"1:y1:re");
+            return Some(udp(dst, src, &r));
+        }
         return Some(udp(dst, src, &l4[8..]));
     }
     let last = match dst.ip() {

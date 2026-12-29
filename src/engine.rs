@@ -9,7 +9,7 @@ use librqbit::{
 use std::{future::Future, pin::Pin, sync::Arc};
 
 /// The last number of the far end's address says what it does (`tun::answer`): 16 and 17 take everything and say
-/// nothing, 18 answers no TCP, so uTP is tried. The rest echo.
+/// nothing, 18 answers no TCP, so uTP is tried, 14 is a DHT node. The rest echo.
 const ASKED: [(&str, u8, bool); 8] = [
     ("UDP tracker", 11, false),
     ("HTTP tracker", 12, true),
@@ -67,6 +67,12 @@ impl Watch {
             };
             Line { scene: &self.scene, step, fam: Fam::V4, tie: self.tie, what, to }.print(result, at.port(), t);
         }
+        for r in LOG.lock().unwrap().iter().filter(|r| !is_open && r.t >= t) {
+            if let Some((what, to, ..)) = self.all.iter().find(|a| a.2 == r.dst) {
+                let flags: String = [(2, 'S'), (16, 'A'), (8, 'P'), (1, 'F'), (4, 'R')].iter().filter(|f| r.flags & f.0 != 0).map(|f| f.1).collect();
+                println!("D|{}|{step}|{} {what} {to}: {} after {} ms", self.scene, r.label, if r.flags == 0 { "UDP" } else { &flags }, r.t - t);
+            }
+        }
         println!("D|{}|{step}|gone {}, not held {}, turned round {}", self.scene, way.gone(), way.not_held(), way.aside());
     }
 }
@@ -113,6 +119,8 @@ pub async fn run(tied: bool, reused: bool) {
     session.add_torrent(AddTorrent::from_bytes(torrent), Some(options)).await.expect("torrent");
     sleep(MS(4000)).await;
     w.print("0 made, no adapter known", t, false, &way);
+    // The capture is searched to 400 ms after a step.
+    sleep(MS(500)).await;
 
     let listen = session.listen_addr().expect("a listener").port();
     let mut seen_no = 1;
@@ -170,7 +178,8 @@ pub async fn run(tied: bool, reused: bool) {
     let t = now();
     seen_no += 1;
     way.set_open(device(&zero.info, seen_no));
-    sleep(MS(8000)).await;
+    // A tracker that has not answered is asked again after a minute.
+    sleep(MS(75_000)).await;
     w.print("4 back with another address, open", t, true, &way);
 
     let t = now();
