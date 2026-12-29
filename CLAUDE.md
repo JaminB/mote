@@ -173,15 +173,17 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    Never lend to a link (a play link makes a pair, and only the pair is lent to), lend a private torrent,
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
-   content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
+   content, an item of a network (`net/`, its id is the layer's own hash, never a name from outside): its record `<cache>/<id>/item.json` (through `item.tmp`) and its files' bytes
+   `<cache>/<id>/<n>.part`, whole only once `right` (`net/layer.rs`) looked at the first bytes and the check value, where the network has one; whether a network is on, `<data>/net-<id>.json` (through `net-<id>.tmp`);
+   the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
    `settings.json`, `door.json`, `pairing.json`, `share.json`,
    `remotes.json`, `nearby.json`, `trackers.json` (the maintained tracker list, below), librqbit's DHT table (`dht.json`, never librqbit's own OS default place),
    its own copy of a torrent's piece bitfield in librqbit's session directory (`<cache>/.session/<hash>.bitv`, through
-   `<hash>.bitv.new`, or in place over the file there for a paused torrent), a part file beside a kept file while it is copied across volumes (`.<name>.mote-part`), each JSON
+   `<hash>.bitv.new`, or in place over the file there for a paused torrent), a part file beside a kept file, a torrent's or a network's, while it is copied across volumes (`.<name>.mote-part`, noted in `index.json` or `item.json` before it is made; when that save fails it is logged and the copy goes on, so only a crash then leaves one that no start removes), each JSON
    file of its own through a `.tmp` of that file's name and a plugin package through `<id>.zip.tmp` (librqbit itself writes
    `dht.json` through `dht.json.tmp.<pid>` and `session.json` through `session.json.tmp`), a file it cannot read set aside
    under its own name with `.unusable-<time>` (`index.json`, `library.json`, `settings.json`, `share.json`, `remotes.json`,
-   `nearby.json`, `trackers.json`, `dht.json`, and librqbit's `session.json` and `session.json.tmp` when librqbit cannot
+   `nearby.json`, `trackers.json`, `dht.json`, `item.json`, `net-<id>.json`, and librqbit's `session.json` and `session.json.tmp` when librqbit cannot
    start from them; `door.json` is copied there and replaced by one that says off; a `<cache>/.session` that is not a directory is renamed `.session.unusable-<time>`), and its own log
    (`bridge.log` and one older `bridge.log.1`, owner-only, 1 MiB each, every line through `log::redact`: never the token, the
    pairing link, a link key, a ticket, a pair's secret or a tracker's passkey; librqbit's lines also through `log::addresses`
@@ -221,7 +223,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    obeys the record of the directory it would have used (`choose_dirs`) and only reads it. Beside them `<data>/gate.hint`, owner-only too, says that the page's advice was answered, and nothing else. The login is in no answer, no error and no log line.
    A sixth is the book of what other Motes asked this one to download (`wants.rs`, #280), `<data>/wants.json`, owner-only: per request the
    pair, the hash, a name, the size it expects, file numbers, the time, the state and whether the owner said yes (one that was taken back stays a day, for the owner only), and per torrent and file whose the bytes are; never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
-   are off, off and none in every file without them. They, and every change to a request (`/wants`), are taken only from this bridge's own computer (`own_computer`). (`share.json` holds only what the bridge made itself: on/off,
+   are off, off and none in every file without them. They, and every change to a request (`/wants`), are taken only from this bridge's own computer (`own_computer`).
+   A seventh kind is an item of a network
+   (`POST /net/items`, `net/`): the page's document names the network, a person, a folder and at most 2,000 files with their sizes (128 KiB body), or handles the bridge gave out itself. `document` (`net/api.rs`) takes no other field, `Item::make`
+   (`net/item.rs`) checks each part by `net/rules.rs`, and the id must be the hash over all of it. It is written as the bridge's own serialisation into the one file `<cache>/<id>/item.json`. No name in it
+   reaches a path in the cache, where a file is its number; in the keep directory a name goes through `paths::keep_rel_path`, as a torrent's does. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -330,13 +336,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    bridge resolves no background magnet (`POST /t?bg=1`) and serves no peek of missing data; warm/keep
    yield while a stream waits on peers; a user hold stops a file until it is resumed or played. The
    "fetching now" routes (`/t/{hash}[/{idx}]/pause|resume`, `/downloads[/stop|/resume]`) take only a hash
-   and index from the bridge's own index and carry no body; they write only the `held` flag in index.json. `--lan` is opt-in and
+   and index from the bridge's own index and carry no body; they write only the `held` flag, in `index.json` or, for an item of a network, in its `item.json`. `--lan` is opt-in and
    widens only the `Host`/`Origin` checks to IPv4 literals (and enables the ticket route above); a hostname
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code. A new place that opens a socket, looks a name up, makes an HTTP client
    or starts a program needs a row in the tables of `egress/sources.rs`, with whose traffic it is; code under `bridge/src/net/` never gets one.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, `sites` in `lib.rs`, `Config::parse` / `https_origin` in `host.rs`, `cors`, the token
-   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `already` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `parse_ask` / `own_computer` in `egress/ask.rs`, `press` / `carry_out` / `write` / `keep` / `reread` / `look_again` / `turn` / `run` / `by` / `learned` / `marked` / `with_marks_of` / `prove` / `tried` in `egress/gate.rs`, `Watch` / `find` / `may_be_stored` in `egress/proxied.rs`, `public_name` / `decide_trackers_by_form` in `netguard.rs`, `judge` / `same` in `egress/watch.rs`, `shape` / `asks` / `possible` in `hello.rs`,
+   check, `host_owns`, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`, `check` / `row` and the table readers in `owner.rs`, `Door::load` / `change` / `wanted` in `door.rs`, `parse_file` / `load` / `save` / `already` / `host_ok` / `addr_allowed` / `login_ok` / `by_ok` in `egress/record.rs`, `decide` / `policy` / `engine_opts` in `egress/way.rs`, `parse_ask` / `own_computer` in `egress/ask.rs`, `press` / `carry_out` / `write` / `keep` / `reread` / `look_again` / `turn` / `run` / `by` / `learned` / `marked` / `with_marks_of` / `prove` / `tried` in `egress/gate.rs`, `Watch` / `find` / `may_be_stored` in `egress/proxied.rs`, `public_name` / `decide_trackers_by_form` in `netguard.rs`, `may` / `port_allowed` / `checked` in `egress/stream.rs`, the networks' `source_ok` / `folder_ok` / `name_ok` / `query_ok` / `size_ok` in `net/rules.rs`, `Item::make` / `Item::parse` / `begins_right` in `net/item.rs`, `Asker::parse` / `Handles::get` in `net/handles.rs`, `parse` in `net/settings.rs`, `NetGate::end` in `net/driver.rs`, `can_read` in `net/layer.rs`, `body` / `item_ask` / `document` in `net/api.rs`, `judge` / `same` in `egress/watch.rs`, `shape` / `asks` / `possible` in `hello.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `lib.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
