@@ -297,6 +297,8 @@ impl Watch {
     /// Its name leads to another computer now, which has to prove itself like a new one.
     fn moved(&mut self) {
         self.begun = false;
+        // what was found of the old one says nothing about it
+        (self.passed, self.unknown) = (None, 0);
     }
 
     fn open(&mut self) {
@@ -453,7 +455,7 @@ pub struct Told {
 pub struct Ties {
     /// Something goes through the proxy, or would.
     pub running: watch::Receiver<bool>,
-    /// The owner's **check again**.
+    /// The owner's **check again**, with `notify_one`, which is kept until the watch looks.
     pub again: Arc<Notify>,
     pub told: watch::Sender<Told>,
 }
@@ -584,8 +586,15 @@ pub struct Tried {
     pub login: &'static str,
     /// `pass`, `one-failed`, `failed`, `unknown`.
     pub check: &'static str,
-    /// Where it answered, with its login. Only then may it be stored.
+    /// Where it answered and took the login.
     pub at: Option<SocketAddr>,
+}
+
+impl Tried {
+    /// May it be stored? It answered, took the login, and no site caught it.
+    pub fn may_be_stored(&self) -> bool {
+        self.at.is_some() && !matches!(self.check, "one-failed" | "failed")
+    }
 }
 
 pub async fn try_out<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16]) -> Tried {
@@ -623,22 +632,15 @@ async fn try_into<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], got: &mu
         return;
     }
     got.at = Some(at);
-    // the second site is asked unless the first was content: one alone can be at fault itself
-    let first = w.check(at, login, &TARGETS[0]).await;
-    if first == Outcome::Pass {
-        got.check = "pass";
-        return;
+    // both are always asked: a proxy can leave one of them alone. What the first said is kept if the time runs out
+    for t in TARGETS {
+        got.check = match (w.check(at, login, t).await, got.check) {
+            (Outcome::Failed(_), "one-failed") => "failed",
+            (Outcome::Failed(_), _) => "one-failed",
+            (Outcome::Pass, "unknown") => "pass",
+            (_, before) => before,
+        };
     }
-    let failed = matches!(first, Outcome::Failed(_));
-    if failed {
-        got.check = "one-failed";
-    }
-    got.check = match w.check(at, login, &TARGETS[1]).await {
-        Outcome::Failed(_) if failed => "failed",
-        Outcome::Failed(_) => "one-failed",
-        Outcome::Pass if !failed => "pass",
-        _ => got.check,
-    };
 }
 
 #[cfg(test)]
@@ -905,6 +907,25 @@ mod tests {
         assert_eq!(w.passed(), Some(9 * S));
     }
 
+    /// Another computer has nothing of the good name of the one before.
+    #[test]
+    fn a_new_address_inherits_no_check() {
+        let mut w = open();
+        w.checked(S, 0, DULL, 0);
+        for n in 2..=4 {
+            w.greeted(n * S, Heard::Missed);
+        }
+        assert_eq!((w.state(), w.passed()), (State::Down, Some(0)));
+        w.moved();
+        assert_eq!((w.passed(), w.unknown), (None, 0));
+        w.greeted(9 * S, Heard::Took);
+        w.checked(9 * S, 0, DULL, 0);
+        assert_eq!(w.state(), State::Starting);
+        w.checked(9 * S, 1, DULL, 0);
+        assert_eq!((w.state(), w.passed()), (State::Ok, None));
+        assert!(!w.cannot_be_checked());
+    }
+
     #[test]
     fn the_times_are_not_a_beat() {
         let mut w = open();
@@ -1163,6 +1184,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn check_again_during_a_check_is_not_lost() {
+        let s = Stage::new();
+        *s.check_takes.lock().unwrap() = Duration::from_secs(10);
+        s.says(DULL, DULL);
+        let p = Proxy {
+            tampered: Some(1),
+            ..proxy("10.1.0.1")
+        };
+        let w = Watched::over(&s, p);
+        w.after(1).await;
+        w.again.notify_one();
+        w.after(5).await;
+        assert_eq!(s.checked.lock().unwrap().len(), 1, "in the middle of one");
+        w.again.notify_one();
+        assert_eq!(w.after(17).await, ProxyNow::Tampered);
+        s.says(PASS, PASS);
+        assert_eq!(w.after(20).await, ProxyNow::Ok(at(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_name_that_leads_to_an_own_port_is_refused_after_the_lookup() {
         let own = SocketAddr::from(([127, 0, 0, 1], 6680));
         let p = Proxy {
@@ -1232,10 +1273,13 @@ mod tests {
             assert_eq!((t.answers, t.login), (answers, login));
             let good = login == "ok";
             assert_eq!(t.at.is_some(), good);
+            assert_eq!(t.may_be_stored(), good);
             assert_eq!(!s.checked.lock().unwrap().is_empty(), good);
         }
         for (a, b, want) in [
-            (PASS, FAIL, "pass"),
+            (PASS, PASS, "pass"),
+            (PASS, FAIL, "one-failed"),
+            (PASS, DULL, "pass"),
             (DULL, PASS, "pass"),
             (DULL, DULL, "unknown"),
             (DULL, FAIL, "one-failed"),
@@ -1245,7 +1289,10 @@ mod tests {
         ] {
             let s = Stage::new();
             s.says(a, b);
-            assert_eq!(try_out(&s, &none, &[]).await.check, want, "{a:?} {b:?}");
+            let t = try_out(&s, &none, &[]).await;
+            assert_eq!(t.check, want, "{a:?} {b:?}");
+            let caught = [a, b].contains(&FAIL);
+            assert_eq!(t.may_be_stored(), !caught, "{a:?} {b:?}");
         }
     }
 
@@ -1257,6 +1304,11 @@ mod tests {
         let t = try_out(&s, &proxy("10.1.0.1"), &[]).await;
         assert_eq!(from.elapsed(), TRY_WAIT);
         assert_eq!((t.answers, t.login, t.check), ("yes", "ok", "unknown"));
+        // one that is caught at the first site and then keeps the second waiting
+        *s.check_takes.lock().unwrap() = Duration::from_secs(30);
+        s.says(FAIL, FAIL);
+        let t = try_out(&s, &proxy("10.1.0.1"), &[]).await;
+        assert_eq!((t.check, t.may_be_stored()), ("one-failed", false));
     }
 
     #[tokio::test(start_paused = true)]

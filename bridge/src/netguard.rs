@@ -477,7 +477,8 @@ pub fn decide_trackers(
 }
 
 /// The same behind a proxy, by form alone: the proxy looks the names up, and nobody here may. None over UDP, which a
-/// proxy does not carry. What a name leads to is then in the proxy's network, not in this one.
+/// proxy does not carry. What a name leads to is the proxy's to say. With a proxy on this computer or in the home
+/// network that can be the home network: a known gap.
 pub fn decide_trackers_by_form(
     list: &[String],
     is_self: &dyn Fn(&SocketAddr) -> bool,
