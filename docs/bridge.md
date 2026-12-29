@@ -104,13 +104,27 @@ A bridge started at login opens no tab and prints no pairing link. On Windows a 
 Open **settings**, then **bridge** (or select the `bridge` dot in the header). It is about the program itself, and shows:
 
 - whether it runs, its version, system and address;
+- while torrents are stopped, from bridge 0.11 on: a mark **stopped** in the header, on every page, says so. Select it for the reason and **go on**;
 - figures: download and upload speed, peers, torrents, and what was fetched and sent since it started;
-- **fetching now**: what the bridge is fetching, with pause and resume for each file, **stop all** and **resume all**;
+- **fetching now**: what the bridge is fetching, with pause and resume for each file, **stop all** and **resume all**, and from bridge 0.11 on [**stop all torrent traffic**](#stopping-all-torrent-traffic);
 - **on disk**: the cache's size against its limit, the **cache limit** itself, and the folders for the cache, kept files, and library and settings;
 - **this program**: where it runs from, **start at login**, **restart the bridge**, **quit the bridge** and **new pairing**;
 - **updates**.
 
 How the bridge connects is on the next tab, **network**. Settings waiting for a restart are listed at the top of both tabs.
+
+## What this Mote is for
+
+Open **settings**, then **this mote**. Each row is something you can use Mote for:
+
+- **My Motes share with each other**: see [Streaming between your Motes](motes.md).
+- **Reach this Mote when I’m away from home**: the same over Tailscale. Ticking it also turns on the row above, at home too.
+- **Use my phone as the remote**: see [Remotes](remotes.md).
+- **Play on a TV or speaker at home**: needs a plugin, and a restart of the bridge.
+
+A row says how it stands: **off**, **waits for a device**, **checking…**, **works**, or **one thing is missing** with what it is and, where Mote can do it, a button. A row that is not ticked says what ticking it opens. Mote asks only before you untick one that cuts off a connected device or a link. A tick sets the switches under **network** and the sharing under **devices** for you; every switch stays there, and one you change by hand shows here by its name. What you ticked is kept in this browser. With an older bridge some rows can be missing, and turning sharing on also makes a link for the list, which you can revoke under **devices**, **sharing**.
+
+**your devices** lists the Motes and remotes that are connected, each with **remove**. **connect a device** leads to the place under **devices** where you connect another Mote or a phone.
 
 ## Settings
 
@@ -140,7 +154,7 @@ On the **bridge** tab, under **this program**.
 
 ### Network
 
-Everything about how the bridge connects is on the **network** tab, in four groups. Each switch has one line that says what it does; **more** beside it leads here.
+Everything about how the bridge connects is on the **network** tab, in four groups (five from bridge 0.11 on). Each switch has one line that says what it does; **more** beside it leads here.
 
 ### Speed
 
@@ -157,6 +171,20 @@ Who is connected is under **devices** (see [Other devices and sharing](devices.m
 - **browsers on this computer** (bridge 0.10.2, Windows and Linux): on by default; applies at once. Every browser of your user account on this computer can connect at `https://mote.watch` without the link: see [Browsers that connect by themselves](#browsers-that-connect-by-themselves). Under it the page says how many did and when the last one did, and which of the three ports another program had. Turned off, browsers that are already connected stay connected; the button below it closes them out too. A bridge that cannot do this has no such switch.
 - **tell your other Motes your plugins** (bridge 0.10.1): off by default; applies at once. The bridges you allowed see which plugins are installed here, by id, version and checksum, so that their owner can add them there too. Never the plugins, their settings or their data. An id can show which sites you use. A computer that only has a link never sees them. See [Plugins on your other Motes](plugins.md#plugins-on-your-other-motes).
 
+### Stopping all torrent traffic
+
+From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab under **torrent traffic**, and on the **bridge** tab under **fetching now**.
+
+- It stops everything torrents send and receive (peers, trackers, the DHT) and every request of a plugin, until you press **go on**. It stays stopped after a restart of the bridge or the computer.
+- Updates of Mote, and your other Motes, go on. What is already on your disk still plays.
+- **stop all** beside **fetching now** is something else: it pauses what is being fetched, and the next film you play fetches again. **resume all**, and pause or resume of a file, never lift the stop. What you had paused is still paused after **go on**.
+- A browser that has seen the stop starts no torrents itself either while the bridge is away. It says so at the top of the page, with **use Mote without it** for that browser alone.
+- Only a browser on the bridge's own computer can stop or go on. Another device sees that it is stopped.
+- If the bridge cannot save the stop, the page says so: torrents are then stopped until the bridge restarts.
+- While the bridge does not answer, the header says **not known** in the place of **stopped**.
+- On Android, in the app and in Termux, the same group says how to keep torrents to a VPN: Android can do it for every app. In its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.
+- If the bridge has lost its record (its data folder was deleted, say) while this browser still remembers a stop, the page asks you: torrents of the bridge then use the normal connection already.
+
 ### Finding peers
 
 - **dht**: finds peers without trackers. Most torrents need it. On by default. Applies at restart.
@@ -169,11 +197,11 @@ Who is connected is under **devices** (see [Other devices and sharing](devices.m
 
 From bridge 0.11 (not released yet) one stop holds everything the bridge would send for torrents and plugins: trackers, the DHT, peers, stream health and **plugin requests**. It stays until you go on, also after a restart and after an update, and **resume all** does not lift it. It can be set and lifted only in a browser on the bridge's own computer; other paired devices see it. What was already downloaded still plays. Updates, the public tracker list, your other Motes and devices at home go on.
 
-If the bridge cannot read what was set, it stops too. It has been run only in tests so far.
+If the bridge cannot read what was set, it stops too. If it could not save your stop (a full disk, say), it says so and is stopped all the same; it then starts stopped the next time too, unless nothing at all could be written. A second bridge on the same folders follows within a few seconds. A bridge started with another `--data-dir` has a stop of its own, and [a bridge before 0.11 knows none](troubleshooting.md#going-back-to-an-older-bridge). It has been run only in tests so far.
 
 ### Holding to a VPN
 
-From bridge 0.11 (not released yet; the page has no switch for it so far) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows, macOS and Linux. When that VPN is not there, or the computer sends past it, all of it stops, and goes on a few seconds after the VPN is back. It stays set after a restart and an update. Turning it on or off starts the bridge again by itself.
+From bridge 0.11 (not released yet, and switched off until it was tried with a real VPN) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows, macOS and Linux. When that VPN is not there, or the computer sends past it, all of it stops. It opens again a few seconds after the VPN is back; a tracker may be asked again only after a minute. It stays set after a restart and an update. Turning it on or off starts the bridge again by itself.
 
 What to know:
 

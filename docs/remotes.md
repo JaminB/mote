@@ -101,7 +101,7 @@ When nothing plays it says "Nothing playing."
 A remote can do what a keyboard in the next room could, and no more. It cannot bring anything new onto the TV:
 
 - It cannot open a magnet link, a share link or a pairing code.
-- It cannot use **settings** (plugins, playback, bridge, network, backup).
+- It cannot use **settings** (this mote, plugins, playback, bridge, network, backup).
 - Under **devices** it can only move between the tabs: it cannot pair, share, link another library or press any of the buttons there.
 - It never reads a password field.
 - Back never leaves Mote: from the first page it goes home.

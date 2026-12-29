@@ -265,6 +265,7 @@ torrent gets public trackers only when a request waits for them (above).
 Going back to a 0.8 bridge after 0.9: it sets aside a `settings.json` that holds `fromMotes` (written only when it
 is on) and starts with the default settings, as below; turn `fromMotes` off before going back. The same goes for
 `meet` and a bridge before 0.10, and for `sharePlugins` and one before 0.10.1.
+A bridge before 0.11 does not know the [stop](#the-gate): it leaves `gate.json` alone, and its torrents run as soon as it starts.
 
 Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
 held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
@@ -1455,7 +1456,7 @@ VPN to hold to; a proxy comes later (`can` says what there is).
 `GET /{token}/gate`, and `gate` in `GET /bridge` (and in the answers of `PUT /settings` and `PUT /door`):
 
 ```json
-{ "v": 1, "can": { "stop": true, "vpn": true, "proxy": false, "ask": false, "why": null }, "editable": true,
+{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": false, "ask": false, "why": "unsupported" }, "editable": true,
   "way": "direct", "why": null, "n": 1, "rev": 1, "set": false,
   "saved": true, "stop": false, "hold": null, "proxy": null, "names": "system", "vpn": "unknown", "hint": true }
 ```
@@ -1467,9 +1468,10 @@ system sends another way), `unsupported` (a VPN is set, and this system cannot h
 under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
 while what stands in this run could not be written, so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
-why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7). `hint`: the advice has not been answered.
+why there is no VPN to hold to, `"android"` there and `"unsupported"` on a system that lets no program tie a socket (Linux before 5.7), and everywhere until
+this was tried with a real VPN (`HOLD` in `bound.rs`). `hint`: the advice has not been answered.
 
-Under a VPN hold `hold` is `{ "kind": "vpn", "name": "...", "there": true, "v6": false }`: `there` says whether the connection is up (its change
+Under a VPN hold `hold` is `{ "kind": "tunnel", "name": "...", "there": true, "v6": false }`: `kind` as in `offer`, `there` says whether the connection is up (its change
 raises `rev`), `v6` that no IPv6 goes out. `names`, who answers for names: `system` without a hold; under one `adapter` (the servers the system has
 for that connection), `system-through-it` (others it knows, asked through it), `none` (no server answers there, so trackers with names are not
 asked), or `null` before the first question. `vpn`: `likely` when a VPN seems to carry this computer's traffic, else `unknown`, never "no".
@@ -1483,24 +1485,29 @@ first too. "Fetching now" says `"quiet": true` while the gate is closed, and pau
 
 While it is closed the engine sends and takes nothing (its torrents wait as they are, and go on without a restart), a magnet is refused with
 `409` `stopped`, and `/fetch`, `/health` and `.torrent` URLs answer as said there. What is on the disk still plays. Updates, the
-tracker list, lists from other Motes, lending to them and devices at home go on; taking pieces from other Motes waits with the torrent.
+tracker list, lists from other Motes, lending to them, taking pieces from them and devices at home go on.
 
 `PUT /{token}/gate`, at most 1 KiB, exactly one of these, else `400` `bad-body`:
 
 | Body | |
 | --- | --- |
-| `{"stop": true}` | stop. It closes first and is saved then |
+| `{"stop": true}` | stop. It closes at once, also while an earlier change is still being written, and is saved then |
 | `{"stop": false}` | go on. It lifts the stop and no other hold |
-| `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable` |
+| `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable`: what could not be read is given up with it, a stop too, so torrents start again |
 | `{"vpn": {"id": "a1"}}` | only through this connection, of `offer`. It is looked at first, and a name is looked up through it (up to about 15 s in all); then it closes and is saved |
 | `{"hint": false}` | the advice was answered |
 
 It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
-loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. `409`: `not-here` (a
+loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
+this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
 that cannot be read), `not-yet` (a proxy, or a VPN where `can.vpn` is false), `not-offered` (no such id in this run),
 `vpn-off` (it does not carry everything now), `ipv6-only`, `hold-and-proxy` (one or the other), `pairing` (anything but the stop between a [new
-pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` and `{"vpn": ...}` it is so for this run only (`saved` is `false`; the same body again tries to write it), after any other nothing was opened.
+pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` and `{"vpn": ...}` it is so all the same (`saved` is `false`; the same body again tries to write it).
+After a stop the next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
+the empty `gate.held` could be written: then the stop ends with this run, as a VPN's hold that was not saved does. After any other body nothing was opened. Going on needs no
+writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
+if `gate.held` could not be taken away, so that this run is open and the next start is not.
 Errors are `{"error": "<word>"}`.
 
 **Holding to a VPN** (`bound.rs`, `watch.rs`, `dns.rs`; Windows, macOS, Linux). Every socket for torrents and plugins is tied to that connection by the system and

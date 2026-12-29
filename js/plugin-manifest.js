@@ -1,6 +1,7 @@
 // plugin.json: the standard every Mote plugin package follows (PLUGINS.md documents it field by
 // field). Pure. validateManifest() is the one gate for a zip, a repository and a disk copy alike; it
 // returns plain-language errors and never throws.
+import { NET_ID } from './netitem.js'
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
 export const API_LEVEL = 9
@@ -11,6 +12,7 @@ const SECRET_API = 4 // the level that added "secret" settings
 const ITEM_API = 6 // the level that added actions on a film's or a show's page
 const VISUALS_API = 8 // the level that added pictures for the music player, four in a plugin
 const MORE_VISUALS_API = 9 // the level that takes twelve
+const NETWORKS_API = 10 // the level that adds "networks": this page checks and shows them, and offers the level once it has the calls
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
@@ -30,7 +32,8 @@ export const PERMISSIONS = {
   search: 'Add results from its sources when you search.',
   trackers: 'Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download.',
   media: 'Sort library items into a new kind, which then moves out of its usual section.',
-  visuals: 'Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play.'
+  visuals: 'Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play.',
+  networks: 'Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are.'
 }
 // Reserved for the casting seam (PLUGINS.md, "reserved"): known names, refused for now.
 export const RESERVED = {
@@ -42,7 +45,7 @@ export const KINDS = ['music', 'movies', 'shows', 'audiobooks'] // built-in sect
 export const ACTION_SLOTS = ['torrent', 'player', 'item'] // a torrent's page; under the video that is playing; a film's or a show's page
 export const SETTING_TYPES = ['text', 'number', 'toggle', 'select']
 
-const KEYS = ['mote', 'id', 'name', 'version', 'description', 'author', 'license', 'homepage', 'main', 'files', 'permissions', 'hosts', 'contributes', 'api']
+const KEYS = ['mote', 'id', 'name', 'version', 'description', 'author', 'license', 'homepage', 'main', 'files', 'permissions', 'hosts', 'networks', 'contributes', 'api']
 const CONTRIB = ['search', 'tabs', 'media', 'settings', 'actions', 'sources', 'visuals']
 // A plugin made only of source definitions (SOURCES.md) and pictures (docs/pictures.md) has no code: Mote reads them itself.
 // It can ask only for what reading a site, showing the results and drawing need.
@@ -59,7 +62,7 @@ export const RESERVED_NAMES = ['mote', 'remotes', 'remote', 'home', 'movies', 's
   'apps', 'devices', 'libraries', 'nearby', 'sharing', 'everywhere', 'thisdevice']
 // Names Mote took once plugins could already have them: refused only where the plugin is not installed yet
 // (newNameProblems), so one that has such a name goes on working and updating, and can be restored.
-export const LATER_NAMES = ['network', 'backup', 'playback']
+export const LATER_NAMES = ['network', 'backup', 'playback', 'thismote']
 /** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
 export const RETIRED = {
   'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed',
@@ -152,13 +155,44 @@ export const checkText = (errors, v, field, max, { optional = false } = {}) => {
   else if (!VISIBLE.test(v)) errors.push(`"${field}" must contain visible characters`)
   return v
 }
+/** The same rules as a yes or no. */
+export const plainText = (v, max) => { const e = []; checkText(e, v, 'text', max); return !e.length }
 const extOf = name => (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerCase()
+
+// What a plugin may do on a network, in the order it is shown.
+export const USES = ['search', 'browse', 'fetch']
+export const NETWORKS_MAX = 4
+/**
+ * `networks`: which networks the plugin brings or uses. The page has no list of them, so any id of the right form passes.
+ * Of a network the plugin gives an id, a name and one sentence; what is risky about it only the bridge says (networks.js).
+ */
+function networksIn (v, P, api, errors) {
+  if (v != null && !Array.isArray(v)) { errors.push('"networks" must be a list'); return [] }
+  if ((v != null || P.has('networks')) && !(api >= NETWORKS_API)) errors.push(`networks need "api": ${NETWORKS_API}`)
+  if (v != null && !P.has('networks')) errors.push('"networks" needs the "networks" permission')
+  else if (P.has('networks') && !v?.length) errors.push('the "networks" permission needs at least one entry in "networks"')
+  if (v?.length > NETWORKS_MAX) errors.push(`"networks" lists more than ${NETWORKS_MAX} networks`)
+  const out = []
+  for (const e of (v || []).slice(0, NETWORKS_MAX)) {
+    if (!isObj(e)) { errors.push('each "networks" entry must be an object'); continue }
+    for (const k of Object.keys(e)) if (!['id', 'name', 'about', 'use'].includes(k)) errors.push(`unknown field "${k}" in "networks"`)
+    if (typeof e.id !== 'string' || !NET_ID.test(e.id)) errors.push('"networks" ids must be short lowercase names such as "example"')
+    else if (out.some(n => n.id === e.id)) errors.push(`"networks" lists "${e.id}" twice`)
+    if (!plainText(e.name, 40)) errors.push('"networks.name" must be text of at most 40 characters')
+    else if (imitates(e.name) || imitates(e.name, LATER_NAMES)) errors.push('"networks.name" must not be one of Mote\'s own names')
+    if (!plainText(e.about, 160)) errors.push('"networks.about" must be text of at most 160 characters')
+    const use = Array.isArray(e.use) ? e.use : []
+    if (!use.length || use.some(u => !USES.includes(u)) || new Set(use).size !== use.length) errors.push(`"networks.use" must list some of: ${USES.join(', ')}`)
+    out.push({ id: e.id, name: String(plainText(e.name, 40) ? e.name : '').trim(), about: String(plainText(e.about, 160) ? e.about : '').trim(), use: USES.filter(u => use.includes(u)) })
+  }
+  return out
+}
 
 /**
  * json: the parsed plugin.json. -> { manifest: a normalised copy or null, errors: [plain sentences] }
- * Checks the manifest on its own; package.js checks it against the files.
+ * Checks the manifest on its own; package.js checks it against the files. level: the host API level; only tests pass another.
  */
-export function validateManifest (json) {
+export function validateManifest (json, { level = API_LEVEL } = {}) {
   const errors = []
   if (!isObj(json)) return { manifest: null, errors: ['plugin.json must be a JSON object'] }
   for (const k of Object.keys(json)) if (!KEYS.includes(k)) errors.push(`unknown field "${k}"`)
@@ -179,7 +213,7 @@ export function validateManifest (json) {
     if (!u || u.protocol !== 'https:' || u.username || u.password || String(json.homepage).length > 200) errors.push('"homepage" must be an https address')
   }
   if (json.api != null && (!Number.isInteger(json.api) || json.api < 1)) errors.push('"api" must be a whole number, the lowest host API level the plugin needs')
-  else if (json.api > API_LEVEL) errors.push(`needs a newer Mote (host API ${json.api}; this page has ${API_LEVEL})`)
+  else if (json.api > level) errors.push(`needs a newer Mote (host API ${json.api}; this page has ${level})`)
 
   // files
   const files = Array.isArray(json.files) ? json.files : null
@@ -227,6 +261,8 @@ export function validateManifest (json) {
     if (P.has('trackers') && !hosts.length) errors.push('the "trackers" permission needs at least one host in "hosts"')
   }
 
+  const networks = networksIn(json.networks, P, json.api, errors)
+
   const contributes = contrib(json.contributes, P, errors, files || [], json.api)
   // what the install dialog says of it, that it contacts no site and learns nothing, has to be so
   if (noCode && !hasSources) {
@@ -252,6 +288,7 @@ export function validateManifest (json) {
     files: [...files],
     permissions: [...P],
     hosts: [...hosts],
+    networks,
     contributes,
     api: json.api || 1
   }
@@ -515,12 +552,20 @@ export function updatePlan (rec, m, source, file = {}) {
 /** What an import may offer of a file's settings: only what would change something, and never over a key typed in here. */
 export const settingsToTake = (m, settings, rec = null) => changedSettings(importSettings(m, settings, rec), m, rec ? rec.settings : defaults(m))
 
+/** What the user agrees to with this manifest, as the record keeps it. Without networks it is what it always was. */
+export const grantOf = m => ({ permissions: [...m.permissions], hosts: [...m.hosts], ...(m.networks?.length ? { networks: m.networks.map(n => ({ ...n, use: [...n.use] })) } : {}) })
+
 /**
- * An update against what was granted: new permissions or hosts need the user's consent again.
- * granted: { permissions, hosts }. -> { consent: bool, permissions: [added], hosts: [added] }
+ * An update against what was granted: new permissions, hosts, networks or uses of a network need the user's consent again.
+ * granted: a grantOf(). -> { consent: bool, permissions: [added], hosts: [added],
+ * networks: [{ id, added, use: [added], changed: ['name' | 'about'] }] }, only those that differ. Other words are shown and need no consent.
  */
 export function grantDiff (granted, manifest) {
   const permissions = manifest.permissions.filter(p => !granted?.permissions?.includes(p))
   const hosts = manifest.hosts.filter(h => !granted?.hosts?.includes(h))
-  return { consent: permissions.length > 0 || hosts.length > 0, permissions, hosts }
+  const networks = (manifest.networks || []).map(n => {
+    const was = granted?.networks?.find(x => x.id === n.id)
+    return { id: n.id, added: !was, use: n.use.filter(u => !was?.use?.includes(u)), changed: was ? ['name', 'about'].filter(k => was[k] !== n[k]) : [] }
+  }).filter(d => d.use.length || d.changed.length)
+  return { consent: permissions.length > 0 || hosts.length > 0 || networks.some(d => d.use.length), permissions, hosts, networks }
 }

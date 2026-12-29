@@ -80,12 +80,16 @@ pub struct First {
     pub vpn: bool,
 }
 
-/// Before the session is made: under a hold with the VPN up it is then made open.
-pub async fn first(record: &Loaded) -> First {
+/// May a VPN be chosen? Not before this was tried by hand with a real VPN on each system. Until then a record that
+/// holds to one, as a test build may have left it, stays closed.
+pub const HOLD: bool = false;
+
+/// Before the session is made: under a hold with the VPN up it is then made open. `may`: `HOLD`.
+pub async fn first(record: &Loaded, may: bool) -> First {
     let tie = tokio::time::timeout(FRESH, on_thread(tie::can)).await;
     let mut out = First {
         can: Can {
-            tie: matches!(tie, Ok(Some(true))),
+            tie: may && matches!(tie, Ok(Some(true))),
         },
         ..First::default()
     };

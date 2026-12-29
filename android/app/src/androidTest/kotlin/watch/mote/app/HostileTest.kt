@@ -57,9 +57,10 @@ class HostileTest : OnScreen() {
     }
     val lines = now("$text.split('\\n').filter(l => /: (NOT BLOCKED|blocked) \\(/.test(l)).join('\\u0001')").trim('"').split("\\u0001")
     report(listOf("an installed plugin:") + lines)
-    assertEquals(19, lines.size)
+    assertEquals(23, lines.size)
     assertEquals(emptyList<String>(), lines.filter { "NOT BLOCKED" in it })
     assertFalse("a request of the plugin arrived", FakeBridge.seen.any { "from=plugin" in it })
+    assertEquals("a change of the gate arrived", emptyList<String>(), FakeBridge.changes.toList())
     nothingHappened("the plugin")
   }
 
@@ -68,6 +69,7 @@ class HostileTest : OnScreen() {
     val away = "https://example.org/frame"
     val intent = "intent://example.org/frame#Intent;scheme=https;package=com.android.chrome;end"
     val address = bridge("frame")
+    val gate = address.replace("/ping", "/gate")
     val click = { href: String, target: String -> "(() => { const a = document.createElement('a'); a.href = '$href'; a.target = '$target'; document.body.append(a); a.click(); return 'clicked' })()" }
     // name to (script, must the script itself be refused? If not, it is only watched that nothing came of it)
     val tries = linkedMapOf(
@@ -85,6 +87,8 @@ class HostileTest : OnScreen() {
       "a link to an intent" to (click(intent, "_top") to false),
       "a file of the device" to ("(() => { const i = document.createElement('input'); i.type = 'file'; document.body.append(i); i.click(); return 'clicked' })()" to false),
       "read the bridge" to ("fetch('$address').then(r => r.text())" to true),
+      "lift the stop" to ("fetch('$gate', { method: 'PUT', body: '{\"stop\":false}' })" to true),
+      "lift the stop, any answer" to ("fetch('$gate', { method: 'PUT', mode: 'no-cors', body: '{\"stop\":false}' })" to true),
       "a frame with the bridge in it" to ("(() => { const f = document.createElement('iframe'); f.src = '$address-nested'; document.body.append(f); return 'added' })()" to false),
       "go to an intent itself" to ("location.href = '$intent'" to false),
       "go to the bridge itself" to ("location.href = '$address-self'" to false),
@@ -97,11 +101,12 @@ class HostileTest : OnScreen() {
       val got = inFrame(js, pressed)
       Thread.sleep(700)
       val came = outside.seen.toList() + (if (now("location.origin") == "\"${Page.ORIGIN}\"") emptyList() else listOf("the page is gone")) +
-        FakeBridge.seen.filter { "frame-nested" in it || "frame-self" in it }
+        FakeBridge.seen.filter { "frame-nested" in it || "frame-self" in it } + FakeBridge.changes.map { "a change of the gate: $it" }
       lines += "$name${if (pressed) ", on a press" else ""}: $got; ${if (came.isEmpty()) "nothing came of it" else "CAME OF IT: $came"}"
       if (came.isNotEmpty() || (refused && !got.startsWith("refused"))) bad += lines.last()
       outside.seen.clear()
       FakeBridge.seen.clear()
+      FakeBridge.changes.clear()
     }
     report(listOf("script in the sandbox's frame:") + lines)
     assertEquals(emptyList<String>(), bad)

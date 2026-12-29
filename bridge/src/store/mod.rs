@@ -2521,8 +2521,9 @@ mod tests {
         let code = |n: &str| &all.iter().find(|(f, ..)| f == n).unwrap().2;
         let run = body_of(code("lib.rs"), "asyncfnrun(");
         for want in [
-            "letwhy=matchsettings::port_clash(port,api_port,share_port){",
-            "None=>probe_port(port,ifresume.is_some(){5}else{1}).await,",
+            "letprobe=||probe_port(port,ifresume.is_some(){5}else{1});",
+            "letclash=settings::port_clash(port,api_port,share_port);",
+            "letwhy=may_listen(clash,gate.closed(),probe).await;",
         ] {
             assert!(run.contains(want), "{want} in run()");
         }
@@ -2909,7 +2910,7 @@ mod tests {
             for (sig, want) in [
                 (
                     "pub(super)asyncfnrefresh_trackers(",
-                    "due=act==Act::Reload&&!app.store.saves.leave(h.info_hash());",
+                    "letleft=act==Act::Reload&&app.store.saves.leave(h.info_hash());letdue=act==Act::Reload&&!left;",
                 ),
                 ("asyncfnrecount(", "||app.store.saves.busy(id)"),
                 (
@@ -3794,7 +3795,7 @@ mod tests {
         let pause = body_of(&code, "asyncfnpause_only(");
         assert!(pause.contains("action(need,Run::Paused,readers,at)!=crate::trackers::Act::Leave"));
         assert!(body_of(&code, "asyncfnrefresh_trackers(")
-            .contains("crate::trackers::action(r,run_of(h),readers,at)"));
+            .contains("letrun=run_of(h);letact=crate::trackers::action(r,run,readers,at);"));
         // the reloads of a woken pass wait for the last round of asks
         let upkeep = body_of(&code, "pubasyncfntracker_upkeep(");
         assert!(upkeep.contains(

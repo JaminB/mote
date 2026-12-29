@@ -275,9 +275,12 @@ impl Health {
                 let _ = tokio::spawn(async move {
                     let _g = guard;
                     let gate = me.gate.clone();
-                    // cut off with the way it began under
-                    gate.run(Purpose::Torrent, me.run_round(plan, reserved))
-                        .await
+                    let new = reserved.len();
+                    // cut off with the way it began under, and then it gave nothing back itself
+                    let round = me.clone().run_round(plan, reserved);
+                    if gate.run(Purpose::Torrent, round).await.is_err() {
+                        me.inner.lock().unwrap().new.refund(new);
+                    }
                 })
                 .await;
             }
@@ -1040,6 +1043,25 @@ mod tests {
         }
         first.await.unwrap();
         assert_eq!(good.packets.load(Ordering::SeqCst), 0);
+        let (facts, _) = h.check(&[ask(99)], std::slice::from_ref(&good.url)).await;
+        assert_eq!(facts[0].1.state, State::Fresh);
+    }
+
+    /// Nor on a round that the gate cut off.
+    #[tokio::test]
+    async fn the_new_hash_budget_of_a_round_cut_off_is_given_back() {
+        let good = fake(Act::Good).await;
+        let h = net();
+        for k in 0..6 {
+            // one each: a tracker is asked a few packets only
+            let silent = fake(Act::Silent).await;
+            let (h2, url) = (h.clone(), silent.url.clone());
+            let round = tokio::spawn(async move { h2.check(&many(k), &[url]).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            h.gate.stop(true);
+            round.await.unwrap();
+            h.gate.stop(false);
+        }
         let (facts, _) = h.check(&[ask(99)], std::slice::from_ref(&good.url)).await;
         assert_eq!(facts[0].1.state, State::Fresh);
     }

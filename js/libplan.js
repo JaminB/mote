@@ -400,6 +400,7 @@ export const ASK_WORDS = {
   'library.read': 'sees your library',
   'player.control': 'controls playback',
   'cache.write': 'fetches files to disk',
+  networks: 'uses networks through your bridge',
   open: 'opens torrents',
   trackers: 'uses its own trackers',
   health: 'asks public trackers',

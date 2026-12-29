@@ -35,7 +35,7 @@ mod watch;
 mod way;
 
 pub use ask::{own_computer, parse_ask, Ask, No, BODY_LIMIT};
-pub use bound::{first, watch};
+pub use bound::{first, watch, HOLD};
 pub use gate::{follow, opens, said, Gate, GateErr, Made, Place};
 pub use http::{own_client, tls, NoDns};
 pub use names::places;
