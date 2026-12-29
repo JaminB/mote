@@ -97,6 +97,10 @@ class PlayTest : OnScreen() {
 
   @Test fun playing() {
     until("no bridge") { now("document.querySelector('#mode .mtext')?.textContent") == "\"bridge\"" }
+    // a new installation: no torrent runs before the owner has chosen how they connect
+    val gate = "`http://127.0.0.1:\${moteHost.port}/\${moteHost.token}/gate`"
+    assertEquals("\"choose\"", later("fetch($gate).then(r => r.json()).then(g => g.why)"))
+    assertEquals("\"direct\"", later("fetch($gate, { method: 'PUT', body: '{\"off\":true}' }).then(r => r.json()).then(g => g.way || g.error)"))
     for ((ext, type, codecs) in listOf(Triple("mp4", "video/mp4", "avc1.42C01E, mp4a.40.2"), Triple("webm", "video/webm", "vp8, opus"))) {
       check("$ext, without Mote") {
         val got = later(
