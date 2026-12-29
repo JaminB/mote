@@ -52,6 +52,12 @@ export function gateMemory (storage) {
 }
 
 /**
+ * What the page says while this browser holds back: 'away' (no bridge), 'older' (the connected one's whole /state had no `gate`
+ * at all: it goes direct, and this browser has no other way out) or null.
+ */
+export const heldNote = ({ held, bridge, older }) => !held ? null : !bridge ? 'away' : older ? 'older' : null
+
+/**
  * May this browser itself do it? held: the page's bridge holds something back, or did when it was last heard; bridge: this page
  * is connected with it. A torrent: only without the bridge. A plugin's request, its pictures, a repository: also beside a
  * bridge that does not carry them, but never past a hold.
@@ -126,6 +132,11 @@ export const GATE_TEXT = {
   // a page whose bridge does not answer
   silent: 'The bridge is not answering. Torrents and plugin requests are stopped because a VPN or proxy is set, or you stopped them.',
   tryAgain: 'try again',
+  ended: 'The bridge holds torrents to a VPN or proxy, or you stopped them. What this browser fetched by itself was ended.',
+  // beside a connected bridge that knows no gate at all
+  older: 'This bridge is older than the VPN or proxy setting and does not follow it: its torrents use this computer’s normal connection. This browser still holds back what it would send itself.',
+  update: 'update the bridge',
+  withoutOlder: 'This browser then sends plugin requests itself again, over this computer’s normal connection, and fetches torrents itself when no bridge is there. Peers, trackers and those sites can see its address. If a newer bridge holds torrents again, this browser follows it again.',
   withoutHere: 'This browser then fetches torrents and sends plugin requests itself, over this computer’s normal connection. Peers, trackers and those sites can see its address. The bridge keeps its setting, and the next time it answers this browser follows it again.'
 }
 const VPN = 'your VPN'

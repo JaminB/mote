@@ -105,7 +105,8 @@ import { fromZip, workerSource, assetUrl } from './plugin-package.js'
 import { canonRepo, grantDiff, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
-import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
+import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
+import { GATE_TEXT, heldNote } from './gate.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
@@ -1492,7 +1493,7 @@ async function peekFile (t, i, read) {
 const peekQueue = createPeekQueue({
   concurrency: LIMITS.concurrencyInPage,
   enabled: peekOn,
-  blocked: () => !!backgroundHold(), // never next to a film in the theater, nor while a stream is missing data
+  blocked: () => !!backgroundHold() || (engine.mode !== 'bridge' && engine.held()), // never next to a film in the theater, nor while a stream is missing data
   run: async hash => {
     if (engine.mode === 'webtorrent' && !engine.supported()) return
     // already live (opened, playing, saving): read it, but whoever connected it lets it go
@@ -1843,6 +1844,7 @@ async function handlePairing (str) {
 
 function renderMode () {
   if (engine.mode === 'bridge') { doorDone(); setTimeout(noteLook) } else { hideNote(); NOTE.asked = null }
+  drawGateNote()
   header({ bridge: engine.mode === 'bridge', looking: LOOK.on && !inPage(), info: BR.info })
 }
 $('#mode').onclick = () => { const m = bridgeMark(HEAD); if (m.guide) bridgeHelp(); else location.hash = m.href }
@@ -2127,9 +2129,10 @@ async function takeDoor (answer, mended = false) {
   if (!samePairing(was, engine.savedPairing())) { sayDoor(''); return false } // a link opened in another tab meanwhile
   if (!take) { sayDoor('other'); return false }
   const wrote = { port: String(answer.port), token: answer.token }
+  const heldBefore = engine.held() // undo leaves what the bridge before held back
   engine.pair(wrote.port, wrote.token)
   D.trying = { wrote, was }
-  const found = await recheckBridge(5000, undefined, mended || was?.token === answer.token ? undefined : () => { D.undo = toast(DOOR_TEXT.connected, '', { label: DOOR_TEXT.undo, stay: true, run: async () => { if (putBack(wrote, was)) { await sayOver(wrote.token, 'undone'); location.reload() } else toast(DOOR_TEXT.notUndone) } }) })
+  const found = await recheckBridge(5000, undefined, mended || was?.token === answer.token ? undefined : () => { D.undo = toast(DOOR_TEXT.connected, '', { label: DOOR_TEXT.undo, stay: true, run: async () => { if (putBack(wrote, was)) { if (heldBefore) engine.keepGate(); await sayOver(wrote.token, 'undone'); location.reload() } else toast(DOOR_TEXT.notUndone) } }) })
   D.trying = null
   if (found && engine.liveToken() === wrote.token) {
     if (await PROOF.connected(wrote.token)) { sayOver(D.old, 'renewed'); D.old = null }
@@ -2184,8 +2187,7 @@ async function doorNews (info) {
       h('button', { class: 'btn', type: 'button', data: { k: 'door-ok' }, onclick: () => { NOTE.watch?.close(); noteDone() } }, DOOR_TEXT.ok),
       h('button', { class: 'btn sec', type: 'button', data: { k: 'door-off' }, onclick: ev => refuseDoor(ev.currentTarget) }, DOOR_TEXT.off))))
   noteBox.hidden = false
-  NOTE.size ||= new ResizeObserver(() => { if (!noteBox.hidden) document.documentElement.style.setProperty('--head-h', $('header.top').offsetHeight + 8 + 'px') })
-  NOTE.size.observe($('header.top')) // the keyboard's focus lands below the taller head (style.css)
+  headSize()
   if (info.door.told === true) return // the bridge knows: only the answer is missing
   NOTE.watch = watchNotice({
     shows: () => inSight({ hidden: document.hidden, stands: noteStands(), box: noteBox.getBoundingClientRect(), width: innerWidth, height: innerHeight, at: (x, y) => noteBox.contains(document.elementFromPoint(x, y)) }),
@@ -2199,6 +2201,57 @@ function hideNote () {
   NOTE.size?.disconnect(); document.documentElement.style.removeProperty('--head-h')
   if (held) view.focus({ preventScroll: true })
 }
+// The keyboard's focus lands below the taller head (style.css)
+function headSize () {
+  NOTE.size ||= new ResizeObserver(() => { if (!noteBox.hidden || !gateBox.hidden) document.documentElement.style.setProperty('--head-h', $('header.top').offsetHeight + 8 + 'px') })
+  NOTE.size.observe($('header.top'))
+}
+// The bridge is away and held torrents to a VPN or a proxy, or stopped them (gate.js): this browser starts none itself, and
+// says so. Also beside a bridge from before that setting, where nothing else would say why plugins get no answer.
+const gateBox = $('#gate-note')
+function drawGateNote () {
+  const show = heldNote({ held: engine.held(), bridge: engine.mode === 'bridge', older: engine.knowsNoGate() })
+  if (show) headSize()
+  if ((gateBox.dataset.is || null) === show) return
+  if (show) gateBox.dataset.is = show; else delete gateBox.dataset.is
+  const inIt = gateBox.contains(document.activeElement)
+  gateBox.hidden = !show
+  const msg = h('p', {}) // the box itself is what is read out
+  gateBox.replaceChildren(...(show
+    ? [h('div', { class: 'in' },
+        h('div', { class: 'say' }, h('p', {}, show === 'older' ? GATE_TEXT.older : GATE_TEXT.silent), msg),
+        h('div', { class: 'acts' },
+          show === 'older' ? h('a', { class: 'btn', href: href.bridge(), data: { k: 'gate-update' } }, GATE_TEXT.update) : h('button', { class: 'btn', type: 'button', data: { k: 'gate-again' }, onclick: async ev => {
+            const b = ev.currentTarget
+            b.disabled = true; msg.textContent = 'Looking for the bridge…'
+            if (!await recheckBridge() && gateBox.contains(b)) { b.disabled = false; msg.textContent = ''; setTimeout(() => { msg.textContent = 'The bridge has not answered yet. Check that it is running; Mote keeps looking.' }); if (document.activeElement === document.body) b.focus() }
+          } }, GATE_TEXT.tryAgain),
+          !HOST && h('button', { class: 'btn sec', type: 'button', data: { k: 'gate-without' }, onclick: () => goWithout(show) }, GATE_TEXT.without)))]
+    : []))
+  if (!show && noteBox.hidden) { NOTE.size?.disconnect(); document.documentElement.style.removeProperty('--head-h') }
+  if (inIt && !show) view.focus({ preventScroll: true })
+}
+function goWithout (what) {
+  confirmBox(GATE_TEXT.without + '?', [h('p', {}, what === 'older' ? GATE_TEXT.withoutOlder : GATE_TEXT.withoutHere)], [{ label: GATE_TEXT.without, padNo: true, run: () => { engine.dropGate(); if (engine.mode !== 'bridge') route() } }])
+}
+engine.onGate(drawGateNote)
+// The bridge was heard to hold torrents while this browser had some of its own: they were ended, and what played from them ends too.
+engine.whenEnded(hashes => {
+  const mine = x => !!x && hashes.includes(x.hash)
+  const seen = mine(tv) || mine(S.play) || mine(S.opening) || hashes.some(hh => hh === S.cur || S.saving.has(hh) || handedHere.has(hh))
+  if (mine(tv)) closeTheater(true)
+  if (mine(S.play) || mine(S.opening)) stopAudio()
+  if (seen) toast(GATE_TEXT.ended, 'bad') // background reading ends without a word
+})
+// A plugin's request or picture, or a repository, asked for by this browser itself: never past a hold. A bridge that was
+// just found has not said yet whether it has one. What is under way when a hold is heard ends.
+const DIRECT = directSender({
+  known: async () => { if (engine.mode === 'bridge' && !C.state) await soon(refreshCache()) },
+  may: () => engine.mayGo('plugin'),
+  fetch: (url, init) => fetch(url, init)
+})
+const goDirect = DIRECT.send
+engine.onGate(() => { if (engine.held()) DIRECT.end() })
 function noteDone () { NOTE.done = NOTE.token; NOTE.store.drop(); hideNote() }
 // answered in another tab
 addEventListener('storage', e => { if (e.key === DOOR_NOTE && !e.newValue && !noteBox.hidden) { NOTE.done = NOTE.token; hideNote() } })
@@ -2358,7 +2411,7 @@ async function openTorrentFile (file) {
     lib.upsert(t.infoHash, { n: t.name || file.name.replace(/\.torrent$/i, ''), tr: libraryTrackers(lib.get(t.infoHash)?.tr, t.announce) })
     location.hash = '#/t/' + t.infoHash
   } catch (err) {
-    toast(/duplicate/i.test(err.message) ? 'That torrent is already open.' : 'Could not read torrent: ' + err.message, 'bad')
+    toast(/duplicate/i.test(err.message) ? 'That torrent is already open.' : err.held ? err.message : 'Could not read torrent: ' + err.message, 'bad')
   }
 }
 
@@ -4231,7 +4284,7 @@ function showTorrent (hash, idx) {
   lib.touch(hash)
   if (!same) renderTorrent()
   if (lib.get(hash)?.partial) lib.loadDetail(hash).then(e => { if (S.cur === hash && !e?.partial) renderTorrent() })
-  connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) { maybeAutoplay(t); peekTorrent(t) } } }).catch(err => toast('Could not start torrent: ' + (err.message || err), 'bad'))
+  connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) { maybeAutoplay(t); peekTorrent(t) } } }).catch(err => { if (!err.held) toast('Could not start torrent: ' + (err.message || err), 'bad') }) // held: the head says it (drawGateNote)
   if (idx != null) openFile(hash, idx)
   else { S.from = S.fromKey = null; if (S.video) closeTheater(false) }
 }
@@ -4537,7 +4590,7 @@ async function openFile (hash, idx, order) {
     t = await connect(hash)
     if (shown && tv === shown) { shown.t = t; shown.tAt = Date.now() }
     await whenReady(t)
-  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast(err.held ? err.message : 'Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   if (gone()) return abandon()
   if (replaced()) return
   const f = t.files[idx]
@@ -7536,7 +7589,7 @@ function pluginDeps () {
     now: Date.now,
     parse: (text, mime) => new DOMParser().parseFromString(text, mime),
     store: PL.store,
-    net: { bridge: () => engine.mode === 'bridge' && C.state?.fetch === true ? bridgePlugins.fetch : null, fetch: (u, i) => fetch(u, i) },
+    net: { bridge: () => engine.mode === 'bridge' && C.state?.fetch === true ? bridgePlugins.fetch : null, fetch: goDirect },
     lib: {
       get: hh => lib.get(hh),
       all: () => lib.all(),
@@ -7685,7 +7738,7 @@ function fillPluginImages (root, pid, store = PL.pictures, owner = null) {
   const hosts = PL.host?.get(pid)?.rec.granted.hosts || []
   const viaBridge = engine.mode === 'bridge' && C.state?.fetch === true
   const load = async url => {
-    const pic = await pictureAnswer(await (viaBridge ? bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts }) : fetch(url, IMAGE_FETCH)), { bridge: viaBridge }) // status and type first, then at most the limit is read
+    const pic = await pictureAnswer(await (viaBridge ? bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts }) : goDirect(url, IMAGE_FETCH)), { bridge: viaBridge }) // status and type first, then at most the limit is read
     return pic && URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
   }
   ;[...root.querySelectorAll('img[data-psrc]')].forEach((img, n) => {
@@ -8569,7 +8622,7 @@ async function repoFetch (url, max) {
     return bytes
   }
   let res
-  try { res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }) } catch { throw new Error(`could not reach ${new URL(url).host} (without the bridge the site must allow cross-origin requests)`) }
+  try { res = await (loop ? fetch : goDirect)(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }) } catch (e) { if (e.held) throw e; throw new Error(`could not reach ${new URL(url).host} (without the bridge the site must allow cross-origin requests)`, { cause: e }) }
   if (!res.ok) throw new Error(`${url.split('/').slice(-2).join('/')}: ${res.status}`)
   const { bytes, truncated } = await readCapped(res.body, max)
   if (truncated) throw new Error(`${url.split('/').pop()} is too large`)
