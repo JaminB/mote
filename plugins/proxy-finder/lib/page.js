@@ -25,7 +25,8 @@ function said (word, s, m) {
     case 'done': return s.counts.passed ? `Done. ${plural(s.counts.passed, 'proxy', 'proxies')} passed.` : 'None found this time. That is usual: few of the listed addresses work. Press again to try others.'
     case 'silent': return `Nobody answered at all. That is more likely this computer’s connection than theirs, so nothing counts against them. Try again in about ${plural(s.wait, 'minute')}.`
     case 'today': return `Every address on the lists was tried today already. ${s.wait && s.wait <= 60 ? `Try again in about ${plural(s.wait, 'minute')}.` : 'The lists change through the day: try again later, or tomorrow.'}`
-    case 'no-lists': return `The lists could not be read, so no address is known. Each is asked at most every ${m.lists.everyMinutes} minutes: try again in about ${plural(s.wait, 'minute')}.`
+    case 'no-lists': return `The lists could not be read, so no address is known. One that answered is asked again after ${m.lists.everyMinutes} minutes at the earliest. Try again in about ${plural(s.wait, 'minute')}.`
+    case 'no-answer': return `None of the lists answered. That is more likely this computer’s connection than theirs. Try again in about ${plural(s.wait, 'minute')}.`
     case 'limit': return 'The bridge is still busy with other tests. Try again in a moment.'
     case 'stopped': return 'Stopped.'
     case 'held': return 'No proxy can be tried now: torrents are stopped, wait for your choice of how they connect, or go through a VPN or a proxy. If Mote still asks for that choice, go on without for now, search here, then set the proxy you choose.'
@@ -97,7 +98,7 @@ function method (m, low = null) {
   return { type: 'stack', children: [
     { type: 'back', label: 'free proxies', action: { route: '' } },
     { type: 'heading', level: 1, text: 'how these are chosen' },
-    items('the lists', [`addresses come from: ${from('candidates')}`, `these only confirm them: ${from('confirms')}`, `each is read at most every ${m.lists.everyMinutes} minutes, whether it came or not, and only after a press`]),
+    items('the lists', [`addresses come from: ${from('candidates')}`, `these only confirm them: ${from('confirms')}`, `each is read at most every ${m.lists.everyMinutes} minutes, whatever it answered, and only after a press`, `one that gave no answer at all may be asked again after ${plural(m.lists.silentMinutes, 'minute')}`]),
     items('one press', [`up to ${m.round.size} addresses: first those that passed before, then those on ${m.round.onLists} lists or more, then others at random`, ...m.steps.map(s => DOES[s] || s)]),
     items('what you can choose', [
       `it passed ${plural(m.offer.passes, 'time')}, at least ${m.offer.minutesApart} minutes apart, reaching ${plural(m.check.sites, 'site')} of 2 each time`,

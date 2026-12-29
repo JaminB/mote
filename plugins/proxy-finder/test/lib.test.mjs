@@ -141,11 +141,11 @@ test('score and order go by the weights; steady needs enough tests', () => {
 test('the page about the method says the numbers of method.json, whatever they are', () => {
   const was = JSON.stringify(page.method(M))
   const other = less({
-    sources: M.sources.map(s => ({ ...s, name: 'list ' + s.id })), lists: { everyMinutes: 61 }, ports: { from: 1025 }, round: { size: 201, onLists: 3 }, check: { sites: 1 }, offer: { passes: 5, minutesApart: 11, kbit: 1500, hours: 25 },
+    sources: M.sources.map(s => ({ ...s, name: 'list ' + s.id })), lists: { everyMinutes: 61, silentMinutes: 2 }, ports: { from: 1025 }, round: { size: 201, onLists: 3 }, check: { sites: 1 }, offer: { passes: 5, minutesApart: 11, kbit: 1500, hours: 25 },
     again: { minutes: 13, rateMinutes: 62 }, score: { ...M.score, tests: 21, weights: { answered: 1, speed: 1, delay: 1, age: 2 } }, steady: { share: 0.7, tests: 6, kbit: 3500 }, drop: { misses: 3, silentMinutes: 14, restHours: 26, caughtDays: 31, forgetDays: 8 }
   })
   const now = JSON.stringify(page.method(other))
-  for (const s of ['list monosans, list proxyscrape', 'list iplocate, list proxifly', 'every 61 minutes', 'a port below 1025', '201 addresses', '3 lists or more', '5 times, at least 11 minutes apart', '1 site of 2', '1.5 Mbit/s', 'every 13 minutes', 'every 62', '70 % of 6 tests', '3.5 Mbit/s', '20 %: how often', '40 %: how long', '3 misses', '26 hours', 'not more than 25 hours ago', 'for 14 minutes', 'its last 21 tests', '31 days', '8 days']) {
+  for (const s of ['list monosans, list proxyscrape', 'list iplocate, list proxifly', 'every 61 minutes', 'asked again after 2 minutes', 'a port below 1025', '201 addresses', '3 lists or more', '5 times, at least 11 minutes apart', '1 site of 2', '1.5 Mbit/s', 'every 13 minutes', 'every 62', '70 % of 6 tests', '3.5 Mbit/s', '20 %: how often', '40 %: how long', '3 misses', '26 hours', 'not more than 25 hours ago', 'for 14 minutes', 'its last 21 tests', '31 days', '8 days']) {
     expect(now).toContain(s); expect(was).not.toContain(s)
   }
   expect(was).toContain('once the lists were read'); expect(JSON.stringify(page.method(M, 12))).toContain('On the lists read last: 12.')

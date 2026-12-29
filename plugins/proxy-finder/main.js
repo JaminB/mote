@@ -11,7 +11,7 @@ const page = require('./lib/page.js')
 const none = () => ({ tried: 0, answered: 0, caught: 0, passed: 0, today: 0 })
 // on: those that passed are being tried again by themselves; wait: minutes until another press is of use
 const s = { book: null, run: null, word: '', counts: none(), lists: [], low: null, on: false, wait: 0 }
-const read = {} // id -> { at: the last attempt, ok, list, low }, kept over a reload
+const read = {} // id -> { at: the last attempt, ok, none: no answer at all came, list, low }, kept over a reload
 const NOT_SENT = ['rests', 'held', 'not-now', 'not-allowed', 'busy']
 let loading = null
 let work = Promise.resolve() // one thing at a time
@@ -24,32 +24,34 @@ const wait = ms => new Promise(resolve => { setTimeout(resolve, ms) })
 const load = () => (loading = loading || (async () => {
   for (const src of m.sources) {
     const raw = await mote.storage.get('list:' + src.id).catch(() => null)
-    if (raw && Number.isFinite(raw.at) && raw.at <= Date.now()) read[src.id] = { at: raw.at, ok: raw.ok === true, ...parse(String(raw.text || ''), m.ports.from) }
+    if (raw && Number.isFinite(raw.at) && raw.at <= Date.now()) read[src.id] = { at: raw.at, ok: raw.ok === true, none: raw.none === true, ...parse(String(raw.text || ''), m.ports.from) }
   }
   s.book = open(await mote.storage.get('book').catch(() => null), m, Date.now())
 })())
 const keep = id => {
   const x = read[id]
   const text = [...x.list.map(a => a.host + ':' + a.port), ...x.low].join('\n')
-  return mote.storage.set('list:' + id, { at: x.at, ok: x.ok, text }).catch(() => {})
+  return mote.storage.set('list:' + id, { at: x.at, ok: x.ok, none: x.none, text }).catch(() => {})
 }
 const save = () => { tidy(s.book, m, Date.now()); return mote.storage.set('book', s.book).catch(() => {}) }
 
-/** Each list is asked once in its time, also when it did not come: the attempt is written down before it is made. */
+/** When a list may be asked again. One that never answered was not read, so it need not wait as long. */
+const nextRead = x => x.at + (x.none ? m.lists.silentMinutes : m.lists.everyMinutes) * MIN
+/** Each list is read once in its time, whatever it answered: the attempt is written down before it is made. */
 async function lists () {
   s.lists = []
   for (const src of m.sources) {
     const was = read[src.id]
-    if (was && Date.now() - was.at < m.lists.everyMinutes * MIN) { if (!was.ok) s.lists.push(src.name); continue }
-    read[src.id] = { list: [], low: [], ...was, at: Date.now(), ok: false }
+    if (was && Date.now() < nextRead(was)) { if (!was.ok) s.lists.push(src.name); continue }
+    const x = read[src.id] = { list: [], low: [], ...was, at: Date.now(), ok: false, none: false }
     await keep(src.id)
     try {
       const r = await mote.net.fetch({ url: src.url, as: 'text' })
       const got = r.status === 200 ? parse(r.body, m.ports.from) : { list: [] }
-      if (!got.list.length) throw new Error('nothing in it')
-      Object.assign(read[src.id], got, { ok: true })
-      await keep(src.id)
-    } catch { s.lists.push(src.name) }
+      if (got.list.length) Object.assign(x, got, { ok: true })
+    } catch (err) { x.none = ['failed', 'limit'].includes(err && err.code) } // any other word is about an answer, a redirect for example
+    await keep(src.id)
+    if (!x.ok) s.lists.push(src.name)
   }
   s.low = new Set(m.sources.filter(x => x.gives === 'candidates').flatMap(x => read[x.id].low)).size
   return merge(Object.fromEntries(Object.entries(read).map(([id, x]) => [id, x.list])), m.sources)
@@ -76,8 +78,8 @@ async function find (run, begun) {
   const { list, resting, until } = choose(s.book, m, merged, Date.now())
   s.counts.today = resting
   if (!list.length) {
-    s.wait = minutesTo(resting ? until : Math.min(...m.sources.map(x => read[x.id].at)) + m.lists.everyMinutes * MIN)
-    return resting ? 'today' : 'no-lists'
+    s.wait = minutesTo(resting ? until : Math.min(...m.sources.map(x => nextRead(read[x.id]))))
+    return resting ? 'today' : m.sources.every(x => read[x.id].none) ? 'no-answer' : 'no-lists'
   }
   run.of = list.length
   await refresh()

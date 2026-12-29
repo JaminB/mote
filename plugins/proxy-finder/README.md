@@ -10,7 +10,8 @@ record, or behaves otherwise later.
 
 Nothing before you press **find proxies**. Then:
 
-* `raw.githubusercontent.com` and `api.proxyscrape.com`, for the lists, each at most once an hour, also when it did not come;
+* `raw.githubusercontent.com` and `api.proxyscrape.com`, for the lists, each at most once an hour, whatever it answered. One that gave no answer at all, because
+  you are offline for example, can be asked again a minute later;
 * through your bridge, the listed addresses, at most 200 a press. From that press on, those that passed are
   tried again every 10 minutes for as long as Mote stays open;
 * `mote.watch` and `one.one.one.one`, only through a proxy that is being tried.

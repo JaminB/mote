@@ -16,7 +16,7 @@ const pass = async ms => { for (let t = 0; t < ms; t += 5000) { vi.advanceTimers
 
 const SITES = { 'raw.githubusercontent.com/monosans': 'monosans', 'api.proxyscrape.com': 'proxyscrape', 'raw.githubusercontent.com/iplocate': 'iplocate', 'raw.githubusercontent.com/proxifly': 'proxifly' }
 async function world ({ says = () => ({ is: 'no-answer' }), gate = { can: { test: true }, editable: true }, answer = 'set', lists = true, kept = new Map() } = {}) {
-  const w = { calls: [], read: [], asked: [], says, gate, lists, slow: 0 }
+  const w = { calls: [], read: [], asked: [], says, gate, lists, slow: 0, offline: false }
   const activation = createActivation({ now: () => Date.now() })
   const deps = fakeDeps({ activation, now: () => Date.now() })
   // what the plugin kept, for a second world as after a reload
@@ -24,8 +24,9 @@ async function world ({ says = () => ({ is: 'no-answer' }), gate = { can: { test
   deps.net.fetch = async url => {
     const id = Object.entries(SITES).find(([k]) => String(url).includes(k))[1]
     w.read.push(id)
-    if (w.lists !== true && !w.lists.includes(id)) throw new Error('gone')
-    const r = new Response(readFileSync(DIR + '/fixtures/' + id + '.txt', 'utf8'), { headers: { 'content-type': 'text/plain' } })
+    if (w.offline) throw new TypeError('Failed to fetch')
+    const gone = w.lists !== true && !w.lists.includes(id)
+    const r = new Response(gone ? 'no' : readFileSync(DIR + '/fixtures/' + id + '.txt', 'utf8'), { status: gone ? 403 : 200, headers: { 'content-type': 'text/plain' } })
     Object.defineProperty(r, 'url', { value: String(url) })
     return r
   }
@@ -86,7 +87,7 @@ test('a press while it tests by itself goes before that test, and never says tha
   const t = await w.text(); expect(t).toContain('Done. 1 proxy passed.'); expect(t).toContain('use this'); expect(t).not.toContain('did not answer'); w.close()
 })
 
-test('each list is asked once an hour at most, also one that did not come, and also after a reload', async () => {
+test('each list is asked once an hour at most, also one that refused, and also after a reload', async () => {
   const kept = new Map()
   const w = await world({ says: one, lists: ['monosans'], kept })
   for (let i = 0; i < 3; i++) { await w.press('find'); await pass(MIN) }
@@ -98,7 +99,23 @@ test('each list is asked once an hour at most, also one that did not come, and a
   await pass(58 * MIN); await again.press('find'); await pass(MIN)
   expect(again.read).toEqual(['monosans', 'proxyscrape', 'iplocate', 'proxifly']); expect(await again.text()).not.toContain('Not read'); again.close()
   const none = await world({ lists: [] }); await none.press('find'); await pass(20 * MIN); await none.press('find'); await pass(MIN)
-  expect(none.read).toHaveLength(4); expect(await none.text()).toContain('try again in about 40 minutes'); none.close()
+  expect(none.read).toHaveLength(4); expect(await none.text()).toContain('Try again in about 40 minutes'); none.close()
+})
+
+test('a list that gave no answer at all was not read: a minute later a press asks it again', async () => {
+  const kept = new Map()
+  const w = await world({ says: one, kept }); w.offline = true
+  await w.press('find'); await pass(5000)
+  expect(w.read).toHaveLength(4); expect(await w.text()).toContain('None of the lists answered'); expect(await w.text()).toContain('Try again in about 1 minute.')
+  await w.press('find'); await pass(5000); expect(w.read).toHaveLength(4) // not at once
+  w.close(); await pass(MIN)
+  const on = await world({ says: one, kept, lists: ['monosans'] }) // also after a reload
+  await on.press('find'); await pass(MIN); expect(on.read).toHaveLength(4); expect(await on.text()).toContain('1 passed')
+  await pass(5 * MIN); await on.press('find'); await pass(MIN); expect(on.read).toHaveLength(4) // a refusal is an answer
+  // offline an hour later: what was read stays, and only then the minute counts again
+  await pass(60 * MIN); on.offline = true; await on.press('find'); await pass(MIN); expect(on.read).toHaveLength(8)
+  expect(await on.text()).toContain('Not read this time: monosans'); expect(await on.text()).toContain('38 tried today already')
+  on.offline = false; await pass(MIN); await on.press('find'); await pass(MIN); expect(on.read).toHaveLength(12); on.close()
 })
 
 test('while this computer is offline nothing is lost, and nothing waits a day', async () => {

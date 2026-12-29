@@ -5,7 +5,7 @@
     { "id": "iplocate", "name": "iplocate/free-proxy-list", "gives": "confirms", "url": "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks5.txt" },
     { "id": "proxifly", "name": "proxifly/free-proxy-list", "gives": "confirms", "url": "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks5/data.txt" }
   ],
-  "lists": { "everyMinutes": 60 },
+  "lists": { "everyMinutes": 60, "silentMinutes": 1 },
   "ports": { "from": 1024 },
   "round": { "size": 200, "onLists": 2 },
   "steps": ["greet", "check", "rate"],
