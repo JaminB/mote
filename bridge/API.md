@@ -1301,7 +1301,7 @@ directory.
 Added in 0.11. A network is a place other than BitTorrent that files come from: persons who hold lists, or a server. The bridge has
 one part that does all the work (`bridge/src/net/`) and one driver for each network, which knows how that network talks and nothing
 else. **No released bridge has a driver yet**: `networks` in `GET /bridge` is `[]`, `GET /net` and `GET /net/drivers` answer empty lists, and
-nothing below can be turned on.
+every other route under `/net/` answers `404` `no-driver`. What a bridge with a network left in the cache is still shown, read, kept, counted and deleted by the routes of `/t/{h}`.
 
 Everything goes out through [the gate](#the-gate) and by no other way. While it is closed nothing is opened, streams that were open end at
 once, and the gate's change wakes a network, never a timer. A network cannot go through a proxy yet, nor be tied to a VPN: with either set it stays `stopped`.
