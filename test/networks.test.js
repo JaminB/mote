@@ -94,7 +94,7 @@ describe('the sentences', () => {
   })
   it('on the other screens, with what only that moment knows', () => {
     expect(sentencesAt('signin', EXAMPLE)).toHaveLength(14); expect(sentencesAt('signin', SHELF)).toEqual(['Whoever runs Shelf can see your address, what you search and what you fetch.'])
-    expect(sentencesAt('signin', { ...EXAMPLE, rules: null, unusedNameDays: 1 }).join()).toMatch(/rules of its own\. Those.*for 1 day is given up/)
+    expect(sentencesAt('signin', { ...EXAMPLE, rules: null, unusedNameDays: 1 }).join()).toMatch(/rules of its own and can refuse Mote.*for 1 day is given up/)
     expect(sentencesAt('typed', EXAMPLE)).toEqual(['If this name is new, it is made now.'])
     expect(sentencesAt('fresh', { ...EXAMPLE, madeUpNames: 'against' })).toHaveLength(1)
     expect(sentencesAt('list', EXAMPLE, { who: 'somebody', you: 'myname' })).toEqual(['somebody can see that myname looked at this list.'])

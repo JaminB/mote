@@ -9628,8 +9628,9 @@ function netSignIn (id) {
   const field = (label, name, more) => { const el = h('input', { name, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', data: { pad: 'no' }, ...more }); return [el, h('label', { class: 'field' }, h('span', {}, label), el)] }
   const [user, userRow] = field(NETSET_TEXT.name, 'net-user', { maxlength: f.nameForm?.max ?? 255, oninput: () => { typed = true } })
   const [pass, passRow] = field(NETSET_TEXT.pass, 'net-pass', { type: 'password', autocomplete: 'new-password' })
-  const msg = h('p', { class: 'small gate-msg', role: 'status' }); const ways = h('p', { class: 'uact' }); const notes = h('div', {})
-  const other = h('p', { class: 'small' }, h('button', { class: 'link', type: 'button', onclick: () => propose(true) }, NETSET_TEXT.otherName))
+  const msg = h('p', { class: 'small gate-msg', role: 'status' }); const ways = h('p', { class: 'uact' }); const notes = h('div', {}); const its = h('ul', {})
+  const other = h('button', { class: 'link', type: 'button', onclick: () => propose(true) }, NETSET_TEXT.otherName)
+  const line = t => h('p', { class: 'small' }, t); const fold = (more, ul = h('ul', {})) => { ul.replaceChildren(...more.lines.map(t => h('li', {}, t))); return h('details', {}, h('summary', {}, more.label), ul) }
   const press = h('button', { class: 'btn sm', type: 'button', data: { k: 'net-go' }, onclick: ev => go(ev) }, m.press)
   const say = (text, bad = false, acts = []) => {
     msg.classList.toggle('bad', bad); setText(msg, text)
@@ -9649,9 +9650,11 @@ function netSignIn (id) {
     if (got.user) { if (asked || !typed) { user.value = got.user; typed = false } } else say(got.text, asked)
   }
   function draw () {
-    userRow.hidden = !kind || kind === 'fresh'; passRow.hidden = kind !== 'own'; other.hidden = kind !== 'kept'
+    userRow.hidden = !kind || kind === 'fresh'; passRow.hidden = kind !== 'own'
     if (kind !== 'own') pass.value = ''
-    notes.replaceChildren(...(m.kinds.find(k => k.id === kind)?.notes || []).map(t => h('p', { class: 'small' }, t)))
+    const k = m.kinds.find(k => k.id === kind); if (!k) return
+    notes.replaceChildren(...k.notes.map((t, i) => h('p', { class: 'small' }, t, i === 0 && kind === 'kept' && [' ', other])), ...(kind === 'kept' && !k.notes.length ? [h('p', { class: 'small' }, other)] : []))
+    its.replaceChildren(...[...k.more, ...m.more.lines].map(t => h('li', {}, t)))
   }
   function choose (k) {
     if (busy) return draw()
@@ -9692,12 +9695,12 @@ function netSignIn (id) {
     box.querySelector('button').focus()
   }
   const box = h('div', { class: 'gate-sheet netform', data: { pad: 'no' }, onkeydown: ev => { if (ev.key === 'Enter' && !ev.repeat && ev.target.matches('input:not([type=radio])')) { ev.preventDefault(); go() } } },
-    h('h3', { id: 'net-sheet-h' }, m.title), m.lead.map(t => h('p', { class: 'small' }, t)),
+    h('h3', { id: 'net-sheet-h' }, m.title), m.lead.map(line),
     m.kinds.length > 1 && h('fieldset', { class: 'ways', 'aria-label': NETSET_TEXT.account }, m.kinds.map(k => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'net-kind', value: k.id, checked: k.id === kind || null, onchange: () => choose(k.id) }), h('span', {}, k.label, k.text && h('small', {}, k.text))))),
-    kind && [userRow, passRow, other], msg, ways, notes,
-    m.share && h('div', { class: 'give' }, h('label', { class: 'opt', for: 'net-share' }, give, m.share.label), h('div', { id: 'net-share-n' }, sum, m.share.lines.map(t => h('p', { class: 'small' }, t)))),
-    [...m.foot, m.nothing].filter(Boolean).map(t => h('p', { class: 'small' }, t)),
-    m.more && h('details', {}, h('summary', {}, m.more.label), h('ul', {}, m.more.lines.map(t => h('li', {}, t)))),
+    kind && [userRow, passRow], msg, ways, notes,
+    m.share && h('div', { class: 'give' }, h('label', { class: 'opt', for: 'net-share' }, give, m.share.label), h('div', { id: 'net-share-n' }, sum, m.share.lines.map(line), line(m.share.right)), fold(m.share.more)),
+    [...m.near, m.nothing].filter(Boolean).map(line),
+    m.more && fold(m.more, its),
     h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), press)))
   draw()
   const close = netSheetOpen(id, box, { login: !!kind, follow, closed: () => { open = false; pass.value = '' } })

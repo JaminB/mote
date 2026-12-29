@@ -88,7 +88,9 @@ export const NETSET_TEXT = {
   freshLine: 'After a restart you lose your place in every line there.',
   nothingShared: 'Nothing of yours is shared: this network cannot fetch from you.',
   shareTick: kinds => `Share my ${kinds} there`,
-  shareWhat: 'What you kept and what is in the cache goes on the list, also a song you only tried once. What you keep or play later joins it.',
+  shareWhat: 'It is what you kept and what is in the cache, also songs you only tried once.',
+  shareLater: 'What you keep or play later joins the list by itself.',
+  shareMore: 'more about sharing',
   shareNever: 'Only whole files, and never anything from a private torrent.',
   shareApart: 'The setting for sending torrents changes nothing here.',
   shareRight: 'You are responsible for having the right to share what you share.',
@@ -101,8 +103,8 @@ export const NETSET_TEXT = {
   leftUnread: 'The bridge cannot read now what you left out of sharing, so nothing is shared until it can.',
   leftLost: 'The list of what you left out of sharing is damaged, so nothing is shared. If you go on, everything counts as not left out, and you have to leave it out again.',
   looked: 'share without that list',
-  more: name => `what ${name} and the others there can see`,
-  keeps: 'The bridge keeps the login on this computer, as plain text. This page forgets the password as soon as it is sent.',
+  more: 'your name there, and what others see',
+  keeps: 'The bridge keeps the login on this computer, as plain text. This page forgets a password as soon as it is sent.',
   asking: 'Asking the bridge…',
   typeName: 'Type a name.',
   typePass: 'Type the password.',
@@ -224,32 +226,35 @@ export function netRow (n, at) {
 const SEEN = ['persons', 'operatorSees', 'othersSee', 'searchesSeen', 'sharersFirst', 'noReset', 'unused']
 /**
  * What the screen says before a sign-in, or before a network without an account is turned on: all from the bridge's facts.
- * -> { title, kinds: [{ id, label, text, notes }], lead, foot, more: { label, lines } | null, press, nothing }
+ * In sight is what has to be known before the press, in few lines; the rest is said in full under two folds (`more`).
+ * -> { title, kinds: [{ id, label, text, notes: in sight, more: in the fold }], lead, near, more: { label, lines } | null, press, nothing,
+ *      share: { label, on, lines, right, more: { label, lines } } | null }
  */
 export function signInModel (n) {
   const f = n.facts
   const said = saidAt('signin', f)
   const pick = ids => said.filter(s => ids.includes(s.id)).map(s => s.text)
   const lead = pick(['rules', 'more'])
-  if (f.account === 'none') return { title: n.name, kinds: [], lead: [...lead, ...pick(SEEN)], foot: pick(['addressSeen', 'wayReads']), nothing: T.nothingShared, more: null, press: T.turnOn }
+  if (f.account === 'none') return { title: n.name, kinds: [], lead: [...lead, ...pick(SEEN)], near: pick(['addressSeen', 'wayReads']), nothing: T.nothingShared, more: null, press: T.turnOn }
   const kinds = kindsOf(f)
   const gives = f.can.includes('share')
   const fresh = saidAt('fresh', f).map(s => s.text)
   const notes = {
-    kept: [...pick(['nameSeen', 'newName']), ...fresh],
-    fresh: [T.freshSays, ...fresh, f.seen.others.includes('address') && T.freshAddress, f.line && T.freshLine].filter(Boolean),
-    own: [...pick(['nameSeen']), ...saidAt('typed', f).map(s => s.text), ...pick(['password']), T.keeps]
+    kept: [[...pick(['nameSeen']), ...fresh], [...pick(['newName']), T.keeps]],
+    fresh: [fresh, [T.freshSays, f.seen.others.includes('address') && T.freshAddress, f.line && T.freshLine].filter(Boolean)],
+    own: [pick(['password']), [...pick(['nameSeen']), T.keeps]]
   }
-  const lines = pick(SEEN)
+  const typed = saidAt('typed', f).map(s => s.text).join(' ')
+  const near = [f.seen.others.includes('address') && 'others there see your address', f.clearData && 'whoever carries your connection can read your searches'].filter(Boolean).join(', and ')
   return {
     title: n.name,
-    kinds: kinds.map(id => ({ id, label: T.ways[id][0], text: T.ways[id][1], notes: notes[id] })),
+    kinds: kinds.map(id => ({ id, label: T.ways[id][0], text: T.ways[id][1] || typed, notes: notes[id][0], more: notes[id][1] })),
     lead,
-    foot: pick(['addressSeen', 'wayReads']),
+    near: near ? [near[0].toUpperCase() + near.slice(1) + '.'] : [],
     nothing: gives ? null : T.nothingShared,
     // on when nothing was chosen before; else as the owner left it
-    share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : true, lines: [...pick(['shareNow']), T.shareWhat, T.shareNever, T.shareApart, T.shareRight] } : null,
-    more: lines.length ? { label: T.more(n.name), lines } : null,
+    share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : true, lines: [...pick(['shareNow']), T.shareWhat], right: T.shareRight, more: { label: T.shareMore, lines: [T.shareLater, T.shareNever, T.shareApart] } } : null,
+    more: { label: T.more, lines: pick(['addressSeen', 'wayReads', ...SEEN]) },
     press: gives ? T.signInShare : T.signIn,
     pressNot: T.signInNot
   }

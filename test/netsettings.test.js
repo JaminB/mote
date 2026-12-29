@@ -117,14 +117,24 @@ describe('a row', () => {
 })
 
 describe('the sign-in screen', () => {
-  const said = m => [...m.lead, ...m.foot, m.nothing, ...(m.more?.lines || []), ...(m.share?.lines || []), ...m.kinds.flatMap(k => k.notes)]
+  const said = m => [...m.lead, ...m.near, m.nothing, ...(m.more?.lines || []), ...(m.share ? [...m.share.lines, m.share.right, ...m.share.more.lines] : []), ...m.kinds.flatMap(k => [k.text, ...k.notes, ...k.more])]
   it('three kinds, with what each means', () => {
     const m = signInModel(net())
     expect(m.kinds.map(k => k.id)).toEqual(['kept', 'fresh', 'own']); expect(m.press).toBe('sign in and share')
-    expect(m.kinds[1].notes).toEqual([T.freshSays, T.freshAddress, T.freshLine])
-    expect(m.kinds[2].notes.join(' ')).toMatch(/unencrypted/)
+    expect(m.kinds[1]).toMatchObject({ notes: [], more: [T.freshSays, T.freshAddress, T.freshLine] })
+    expect(m.kinds[2].notes.join(' ')).toMatch(/unencrypted/); expect(m.kinds[2].text).toBe('If this name is new, it is made now.')
     expect(kindsOf({ ...EXAMPLE, newEachStart: false })).toEqual(['kept', 'own']); expect(kindsOf({ ...EXAMPLE, firstSignInMakesAccount: false })).toEqual(['own']); expect(kindsOf({ ...EXAMPLE, nameForm: null })).toEqual(['kept', 'own'])
     expect(firstKind(net())).toBe('kept'); expect(firstKind(net({ account: { kind: 'own', user: 'x' } }))).toBe('own'); expect(firstKind({ ...net(), now: null })).toBe('kept')
+  })
+  it('is short: what must be known before the press is in sight, in few lines, and the rest is under two folds', () => {
+    const m = signInModel(net({ account: null }))
+    for (const k of m.kinds) {
+      const inSight = [...m.lead, ...k.notes, ...m.share.lines, m.share.right, ...m.near]
+      expect(inSight.length).toBeLessThanOrEqual(6); expect(inSight).toEqual(expect.arrayContaining([T.shareWhat, T.shareRight, 'Others there see your address, and whoever carries your connection can read your searches.']))
+    }
+    expect(m.kinds[0].notes).toEqual(['Everyone there sees this name, so do not use your own.'])
+    expect(signInModel(net({}, { ...EXAMPLE, clearData: false })).near).toEqual(['Others there see your address.']); expect(signInModel(net({}, { ...EXAMPLE, clearData: false, seen: { operator: [], others: [] } })).near).toEqual([])
+    expect(signInModel(net({}, { ...EXAMPLE, madeUpNames: 'against' })).kinds.map(k => k.notes.some(t => /made-up/.test(t)))).toEqual([true, true, false])
   })
   it('leaves out no sentence that is true', () => {
     const f = { ...EXAMPLE, more: true, madeUpNames: 'against' }
@@ -137,7 +147,6 @@ describe('the sign-in screen', () => {
   it('a network without an account: what it sees, and one button', () => {
     const m = signInModel(net({}, SHELF))
     expect(m).toMatchObject({ kinds: [], more: null, press: 'turn on' }); expect(m.lead).toEqual(sentencesAt('signin', SHELF))
-    expect(signInModel(net({}, { ...EXAMPLE, seen: { operator: [], others: [] }, sources: 'servers', sharersFirst: false, passwordReset: true, unusedNameDays: null })).more).toBe(null)
   })
   it('the body, with what the bridge takes and nothing else', () => {
     expect(loginBody('fresh', { user: 'x', pass: 'y' }, EXAMPLE)).toEqual({ body: { kind: 'fresh', share: false } })
@@ -146,7 +155,7 @@ describe('the sign-in screen', () => {
   })
   it('sharing: said before the sign-in, on by itself, and as it was left after that', () => {
     const m = signInModel(net({ account: null })).share
-    expect(m).toMatchObject({ on: true, label: 'Share my music there' }); expect(m.lines).toEqual([saidAt('signin', EXAMPLE).find(s => s.id === 'shareNow').text, T.shareWhat, T.shareNever, T.shareApart, T.shareRight])
+    expect(m).toMatchObject({ on: true, label: 'Share my music there' }); expect(m.lines).toEqual(['Anyone on Example can then see the list and fetch the files.', T.shareWhat]); expect(m.more.lines).toEqual([T.shareLater, T.shareNever, T.shareApart])
     expect(T.shareWhat).toMatch(/only tried once/); expect(T.shareNever).toMatch(/private torrent/)
     expect(signInModel(net()).share.on).toBe(false); expect(signInModel(net({ share: { on: true } })).share.on).toBe(true)
     for (const k of ['kept', 'fresh', 'own']) { const typed = { user: 'example-name', pass: 'x' }; expect(loginBody(k, typed, EXAMPLE, true).body.share).toBe(true); expect(loginBody(k, typed, EXAMPLE).body.share).toBe(false); expect(loginBody(k, typed, { ...EXAMPLE, can: ['search'] }, true).body.share).toBe(false) }
