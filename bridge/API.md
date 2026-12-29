@@ -1596,7 +1596,7 @@ tracker list, lists from other Motes, lending to them, taking pieces from them a
 | `{"stop": true}` | stop. It closes at once, also while an earlier change is still being written, and is saved then |
 | `{"stop": false}` | go on. It lifts the stop and no other hold |
 | `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable`: what could not be read is given up with it, a stop too, so torrents start again |
-| `{"vpn": {"id": "a1"}}` | only through this connection, of `offer`. It is looked at first (at most 3 s), then it closes and is saved. Last a name is looked up through it (at most 10 s): the answer's `names` is `none` if no server answers there, and it is held to all the same |
+| `{"vpn": {"id": "a1"}}` | only through this connection, of `offer`; the stop stays. It is looked at first (at most 3 s), then it closes and is saved. What could not be read is read once more before it, and given up only if it still cannot be. Last a name is looked up through it (at most 10 s): the answer's `names` is `none` if no server answers there, and it is held to all the same |
 | `{"hint": false}` | the advice was answered |
 | `{"proxy": {"host", "port", "user"?, "pass"?}, "by"}` | this proxy: tried out, then stored (below) |
 | `{"again": true}` | **check again**, of a proxy that was caught; `state` says what came of it |
