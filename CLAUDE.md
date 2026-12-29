@@ -516,6 +516,8 @@ js/networks.js  networks beside torrents, the page's side: the bridge's facts ch
 js/netsettings.js  networks in the settings: a row for each that appears (`netRow`), the sign-in's three kinds of account and its request's body, a sent sign-in's outcome (`since` tells
                 it from the account before), the bridge's refusals in words and what leads on from each, the account's sheet, the one mark in the header. app.js draws it (`NS`, `netSection`, `netSignIn`, `netAccount`). A password is in the field, the
                 request's body and the element that shows it, and nowhere else (tested)
+js/sharing.js   what I share: the names the bridge is told of the library's music (`namesOf`, `nameCalls`), the list by artist and album with the reason
+                beside each (`shareList`), the calls for leaving out and sharing again (`callsFor`), how it stands (`headOf`). app.js draws it (`SH`, `shareView`) (tested)
 js/copies.js    the rows of a network search as albums and songs: which copy is which person's, its quality from the file's own facts, the order
                 they are picked in, the words for why (pure; nothing shows it yet) (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,
@@ -1000,7 +1002,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   through free proxies was not measured. That a proxy passed twice says nothing about what it does later or writes down.
 * **The bridge's link in a paired browser** (`pairlink.js`): what it decides is tested; that `app.js` asks, saves and connects by it was looked at in
   headless Chrome and Edge with two stand-in bridges, by hand, never with two real ones.
-* **Networks in the settings** (`netsettings.js`): decisions are tested; the rows, the sign-in, the account and the mark were looked at in headless Chrome at 1280 and 390 px with a stand-in bridge (`test/network-bridge.js`) only,
+* **Networks in the settings and what I share** (`netsettings.js`, `sharing.js`): decisions are tested; the rows, the sign-in, the account, the mark and the list were looked at in headless Chrome at 1280 and 390 px with a stand-in bridge (`test/network-bridge.js`) only,
   never with a real bridge or network. A bridge that keeps no settings (`--no-cache`) says that the gate is not to be changed there, which the page takes for another computer: no sign-in is offered beside it.
 * **The page's part of the door** was run in headless Chrome and Edge with a stand-in bridge and door, the built files handed to the
   browser as mote.watch, and on 2026-12-28 by hand with a real bridge in Chrome 159 and Edge 159 on Windows (all seven steps passed). Both are run by hand; the wiring in `app.js` (what the notice asks, what a press leads to) is covered by nothing in CI. Never on Linux with a real bridge, in Firefox or Safari, or with two accounts on one computer. Whether asking three ports at once raises one question or three was not measured. A paired page

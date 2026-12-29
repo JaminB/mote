@@ -41,6 +41,9 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     accounts,
     more,
     sum: { albums: 2, songs: 21, bytes: 600000000, left: 0, why: null }, // GET /net/{id}/shared/summary
+    shared: [], // GET /net/{id}/shared: { h, i, as, length, state }; what a test puts here is what is there
+    leftArtists: new Set(),
+    names: {}, // what the page told, by item
     own: true, // the page is on the bridge's own computer
     accept: 'ready', // or 'connecting', or [state, more]
     /** The network answers, or its state changes: `since` goes on. */
@@ -123,6 +126,22 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         }
         return { status: 200, json: structuredClone(item) }
       }
+      if (one === 'shared') {
+        const three = url.pathname.split('/')[4]
+        if (two === 'names') { Object.assign(b.names, body); return { status: 200, json: { taken: Object.keys(body).length, saved: true } } }
+        if (two === 'looked') { b.sum.why = null; return { status: 204, json: null } }
+        if (body.share === true && !b.own) return no(403, 'not-this-computer')
+        const by = r => b.names[r.h]?.artist
+        if (two === 'artist') {
+          if (body.share) b.leftArtists.delete(body.artist); else b.leftArtists.add(body.artist)
+          for (const r of b.shared) if (by(r) === body.artist && ['shared', 'left'].includes(r.state) && !r.alone) r.state = body.share ? 'shared' : 'left'
+          return { status: 200, json: { saved: true } }
+        }
+        const meant = b.shared.filter(r => r.h === two && (three === undefined || r.i === +three))
+        if (body.share && meant.some(r => b.leftArtists.has(by(r)))) return no(409, 'artist-left')
+        for (const r of meant) if (['shared', 'left'].includes(r.state)) { r.state = body.share ? 'shared' : 'left'; r.alone = !body.share }
+        return { status: 200, json: { saved: true } }
+      }
       const net = drivers.find(d => d.id === one)
       if (!net) return no(404, 'no-driver')
       if (two === 'search') {
@@ -139,6 +158,10 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         if (typeof body.share === 'boolean') { if (!accounts.has(one)) return no(409, 'signed-out'); accounts.get(one).share = body.share }
         if (typeof body.on === 'boolean') b.turn(one, !body.on ? 'off' : net.account !== 'none' && !accounts.has(one) ? 'signed-out' : 'ready')
         return { status: 200, json: b.net().networks.find(n => n.id === one) }
+      }
+      if (two === 'shared' && !url.pathname.endsWith('/summary')) {
+        const from = +(url.searchParams.get('after') || 0); const to = from + +url.searchParams.get('limit')
+        return { status: 200, json: { items: b.shared.slice(from, to).map(({ h, i, as, length, state }) => ({ h, i, as, length, state })), next: to < b.shared.length ? String(to) : null } }
       }
       if (two === 'shared') return net.shares.length ? { status: 200, json: b.sum } : no(400, 'share')
       if (two === 'signin') { if (['off', 'signed-out', 'stopped'].includes(states.get(one))) return no(409, states.get(one)); b.turn(one, 'ready'); return { status: 202, json: { state: 'connecting' } } }
@@ -175,6 +198,11 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     show: id => call('POST', `/net/${id}/account/show`),
     share: (id, on) => call('PUT', `/net/${id}`, { share: on }),
     sum: id => call('GET', `/net/${id}/shared/summary`),
+    looked: () => call('POST', '/net/shared/looked'),
+    shared: (id, after = '', limit = 500) => call('GET', `/net/${id}/shared?after=${after}&limit=${limit}`),
+    leave: (at, share) => call('PUT', '/net/shared/' + at.join('/'), { share }),
+    leaveArtist: (artist, share) => call('PUT', '/net/shared/artist', { artist, share }),
+    names: body => call('PUT', '/net/shared/names', body),
     again: id => call('POST', `/net/${id}/signin`),
     forget: id => call('DELETE', `/net/${id}/account`),
     search: (id, body) => call('POST', `/net/${id}/search`, body),

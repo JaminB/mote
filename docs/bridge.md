@@ -152,6 +152,19 @@ Where others can fetch from you, the screen has a tick for sharing your music th
 
 **stop sharing** in the network's row ends it there, and **share my music** begins it again. You stay signed in either way.
 
+### What I share
+
+**music**, **what i share** is the one list for all networks. It is there while a plugin names a network that can fetch from you.
+
+- At the top: whether your music is shared, how many albums and songs that is, and with whom. **stop sharing** ends it on every network. With more than one network, each has a switch of its own.
+- Below, artist by artist, each album says how many of its songs are shared, or why not: you left it out, it is not whole yet, it is from a private torrent, its torrent uses a tracker that is not on a public list, Mote cannot tell where it came from, or another Mote asked for it and you have neither played nor kept it.
+- **leave out** takes an artist, an album or a song off the list of every network at once. Music by that artist that comes later stays out too. **share again** puts it back, only on the computer the bridge runs on. Putting back one album of an artist you left out shares later music by that artist again; the others that are here stay out.
+- **the list as others read it** shows the names others see. Mote makes them from what your library says (artist, album, year, song), never from a torrent's name or a place on your disk.
+
+Your browser tells the bridge what of your library is music and how it is called, and audiobooks are not music. Music that arrives while no browser is open is shared once one was.
+
+### Your account there
+
 - **sign out** or **turn off** ends it at once. The account stays, and **sign in** in the row brings it back.
 - **account** shows the name. **show the password** is there for a name that Mote made the password for; it hides again after half a minute, and when you close the screen or go to another tab. **use another account** opens the sign-in again. **forget this account** deletes the login from this computer. The account itself stays at the network.
 - While a sign-in waits for its answer, **cancel** ends it. The network may have got the login before that.

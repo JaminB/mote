@@ -668,6 +668,11 @@ export const networks = {
   share: (id, on) => pcall(`/net/${id}`, jbody('PUT', { share: on })),
   sum: id => pcall(`/net/${id}/shared/summary`),
   looked: () => pcall('/net/shared/looked', { method: 'POST' }),
+  // what I share (js/sharing.js): every file of music here with why it is shared or not; an item [h], a file [h, i] or an artist left out or put back
+  shared: (id, after = '', limit = 500) => pcall(`/net/${id}/shared?after=${encodeURIComponent(after)}&limit=${limit}`),
+  leave: (at, share) => pcall('/net/shared/' + at.join('/'), jbody('PUT', { share })),
+  leaveArtist: (artist, share) => pcall('/net/shared/artist', jbody('PUT', { artist, share })),
+  names: body => pcall('/net/shared/names', jbody('PUT', body)),
   forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' }),
   // for: the key of the plugin whose handles they are (js/plugin-networks.js); left out for the owner's own screens
   search: (id, body) => pcall(`/net/${id}/search`, jbody('POST', body)),

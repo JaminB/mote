@@ -180,7 +180,7 @@ export const subLabel = s => [s.lang || 'unknown', s.forced && 'forced', s.sdh &
 export const TABS = {
   movies: ['all', 'unwatched', 'collections', 'other', 'look', 'nf'],
   shows: ['all', 'unwatched', 'look', 'nf'],
-  music: ['artists', 'albums', 'playlists', 'look', 'nf'],
+  music: ['artists', 'albums', 'playlists', 'share', 'look', 'nf'],
   audiobooks: ['all', 'authors', 'series', 'unfinished', 'look', 'nf']
 }
 const VIEW_SORTS = {
