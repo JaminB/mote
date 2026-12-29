@@ -377,7 +377,9 @@ export const live = hash => (cfg?.alive && latest.get(hash)) || null // nothing 
 async function call (path, init) {
   if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
   return answer(init, async (init, beat) => {
-    const r = await fetch(cfg.base + path, init)
+    // no-store: while one request is under way Chrome's cache holds back every other to the same address, so a stop would wait for a
+    // proxy that is being tried. Nothing here is answered from the cache.
+    const r = await fetch(cfg.base + path, { cache: 'no-store', ...init })
     if (!r.ok) throw Object.assign(new Error((await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
     return r.status === 204 ? null : parsed(await whole(r, beat))
   })

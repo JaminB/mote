@@ -217,6 +217,7 @@ export const GATE_TEXT = {
   proxyAuth: 'The proxy in use has a login. Type it again if it is still needed.',
   proxyTrying: 'Trying the proxy. This can take up to 45 seconds.',
   callOff: 'do not use it',
+  calledOff: 'Called off. The bridge is still finishing the try, and will not use the proxy.',
   proxyStill: 'Mote is trying a proxy, and will use it if it passes.',
   proxyClosed: 'Mote is still trying the proxy, and will use it if it passes.',
   unsureProxy: 'The bridge did not confirm it, so Mote does not know whether the proxy will be used. The bridge may still be trying it.',
@@ -235,6 +236,7 @@ export const GATE_TEXT = {
   stoppedLasting: 'All torrent traffic and plugin requests are stopped until you press go on, also after a restart. Updates and your own Motes go on.',
   stoppedOnce: 'All torrent traffic and plugin requests are stopped, but the bridge could not save it. After a restart of the bridge, look here whether they still are. Updates and your own Motes go on.',
   goOnce: 'Torrents and plugin requests go on, but the bridge could not save that: after a restart of the bridge they are stopped again.',
+  lastNotSaved: 'The bridge could not save its last change.',
   saveAgain: 'save it again',
   // asking the bridge for a change that did not come about
   notHere: 'This bridge keeps nothing in this run, so this cannot be changed.',
@@ -361,7 +363,7 @@ export const adviceOf = g => !g?.silent && g?.way === 'direct' && g.hint && g.ed
  * Where the page may not change anything the rows say how it stands and have no buttons.
  */
 function stopWords (g) {
-  if (!g.stop) return g.saved === false ? GATE_TEXT.goOnce : g.saved ? GATE_TEXT.stopSaysLasting : GATE_TEXT.stopSays
+  if (!g.stop) return g.saved === false ? (g.way === 'closed' ? `${GATE_TEXT.lastNotSaved} ${GATE_TEXT.stopSays}` : GATE_TEXT.goOnce) : g.saved ? GATE_TEXT.stopSaysLasting : GATE_TEXT.stopSays
   return g.saved ? GATE_TEXT.stoppedLasting : g.saved === false ? GATE_TEXT.stoppedOnce : GATE_TEXT.stopped
 }
 /**
@@ -403,11 +405,12 @@ export function gateModel (g) {
     row('hold', GATE_TEXT.hold, text, { on, locked: !press, acts: [toVpn && !viaProxy(g) && usable(g).length > 1 && act('set', GATE_TEXT.other)] })
   } else if (g.can.android) row('android', GATE_TEXT.hold, GATE_TEXT.android, { locked: true })
   if (g.can.proxy) {
+    const trying = g.trying && (g.calledOff ? GATE_TEXT.calledOff : GATE_TEXT.proxyStill)
     const via = viaProxy(g); const now = g.why?.startsWith('proxy-') || g.why === 'starting' ? whyWords(g) : g.proxy ? checkWords(g.proxy) : ''
-    row('proxy', GATE_TEXT.proxy, via ? [g.trying && GATE_TEXT.proxyStill, g.proxy ? `${g.proxy.host}, port ${g.proxy.port}.` : 'A proxy is in use.', now, offWords(g), g.proxy?.auth && GATE_TEXT.proxyForget] : toVpn ? GATE_TEXT.proxyHold : [g.trying && GATE_TEXT.proxyStill, GATE_TEXT.proxyNone],
-      { acts: via ? [mayCheck(g) && act('check', GATE_TEXT.check), !g.trying && act('proxy', GATE_TEXT.other), act('off', GATE_TEXT.off)] : toVpn ? [] : [g.trying ? act('off', GATE_TEXT.callOff) : act('proxy', GATE_TEXT.proxySet)] })
+    row('proxy', GATE_TEXT.proxy, via ? [trying, g.proxy ? `${g.proxy.host}, port ${g.proxy.port}.` : 'A proxy is in use.', now, offWords(g), g.proxy?.auth && GATE_TEXT.proxyForget] : toVpn ? GATE_TEXT.proxyHold : [trying, GATE_TEXT.proxyNone],
+      { acts: via ? [mayCheck(g) && act('check', GATE_TEXT.check), !g.trying && act('proxy', GATE_TEXT.other), act('off', GATE_TEXT.off)] : toVpn ? [] : [g.trying ? !g.calledOff && act('off', GATE_TEXT.callOff) : act('proxy', GATE_TEXT.proxySet)] })
   }
-  if (g.can.stop) row('stop', GATE_TEXT.stop, stopWords(g), { acts: g.stop ? [act('go', GATE_TEXT.go)] : [g.saved === false && act('saveGo', GATE_TEXT.saveAgain), act('stop', GATE_TEXT.stop)] })
+  if (g.can.stop) row('stop', GATE_TEXT.stop, stopWords(g), { acts: g.stop ? [act('go', GATE_TEXT.go)] : [g.saved === false && g.way !== 'closed' && act('saveGo', GATE_TEXT.saveAgain), act('stop', GATE_TEXT.stop)] })
   if (held(g) && !(viaProxy(g) ? g.can.proxy : g.can.vpn)) row('without', GATE_TEXT.without, offWords(g), { acts: [act('off', GATE_TEXT.without)] }) // where the bridge can no longer keep it: there is always a way out
   return rows.length ? { rows, note: g.editable ? '' : GATE_TEXT.elsewhere } : null
 }

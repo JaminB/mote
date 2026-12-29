@@ -185,7 +185,7 @@ describe('what may be pressed', () => {
   })
   it('must 2: the second click of a double one does nothing', () => {
     expect([undefined, { detail: 0 }, { detail: 1 }, { detail: 2 }, { detail: 3 }].map(secondClick)).toEqual([false, false, false, true, true])
-    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch('if (GT.busy || secondClick(ev)) return'); expect(app).toMatch("gateAct(r.on ? 'off' : 'vpn', ev)"); expect(app).toMatch('onclick: ev => gateAct(a.id, ev)'); expect(app).toMatch('if (busy || secondClick(ev)) return')
+    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch("|| secondClick(ev)) return //"); expect(app).toMatch("gateAct(r.on ? 'off' : 'vpn', ev)"); expect(app).toMatch('onclick: ev => gateAct(a.id, ev)'); expect(app).toMatch('if (busy || secondClick(ev)) return')
   })
   it('the press takes the connection it named, or lets the owner choose', () => {
     const vpn = name => ({ act: 'vpn', id: 'a1', name })
@@ -212,6 +212,10 @@ describe('what may be pressed', () => {
     for (const more of [{}, { way: 'proxy', proxy: PROXY }]) { const x = row(gate({ ...more, trying: true }), 'proxy'); expect(x.text).toMatch(GATE_TEXT.proxyStill); expect(ids(x.acts)).not.toContain('proxy') }
     expect(row(gate({ trying: 'yes' }), 'proxy').text).not.toMatch(GATE_TEXT.proxyStill); expect(ids(row(gate({ trying: true }), 'stop').acts)).toEqual(['stop'])
     expect(row(gate({ trying: true }), 'proxy').acts).toEqual([{ id: 'off', label: GATE_TEXT.callOff }]) // the bridge then stores nothing
+  })
+  it('one that was called off: said until the try has ended, with nothing to press', () => {
+    expect(row({ ...gate({ trying: true }), calledOff: true }, 'proxy')).toMatchObject({ text: `${GATE_TEXT.calledOff} ${GATE_TEXT.proxyNone}`, acts: [] })
+    expect(row({ ...gate(), calledOff: true }, 'proxy').text).toBe(GATE_TEXT.proxyNone)
   })
   it('one that was caught is never called not caught, also while all is stopped by hand', () => {
     for (const state of ['suspect', 'tampered']) for (const check of ['pass', 'never', 'unknown']) for (const g of [closed('stopped', { proxy: { ...PROXY, state, check } }), gate({ way: 'proxy', proxy: { ...PROXY, state, check } })]) { const t = row(g, 'proxy').text; expect(t).toMatch('Its last check failed'); expect(t).not.toMatch(/Not c/) }
@@ -271,6 +275,9 @@ describe('the stop by hand, as the page shows it', () => {
     expect(GATE_TEXT.stoppedOnce).not.toMatch(/they go on\b|until the bridge/)
     const g = gate({ saved: false }); expect(row(g, 'stop')).toMatchObject({ text: GATE_TEXT.goOnce, acts: [{ id: 'saveGo', label: GATE_TEXT.saveAgain }, { id: 'stop' }] }); expect(gateDone('go', g)).toBe(GATE_TEXT.goOnce)
     expect(ids(row(gate({ saved: true }), 'stop').acts)).toEqual(['stop']); expect(gateDone('go', gate({ saved: true }))).toBe(GATE_TEXT.nowOn)
+  })
+  it('must 2 of the second look: while it is closed nobody is told that torrents go on', () => {
+    for (const why of ['vpn-gone', 'proxy-down', 'starting', 'retie', 'unreadable']) { const x = row(closed(why, { saved: false }), 'stop'); expect(x.text, why).toBe(`${GATE_TEXT.lastNotSaved} ${GATE_TEXT.stopSays}`); expect(ids(x.acts), why).toEqual(['stop']) }
   })
   it('turning it off out of a record that cannot be read gives up a stop as well, and says so', () => {
     expect(offWords(closed('unreadable'))).toMatch('also if you had stopped them'); expect(offWords(closed('vpn-gone'))).toBe(GATE_TEXT.offSays); expect(offWords(null)).toBe(GATE_TEXT.offSays)
@@ -525,6 +532,11 @@ describe('whose answer counts, and what is remembered of it', () => {
     await bridge.info(); const ask = bridge.askGate('proxy', { host: PROXY.host, port: 1080, user: 'u', pass: 'p' }); await bridge.info(); says({ _gate: { way: 'direct', why: null, n: 1, rev: 1, set: true } }); expect(bridge.gateNow().way).toBe('direct')
     put(); const r = await ask; expect(r.text).toBe(''); expect(gateDone('proxy', r.gate)).toBe('Checking the proxy.'); expect(bridge.gateNow()).toMatchObject({ way: 'closed', why: 'starting', rev: 2 }) // and it counts, overtaken or not
     expect(readFileSync('js/app.js', 'utf8')).toMatch('toast(gateDone(kind, r.gate))')
+  })
+  it('must 1 of the second look: no request waits for another in the browser’s cache, and a stop waits for no other press', async () => {
+    const said = []; vi.stubGlobal('fetch', async (url, init) => { said.push([init?.method || 'GET', init?.cache]); return new Response(JSON.stringify(raw())) })
+    await bridge.askGate('off'); await bridge.readGate(); await bridge.info(); await bridge.tryProxy({ host: 'proxy.example.org', port: 1 }); expect(said).toEqual([['PUT', 'no-store'], ['GET', 'no-store'], ['GET', 'no-store'], ['POST', 'no-store']])
+    const app = readFileSync('js/app.js', 'utf8'); expect(app).toMatch("if ((GT.busy && id !== 'stop') || secondClick(ev)) return"); expect(app).toMatch("if (GT.busy && kind !== 'stop') return")
   })
   it('which connections there are comes from /gate alone, and stays until it is read again', async () => {
     answer = raw(); await bridge.readGate(); expect(bridge.gateNow().offer).toHaveLength(1)
