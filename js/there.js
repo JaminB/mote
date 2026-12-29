@@ -105,6 +105,9 @@ export function askedWords (l, name) {
   return says(`downloading on ${name}${f === null ? '' : ` · ${Math.floor(100 * l.done / l.total)} %`}`, 'back', f)
 }
 
+/** The same under an item, where several Motes can be asked: it always says which. */
+export const namedWords = (words, name, many) => many && !words.includes(name) ? `${name}: ${words}` : words
+
 /** Why a request did not go through. e: the error of a call (bridge.js): { status, message, why }. */
 export function thereError ({ status = 0, message = '', why = '' } = {}, name = '') {
   if (status === 429 && why === 'open') return `Too many requests are open on ${name}.`

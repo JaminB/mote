@@ -75,7 +75,7 @@ import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, TEXT as WANT_TEXT } from './wants.js'
-import { checkBook, partsOf, askBodies, thereOf, askedWords, thereError, askable, thereLines, thereLink, askNote, lookEvery, isOpen, TEXT as THERE_TEXT } from './there.js'
+import { checkBook, partsOf, askBodies, thereOf, askedWords, namedWords, thereError, askable, thereLines, thereLink, askNote, lookEvery, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
@@ -756,7 +756,7 @@ function drawThereLine (L, motes, offered) {
   const parts = partsNow(L.refs)
   const rows = motes.flatMap(m => {
     const at = thereOf(m.book, parts)
-    return !at || (at.state === 'no' && Date.now() - at.at * 1000 > DAY) ? [] : [{ m, ...askedWords(at, m.name) }]
+    return !at || (at.state === 'no' && Date.now() - at.at * 1000 > DAY) ? [] : [{ m, ...askedWords(at, m.name) }].map(x => ({ ...x, words: namedWords(x.words, m.name, motes.length > 1) }))
   })
   const note = offered ? askNoteNow(motes) : ''
   const sig = JSON.stringify([rows.map(r => [r.m.id, r.words, r.press, r.m.reach]), note])
@@ -1227,7 +1227,6 @@ function drawChoice () {
     if (at >= 0) m.items[Math.min(at, m.items.length - 1)].focus({ preventScroll: true })
     m.filling = false
   }
-  if (key !== was && was) placeChoice() // it grew or shrank: still inside the window
   setText(m.words, head)
   m.meter.hidden = st.state !== 'fetching'
   m.bar.style.width = (st.fraction * 100).toFixed(1) + '%'
@@ -1238,6 +1237,7 @@ function drawChoice () {
     // what adds to the library is the owner's own press, as on the item's page
     b.dataset.pad = a.mote || a.id === 'onMore' || (remote || elsewhere) && (a.mode === 'warm' || a.mode === 'keep') ? 'no' : 'target'
   })
+  if (key !== was && was) placeChoice() // it grew or shrank: still inside the window
 }
 function choose (a, ev) {
   if (ev.currentTarget.getAttribute('aria-disabled') === 'true' || Date.now() - (DK.menu.changed || 0) < SETTLE) return

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { checkBook, partsOf, askBodies, thereOf, askedWords, thereError, askable, thereLines, thereLink, askNote, lookEvery, FILES } from '../js/there.js'
+import { checkBook, partsOf, askBodies, thereOf, askedWords, namedWords, thereError, askable, thereLines, thereLink, askNote, lookEvery, FILES } from '../js/there.js'
 import { checkListing, mergeListing } from '../js/remotes.js'
 
 const H = n => String(n).repeat(40)
@@ -83,6 +83,11 @@ describe('what came of it', () => {
       ['expired', 'not downloaded: nobody answered on Desk', 'again'], ['removed', 'no longer on Desk', 'again'],
       ['cleared', 'no longer on Desk: its owner needed the room', 'again'], ['off', 'Desk no longer takes requests from this device', null]
     ]) expect(says('no', why)).toEqual([words, press])
+  })
+  it('names the Mote where there are several', () => {
+    expect(namedWords('asked · in line', 'Desk', true)).toBe('Desk: asked · in line')
+    expect(namedWords('there · on Desk', 'Desk', true)).toBe('there · on Desk')
+    expect(namedWords('asked · in line', 'Desk', false)).toBe('asked · in line')
   })
   it('has words for every reason the bridge has', () => {
     const rust = /pub const NOS: \[&str; \d+\] = \[([\s\S]*?)\]/.exec(readFileSync(new URL('../bridge/src/wants.rs', import.meta.url), 'utf8'))[1]
