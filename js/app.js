@@ -99,7 +99,7 @@ import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeA
 import { headerModel, bridgeMark, NARROW } from './topbar.js'
 import { parseRoute, pivotOf, href, launchHash, canonicalHash, docsHref } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT } from './pwa.js'
-import { keyAction, closes, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, afterAskFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
+import { keyAction, closes, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, afterAskFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut, backdropSlip } from './keys.js'
 import { plugins as bridgePlugins } from './bridge.js'
 import { createPluginStore } from './plugin-store.js'
 import { createPluginHost } from './plugin-host.js'
@@ -110,7 +110,8 @@ import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNamePro
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, adviceOf, askBody, gateDone, gateKey, stillSaid } from './gate.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, adviceOf, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
+import { choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
@@ -129,7 +130,7 @@ const PHONE_STORE = 'mote:pad' // the remote's own record: the Motes this device
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const MEET = { word: null, none: 0, busy: false } // meetHint's memory, and when a bridge last had no meeting point
 const HANDED = { dlg: null, next: null } // what another app sent (askHanded): the question on the screen, and what waits for another dialog
-const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, reach: null, trouble: null, says: new Set(), focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
+const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, reach: null, trouble: null, says: new Set(), focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' }, byRemote: false }
 // the remote mode's ring (padRing): the box, what watches its target's size, and the target it is on
 const padRingEl = h('div', { id: 'padring', 'aria-hidden': 'true', hidden: true })
 const padRingSeen = new ResizeObserver(() => padRing())
@@ -715,6 +716,8 @@ function drawDiskWord ({ el, refs, alone }) {
 
 // One press of the line. refs: disk.js targetsOf's, or a hash alone: every file of a torrent with no file list yet.
 function pressDisk (a, refs, name) {
+  // before the guard below: the press done again after the choice must not count as a double one
+  if (a.mode && a.mode !== 'stream' && meetsChoice(() => pressDisk(a, refs, name))) return
   // the links change under the finger: a double press must not also press what took the first one's place
   const now = Date.now(); const again = now - DISK.pressed < 400
   DISK.pressed = now
@@ -1533,7 +1536,7 @@ async function peekFile (t, i, read) {
 const peekQueue = createPeekQueue({
   concurrency: LIMITS.concurrencyInPage,
   enabled: peekOn,
-  blocked: () => !!backgroundHold() || (engine.mode !== 'bridge' && engine.held()), // never next to a film in the theater, nor while a stream is missing data
+  blocked: () => !!backgroundHold() || gateHere()?.why === 'choose' || (engine.mode !== 'bridge' && engine.held()), // never next to a film in the theater, nor while a stream is missing data, nor before the choice
   run: async hash => {
     if (engine.mode === 'webtorrent' && !engine.supported()) return
     // already live (opened, playing, saving): read it, but whoever connected it lets it go
@@ -1851,6 +1854,7 @@ async function drawRoute () {
   SRC.seen = lib.revision() // a new screen shows what quiet saves changed (cat)
   // the entry animation plays once per navigation, not on every re-render of the same view
   if (at !== lastRoute) {
+    PT.arrived = true
     closeChoice(false)
     if (PL.panel?.at === 'item') closePanel() // it is about the page that was left; one over a video goes with the video
     lastRoute = at
@@ -2317,7 +2321,7 @@ function goWithout (what) {
 const GT = { busy: 0, stopping: false, said: null, sheet: null, read: false, trying: false, calledOff: false } // busy: how many changes the bridge has not answered yet; sheet: draws the open sheet anew; read: which VPNs there are was asked for; trying: a proxy, to use it; calledOff: and that was called off
 const gateHere = () => { const g = engine.mode === 'bridge' ? shownGate(engine.gateNow(), engine.alive()) : null; return g && (GT.trying || g.trying) ? { ...g, trying: true, calledOff: GT.calledOff } : g }
 // A key held down presses no button that has come under it: a sheet opens with the focus on its first one.
-document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closest?.('#gate-group, #gate-mark, #gate-note, .nowgate, .gate-sheet')) { ev.preventDefault(); ev.stopPropagation() } }, true)
+document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closest?.('#gate-group, #gate-mark, #gate-note, .nowgate, .gate-sheet, .howconnect, .waitchoose')) { ev.preventDefault(); ev.stopPropagation() } }, true)
 /** What had the focus went with a press: the group has it then, not the page. */
 const gateFocus = () => { if (document.activeElement === document.body && $('#modal').hidden) (document.getElementById('gate-group') || document.querySelector('.nowgate button'))?.focus({ preventScroll: true }) }
 const gateClosed = () => closedNow(gateHere())
@@ -2331,6 +2335,7 @@ const gateButtons = (acts, at) => acts.map((a, i) => {
 function gateAct (id, ev) {
   if (mustWait(id, GT) || secondClick(ev)) return
   if (id === 'restart') return askRestart()
+  if (id === 'choose') return openHow()
   if (id === 'more') {
     BR.focus = 'gate-group'
     if (pageRoute().view === 'network') showBridge({ quiet: true }); else location.hash = href.network()
@@ -2365,7 +2370,10 @@ async function askGate (kind, more, quiet = false) {
   if (kind === 'stop') GT.stopping = false
   GT.said = { text: r.unsaved ? '' : r.text, of: gateKey(gateHere()) } // a stop that was not saved is said by the group itself
   drawGate(); if (!long) gateFocus()
-  if (r.text) { if (!quiet) toast(r.text, 'bad') } else if (kind !== 'hint') toast(gateDone(kind, r.gate)) // of the answer itself: what is shown may still be the one before
+  if (r.text) { if (!quiet) toast(r.text, 'bad') } else if (kind !== 'hint') {
+    if (gateDone(kind, r.gate) === checkingWords(r.gate)) PT.wait.sayOnce() // the answer says it: a press meanwhile does not say it again
+    toast(gateDone(kind, r.gate)) // of the answer itself: what is shown may still be the one before
+  }
   return r.text
 }
 /** A sheet that follows the bridge while it is open. parts(close): what is in it, or null: nothing any more. key: what a redraw depends on. */
@@ -2385,14 +2393,17 @@ function gateSheet (key, parts) {
   close = modal(box) // once it is filled: it takes its name and the first button from there
   GT.sheet = draw
   box.closest('.dlg').addEventListener('closed', () => { if (GT.sheet === draw) GT.sheet = null; setTimeout(gateFocus) })
+  return close
 }
 const sheetHead = text => h('h3', { id: 'gate-sheet-h' }, text)
-const sheetClose = close => h('button', { class: 'btn sm sec', type: 'button', data: { k: 'gate-close' }, onclick: close }, 'close')
+// in a sheet of the choice, the second click of a double click shuts nothing: the sheet would go unseen
+const sheetClose = close => h('button', { class: 'btn sm sec', type: 'button', data: { k: 'gate-close' }, onclick: ev => { if (!(secondClick(ev) && ev.currentTarget.closest('.dlg.slip'))) close() } }, 'close')
 /** Which connection to hold to. A press on one is the answer. */
 function chooseVpn (fresh = false) {
+  const atStart = gateHere()?.why === 'choose' // then it goes when the choice is made elsewhere
   const look = async () => { if (GT.busy) return; GT.busy++; drawGate(); await engine.readGate(); GT.busy--; drawGate() }
-  gateSheet(() => choiceOf(gateHere()), close => {
-    const c = choiceOf(gateHere()); if (!c) return null
+  const shut = gateSheet(() => [choiceOf(gateHere()), gateHere()?.why], close => {
+    const c = choiceOf(gateHere()); if (!c || (atStart && gateHere().why !== 'choose')) return null
     const busy = GT.busy ? 'true' : null
     return [sheetHead(GATE_TEXT.choose), h('p', { role: 'status' }, c.text),
       c.list.length > 0 && h('ul', { class: 'gate-list' }, c.list.map(o => h('li', {}, h('span', {}, h('b', {}, o.name), o.text && h('small', {}, o.text)),
@@ -2400,6 +2411,7 @@ function chooseVpn (fresh = false) {
       h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, sheetClose(close), h('button', { class: 'btn sm sec', type: 'button', 'aria-disabled': busy, data: { k: 'gate-look' }, onclick: look }, GATE_TEXT.look)))]
   })
   document.querySelector('.gate-sheet [data-k=gate-close]')?.focus() // no connection is chosen by the key that opened this
+  if (atStart) dropWithDialog(shut)
   if (!fresh) look()
 }
 /** The proxy's form, no <form>, which a browser would offer to save. The password is taken out of its field as it is sent, and nothing keeps it. */
@@ -2432,10 +2444,158 @@ function proxyForm () {
     shownPresets().map(p => h('p', { class: 'small' }, h('button', { class: 'link', type: 'button', onclick: () => { host.value = p.host; port.value = p.port; user.focus() } }, p.name), ' ', p.words)),
     hostRow, portRow, userRow, passRow,
     was?.auth && h('p', { class: 'small' }, GATE_TEXT.proxyAuth), h('p', { class: 'small' }, GATE_TEXT.proxyLogin, ' ', GATE_TEXT.proxyHow), msg,
-    h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), buttons)))
+    h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: ev => { if (!(secondClick(ev) && ev.currentTarget.closest('.dlg.slip'))) close() } }, 'close'), buttons)))
+  const atStart = gateHere()?.why === 'choose'
   const close = modal(form)
-  form.closest('.dlg').addEventListener('closed', () => { open = false; pass.value = ''; if (busy && using) toast(GATE_TEXT.proxyClosed); setTimeout(gateFocus) })
+  const follow = () => { const g = gateHere(); if (atStart && !busy && g && g.why !== 'choose') close() } // chosen in another browser
+  GT.sheet = follow
+  form.closest('.dlg').addEventListener('closed', () => { open = false; pass.value = ''; if (GT.sheet === follow) GT.sheet = null; if (busy && using) toast(GATE_TEXT.proxyClosed); setTimeout(gateFocus) })
+  if (atStart) dropWithDialog(close)
   host.focus()
+}
+/* ---- before the first torrent: the one choice (protect.js says what, when and in which words) ---- */
+// wait: the press that met it; pick: the first run's radio; block: what that block was last drawn from
+// early: a torrent's page that was arrived at before the gate was heard (the address the page began with)
+// shut: closes the choice's dialog; asked: what came of a press on its VPN row; refused: the torrent's page that asked while the choice was being proved
+const PT = { wait: waitingPress(), pick: null, block: 'null', arrived: false, early: null, timer: null, looked: false, shut: null, asked: null, refused: null }
+/**
+ * A press that would start a torrent. byHand false: it starts nothing and says nothing. at: the address the press stands
+ * on. -> true: nothing starts now
+ */
+function meetsChoice (again, byHand = true, at = pageHash()) {
+  const g = gateHere(); const coming = comingNow(g)
+  if (!coming && g?.why !== 'choose') return false
+  if (!coming && g.brief) { engine.readGate(); return false } // only the stream's word so far: the bridge refuses it and says why
+  const to = atPress(g, { byHand, coming, remote: PAD.byRemote, firstRun: pageRoute().view === 'home' && !!view.querySelector('.ufirst') })
+  if (!to) return !coming
+  if (to === 'told') toast(notHere(g, { remote: PAD.byRemote }))
+  else if (to !== 'quiet') {
+    PT.wait.keep(again, Date.now(), at)
+    if (to === 'sheet') openHow()
+    else if (to === 'wait') toast(whyWords(g))
+    else if (PT.wait.sayOnce()) toast(checkingWords(g))
+  }
+  return true
+}
+const comingNow = g => PT.wait.coming(g, Date.now(), engine.knowsNoGate())
+// An add starts nothing: while the choice is being proved it leaves the waiting press alone.
+const meetsAdd = () => { if (!comingNow(gateHere())) meetsChoice(() => {}) }
+const choiceOpen = () => !!document.querySelector('#modal .choosing, .choice-at')
+// A press lives only while something of the choice is open here or being tried. Asked a moment later: one dialog gives
+// way to the next, and a press on a row sends what it asks, first.
+const settleChoice = () => setTimeout(() => PT.wait.settle(gateHere(), { open: choiceOpen(), tried: GT.busy > 0 || GT.trying || !!gateHere()?.trying }, Date.now()))
+// Another page, by nothing the press did (a link, Back): the press stays where it was made, and the choice's dialog with it.
+addEventListener('hashchange', e => {
+  const now = pageHash(); if (RM.at.under(new URL(e.oldURL).hash) === now) return
+  PT.wait.turned(now)
+  if ($('#modal .choosing')) PT.shut?.()
+})
+// Every gate that is heard: the waiting press goes on once, the first run's block follows.
+function choiceMoved () {
+  holdPressWhileChoosing()
+  const r = PT.wait.look(gateHere(), Date.now(), engine.knowsNoGate())
+  if (r.act === 'again') setTimeout(r.press) // after the sheet has gone
+  else if (r.act === 'say') toast(r.text, 'bad')
+  const g = gateHere(); const e = PT.early
+  if (e && g && !g.brief) {
+    PT.early = null
+    if (beingProved(g)) PT.refused = e.hash // asked before the gate was heard, and refused
+    else if (pageRoute().view === 'torrent' && pageRoute().hash === e.hash && Date.now() - e.at < WAIT_MS) meetsChoice(() => again(e.hash, e.again))
+  }
+  if (PT.refused && g && !g.silent && g.way !== 'closed') reread(PT.refused)
+  const block = JSON.stringify(choiceModel(gateHere(), { first: true }))
+  if (block !== PT.block) { PT.block = block; if (pageRoute().view === 'home') refreshSection(true) }
+  lookWhileWaiting()
+  settleChoice()
+}
+const vpnRowState = () => choiceModel(gateHere())?.rows.find(r => r.id === 'vpn')?.state
+const choiceShown = () => !!document.querySelector('.choice-at')
+// Only while the VPN row is on the screen and waits: which connections there are is asked, else nobody would see it come.
+function lookWhileWaiting () {
+  const at = choiceShown() && vpnRowState()
+  if (at !== 'looking') PT.looked = false
+  else if (!PT.looked) { PT.looked = true; engine.readGate() }
+  if (at === 'waiting') PT.timer ||= setInterval(() => { if (!choiceShown() || vpnRowState() !== 'waiting') { clearInterval(PT.timer); PT.timer = null } else if (!GT.busy) engine.readGate() }, 5000)
+}
+addEventListener('focus', () => { if (choiceShown() && vpnRowState() === 'waiting' && !GT.busy) engine.readGate() })
+// On a torrent's page whose choice was closed: it says so, and choosing from there starts what the page shows.
+function paintWaiting (asks, hash) {
+  if (V.notice.dataset.text === asks.text) return
+  V.notice.dataset.text = asks.text
+  V.notice.replaceChildren(asks.text + ' ', asks.choose ? h('button', { class: 'btn sm waitchoose', type: 'button', data: { k: 'wait-choose', pad: 'no' }, onclick: ev => { if (secondClick(ev)) return; PT.wait.keep(() => again(hash, route), Date.now(), pageHash()); openHow() } }, GATE_TEXT.chooseHow) : '')
+}
+// The gate opened: the page that was refused meanwhile is drawn again. It shows what is there and plays nothing.
+function reread (hash) {
+  PT.refused = null
+  if (pageRoute().view !== 'torrent' || pageRoute().hash !== hash || S.live.get(hash)?.ready) return
+  if (pageRoute().idx != null) putPage(href.torrent(hash))
+  S.autoplay = null
+  again(hash, route)
+}
+// What was tried before the gate was heard was refused: its object would be handed out again, and ask nothing.
+function again (hash, press) {
+  const t = S.live.get(hash); if (t && !t.ready) { S.live.delete(hash); engine.destroy(t) }
+  press()
+}
+// The 2 minutes of the waiting press do not run meanwhile (protect.js).
+const holdPressWhileChoosing = () => PT.wait.hold(!!$('#modal .choosing') || !!gateHere()?.trying, Date.now())
+// A dialog of the choice: the click that opened it does not close it, and the press that waited goes with it, unless a
+// choice is on its way (another dialog, a VPN or a proxy being asked for).
+function dropWithDialog (shut) {
+  PT.shut = shut
+  $('#modal .gate-sheet')?.classList.add('choosing')
+  $('#modal .dlg')?.classList.add('slip')
+  holdPressWhileChoosing()
+  $('#modal .dlg')?.addEventListener('closed', settleChoice)
+}
+/** -> true: it opened a dialog of its own. */
+function makeChoice (id) {
+  const m = choiceModel(gateHere()); const row = m?.rows.find(r => r.id === id)
+  if (!row) return false
+  if (id === 'off') askGate('off')
+  else if (id === 'proxy') proxyForm()
+  else if (row.state === 'ready') holdTo()
+  else if (row.state === 'choose') chooseVpn()
+  else { openHow(); engine.readGate() } // no VPN yet: the sheet says so and looks again
+  return id === 'proxy' || (id === 'vpn' && row.state !== 'ready')
+}
+function openHow () {
+  if (document.querySelector('.choice-sheet')) return
+  PT.asked = null
+  const model = () => choiceModel(gateHere(), { asked: PT.asked })
+  // asked for a VPN that was not there: it says that it looks, and what it found
+  const lookForVpn = async () => {
+    if (PT.asked === 'looking') return
+    PT.asked = 'looking'; GT.sheet?.()
+    await engine.readGate()
+    PT.asked = 'looked'; GT.sheet?.()
+  }
+  const born = performance.now()
+  const shut = gateSheet(model, close => {
+    const m = model(); if (!m) return null
+    const press = (r, ev) => {
+      if (GT.busy || backdropSlip(ev.detail, ev.timeStamp - born)) return // as the backdrop: not the click that opened it
+      if (r.id === 'off' || r.id === 'proxy') makeChoice(r.id); else if (r.state === 'ready' || r.state === 'choose') holdTo(); else lookForVpn()
+    }
+    return [h('div', { class: 'choice-sheet choice-at' }, sheetHead(GATE_TEXT.howHead), h('p', {}, m.line),
+      h('ul', { class: 'choice-list' }, m.rows.map(r => h('li', {},
+        r.state !== 'say' && h('button', { class: 'btn sec', type: 'button', 'aria-disabled': GT.busy ? 'true' : null, 'aria-describedby': 'choice-' + r.id, data: { k: 'choice-' + r.id, pad: 'no' }, onclick: ev => press(r, ev) }, r.label),
+        h('p', { class: 'small', id: 'choice-' + r.id, role: r.id === 'vpn' ? 'status' : null }, r.follows))))),
+    h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, sheetClose(close)))]
+  })
+  if (!document.querySelector('.choice-sheet')) return
+  document.querySelector('.gate-sheet [data-k=gate-close]')?.focus() // nothing is chosen by the key that opened this
+  dropWithDialog(shut)
+  lookWhileWaiting()
+}
+// Under the first run's rows, nothing preselected: "start" sends what was picked.
+function howBlock (off) {
+  const m = choiceModel(gateHere(), { first: true }); if (!m) return null
+  setTimeout(lookWhileWaiting) // once it stands on the page
+  return h('fieldset', { class: 'howconnect choice-at' }, h('legend', {}, m.head), h('p', {}, m.line),
+    m.rows.map(r => r.state === 'say' ? h('p', { class: 'small' }, r.follows) : h('div', { class: 'how' },
+      h('input', { type: 'radio', name: 'how', id: 'how-' + r.id, checked: PT.pick === r.id || null, disabled: off, 'aria-describedby': 'how-' + r.id + '-d', data: { k: 'how-' + r.id }, onchange: () => { PT.pick = r.id } }),
+      h('div', {}, h('label', { for: 'how-' + r.id }, r.label), h('p', { class: 'small', id: 'how-' + r.id + '-d' }, r.follows)))))
 }
 /** Under "fetching now". */
 function gateLine () {
@@ -2466,6 +2626,7 @@ const openMark = () => gateSheet(() => markOf(gateHere()), close => {
 function drawGate () {
   if (!gateHere()?.trying) GT.calledOff = false
   header({ gate: markOf(gateHere()) }); GT.sheet?.()
+  choiceMoved()
   drawGateNote(); drawNow()
   const was = document.getElementById('gate-group'); const now = pageRoute().view === 'network' && gateGroup()
   if (was && now) {
@@ -2639,11 +2800,12 @@ async function openMagnet (uri) {
   if (!netOf(m.hash)) lib.upsert(m.hash, { n: cur?.n || m.name, tr: libraryTrackers(cur?.tr, m.trackers) })
   lib.touch(m.hash)
   const target = '#/t/' + m.hash
-  if (location.hash === target) return route()
+  if (location.hash === target) { PT.arrived = true; return route() }
   location.hash = target
 }
 
 async function openTorrentFile (file) {
+  if (meetsChoice(() => openTorrentFile(file))) return
   try {
     const bytes = new Uint8Array(await file.arrayBuffer())
     const t = await engine.add(bytes)
@@ -2815,6 +2977,7 @@ function addRemote (refs) {
   const hs = [...new Set(refs.map(r => r.h))].filter(hh => !lib.has(hh))
   for (const hh of hs) adoptRemote(hh)
   toast(hs.length > 1 ? `Added ${plural(hs.length, 'torrent')} to the library` : 'Added to the library')
+  meetsAdd()
 }
 // data-pad="no": bringing a linked library's item into this one is the owner's own press, never a remote's
 const addButton = (refs, cls = 'btn sec') => h('button', { class: cls, type: 'button', data: { k: 'adopt', pad: 'no' }, onclick: () => addRemote(refs) }, 'add to library')
@@ -4526,7 +4689,18 @@ function showTorrent (hash, idx) {
   lib.touch(hash)
   if (!same) renderTorrent()
   if (lib.get(hash)?.partial) lib.loadDetail(hash).then(e => { if (S.cur === hash && !e?.partial) renderTorrent() })
-  connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) { maybeAutoplay(t); peekTorrent(t) } } }).catch(err => { if (!err.held) toast('Could not start torrent: ' + (err.message || err), 'bad') }) // held: the head says it (drawGateNote)
+  // arriving here is a press; a redraw of the same address is not
+  const by = PT.arrived; PT.arrived = false
+  const again = idx != null ? () => { location.hash = href.torrent(hash, idx) } : route
+  if (by) PT.early = gateHere() && !gateHere().brief ? null : { hash, again, at: Date.now() }
+  if (meetsChoice(again, by, idx != null ? href.torrent(hash) : pageHash())) {
+    if (idx != null) putPage(href.torrent(hash)) // a second press asks again
+    S.from = S.fromKey = null
+    if (S.video) closeTheater(false)
+    return
+  }
+  if (beingProved(gateHere())) PT.refused = hash
+  connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) { maybeAutoplay(t); peekTorrent(t) } } }).catch(err => { if (!err.held) toast(gateClosed()?.text ?? 'Could not start torrent: ' + (err.message || err), 'bad') }) // held: the head says it (drawGateNote)
   if (idx != null) openFile(hash, idx)
   else { S.from = S.fromKey = null; if (S.video) closeTheater(false) }
 }
@@ -4686,7 +4860,9 @@ function updateLive () {
       V.cache.textContent = fmtBytes(sum ? sum.cached + sum.kept : t.downloaded)
     }
     // the same words as the player's loader (stages.js), so the two never disagree
-    const line = netOf(hash) ? { text: NET_TEXT.state, tone: 'off' } : torrentLine({
+    const g = gateHere()
+    const asks = netOf(hash) ? null : choiceWaits(g) || (comingNow(g) ? { text: checkingWords(g), choose: false } : null)
+    const line = netOf(hash) ? { text: NET_TEXT.state, tone: 'off' } : asks ? { text: 'waiting', tone: 'off' } : torrentLine({
       torrent: !!t,
       connecting: S.connecting.has(hash),
       metadata: !!t?.ready,
@@ -4704,7 +4880,8 @@ function updateLive () {
       const at = pf.mote ? line.text.indexOf(pf.mote) : -1
       V.status.replaceChildren(...(at < 0 ? [line.text] : [line.text.slice(0, at), h('span', { class: 'asis' }, pf.mote), line.text.slice(at + pf.mote.length)]))
     }
-    V.notice.hidden = !line.notice
+    V.notice.hidden = !line.notice && !asks
+    if (asks) paintWaiting(asks, hash)
     if (line.notice && V.notice.dataset.text !== line.notice.text) {
       V.notice.dataset.text = line.notice.text
       V.notice.replaceChildren(line.notice.text + ' ', (line.notice.hint === 'bridge' && setupLink()) || '')
@@ -4811,6 +4988,7 @@ async function openFile (hash, idx, order) {
     if (theater.hidden) return putPage(href.torrent(hash))
     return closeTheater(true)
   }
+  if (meetsChoice(() => openFile(hash, idx, order))) return
   const e = lib.get(hash)
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
@@ -7685,6 +7863,7 @@ async function saveFile (hash, idx, dirHandle) {
   if (S.dl.has(k)) { S.dl.get(k).abort.abort(); return }
   const why = notFetched(hash)
   if (why) { toast(why); return false }
+  if (meetsChoice(() => saveFile(hash, idx, dirHandle))) return false
   S.saving.set(hash, (S.saving.get(hash) || 0) + 1) // from the press on: nothing else lets go of the torrent while it connects
   try { return await saveNow(hash, idx, dirHandle) } finally {
     const n = S.saving.get(hash) - 1
@@ -7731,6 +7910,7 @@ async function saveNow (hash, idx, dirHandle) {
     toast(`Saved ${f.name}`)
   } catch (err) {
     if (err.name === 'AbortError' && !S.dl.has(k)) return // picker dismissed
+    if (err.name === 'SecurityError' && !dirHandle && !S.dl.has(k)) return void toast('Press download again.') // the picker wants a new press after the choice
     toast(err.name === 'AbortError' ? 'Download cancelled.' : 'Save failed: ' + (err.message || err), err.name === 'AbortError' ? '' : 'bad')
   } finally { S.dl.delete(k) }
 }
@@ -7738,8 +7918,10 @@ async function saveNow (hash, idx, dirHandle) {
 async function saveAll (hash) {
   const why = notFetched(hash)
   if (why) return toast(why)
+  if (meetsChoice(() => saveAll(hash))) return // asked before the folder is
   let dir
-  try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }) } catch { return }
+  // after the choice the browser may want a new press for its folder picker
+  try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }) } catch (e) { if (e.name === 'SecurityError') toast('Press “save all” again.'); return }
   const e = lib.get(hash)
   toast(`Saving ${e.files.length} files…`)
   for (let i = 0; i < e.files.length; i++) if (await saveFile(hash, i, dir) === false) return // no connection: said once
@@ -7943,7 +8125,7 @@ async function openFromPlugin (link, pid, fields = null) {
   S.shelf = at.view === 'plugin' ? { hash: r.hash, from: pageHash(), label: PL.contrib.tabs.find(t => t.pid === at.pid && t.id === at.tab)?.label || 'back' } : null
   lib.touch(r.hash)
   const target = '#/t/' + r.hash
-  if (location.hash === target) route(); else location.hash = target
+  if (location.hash === target) { PT.arrived = true; route() } else location.hash = target
   return true
 }
 
@@ -7990,6 +8172,7 @@ const pageActions = {
     if (!link) throw new Error('no torrent for this item')
     const r = pluginDeps().lib.add(link.magnet, fields.title, pid, fields)
     toast(r?.added ? 'Added to the library' : 'Already in the library')
+    meetsAdd()
     return true
   }
 }
@@ -8625,7 +8808,7 @@ function providerRow (s, x, n, allowed = false) {
         x.link && h('a', { class: 'link', href: x.link, target: '_blank', rel: 'noopener noreferrer' }, 'page'),
         badgesRow(x, inLib, allowed) && healthMark(x.hash, { need: inLib ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, onDisk: inLib && onDiskByChoice(x.hash), asked: true }))),
     h('div', { class: 'ract' },
-      x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library') } }, inLib ? 'in library' : 'add'),
+      x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library'); meetsAdd() } }, inLib ? 'in library' : 'add'),
       x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid, x.fields) }, 'open'),
       // a result whose info-hash is on its detail page or in its .torrent file: fetched on the press
       x.resolvable && h('button', { class: 'btn sm sec', type: 'button', onclick: ev => resolvedAction(ev, s, x, 'add') }, 'add'),
@@ -8640,7 +8823,7 @@ async function resolvedAction (ev, s, x, what) {
   try {
     const { magnet, fields } = await sourceResult(s.pid, x, s.id)
     if (what === 'open') await openFromPlugin(magnet, s.pid, fields)
-    else { const r = pluginDeps().lib.add(magnet, fields.title, s.pid, fields); toast(r?.added ? 'Added to the library' : 'Already in the library') }
+    else { const r = pluginDeps().lib.add(magnet, fields.title, s.pid, fields); toast(r?.added ? 'Added to the library' : 'Already in the library'); meetsAdd() }
     b.textContent = what === 'add' ? 'in library' : label
   } catch (err) { b.disabled = false; b.textContent = label; toast(`${s.name}: ${err.message}`, 'bad') }
 }
@@ -9569,10 +9752,11 @@ function firstRun () {
         h('div', {}, h('label', { for: id }, x.name), h('div', { id: id + '-d' }, h('p', {}, x.does), h('p', { class: 'opens' }, x.opens))),
         h('span', { class: 'utag' }, x.tag))
     })),
+    howBlock(off),
     h('div', { class: 'actions' },
       h('button', { class: 'btn', type: 'button', disabled: off, data: { k: 'uf-start' }, onclick: () => startUses(false) }, UTEXT.start),
       h('button', { class: 'btn sec', type: 'button', disabled: off, data: { k: 'uf-connect' }, onclick: () => startUses(true) }, UTEXT.startConnect),
-      h('button', { class: 'link', type: 'button', disabled: off, data: { k: 'uf-no' }, onclick: () => { lib.setPref(USES_PREF, writeWishes([])); leaveFirst() } }, UTEXT.notNow),
+      h('button', { class: 'link', type: 'button', disabled: off, data: { k: 'uf-no' }, onclick: () => { lib.setPref(USES_PREF, writeWishes([])); leaveFirst(); settleChoice() } }, UTEXT.notNow),
       h('span', { class: 'small' }, UTEXT.later)))]
 }
 function drawPicks () {
@@ -9587,8 +9771,12 @@ async function startUses (connect) {
     lib.setPref(USES_PREF, writeWishes(p.wishes))
   } catch (e) { UC.busy = false; toast(e.message || 'not saved', 'bad'); return refreshSection(true) }
   UC.busy = false
+  const how = PT.pick; PT.pick = null
   leaveFirst()
-  if (connect) askConnect()
+  settleChoice()
+  const asks = how && makeChoice(how) // true: a dialog is up, and the next one waits for it
+  if (!connect) return
+  if (asks) $('#modal .dlg').addEventListener('closed', () => setTimeout(askConnect), { once: true }); else askConnect()
 }
 function leaveFirst () { refreshSection(true); scrollTo(0, 0); view.focus({ preventScroll: true }) }
 
@@ -12313,6 +12501,7 @@ function padText (v) {
 }
 
 function padDo (s, m) {
+  PAD.byRemote = true // until this computer's own key or pointer is used again
   PAD.acks.set(s.id, Math.max(PAD.acks.get(s.id) || 0, m.s ?? 0))
   let ok = true // true, NOPE_EDGE, or anything else for refused (padNope)
   if (RM.at.open() && !padPastLayer(m)) ok = false
@@ -12462,6 +12651,7 @@ for (const ev of ['play', 'pause', 'seeked', 'volumechange', 'ratechange', 'load
   hear(ev, () => { if (ev !== 'volumechange' || !decks.fading) padSoon() }) // the dock's element is not in the document
 }
 for (const ev of ['focusin', 'focusout', 'hashchange']) addEventListener(ev, padSoon)
+for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, e => { if (e.isTrusted) PAD.byRemote = false }, true)
 // a mouse or a key here ends remote focus mode: the focus ring goes back to the page's own
 for (const ev of ['pointermove', 'keydown']) addEventListener(ev, e => { if (e.isTrusted && document.body.classList.contains('pad')) document.body.classList.remove('pad') }, true)
 

@@ -3542,6 +3542,39 @@ mod tests {
         }
     }
 
+    /// Before the choice: the DHT, local discovery, trackers and a listener are all set up as without a gate, behind a
+    /// handle that is shut. So nothing of them sends, and "go on without" opens this very session.
+    #[test]
+    fn a_new_installations_session_is_todays_and_shut() {
+        let d = std::env::temp_dir().join(format!("mote-fresh-options-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(fresh(&d, true));
+        egress::ask_first(&d);
+        let gate = egress::Gate::at(egress::Place {
+            dir: Some(d.clone()),
+            mine: true,
+        });
+        let s = settings::Settings {
+            dht: true,
+            local_discovery: true,
+            ..Default::default()
+        };
+        let of = |m: &egress::Made| {
+            let o = session_options(&s, m, Path::new("c"), true, None, 250, None);
+            assert!(o.way_out.is_some(), "without one it would be open");
+            on_the_wire(&o)
+        };
+        let made = gate.made();
+        assert!(!made.way_out.is_open());
+        let (shut, today) = (of(&made), of(&direct(&s)));
+        assert!(shut.starts_with("way false, dht true"), "{shut}");
+        assert_eq!(shut.replacen("way false", "way true", 1), today);
+        gate.change(&egress::Ask::Off).unwrap();
+        assert_eq!(of(&made), today, "opened in place");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn the_files_line_says_the_limit_and_when_it_cut_the_peers() {
         let line = |o: OpenFiles, setting, files| files_line(&o, setting, files, 0);
