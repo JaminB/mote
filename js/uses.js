@@ -93,12 +93,14 @@ const labels = new Map(settingFields().map(f => [f.key, f.label]))
 const quoted = s => `“${s}”`
 const word = key => key === 'share' ? 'sharing' : quoted(labels.get(key))
 const has = (o, k) => o != null && typeof o === 'object' && Object.hasOwn(o, k)
+const knows = (f, key) => has(f.info?.settings, key) && typeof f.info.settings[key] === 'boolean'
 const set = (f, key) => f.info?.settings?.[key] === true
 const locked = (f, key) => Array.isArray(f.info?.locked) && f.info.locked.includes(key)
 const list = v => Array.isArray(v) ? v : []
 const wished = (f, key) => list(f.wishes).includes(key)
 const sharing = f => shareState(f.share) !== 'off'
 const nameOf = x => cleanName(typeof x?.name === 'string' ? x.name : '') || 'a device without a name'
+const remotesOf = f => list(f.remotes).filter(x => x !== null && typeof x === 'object')
 const pairsOf = f => list(f.nearby?.pairs)
 const padsOf = f => list(f.pads).filter(p => p.inst)
 const since = (f, t) => ago(Math.max(0, f.now - t))
@@ -123,15 +125,15 @@ const switchOff = (f, key, then) => say('missing', `${word(key)} is off under se
 })
 
 // Has this bridge what the row is about? An older one that does not say gets no row, rather than a wrong one.
-const motesRow = f => f.nearby?.lends === true && has(f.info?.settings, 'fromMotes') && motesAvailable(f.info) !== null && (f.share?.available === true || f.share?.unread === true)
+const motesRow = f => f.nearby?.lends === true && knows(f, 'fromMotes') && knows(f, 'discover') && motesAvailable(f.info) !== null && (f.share?.available === true || f.share?.unread === true)
 const ROW = {
   base: () => true,
   motes: motesRow,
   away: f => motesRow(f) && (has(f.share, 'tailscale') || f.share.unread === true),
-  remote: f => has(f.info?.settings, 'meet') && has(f.info, 'meet'),
+  remote: f => knows(f, 'meet') && has(f.info.meet, 'on'),
   address: () => true,
   fetch: () => true,
-  tv: f => has(f.info?.settings, 'lan') && has(f.info.settings, 'discover')
+  tv: f => knows(f, 'lan') && knows(f, 'discover')
 }
 
 /* ---- the states ---- */
@@ -150,7 +152,7 @@ function sharingMissing (f) {
   const pairs = pairsOf(f)
   // nobody is connected who could ask: that sharing is off is as it should be
   if (pairs.length && !sharing(f)) return say('missing', 'Sharing is off under devices, sharing, so your other Motes get nothing from this one.', { setting: 'share', action: { label: 'turn it on', requests: [shareOn(f)] } })
-  if (pairs.length && shareState(f.share) === 'waiting') return say('missing', WAITS[f.share.waiting] ?? 'Sharing is on, but has not started yet.')
+  if (pairs.length && shareState(f.share) === 'waiting') return say('missing', has(WAITS, f.share.waiting) ? WAITS[f.share.waiting] : 'Sharing is on, but has not started yet.')
   if (pairs.length && !pairs.some(p => p.stream)) {
     const p = pairs.find(p => !p.isNew)
     return say('missing', `“can play from here” is off for ${names(pairs)} under devices, sharing: only this Mote’s list is seen.`, { setting: 'stream', action: p ? { label: `let ${nameOf(p)} play`, requests: [put(`/nearby/pairs/${p.pid}`, { stream: true })] } : null })
@@ -173,7 +175,7 @@ function motes (f) {
   if (!wished(f, 'motes')) return motesUnasked(f)
   const missing = sharingMissing(f)
   if (missing) return missing
-  const pairs = pairsOf(f); const remotes = list(f.remotes)
+  const pairs = pairsOf(f); const remotes = remotesOf(f)
   if (!pairs.length && !remotes.length) return say('waits', 'Nothing is open until you connect the first device.')
   const online = remotes.filter(x => stateOf(f, x) === 'online')
   const givers = online.filter(x => f.listings?.get?.(x.id)?.relay === true)
@@ -198,7 +200,7 @@ function motes (f) {
 
 function away (f) {
   if (f.share.unread) return say('checking', 'Reading how sharing stands.')
-  const reached = list(f.remotes).filter(x => over(x.reached) && stateOf(f, x) === 'online')
+  const reached = remotesOf(f).filter(x => over(x.reached) && stateOf(f, x) === 'online')
   const asked = pairsOf(f).filter(p => p.used > 0 && over(p.from || p.ip))
   const proof = reached.length
     ? `${names(reached)} ${verb(reached, 'answers', 'answer')} over Tailscale.`
@@ -211,7 +213,7 @@ function away (f) {
   const missing = sharingMissing(f)
   if (missing) return missing
   if (proof) return say('works', proof)
-  if (!pairsOf(f).length && !list(f.remotes).length) return say('waits', 'Connect a device first. It needs Tailscale too.')
+  if (!pairsOf(f).length && !remotesOf(f).length) return say('waits', 'Connect a device first. It needs Tailscale too.')
   return say('waits', 'Mote says here once it has worked.', { label: 'not tried yet' })
 }
 
@@ -229,7 +231,7 @@ function remote (f) {
   if (!pads.length) return say('waits', 'Nothing is open until you connect the first phone.', { label: 'waits for a phone' })
   if (!set(f, 'meet')) return switchOff(f, 'meet', ', so a phone may not find this computer')
   const why = f.info.meet?.waiting
-  if (why) return say('missing', `${word('meet')} is on, but ${MEET_WAITS[why] ?? 'has not started yet'}.`)
+  if (why) return say('missing', `${word('meet')} is on, but ${has(MEET_WAITS, why) ? MEET_WAITS[why] : 'has not started yet'}.`)
   if (live.length) return say('works', `${names(live)} ${verb(live, 'is', 'are')} connected.`)
   return say('checking', [`Looking for ${names(pads)}.`, last].filter(Boolean).join(' '))
 }
@@ -237,6 +239,7 @@ function remote (f) {
 function tv (f) {
   const saved = set(f, 'lan'); const runs = f.info.lan?.on === true
   if (!wished(f, 'tv') && !saved) return say('off', runs ? 'It is off once the bridge restarts.' : 'Only this computer can use the bridge.')
+  if (!wished(f, 'tv') && !runs) return say('off', 'It is on once the bridge restarts.')
   if (wished(f, 'tv') && !saved) return switchOff(f, 'lan', ', so no TV can fetch from this computer')
   if (wished(f, 'tv') && !set(f, 'discover')) return switchOff(f, 'discover', ', so no TV is found')
   if (!runs) return say('missing', 'The bridge has to restart first.')
@@ -267,9 +270,9 @@ export function useState (key, facts) {
 
 /* ---- turning one on or off ---- */
 
-/** The first other ticked use case that needs `what` on. */
+/** The first other ticked use case that needs `what` on, of those with a row here: another could not be unticked. */
 function holderOf (f, key, what) {
-  return USES.find(u => u.key !== key && wished(f, u.key) && u.holds.includes(what)) ?? null
+  return USES.find(u => u.key !== key && wished(f, u.key) && ROW[u.key](f) && u.holds.includes(what)) ?? null
 }
 
 const isOn = (f, what) => what === 'share' ? sharing(f) : set(f, what)

@@ -350,3 +350,36 @@ describe('uses: turning one off', () => {
     expect(seen).toBeGreaterThan(100)
   })
 })
+
+describe('uses: answers that are not what they should be', () => {
+  it('a switch that is no yes or no gives no row', () => {
+    for (const v of [null, 1, 'true']) {
+      expect(useState('tv', settings(facts(), { lan: v }))).toBeNull()
+      expect(useState('remote', settings(facts(), { meet: v }))).toBeNull()
+      expect(useState('motes', settings(facts(), { discover: v }))).toBeNull()
+    }
+    expect(useState('remote', settings(facts(), {}, { meet: null }))).toBeNull()
+    expect(plan('tv', true, settings(facts(), { lan: null }))).toBeNull()
+  })
+  it('a reason nobody knows, also one named like a part of every object, gets the plain words', () => {
+    for (const waiting of ['x', 'toString', '__proto__']) {
+      expect(useState('motes', share(both(), { on: false, wanted: true, waiting })).words).toBe('Sharing is on, but has not started yet.')
+      expect(useState('remote', settings(facts({ wishes: ['remote'], pads: [pad('Pocket', 'p1')] }), { meet: true }, { meet: { on: true, waiting } })).words).toMatch(/has not started yet/)
+    }
+  })
+  it('a remote that is nothing is passed over', () => {
+    const f = both({ remotes: [null, 7], wishes: ['motes', 'away'] })
+    expect(useState('motes', f)).not.toBeNull()
+    expect(useState('away', share(f, { tailscale: '100.101.102.103' }))).not.toBeNull()
+  })
+  it('a TV never ticked misses nothing while the bridge has to restart', () => {
+    expect(see('tv', settings(facts(), { lan: true }))).toEqual(['off', 'It is on once the bridge restarts.'])
+    expect(see('tv', settings(facts({ wishes: ['tv'] }), { lan: true }))[0]).toBe('missing')
+  })
+  it('a ticked use without a row here keeps nothing on', () => {
+    const f = both({ wishes: ['motes', 'away'] })
+    delete f.share.tailscale
+    expect(useState('away', f)).toBeNull()
+    expect(plan('motes', false, f).requests.map(r => r.path)).toEqual(['/share', '/settings'])
+  })
+})
