@@ -631,17 +631,23 @@ pub(super) fn start_after_reload<H>(
 /// pause (and by the gate, when it opens), so a torrent that was read while its trackers changed gets them once it stops. Runs for
 /// the whole run; resolves only here and in the add path, never under `ops`.
 ///
-/// `gate`: the gate's state from before the check that gave `first`.
+/// `gate`: the gate's state from before the check that gave `first`. `after_proxy`: the first direct run after one
+/// behind a proxy (`List::starts`), whose running torrents get their own `udp:` trackers back too.
 pub async fn tracker_upkeep(
     app: Arc<App>,
     first: Recheck,
     mut gate: tokio::sync::watch::Receiver<crate::egress::Pass>,
+    after_proxy: bool,
 ) {
     let mut backoff = OFFLINE_FIRST;
     let mut r = first;
     // until a pass has reloaded all that the open gate has trackers for
     let mut at = At::Upkeep;
     let mut wait = next_recheck(r, &mut backoff);
+    if after_proxy {
+        at = At::Opened;
+        wait = wait.min(OFFLINE_FIRST);
+    }
     loop {
         let start = tokio::time::Instant::now();
         let woken = tokio::select! {
@@ -670,6 +676,9 @@ pub async fn tracker_upkeep(
         }
         let more = r != Recheck::Offline && refresh_trackers(&app, at).await;
         if r != Recheck::Offline && !more {
+            if let Some(l) = app.tracklist.as_ref().filter(|_| at == At::Opened) {
+                l.mark(crate::trackers::proxied()).await;
+            }
             at = At::Upkeep;
         }
         wait = next_recheck(r, &mut backoff);

@@ -950,7 +950,8 @@ between calls. It is an anonymous, size- and time-bounded HTTP client, nothing m
 upstream sites see the user's IP address, as with any fetch from the user's machine.
 
 While [the gate](#the-gate) is closed nothing is looked up or sent: `502` `torrent traffic and plugin requests are
-stopped in the bridge`. A request under way ends with the same answer when the gate closes or its way changes. `lan`
+stopped in the bridge`. Behind a proxy the request goes through it, and the proxy looks the name up: a name is then judged by its form only (a public one, not `localhost`,
+one word or a home network's), an address literal as before, at every redirect too. A request under way ends with the same answer when the gate closes or its way changes. `lan`
 requests to one's own devices go on.
 
 ```json
@@ -1468,24 +1469,39 @@ can be saved beside it, and the door leaves that port alone.
 
 ### The gate
 
-From 0.11.0 (`egress/`): whether anything goes out for torrents and plugins. Today it knows one hold, the owner's stop; a VPN
-to hold to and a proxy come later (`can` says what there is).
+From 0.11.0 (`egress/`): whether anything goes out for torrents and plugins. It knows the owner's stop
+and a SOCKS5 proxy; a VPN to hold to comes later (`can` says what there is).
 
 `GET /{token}/gate`, and `gate` in `GET /bridge` (and in the answers of `PUT /settings` and `PUT /door`):
 
 ```json
-{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": false, "ask": false, "why": null }, "editable": true,
+{ "v": 1, "can": { "stop": true, "vpn": false, "proxy": true, "ask": false, "why": null }, "editable": true,
   "way": "direct", "why": null, "n": 1, "rev": 1, "set": false,
   "saved": true, "stop": false, "hold": null, "proxy": null, "names": "system", "vpn": "unknown", "hint": true }
 ```
 
-`way`: `direct` or `closed` (later also `vpn` and `proxy`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
+`way`: `direct`, `proxy` or `closed` (later also `vpn`). `why`, always there: `null`, or for `closed` one word: `stopped` (the
 owner's stop), `unreadable` (what was set cannot be read), `retie` (the bridge must start again first, and does by itself),
-`unsupported`, `starting`, and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
-under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold` or `proxy`, and of `saved`. `saved`: `false`
+`unsupported`, `starting` (a proxy is not proved yet), `proxy-down`, `proxy-refused` (it does not take the login), `proxy-tampered`, and later more; a page takes an unknown one for closed. `n` rises when the way or its reason changes: what was
+under way then ends. `rev` rises with every change of `way`, `why`, `set`, `stop`, `hold`, `proxy` (but for `checkedAgo`), `trying` or `saved`, and when a round of checks
+of the proxy has ended, whatever it found. `saved`: `false`
 while what stands in this run is not written (yet, or it could not be), so that the next start will not know it. `set`: `false` when the owner never
 set anything here, `true` also when it is off again or cannot be read. `editable`: this page may change it (below). `can.why`:
 `"android"` there. `hint`: the advice has not been answered.
+
+`names`: `proxy` while one is set (it looks up the names of trackers and of plugin requests), else `system`. `proxy`, while one is set:
+
+```json
+{ "host": "proxy.example.org", "port": 1080, "auth": true, "by": "owner",
+  "state": "ok", "check": "pass", "checkedAgo": 312, "maybeLogin": false }
+```
+
+`auth`: there is a login; it is never given out. `by`: `owner`, or `plugin:<id>` when a plugin proposed it. `state`: `unproven` (not asked yet, or stopped by
+hand), `ok`, `down`, `refused`, `suspect` (one of the two sites failed the check) or `tampered` (both did); the last two also while all is stopped by hand and right after a start. `check`: `caught` (with those two), `pass`, `unknown` (three
+checks in a row came to nothing) or `never`; `checkedAgo`: seconds since one last passed, or `null`. "Not caught tampering" is the most a page may
+say of `pass`. `maybeLogin`: it hangs up where the login is sent, as some do that refuse it.
+
+`trying`: a proxy from a `PUT` is being tried out now, and is stored if it is good, also when the page that sent it is gone.
 
 The short form `{ "way", "why", "n", "rev", "set" }` is `gate` in `GET /state` and `_gate` in every message of `GET /events`, the
 first too. "Fetching now" says `"quiet": true` while the gate is closed, and pausing or resuming files there never lifts it.
@@ -1502,20 +1518,53 @@ tracker list, lists from other Motes, lending to them, taking pieces from them a
 | `{"stop": false}` | go on. It lifts the stop and no other hold |
 | `{"off": true}` | without a VPN or a proxy; the stop stays. Also the way out of `unreadable`: what could not be read is given up with it, a stop too, so torrents start again |
 | `{"hint": false}` | the advice was answered |
+| `{"proxy": {"host", "port", "user"?, "pass"?}, "by"}` | this proxy: tried out, then stored (below) |
+| `{"again": true}` | **check again**, of a proxy that was caught; `state` says what came of it |
 
-It answers with `GET /gate`'s body. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
+It answers with `GET /gate`'s body. Every answer of `/gate` and `/gate/test` has `Cache-Control: no-store`. Only a page on this computer may change it: the connection comes from this machine, `Host` is a
 loopback name and there is an allowed `Origin`; any other gets `403` `not-this-computer`, whatever the body. A forward that ends on
 this computer (`ssh -L`, `adb reverse`, a reverse proxy here) counts as this computer. `409`: `not-here` (a
 run that keeps nothing, or beside another bridge on the same directory), `unreadable` (a stop cannot be written into a record
 that cannot be read; one that only failed to be read for a moment is read again every 30 s, and the stop then counts and is saved),
-`overtaken` (it would have opened, and a stop was pressed after it: nothing was done), `not-yet` (a VPN or a proxy), `pairing` (anything but the stop between a [new
+`overtaken` (it would have opened, and a stop was pressed after it, or it was a proxy, and `{"off": true}` came after it, also while it was tried out: nothing
+was done), `not-yet` (a VPN), `no-proxy` (nothing to check again: none is set, or all is stopped by hand), `pairing` (anything but the stop between a [new
 pairing](#post-tokenpairingrotate) and the restart). `500` `not-saved`: after `{"stop": true}` it is stopped all the same (`saved` is `false`; the same body again tries to write it).
 The next start, also after a restart, an update or a crash, is then closed too and says `unreadable`, not `stopped`, unless not even
-the empty `gate.held` could be written: then the stop ends with this run. After any other body nothing was opened. Going on needs no
+the empty `gate.held` could be written (over a proxy: the empty `gate.stop`): then the stop ends with this run. Over a proxy `gate.held` stands already, so there the stop goes
+into an empty `gate.stop`: that is as good as written (`200`, `saved` is `true`, the next start says `stopped`). After any other body nothing was opened. Going on needs no
 writing where the disk holds no stop and no hold but what this run could not finish saving: it answers `200`, and `saved` is `false`
 if `gate.held` could not be taken away, so that this run is open and the next start is not. With a full disk, free space first: until
 something can be written, a start that finds that file stays closed. Changes count in the order in which they arrived.
 Errors are `{"error": "<word>"}`.
+
+**A proxy.** `host`: an IPv4 address or a name of plain letters, no IPv6 address; `user` and `pass`: both (1 to 255 bytes each) or neither; `by`: `owner` or
+`plugin:<id>`. A home address or this computer is taken only from `owner`, a port of the bridge's own there never. The bridge looks the name up, greets the
+proxy with the login and asks two sites through it whether their certificates are still their own (`mote.watch` and `one.one.one.one`, by name, a TLS handshake
+each); at most 45 s. Nothing is stored unless it answered, took the login and failed at neither site: else `422`
+
+```json
+{ "error": "not-stored", "answers": "yes", "login": "ok", "check": "one-failed",
+  "says": "The check of this proxy failed at one site." }
+```
+
+`answers`: `yes`, `no`, `not-socks5`, `no-name`, `not-allowed`. `login`: `ok` (also when none was wanted), `refused`, `needed`, `maybe` (it hung up), `unknown`.
+`check`: `pass`, `one-failed`, `failed`, `unknown`. `says`: the same as one of eleven fixed sentences. Nothing the other side sent is in it.
+When it is stored the way closes (`starting`), the watch proves the proxy, and the bridge starts again by itself (`retie`), since its engine was made for another way.
+
+`POST /{token}/gate/test` with the same body does only that try, stores nothing and answers `200` with those four fields. For both: `403` as above, and `429` `busy`
+while another try runs or after six in a minute.
+
+**Behind a proxy** torrents and plugin requests go through it and nowhere else, over TCP: no DHT, no local discovery, no incoming connections, no `udp:` trackers,
+and none whose name is one of a home network (`.lan`, `.local` and the like).
+Trackers are the torrent's own `http` and `https` ones and, unless it is private, five built-in ones and up to eight of the maintained list. `POST /health` answers
+`503`. When the proxy is gone, everything stops; nothing ever goes direct until `{"off": true}`. It is greeted every 30 s while something runs (three misses close, one
+answer opens) and checked at the start and every 15 to 30 minutes. One failed check closes; two sites that fail are written into the record, and so is one,
+and after a restart too only a check that passes opens again. Setting the same host and port once more keeps that mark
+(also with another login) and has it checked at once; `off` forgets it with the proxy. Marks go by the host as it was typed: the same proxy as a number
+in place of its name is another one, and comes in without them. A try (`PUT` or `/gate/test`) that catches the proxy in use closes nothing itself, but has both
+sites asked at once by the check that does. **check again** looks the proxy's name up anew. The proxy's own name, updates, the tracker list, other Motes and devices at home do not go through it.
+The first direct run after one behind a proxy loads running torrents again so that they get their own `udp:` trackers back. If the index is lost during
+a run behind a proxy, a torrent's own `udp:` trackers are lost with it, since the engine never had them.
 
 ### The door: `POST /hello`
 
@@ -1594,7 +1643,7 @@ start flag or a link.
 `POST /{token}/health` (the ordinary guard; body at most 8 KiB). The facts the page scores "will this
 stream" with (`js/health.js`): how many share each torrent by the public trackers' own counts (a BEP 15
 scrape over UDP), and what this bridge measured itself. The bridge never scores. Answered in a
-temporary run and after stop all; `503` `unavailable: torrent traffic is stopped` while [the gate](#the-gate) is closed; `403` `turned off in the bridge settings` with the
+temporary run and after stop all; `503` `unavailable: torrent traffic is stopped` while [the gate](#the-gate) is closed, `unavailable: not asked behind a proxy` while one is set; `403` `turned off in the bridge settings` with the
 setting `health` off; `429` after 30 requests in a minute.
 
 ```json
@@ -2680,7 +2729,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                the requests and, per torrent and file, whose the bytes are; owner-only; one that cannot be read is renamed wants.json.unusable-<time>
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",
                                "list":[{"u","since"}],"ever":[…]}, the bridge's own serialisation (written to
-                               trackers.json.tmp then renamed); read strictly, every entry checked again; one that
+                               trackers.json.tmp then renamed), from 0.11.0 also "web" (as "list", the http entries for a run behind
+                               a proxy) and "proxied":true after such a run; read strictly, every entry checked again; one that
                                is not the bridge's own is renamed trackers.json.unusable-<time>. None in a temporary run
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
 <data>/gate.json               what the owner asked of the gate (0.11.0): {"v":1,…}, a stop, a VPN's connection or a proxy with
@@ -2690,6 +2740,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                gate.json.unusable-<time> and torrents stay stopped; one of a newer bridge, or that could
                                not be read, stays, and is read again every 30 s. A bridge that did not get the lock, and
                                one with --no-cache, obey the record of the directory they would have used and never write it
+<data>/gate.stop               empty; there only after a stop over a hold that could not be written into gate.json
+                               (0.11.0): the record then reads as stopped. The next record that is saved takes it away
 <data>/gate.held               empty; there while gate.json holds something. gate.json gone with this still here is closed
 <data>/gate.hint               there once the page's advice about the address was answered; owner-only, says nothing about the gate
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to

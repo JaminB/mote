@@ -883,7 +883,11 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         dir: record,
         mine: persistent,
     };
-    let gate = egress::Gate::start(place.load(api::now()), place, egress::CAN, None, &s);
+    let record = place.load(api::now());
+    let pin = egress::pin_of(&record).await;
+    let gate = egress::Gate::start(record, place, egress::CAN, None, pin, &s);
+    // before the first load, and at every start: in the app the next one is in the same process
+    trackers::set_proxied(gate.proxied());
     if gate.closed() {
         log::line(log::Level::Warn, egress::said(&gate.now().way));
     }
@@ -1082,14 +1086,24 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         health: Arc::new(healthnet::Health::public(s.health, gate)),
     });
     tokio::spawn(egress::follow(app.clone(), resume.is_some()));
+    tokio::spawn(egress::keep(app.clone()));
     tokio::spawn(store::follow_lenders(app.clone()));
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)
         tracklist::apply(&app);
+        let after_proxy = match &app.tracklist {
+            Some(l) => l.starts(trackers::proxied()).await,
+            None => false,
+        };
         // from before the first check, which asks nothing while the gate is closed
         let opens = app.gate.state();
         let checked = store::reconcile(&app).await;
-        tokio::spawn(store::tracker_upkeep(app.clone(), checked, opens));
+        tokio::spawn(store::tracker_upkeep(
+            app.clone(),
+            checked,
+            opens,
+            after_proxy,
+        ));
         tokio::spawn(tracklist::run(app.clone()));
     }
 
@@ -1934,6 +1948,16 @@ fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64, reserve: u64) 
     })
 }
 
+/// The ports the bridge itself has, or will have at the next start.
+pub(crate) fn own_ports(app: &App) -> Vec<u16> {
+    let mut own = vec![app.port, api::share_port_wanted(app)];
+    own.push(app.running.lock().unwrap().peer_port());
+    if let Some(s) = &app.settings {
+        own.push(s.lock().unwrap().peer_port());
+    }
+    own
+}
+
 /// The session's options, from the settings in effect at start and what the gate makes of them (`made`; the session has
 /// its handle from here alone). `dht_file`: the DHT table to keep,
 /// if any (`dht_state`, and `None` for a start without it). `peers`: peers per torrent
@@ -1965,8 +1989,9 @@ fn session_options(
         disable_local_service_discovery: !opts.lsd,
         disable_upload: !s.upload,
         peer_limit: Some(peers),
-        // TCP only, no proxy, as librqbit's default; a shorter connect timeout.
+        // TCP only, as librqbit's default; a shorter connect timeout. Behind a proxy all of it goes there.
         connect: Some(ConnectionOptions {
+            proxy_url: opts.proxy.as_ref().map(egress::url),
             peer_opts: Some(peer_opts(s)),
             ..Default::default()
         }),
@@ -3308,6 +3333,26 @@ mod tests {
             !o.disable_upload,
             o.ratelimits,
         )
+    }
+
+    #[test]
+    fn behind_a_proxy_nothing_goes_beside_it() {
+        let s = settings::Settings {
+            dht: true,
+            local_discovery: true,
+            incoming: true,
+            ..Default::default()
+        };
+        let g = egress::Gate::behind(([127, 0, 0, 1], 9).into(), None, &s);
+        let at = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
+        assert!(at.is_some());
+        let o = session_options(&s, &g.made(), Path::new("c"), true, None, 250, at);
+        let url = o.connect.as_ref().unwrap().proxy_url.as_deref();
+        assert_eq!(url, Some("socks5h://127.0.0.1:9"));
+        let got = on_the_wire(&o);
+        let want =
+            "way true, dht false at None port None, lsd false, listen None, tcp true proxy true,";
+        assert!(got.starts_with(want), "{got}");
     }
 
     /// Written before the gate made the session's options. Since then only its open handle is new.

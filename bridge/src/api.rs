@@ -21,6 +21,7 @@
 //!   PUT|GET|DELETE /{token}/plugins/{id}  one package (validated zip, opaque to the bridge)
 //!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
 //!   GET|PUT /{token}/gate                 may torrents and plugins send anything (egress/); changed on this computer only
+//!   POST   /{token}/gate/test             tries a proxy out, stores nothing; on this computer only
 //!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
 //!   PUT    /{token}/door                  may browsers here find this bridge by themselves (door.rs)
 //!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
@@ -192,7 +193,14 @@ pub fn router(app: Arc<App>) -> Router {
             "/{token}/gate",
             get(gate_get)
                 .put(gate_put)
-                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT)),
+                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT))
+                .layer(axum::middleware::map_response(no_store)),
+        )
+        .route(
+            "/{token}/gate/test",
+            post(gate_test)
+                .layer(DefaultBodyLimit::max(crate::egress::BODY_LIMIT))
+                .layer(axum::middleware::map_response(no_store)),
         )
         .route(
             "/{token}/health",
@@ -1264,18 +1272,73 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         return jerr(StatusCode::BAD_REQUEST, "bad-body");
     };
     // the pages a new pairing shuts out still have the old token for a moment; they may stop, and open nothing
-    if ask != Ask::Stop(true) && app.next_token.lock().unwrap().is_some() {
+    let shut_out =
+        |app: &App, ask: &Ask| *ask != Ask::Stop(true) && app.next_token.lock().unwrap().is_some();
+    if shut_out(&app, &ask) {
         return jerr(StatusCode::CONFLICT, "pairing");
     }
-    let gate = app.gate.clone();
-    // numbered here: the threads below may start and end in another order
-    let n = gate.press(&ask);
-    // on a thread of its own: a page that closes does not end it halfway
-    let done = tokio::task::spawn_blocking(move || gate.carry_out(&ask, n)).await;
-    match done.unwrap_or(Err(No::NotSaved)) {
-        Ok(()) => Json(app.gate.full(own)).into_response(),
-        Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
-        Err(no) => jerr(StatusCode::CONFLICT, no.word()),
+    // numbered here: what follows may start and end in another order
+    let n = app.gate.press(&ask);
+    // a task of its own: a page that closes does not end it halfway, neither the writing nor the try of a proxy
+    let done = tokio::spawn(async move {
+        let mut trying = None;
+        if let Ask::Proxy(p) = &ask {
+            if !app.gate.keeps() {
+                return jerr(StatusCode::CONFLICT, No::NotHere.word());
+            }
+            trying = Some(app.gate.trying());
+            // the way that holds stays as it is until this one has shown what it is
+            match app.gate.prove(p, &crate::own_ports(&app)).await {
+                None => return jerr(StatusCode::TOO_MANY_REQUESTS, "busy"),
+                Some(t) if !t.may_be_stored() => {
+                    let mut v = tried_json(&t);
+                    v["error"] = "not-stored".into();
+                    return (StatusCode::UNPROCESSABLE_ENTITY, Json(v)).into_response();
+                }
+                Some(_) => {}
+            }
+            if shut_out(&app, &ask) {
+                return jerr(StatusCode::CONFLICT, "pairing");
+            }
+        }
+        let gate = app.gate.clone();
+        // it writes a file
+        let done = tokio::task::spawn_blocking(move || gate.carry_out(&ask, n)).await;
+        drop(trying);
+        match done.unwrap_or(Err(No::NotSaved)) {
+            Ok(()) => Json(app.gate.full(own)).into_response(),
+            Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
+            Err(no) => jerr(StatusCode::CONFLICT, no.word()),
+        }
+    });
+    done.await
+        .unwrap_or_else(|_| jerr(StatusCode::INTERNAL_SERVER_ERROR, No::NotSaved.word()))
+}
+
+fn tried_json(t: &crate::egress::Tried) -> Value {
+    json!({ "answers": t.answers, "login": t.login, "check": t.check, "says": t.says() })
+}
+
+/// Chrome holds a request back while one to the same address is under way whose answer it might keep: a stop would wait
+/// for the try of a proxy.
+async fn no_store(mut r: Response) -> Response {
+    let h = r.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// The try alone, with the body that would set it.
+async fn gate_test(State(app): S, Own(own): Own, body: Bytes) -> Response {
+    use crate::egress::{parse_ask, Ask};
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, "not-this-computer");
+    }
+    let Some(Ask::Proxy(p)) = parse_ask(&body) else {
+        return jerr(StatusCode::BAD_REQUEST, "bad-body");
+    };
+    match app.gate.prove(&p, &crate::own_ports(&app)).await {
+        Some(t) => Json(tried_json(&t)).into_response(),
+        None => jerr(StatusCode::TOO_MANY_REQUESTS, "busy"),
     }
 }
 
@@ -1428,6 +1491,10 @@ fn health_refusal(r: crate::healthnet::Refusal) -> (StatusCode, String) {
         Refusal::Stopped => (
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable: torrent traffic is stopped".into(),
+        ),
+        Refusal::Proxied => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable: not asked behind a proxy".into(),
         ),
         Refusal::Bad(m) => (StatusCode::BAD_REQUEST, m),
     }
@@ -5754,8 +5821,14 @@ mod tests {
                 mine: true,
             };
             let can = crate::egress::CAN;
-            a.gate =
-                crate::egress::Gate::start(place.load(1), place, can, None, &Default::default());
+            a.gate = crate::egress::Gate::start(
+                place.load(1),
+                place,
+                can,
+                None,
+                None,
+                &Default::default(),
+            );
         }
         let path = format!("/{}/gate", app.token);
         let ask = async |method: &str, peer: &str, origin: Option<&str>, body: &str| {
@@ -5826,6 +5899,122 @@ mod tests {
             200
         );
         assert!(!app.stopped());
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_proxy_is_tried_before_it_is_stored_and_its_login_never_comes_back() {
+        use crate::egress::testkit::{FakeProxy, Manners};
+        use tower::ServiceExt;
+        let d = std::env::temp_dir().join(format!("mote-gate-proxy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let mut app = crate::store::test_support::test_app(&d, u64::MAX).await;
+        let site = "https://mote.example";
+        {
+            let a = Arc::get_mut(&mut app).unwrap();
+            a.origins = vec![site.into()];
+            // 0 is no port a body may name; this one the system hands to nobody
+            a.port = 9;
+            let place = crate::egress::Place {
+                dir: Some(d.join("index")),
+                mine: true,
+            };
+            let (can, s) = (crate::egress::CAN, Default::default());
+            a.gate = crate::egress::Gate::start(place.load(1), place, can, None, None, &s);
+        }
+        let ask = async |method: &str, to: &str, peer: &str, body: String| {
+            let peer: SocketAddr = peer.parse().unwrap();
+            let req = Request::builder()
+                .method(method)
+                .uri(format!("/{}/{to}", app.token))
+                .header(header::HOST, format!("127.0.0.1:{}", app.port))
+                .header(header::ORIGIN, site)
+                .extension(ConnectInfo(peer))
+                .body(Body::from(body))
+                .unwrap();
+            let res = router(app.clone()).oneshot(req).await.unwrap();
+            let status = res.status().as_u16();
+            if to.starts_with("gate") {
+                assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+            }
+            let b = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+            let b = b.unwrap();
+            assert!(!String::from_utf8_lossy(&b).contains("Tt-"));
+            let v = serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null);
+            (status, v)
+        };
+        let (here, lan) = ("127.0.0.1:50000", "192.0.2.7:50000");
+        let f = FakeProxy::start(Manners {
+            login: Some(("Tt-user-7", "Tt-pass-7")),
+            ..Default::default()
+        })
+        .await;
+        let with = |port: u16, pass: &str| {
+            format!(
+                r#"{{"proxy":{{"host":"127.0.0.1","port":{port},"user":"Tt-user-7","pass":"{pass}"}},"by":"owner"}}"#
+            )
+        };
+        let port = f.addr.port();
+        for (method, to) in [("POST", "gate/test"), ("PUT", "gate")] {
+            let (code, v) = ask(method, to, lan, with(port, "Tt-pass-7")).await;
+            assert_eq!((code, &v["error"]), (403, &json!("not-this-computer")));
+        }
+        assert!(f.heard().is_empty());
+        let (code, _) = ask("POST", "gate/test", here, r#"{"stop":true}"#.into()).await;
+        assert!(code == 400 && !app.gate.closed());
+
+        // 1: a try stores nothing
+        let (code, v) = ask("POST", "gate/test", here, with(port, "Tt-pass-7")).await;
+        assert_eq!((code, &v["login"]), (200, &json!("ok")));
+        // 2, 3: a wrong login, and one of the bridge's own ports
+        for (port, pass, login) in [(port, "Tt-wrong", "refused"), (app.port, "Tt-a", "unknown")] {
+            let (code, v) = ask("PUT", "gate", here, with(port, pass)).await;
+            assert_eq!((code, &v["error"]), (422, &json!("not-stored")));
+            assert_eq!(v["login"], login);
+            assert!(v["says"].as_str().is_some_and(|s| s.ends_with('.')));
+        }
+        assert!(!app.gate.closed() && !d.join("index/gate.json").exists());
+        // 4: and one that is good
+        let (code, v) = ask("PUT", "gate", here, with(port, "Tt-pass-7")).await;
+        assert_eq!((code, &v["why"]), (200, &json!("starting")));
+        assert_eq!(
+            (&v["proxy"]["auth"], &v["proxy"]["by"]),
+            (&json!(true), &json!("owner"))
+        );
+        assert!(app.stopped() && d.join("index/gate.json").exists());
+        for (_, to) in [("", "gate"), ("", "bridge"), ("", "state")] {
+            assert_eq!(ask("GET", to, here, String::new()).await.0, 200);
+        }
+        // 5: the page that asked goes away, and it is stored all the same
+        assert_eq!(
+            ask("PUT", "gate", here, r#"{"off":true}"#.into()).await.0,
+            200
+        );
+        assert!(!app.gate.proxied());
+        let begun = async {
+            while app.gate.full(true)["trying"] == json!(false) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = ask("PUT", "gate", here, with(port, "Tt-pass-7")) => {}
+            () = begun => {}
+        }
+        let stored = async {
+            while !app.gate.proxied() || app.gate.full(true)["trying"] == json!(true) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let wait = std::time::Duration::from_secs(30);
+        assert!(tokio::time::timeout(wait, stored).await.is_ok());
+        // 6, and no more
+        for want in [200, 429] {
+            let (code, _) = ask("POST", "gate/test", here, with(port, "Tt-pass-7")).await;
+            assert_eq!(code, want);
+        }
         app.session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }

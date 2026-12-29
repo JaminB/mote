@@ -239,7 +239,10 @@ Also under **torrent traffic**, and only beside a bridge that can do it. A VPN o
 - For the check the bridge connects to `mote.watch` and `one.one.one.one` through the proxy. "Not caught tampering" is all that says: whoever runs the proxy still sees what passes, and SOCKS5 does not encrypt.
 - If a later check fails, torrents stop. **check again** asks once more; **choose another** and **turn off** are beside it. The cause may also be a network or a program on the way.
 - The bridge keeps the login and never gives it back. The page forgets the password as soon as it is sent, so type it again to try again or to change the proxy. After **turn off** the bridge no longer keeps the login.
-- With a proxy Mote finds peers through fewer ways, so fewer torrents start.
+- With a proxy Mote finds peers through fewer ways, so fewer torrents start: a SOCKS5 proxy as Mote uses it carries no UDP, so there is no DHT, no `udp:` tracker, no local discovery, no incoming connection and no stream health.
+- When the proxy is off or refuses the login, torrents and plugin requests stop until it is back. They never go beside it. It can read and change what plain `http` trackers are asked and answer.
+- Updates, the public tracker list, your other Motes and devices at home do not use it.
+- It has been run only in tests so far, never with a real proxy.
 
 Only a browser on the bridge's own computer can change either. Another device sees how it stands.
 

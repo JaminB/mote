@@ -322,7 +322,8 @@ The host API, on the global `mote` (every call returns a promise):
 8 MiB at most, 15 s timeout by default and 30 s at most, 60 requests a minute and 2 at once per plugin.
 Without the bridge, requests go from the page with `credentials: "omit"`, no referrer and no redirects
 (the site must allow cross-origin requests). With a bridge that offers `/fetch`, they go through the
-bridge, which refuses private, loopback and link-local addresses. Every request carries the plugin's
+bridge, which refuses private, loopback and link-local addresses (and sends them through the owner's proxy, if one is set
+in a bridge from 0.11 on: that proxy then looks the names up). Every request carries the plugin's
 declared hosts (`"hosts"` in `POST /fetch`, `bridge/API.md`): the bridge checks the address and every
 redirect hop against them and contacts nothing off the list; the page checks the final address again.
 A refused request gets one of a few fixed messages: never the bridge's own text, an address it
