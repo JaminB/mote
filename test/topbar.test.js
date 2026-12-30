@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { headerModel, bridgeMark, remoteMark, NARROW } from '../js/topbar.js'
+import { headerModel, gateMark, bridgeMark, remoteMark, NARROW } from '../js/topbar.js'
 import { parseDocument, selectAll } from '../js/source-dom.js'
 
 const read = f => readFileSync(new URL('../' + f, import.meta.url), 'utf8')
@@ -26,6 +26,14 @@ describe('the mark for what the bridge holds back', () => {
     const el = selectAll(parseDocument(read('index.html')), '#gate-mark')[0]
     expect(el.attrs).toMatchObject({ 'data-pad': 'no', type: 'button', 'aria-haspopup': 'dialog' }); expect(el.attrs).toHaveProperty('hidden')
     expect(selectAll(el, '.gglyph')[0].attrs).toMatchObject({ 'aria-hidden': 'true' })
+  })
+  it('a VPN and a proxy have a drawing each, one that is only likely the tunnel without its mote, all else the square', () => {
+    const icon = mark => gateMark(mark).icon
+    expect(icon({ ...VPN, icon: 'vpn' })).toBe('vpn'); expect(icon(STOPPED)).toBe(''); expect(icon(null)).toBe('')
+    const el = selectAll(parseDocument(read('index.html')), '#gate-mark')[0]; const css = read('style.css')
+    for (const c of ['gvpn', 'gproxy']) expect(selectAll(el, '.gglyph .' + c), c).toHaveLength(1)
+    for (const i of ['vpn', 'likely', 'proxy']) expect(css, i).toContain(`.gmark[data-icon="${i}"]`.replace('.gmark', ''))
+    expect(css).toContain('.gmark[data-icon="likely"] .gmote { display: none; }')
   })
 })
 describe('headerModel', () => {
