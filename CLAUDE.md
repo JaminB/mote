@@ -854,6 +854,7 @@ scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
 scripts/bridge-proof.mjs  a built bridge still works: state, https, piece check, quit (CI, see Commands)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/app-release.mjs   the app's version code and the signed note about its newest version (tested; android-release.yml)
+scripts/obtainium-pick.mjs  what Obtainium, given the repository's address alone, would install from a list of releases (tested; app-publish.mjs)
 scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)
 scripts/driver-alone.mjs fails a pull request that brings a network's driver and changes more in bridge/src/net/ than that driver and its own lines in the two lists (tested; CI)
 scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library (the app brings its bridge itself), and is in every released desktop program, or no installed bridge could update again (tested; CI)
@@ -1010,7 +1011,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   and never falls back to this one; CI tries that, and `scripts/android-manifest.mjs` holds each APK to its name and key. `UpdateTest` installs a second build over
   the first and looks for the library.
 * Releases (`android-release.yml`, tag `app-vX.Y.Z`): built without a key and unsigned, tried with throwaway keys, signed in a job that runs
-  nothing that was built. Never marked "latest": the desktop bridges look there. The keys are Mote's owner's, in the environment `app-release`;
+  nothing that was built. Never marked "latest": the desktop bridges look there. The release is tagged with the bare version and
+  is no prerelease, so that Obtainium finds it and shows the installed version (`scripts/obtainium-pick.mjs`); `app-latest` stays a
+  prerelease. The app's version is the bridge's; a fix of the app alone raises the last number. The keys are Mote's owner's, in the environment `app-release`;
   their public halves are `android/release-keys.txt` and `android/release-cert.txt`. A release that lost its key can never be updated.
   A tag runs the workflow of its own commit: what keeps a foreign one from the keys is the environment (`app-v*` tags, the owner's approval),
   not a check in the file. The APK for phones (arm64) is checked but never started by CI; the emulator starts the x86_64 build.

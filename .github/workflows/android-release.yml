@@ -11,6 +11,7 @@
 # until Mote's owner has approved it.
 #
 # The APK for phones (arm64) is checked but never started here: the emulator runs the same code built for its own processor.
+# The release it makes is tagged with the bare version (1.2.3), which Obtainium shows and compares (scripts/obtainium-pick.mjs).
 name: Android release
 
 on:
@@ -26,6 +27,7 @@ on:
       - 'android/make-keys.sh'
       - 'scripts/app-release.mjs'
       - 'scripts/app-publish.mjs'
+      - 'scripts/obtainium-pick.mjs'
       - 'scripts/no-updater.mjs'
       - 'scripts/app-whole.mjs'
       - 'android/updater/**'

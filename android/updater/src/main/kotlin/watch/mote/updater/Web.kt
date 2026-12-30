@@ -11,7 +11,7 @@ class Trouble(val word: String) : Exception(word)
 
 /** Where the note and the app lie. The page can name no address, and a redirect leads nowhere else than [allows]. */
 class Source(val note: String, private val files: String, val allows: (URI) -> Boolean) {
-  fun apk(n: Note) = "$files/app-v${n.version}/mote-${n.version}.apk"
+  fun apk(n: Note) = "$files/${n.version}/mote-${n.version}.apk"
 
   companion object {
     private const val FILES = "https://github.com/JaminB/mote/releases/download"

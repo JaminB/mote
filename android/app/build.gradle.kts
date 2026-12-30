@@ -18,7 +18,8 @@ android {
     minSdk = 26
     targetSdk = 36
     versionCode = providers.gradleProperty("mote.build").map(String::toInt).getOrElse(1) // set by CI alone, for a second build
-    versionName = "0.1.0"
+    // the bridge's version; a fix of the app alone raises the last number (test/app-release.test.js)
+    versionName = "0.11.0"
     testInstrumentationRunner = "watch.mote.app.TestRunner"
     ndk { abiFilters += abis.get() }
     // of the app's own updater (../updater). Public halves, which may be none yet: then a release has no updater
