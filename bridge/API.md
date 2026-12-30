@@ -1382,12 +1382,12 @@ No start, no timer and no request without `first` does that. Until then its stat
 **`first` is the page's word that the owner pressed for this network, here.** It says nothing about plugins: that is `search`, above. A search takes it, and `POST /net/browse` with a [link](#a-networks-own-link).
 A plain `{"on": false}` is the owner's own "turn off": `why` is `null`, and it stays off for every browser, also when a plugin comes or goes, until somebody turns it on (`{"on": true}`; without a login that is `first-use` again). "Forget" deletes the login and is an "off" like that.
 
-`first` in the body of a search says how the owner asked for it: `"typed"` (their own words, sent with Enter or the button) or `"pressed"` (the press that searches this network).
+`first` in the body of a search says how the owner asked for it: `"typed"` (their own words, sent with Enter or once they stood still) or `"pressed"` (a press that searches this network).
 The page sends it for these alone, never for a search that it or a plugin makes by itself. `400` `first` for another value, with `kind` `any`, and for `"pressed"` beside `for`: a plugin's search may be the first only with
 typed words. For any other network it changes nothing. For one with `makesName` that is not `ready`, the bridge does this before it searches:
 
 1. `409` `off` when the owner turned it off; `403` `not-this-computer` from another device while there is no login that the network has taken.
-2. It asks the gate. `409` `choose`: how torrents connect is not chosen yet; open that choice, and send the search once more after it. `409` `starting`: the bridge waited 5 s and still has no certain way out.
+2. It asks the gate. `409` `choose`: how torrents connect is not chosen yet; say so or open that choice, and search again after it. `409` `starting`: the bridge waited 5 s and still has no certain way out.
    `409` `stopped`: any other reason (`_gate` says which). In all three no name was made, nothing was sent and nothing was turned on. `stopped` is also the answer when the gate closed later than that, be it for a moment: the state is `first-use` again.
 3. It turns the network on. A login that is there is used. Without one it makes a `kept` name and a password, with `share` `false`, writes them down (`500` `not-saved` when it cannot: then they are not used) and signs in. Behind the owner's proxy that waits for the look at it; `409` `unchecked` when that did not come. A name that was not sent is none of the three below.
    A search that comes meanwhile, from this browser or another, waits for the same sign-in and makes nothing.

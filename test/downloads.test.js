@@ -162,7 +162,7 @@ describe('files from a network', () => {
     expect(checkSnapshot(snap({ items: [net({ status: 'failed', why: 'offline', place: -1 })] })).items[0].files[0].place).toBeNull()
   })
   it.each([
-    [{ status: 'queued', place: 1 }, 'in line, 1st'], [{ status: 'queued', place: 12 }, 'in line, 12th'], [{ status: 'queued' }, 'in line'],
+    [{ status: 'queued', place: 0 }, 'next in line'], [{ status: 'queued', place: 1 }, 'in line, 1st'], [{ status: 'queued', place: 12 }, 'in line, 12th'], [{ status: 'queued' }, 'in line'],
     [{ status: 'asking' }, 'asking…'], [{ status: 'paused' }, 'paused'], [{ status: 'waiting' }, /^waiting · 41%/], [{ status: 'stopped' }, /^stopped · 41%/],
     [{ status: 'fetching' }, /^arriving · 41% · [^·]+$/], [{ status: 'fetching', down: 1200000, eta: 63 }, /^arriving · .*\/s · /],
     [{ status: 'failed', why: 'offline' }, 'Whoever has it is not there now. Mote tries again later.'], [{ status: 'failed', why: 'gone' }, 'It is not there any more.'],

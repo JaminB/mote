@@ -63,7 +63,7 @@ describe('which copy is picked', () => {
 })
 
 describe('words', () => {
-  it.each([[0, '1st in line'], [1, '2nd in line'], [2, '3rd in line'], [10, '11th in line'], [11, '12th in line'], [20, '21st in line']])('%s waiting: %s', (queue, words) => {
+  it.each([[0, 'next in line'], [1, '2nd in line'], [2, '3rd in line'], [10, '11th in line'], [11, '12th in line'], [20, '21st in line']])('%s waiting: %s', (queue, words) => {
     expect(startWords({ lines: true, free: false, queue })).toBe(words)
   })
   it('says nothing it was not told', () => {

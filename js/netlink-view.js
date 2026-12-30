@@ -10,7 +10,7 @@ export function wayLine (h, way, on) {
 }
 
 /**
- * on: { act(id), into(folder), more(), pick(file, on), look(words), glyph(), hold(ev) }. words: what stands in the field now, kept over a redraw.
+ * on: { act(id), into(folder), back(), more(), pick(file, on), look(words), glyph(), hold(ev) }. words: what stands in the field now, kept over a redraw.
  * The card's presses are the owner's own, so a remote is refused them (pad: 'no'); it may put the card away.
  */
 export function netCardView (h, on) {
@@ -23,6 +23,7 @@ export function netCardView (h, on) {
       m.lines.map((t, i) => h('p', { class: i ? 'small' : '', dir: 'auto' }, t)),
       m.busy && h('p', { class: 'quietline', role: 'status' }, m.busy),
       m.problem && h('p', { class: 'notice', role: 'alert', dir: 'auto' }, m.problem),
+      m.up && h('p', { class: 'quietline' }, button('nl-up', T.up, () => on.back(), 'link')),
       m.folders.length > 0 && h('ul', { class: 'netfiles' }, m.folders.map((d, i) => h('li', {}, h('button', { class: 'link', type: 'button', dir: 'auto', data: { k: 'nl-d' + i, pad: 'no' }, onclick: once(() => on.into(d.folder)) }, d.name)))),
       m.files?.length > 0 && h('ul', { class: 'netfiles', tabindex: '0', 'aria-label': 'files' }, m.files.map((f, i) => h('li', { class: f.linked ? 'linked' : null },
         h('label', { class: 'opt', dir: 'auto' }, h('input', { type: 'checkbox', checked: f.picked || null, data: { k: 'nl-f' + i, pad: 'no' }, onchange: ev => on.pick(f.file, ev.target.checked) }), h('span', { dir: 'auto' }, f.name), f.linked && h('span', { class: 'chip' }, T.linked)),

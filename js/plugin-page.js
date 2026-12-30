@@ -2,7 +2,7 @@
 // section and the consent dialog, search provider results, the classification pass, the dock's
 // chapter order for claimed items. Pure; app.js draws it.
 import { consentLines, hostAllowed, compareVersions, retired, sameKeeper } from './plugin-manifest.js'
-import { networkBlocks, networkAccess, NET_STATES } from './networks.js'
+import { networkBlocks, networkAccess, NETWORK_TEXT, NET_STATES } from './networks.js'
 import { parseRepo, borrowed, BORROWED } from './plugin-repo.js'
 import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
@@ -304,6 +304,9 @@ export function consentModel (manifest, source, { update = null, replaces = null
   const newHost = hst => !update || update.hosts.includes(hst)
   const confirm = replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   const loan = source?.kind === 'repo' && borrowed(source.address) && BORROWED
+  const networks = networkBlocks(manifest, nets, update && (update.networks || []))
+  // where Mote makes the name at every one of them, no account was signed in to
+  const made = networks.length > 0 && networks.every(b => b.made)
   return {
     title: update ? `update ${manifest.name} to ${manifest.version}?` : `install ${manifest.name}?`,
     facts: [
@@ -326,9 +329,9 @@ export function consentModel (manifest, source, { update = null, replaces = null
       : [loan].filter(Boolean),
     description: manifest.description,
     hint,
-    permissions: permissions.map(p => ({ ...p, added: !!update && isNew(p.id) })),
+    permissions: permissions.map(p => ({ ...p, ...(p.id === 'networks' && made && { text: NETWORK_TEXT.permMade }), added: !!update && isNew(p.id) })),
     hosts: hosts.map(hh => ({ host: hostWords(hh), added: !!update && newHost(hh) })),
-    networks: networkBlocks(manifest, nets, update && (update.networks || [])),
+    networks,
     nothing: !permissions.length,
     note: manifest.main
       ? 'Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here.'

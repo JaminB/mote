@@ -135,11 +135,22 @@ A row says how it stands: **off**, **waits for a device**, **checking…**, **wo
 
 When a plugin that names a network is installed and on, **settings**, **this mote** has a part called **networks**, with a row for each network that such a plugin names. A row says how the network stands: **works**, **checking…**, **off**, **stopped** or **one thing is missing**, with the reason and a button.
 
+### Searching on networks
+
+While a plugin that names a network is on, Mote's search asks that network by itself, under **from networks**. There is no button for it.
+
+- It asks when you press Enter, or when the words you typed have stood still for a second and a half and have at least three characters. The same words are not asked twice in a row, and new words end the search before.
+- Only words you typed there go out: no pasted link, nothing from a remote, a plugin, an address or a page that was opened again. Press Enter to search for those.
+- While torrents are stopped, or before you have chosen how they connect, nothing is asked, and nothing is sent later by itself. Press Enter once that is done.
+- **search again** asks once more, and **stop** ends the search. When the bridge has had too many searches in a minute, the page waits and asks your last words once.
+- Press a person's name in a result to see the list of what they share, in a card like the one for a link. That works on the computer Mote runs on. They can see that you looked, where the network tells them.
+- Once you are connected, the row under **networks** says which address the network sees: yours, your VPN's or your proxy's.
+
 ### On without a sign-in
 
 For some networks there is nothing to sign in to. Mote makes a name and a password there itself, once, at your first search for music on the computer the bridge runs on:
 
-- That is the music page's search when you send it, the press **search** with the network's name under **from networks** on the search page, or a plugin's search with words you typed. Typing alone sends nothing, and neither does a start of Mote.
+- That is your own search on Mote's search page (see [Searching](#searching-on-networks)), or a plugin's search with words you typed. A start of Mote sends nothing, and neither does a page that is opened again.
 - What goes to the network then is the made name, this computer's address (or your proxy's or VPN's) and what you search.
 - Nothing of yours is shared until you say so. After your first song from there, one notice asks: **see what you would share** or **not now**. Sharing begins only with **share my music**. The notice is not shown again.
 - Something is searched there only while a plugin that names it is on. Turning the last such plugin off, or removing it, disconnects nothing: the network keeps its row, with your account, what you share and **turn off**, for as long as it is on or Mote has a name for it.

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { NETSET_TEXT as T, readNets, netsOf, netRow, dueWords, stoppedWords, signInModel, sumWords, kindsOf, firstKind, loginBody, outcomeOf, netError, accountModel, forgetModel, netMarkOf } from '../js/netsettings.js'
+import { NETSET_TEXT as T, readNets, netsOf, netRow, dueWords, stoppedWords, signInModel, sumWords, kindsOf, firstKind, loginBody, outcomeOf, netError, accountModel, forgetModel, netMarkOf, readSeen } from '../js/netsettings.js'
 import { SENTENCES, saidAt, sentencesAt } from '../js/networks.js'
 import { GATE_TEXT, whyWords } from '../js/gate.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
@@ -294,5 +294,25 @@ describe('where a password goes in app.js', () => {
   })
   it('one that is shown goes by itself, with the screen, and with the tab', () => {
     expect(account).toMatch(/setTimeout\(hide, 30000\)/); expect(account).toMatch(/closed: \(\) => \{ open = false; hide\(\)/); expect(account).toMatch(/if \(document\.hidden\) hide\(\)/); expect(account).toMatch(/if \(!open \|\| document\.hidden\) return/)
+  })
+})
+
+describe('the address the network sees', () => {
+  const answer = seenAt => ({ networks: [{ id: 'example', on: true, state: 'ready', since: 10, account: { kind: 'kept', user: 'x' }, seenAt }] })
+  it('is read where the bridge says it', () => {
+    expect(readSeen(answer({ ip: '203.0.113.7', public: true }))).toEqual({ example: { ip: '203.0.113.7', since: 10 } })
+    for (const v of [null, undefined, {}, { ip: '<b>' }, { ip: 5 }]) expect(readSeen(answer(v))).toEqual({})
+    expect(readSeen(null)).toEqual({})
+  })
+  it.each([
+    ['direct', 'They see 203.0.113.7.'],
+    ['vpn', 'They see 203.0.113.7, your VPN’s.'],
+    ['proxy', 'They see 203.0.113.7, your proxy’s.']
+  ])('stands in the row, going %s', (via, words) => {
+    const seen = readSeen(answer({ ip: '203.0.113.7' }))
+    expect(row(net({ via }), { seen }).words).toContain(words)
+    // not on another device, and not for an older sign-in
+    expect(row(net({ via }), { seen, own: false }).words).not.toContain('203.0.113.7')
+    expect(row(net({ via, since: 11 }), { seen }).words).not.toContain('203.0.113.7')
   })
 })
