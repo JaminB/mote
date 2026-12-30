@@ -1061,10 +1061,13 @@ async fn another_copy_over_the_routes() {
         json!([{ "title": "First" }]),
         song.clone(),
     ] {
-        let r = b.ask("POST", "/net/items", &make(bad)).await;
+        let r = b.own("POST", "/net/items", &make(bad)).await;
         assert_eq!(r.no(), (400, "want".into()));
     }
-    let r = b.ask("POST", "/net/items", &make(json!([song]))).await;
+    // what lets the bridge act by itself is said on this computer
+    let away = b.ask("POST", "/net/items", &make(json!([song]))).await;
+    assert_eq!(away.no(), (403, "not-this-computer".into()));
+    let r = b.own("POST", "/net/items", &make(json!([song]))).await;
     let v = r.json();
     let h = v["infoHash"].as_str().unwrap().to_string();
     let (path, at) = (format!("/t/{h}/0"), format!("/t/{h}/0/copy"));
@@ -1090,7 +1093,11 @@ async fn another_copy_over_the_routes() {
     assert_eq!((r.code, r.body.len()), (206, 100));
 
     let ask = json!({ "h": h, "i": 0 }).to_string();
-    let v = b.ask("POST", "/net/find", &ask).await.json();
+    let away = b.ask("POST", "/net/find", &ask).await;
+    assert_eq!(away.no(), (403, "not-this-computer".into()));
+    let alone = json!({ "want": song }).to_string();
+    assert_eq!(b.ask("POST", "/net/find", &alone).await.code, 200);
+    let v = b.own("POST", "/net/find", &ask).await.json();
     assert_eq!(v["searches"][0]["net"], "example");
     let sid = v["searches"][0]["search"].as_str().unwrap().to_string();
     let mut row = Value::Null;
@@ -1120,10 +1127,12 @@ async fn another_copy_over_the_routes() {
         ),
         (&format!("/t/{h}/9/copy"), &good, 404, "no such file"),
     ] {
-        let r = b.ask("PUT", at, body).await;
+        let r = b.own("PUT", at, body).await;
         assert_eq!(r.no(), (code, word.into()), "{body}");
     }
-    let r = b.ask("PUT", &at, &good).await;
+    let away = b.ask("PUT", &at, &good).await;
+    assert_eq!(away.no(), (403, "not-this-computer".into()));
+    let r = b.own("PUT", &at, &good).await;
     assert_eq!(
         (r.code, &r.json()["copy"][1]),
         (200, &json!("example-friend"))
@@ -1149,7 +1158,9 @@ async fn what_is_looked_for_over_the_routes() {
     let b = Bridge::on().await;
     let song = json!({ "artist": "Example Artist", "title": "Late Song", "q": "low" });
     let good = json!({ "want": song }).to_string();
-    let r = b.ask("POST", "/net/example/looking", &good).await;
+    let away = b.ask("POST", "/net/example/looking", &good).await;
+    assert_eq!(away.no(), (403, "not-this-computer".into()));
+    let r = b.own("POST", "/net/example/looking", &good).await;
     assert_eq!(
         (r.code, &r.json()["want"]["title"]),
         (200, &json!("Late Song"))
@@ -1174,11 +1185,12 @@ async fn what_is_looked_for_over_the_routes() {
             (json!({ "want": song, "h": none }), 400, "i"),
             (json!({ "want": song, "h": none, "i": 0 }), 404, "unknown"),
         ] {
-            let r = b.ask("POST", path, &body.to_string()).await;
+            let r = b.own("POST", path, &body.to_string()).await;
             assert_eq!(r.no(), (code, word.into()), "{path} {body}");
         }
     }
     let at = format!("/net/example/looking/{id}");
-    assert_eq!(b.ask("DELETE", &at, "").await.code, 204);
-    assert_eq!(b.ask("DELETE", &at, "").await.no(), (404, "unknown".into()));
+    assert_eq!(b.ask("DELETE", &at, "").await.code, 403);
+    assert_eq!(b.own("DELETE", &at, "").await.code, 204);
+    assert_eq!(b.own("DELETE", &at, "").await.no(), (404, "unknown".into()));
 }

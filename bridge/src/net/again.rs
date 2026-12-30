@@ -171,10 +171,11 @@ fn number(w: &str) -> bool {
     !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Says something of the file and nothing of the song.
+/// Says something of the file and nothing of the song. An "8 bit" song is another recording.
 fn noise(w: &str) -> bool {
     let unit = w.trim_start_matches(|c: char| c.is_ascii_digit());
-    const WORDS: [&str; 20] = [
+    let n = &w[..w.len() - unit.len()];
+    const WORDS: [&str; 15] = [
         "flac",
         "mp3",
         "aac",
@@ -184,11 +185,6 @@ fn noise(w: &str) -> bool {
         "wav",
         "alac",
         "lossless",
-        "bit",
-        "bits",
-        "kbps",
-        "khz",
-        "hz",
         "cbr",
         "vbr",
         "web",
@@ -196,21 +192,34 @@ fn noise(w: &str) -> bool {
         "remaster",
         "remastered",
     ];
-    WORDS.contains(&unit)
+    match unit {
+        "bit" | "bits" => sample(n),
+        "kbps" | "khz" | "hz" => true,
+        _ => WORDS.contains(&w),
+    }
+}
+
+/// The bits of a sample.
+fn sample(n: &str) -> bool {
+    matches!(n, "16" | "24" | "32")
+}
+
+fn year(w: &str) -> bool {
+    w.len() == 4 && number(w) && (w.starts_with("19") || w.starts_with("20"))
 }
 
 /// Without what is only said of the file, at its end.
 fn bare(mut p: Vec<String>) -> Vec<String> {
-    let year = |w: &str| w.len() == 4 && number(w) && (w.starts_with("19") || w.starts_with("20"));
     loop {
         // "2009 remaster", "remastered 2009" and "16 bit"; of "part 2 flac" the number is the song's
         let of = |x: Option<&String>| x.map_or("", String::as_str).to_string();
         let (last, before) = (of(p.last()), of(p.iter().rev().nth(1)));
         let made = |w: &str| w.starts_with("remaster");
-        let unit = matches!(&*last, "bit" | "bits" | "kbps" | "khz" | "hz");
-        let two = (made(&last) && year(&before))
-            || (made(&before) && year(&last))
-            || (unit && number(&before));
+        let two = match &*last {
+            "bit" | "bits" => sample(&before),
+            "kbps" | "khz" | "hz" => number(&before),
+            _ => (made(&last) && year(&before)) || (made(&before) && year(&last)),
+        };
         if !two && !noise(&last) {
             return p;
         }
@@ -260,10 +269,50 @@ const OTHERS: [&str; 34] = [
     "version",
 ];
 
-fn others<'a>(all: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
-    let all: Vec<String> = all.flat_map(|s| words(&s.replace('_', " "))).collect();
-    let has = |o: &&str| all.iter().any(|w| w == o);
-    OTHERS.into_iter().filter(has).collect()
+fn other(all: &[String]) -> bool {
+    all.iter().any(|w| OTHERS.contains(&w.as_str()))
+}
+
+/// Do the folders say that it is another recording? Such a word counts as said only in a folder, or a part of its name, that is the
+/// title, the artist or the album: a song named "Live Forever" says nothing of a folder "Live in Example Town". And an album with such a
+/// word must be there. The file's own name has no word beside those (`named`).
+fn another(w: &Want, folders: &[String], stem: &str) -> bool {
+    let album = w.album.as_deref().map(words).unwrap_or_default();
+    let told = [title(&w.title), words(&w.artist), album.clone()];
+    // with a number in front, or its year behind
+    let is = |p: &[String], of: &[String]| {
+        let n = p.iter().take(2).take_while(|w| number(w)).count();
+        let to = p.len() - usize::from(p.last().is_some_and(|w| year(w)));
+        !of.is_empty() && (0..=n).any(|n| p[n..] == *of || p.get(n..to) == Some(of))
+    };
+    let mut seen = !other(&album);
+    for (folder, name) in folders
+        .iter()
+        .map(|f| (true, f.as_str()))
+        .chain([(false, stem)])
+    {
+        let all: Vec<Vec<String>> = parts(name).into_iter().map(bare).collect();
+        let whole = bare(words(name));
+        seen |= is(&whole, &album) || all.iter().any(|p| is(p, &album));
+        let said = |p: &[String]| told.iter().any(|t| is(p, t));
+        // over the words as they stand, also those of the guests
+        if folder && other(&words(name)) && !said(&whole) {
+            let loose = all.iter().any(|p| other(p) && !said(p));
+            let lost = all
+                .iter()
+                .flatten()
+                .filter(|w| OTHERS.contains(&w.as_str()))
+                .count();
+            let had = words(name)
+                .iter()
+                .filter(|w| OTHERS.contains(&w.as_str()))
+                .count();
+            if loose || lost != had {
+                return true;
+            }
+        }
+    }
+    !seen
 }
 
 /// Is the name made of the title, and beside it of nothing but the artist, the album and a number at its front?
@@ -329,6 +378,15 @@ pub fn quality(r: &Remote, a: &Audio) -> Option<Quality> {
     })
 }
 
+/// Can a song of that length be so large? What the bridge takes by itself pushes other things out of the cache. Without loss the most is
+/// 24 bits at 192 kHz, else 640 kbit/s, and 32 MiB more for pictures.
+pub fn too_large(r: &Remote, a: &Audio) -> bool {
+    let full = quality(r, &Audio::default()) == Some(Quality::Full);
+    let second = if full { 1_200_000 } else { 80_000 };
+    a.duration
+        .is_some_and(|s| r.size > u64::from(s) * second + (32 << 20))
+}
+
 /// `folders`: of the row's path. `known`: the file as it is bound now, when there is one.
 pub fn fit(w: &Want, r: &Remote, folders: &[String], a: &Audio, known: Option<&Remote>) -> Fit {
     if !sound(&r.name) {
@@ -338,12 +396,7 @@ pub fn fit(w: &Want, r: &Remote, folders: &[String], a: &Audio, known: Option<&R
         return Fit::Same;
     }
     let stem = r.name.rsplit_once('.').map_or("", |x| x.0);
-    let told = [&w.artist, &w.title].into_iter().chain(&w.album);
-    let theirs = folders.iter().map(String::as_str).chain([stem]);
-    if !named(w, stem)
-        || !by(w, folders, stem)
-        || others(theirs) != others(told.map(String::as_str))
-    {
+    if !named(w, stem) || !by(w, folders, stem) || another(w, folders, stem) {
         return Fit::No;
     }
     // without a length the words alone are not enough
@@ -524,6 +577,9 @@ mod tests {
             ("First Song (Instrumental).flac", Some(200), None, No),
             ("First Song - Karaoke Version.mp3", Some(200), Some(320), No),
             ("First Song (Clean).mp3", Some(200), Some(320), No),
+            ("First Song (8 Bit).mp3", Some(200), Some(320), No),
+            ("First Song 8bit.mp3", Some(200), Some(320), No),
+            ("First Song [24 bit].flac", Some(200), None, Song),
             // no sound
             ("First Song.jpg", Some(200), Some(320), No),
             ("First Song", Some(200), Some(320), No),
@@ -585,6 +641,57 @@ mod tests {
         assert_eq!(is(&w, "99 Songs"), Fit::Song);
         assert_eq!(is(&w, "03 99 Songs"), Fit::Song);
         assert_eq!(is(&w, "Songs"), Fit::No);
+    }
+
+    /// Such a word in the title hides none in a folder.
+    #[test]
+    fn a_word_in_the_title_says_nothing_of_a_folder() {
+        for word in [
+            "Live", "Mix", "Cover", "Version", "Clean", "Session", "Demo",
+        ] {
+            let mut w = want();
+            w.title = format!("{word} Forever");
+            let is = |w: &Want, dir: &str| {
+                let at = format!("Example Artist/{dir}{}.mp3", w.title);
+                fits(w, &at, Some(201), Some(320), None)
+            };
+            for (dir, fit) in [
+                ("", Fit::Song),
+                ("Example Album/", Fit::Song),
+                (&*format!("{word} Forever/"), Fit::Song),
+                (&*format!("2001 - {word} Forever (2001) [FLAC]/"), Fit::Song),
+                (&*format!("{word} in Example Town/"), Fit::No),
+                (&*format!("{word}/"), Fit::No),
+                (&*format!("Example Album (feat. {word})/"), Fit::No),
+                (&*format!("{word} Forever - {word}/"), Fit::No),
+            ] {
+                assert_eq!(is(&w, dir), fit, "{word}: {dir}");
+            }
+            // the album has the word, and the row says that it is from there
+            let mut w = want();
+            w.album = Some(format!("{word} in Example Town"));
+            for (dir, fit) in [
+                (&*format!("{word} in Example Town/"), Fit::Song),
+                (&*format!("1999 {word} in Example Town (1999)/"), Fit::Song),
+                ("", Fit::No),
+                ("Example Album/", Fit::No),
+                (&*format!("{word} in Another Town/"), Fit::No),
+            ] {
+                assert_eq!(is(&w, dir), fit, "album, {word}: {dir}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_song_is_not_larger_than_its_length_allows() {
+        let of = |name: &str, s, size| {
+            let (mut r, _, a) = row(name, s, None);
+            r.size = size;
+            too_large(&r, &a)
+        };
+        assert!(of("a.flac", Some(200), 2 << 30) && of("a.mp3", Some(200), 100 << 20));
+        assert!(!of("a.flac", Some(200), 250 << 20) && !of("a.mp3", Some(200), 20 << 20));
+        assert!(!of("a.flac", None, 2 << 30), "nobody said how long it is");
     }
 
     #[test]

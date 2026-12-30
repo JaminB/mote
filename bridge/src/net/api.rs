@@ -15,7 +15,7 @@ use crate::egress::Never;
 use crate::store::{self, Fail, KeptAction};
 use crate::App;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
@@ -399,8 +399,18 @@ fn wish(b: &[u8]) -> Result<Wish, No> {
     Ok((of, want.transpose()?))
 }
 
-async fn find(State(app): S, b: Bytes) -> Response {
-    match wish(&b).and_then(|(of, want)| app.net.find(of, want)) {
+/// What lets the bridge ask, or change a file, by itself later is pressed on its own computer.
+fn here(own: bool) -> Result<(), No> {
+    own.then_some(()).ok_or(No(403, "not-this-computer", None))
+}
+
+async fn find(State(app): S, Own(own): Own, b: Bytes) -> Response {
+    let go = wish(&b).and_then(|(of, want)| {
+        // with a file the song is noted
+        here(own || of.is_none())?;
+        app.net.find(of, want)
+    });
+    match go {
         Ok(v) => Json(v).into_response(),
         Err(n) => n.into_response(),
     }
@@ -413,8 +423,14 @@ async fn looking(State(app): S, Path((_t, id)): Path<(String, String)>) -> Respo
     }
 }
 
-async fn look_for(State(app): S, Path((_t, id)): Path<(String, String)>, b: Bytes) -> Response {
+async fn look_for(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
     let go = async {
+        here(own)?;
         let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
         let (of, want) = wish(&b)?;
         app.net.look_for(n, of, want).await
@@ -427,11 +443,15 @@ async fn look_for(State(app): S, Path((_t, id)): Path<(String, String)>, b: Byte
 
 async fn look_no_more(
     State(app): S,
+    Own(own): Own,
     Path((_t, id, lid)): Path<(String, String, String)>,
 ) -> Response {
     let Some(n) = app.net.slot_of(&id) else {
         return No(404, "no-driver", None).into_response();
     };
+    if let Err(n) = here(own) {
+        return n.into_response();
+    }
     match app.net.look_no_more(n, &lid).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(n) => n.into_response(),
@@ -460,9 +480,10 @@ async fn browse(State(app): S, b: Bytes) -> Response {
 
 // ---- items ----
 
-async fn items(State(app): S, b: Bytes) -> Response {
+async fn items(State(app): S, Own(own): Own, b: Bytes) -> Response {
     let go = async {
         let (ask, mode, wants) = item_ask(&b)?;
+        here(own || wants.iter().all(Option::is_none))?;
         let limit = app.store.limit();
         app.net.make_with(ask, mode, limit, wants).await
     };
@@ -614,6 +635,12 @@ async fn of_item(State(app): S, req: Request, next: Next) -> Response {
             done(r.map(|_| store::refresh_downloads(&app)))
         }
         (Method::PUT, ["copy"], Some(i)) => {
+            let (mut parts, b) = req.into_parts();
+            let own = Own::from_request_parts(&mut parts, &app).await;
+            if let Err(n) = here(own.is_ok_and(|o| o.0)) {
+                return n.into_response();
+            }
+            let req = Request::from_parts(parts, b);
             let Ok(b) = small(req).await else {
                 return StatusCode::PAYLOAD_TOO_LARGE.into_response();
             };

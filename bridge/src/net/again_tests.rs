@@ -339,6 +339,12 @@ async fn what_is_looked_for_is_asked_once_an_hour_until_it_is_there() {
         k.net.copy_of(&h, 0).unwrap()["want"],
         song("Late Song").to_json()
     );
+    let written = || std::fs::read_to_string(k.settings()).unwrap_or_default();
+    until("written", || {
+        let v = written();
+        !v.is_empty() && !v.contains("looking")
+    })
+    .await;
     k.restart().await;
     assert_eq!(k.net.looking(0)["items"], json!([]));
 }
@@ -356,8 +362,48 @@ async fn a_file_that_is_looked_for_goes_on_from_there() {
     k.restart().await;
     until("moved", || k.net.told().0 != json!([])).await;
     assert!(k.whole(&h).await == theirs);
-    assert_eq!(k.net.told().1[0]["h"], h);
+    until("arrived", || k.net.told().1[0]["h"] == h.as_str()).await;
     until("off the list", || k.net.looking(0)["items"] == json!([])).await;
+}
+
+/// What came is another file than was listed: it is looked for again, as the file that is there now.
+#[tokio::test]
+async fn it_leaves_the_list_only_once_it_was_looked_at() {
+    let k = Kit::on().await;
+    k.copy("Late Song.flac");
+    k.fake.script(|s| s.spoil = true);
+    k.net
+        .look_for(0, None, Some(song("Late Song")))
+        .await
+        .unwrap();
+    until("found", || k.net.looking(0)["items"][0]["h"].is_string()).await;
+    let l = k.net.looking(0)["items"][0].clone();
+    let h = l["h"].as_str().unwrap().to_string();
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    some().await;
+    assert_eq!(k.net.looking(0)["items"][0], l);
+    assert_eq!(k.net.told().1, json!([]));
+    // the same song is the entry that is there, also now that it has a file
+    let same = k.net.look_for(0, None, Some(song("Late Song"))).await;
+    assert_eq!(same.unwrap()["id"], l["id"]);
+    // and what the owner deletes is not looked for
+    k.net.forget(&h, None).unwrap();
+    until("off the list", || k.net.looking(0)["items"] == json!([])).await;
+    assert_eq!(k.net.told().1, json!([]));
+}
+
+/// The power went before the deletion of the old copy was on the disk: its bytes never stand behind the new one's.
+#[tokio::test]
+async fn what_nothing_is_noted_of_is_gone_at_the_next_start() {
+    let mut k = Kit::on().await;
+    let h = k.wanted(Mode::Stream).await;
+    let part = k.dir.join("cache").join(&h).join("0.part");
+    std::fs::write(&part, vec![7; MB + 5000]).unwrap();
+    k.restart().await;
+    assert!(!part.exists());
+    k.net.set_mode(&h, Some(0), Mode::Warm, u64::MAX).unwrap();
+    assert!(k.whole(&h).await == flac(MB, 0));
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), MB as u64);
 }
 
 /// One that was paused is not searched for, also when nobody touched it since the start.

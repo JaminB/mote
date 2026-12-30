@@ -334,6 +334,9 @@ impl Default for Live {
 }
 
 impl Live {
+    pub(super) fn read_or_fetched(&self) -> bool {
+        !self.reads.is_empty() || !self.jobs.is_empty()
+    }
     pub(super) fn played(&self) -> bool {
         self.reads.values().any(|r| r.2)
     }
@@ -1660,7 +1663,11 @@ impl Net {
                 size,
             } => {
                 fits(size)?;
-                self.of_handles(&who, folder, files, (count, size)).await?
+                {
+                    let of = self.of_handles(&who, folder, files, (count, size));
+                    let (h, i, _) = of.await?;
+                    (h, i)
+                }
             }
         };
         {
@@ -1699,13 +1706,14 @@ impl Net {
         Ok(v)
     }
 
-    async fn of_handles(
+    /// `true`: this call made the item.
+    pub(super) async fn of_handles(
         self: &Arc<Self>,
         who: &Asker,
         folder: Option<String>,
         files: Vec<String>,
         shown: (usize, u64),
-    ) -> Result<(String, Vec<usize>), No> {
+    ) -> Result<(String, Vec<usize>, bool), No> {
         let unknown = No::new(404, "unknown");
         let things: Vec<Arc<Thing>> = {
             let mut st = self.st();
@@ -1742,8 +1750,8 @@ impl Net {
         let gate = self.ready(n)?;
         // one that is here already needs no question to its source
         if folder.is_none() {
-            if let Some(x) = self.have_item(n, &source, &dir, &picked) {
-                return Ok(x);
+            if let Some((h, i)) = self.have_item(n, &source, &dir, &picked) {
+                return Ok((h, i, false));
             }
         }
         let place = Place::Folder {
@@ -1785,7 +1793,7 @@ impl Net {
         if let Some(x) = self.have_item(n, &source, &dir, &all) {
             let (h, _) = x;
             let i = self.numbers(&h, &picked).ok_or(unknown)?;
-            return Ok((h, i));
+            return Ok((h, i, false));
         }
         let parts = self.slots[n].driver.parts(&dir);
         let list = all
@@ -1806,9 +1814,9 @@ impl Net {
             Bad::TooLarge => No::new(409, "too-large"),
             b => No::new(400, b.word()),
         })?;
-        self.put(&h, item, (n, &gate))?;
+        let new = self.put(&h, item, (n, &gate))?;
         let i = self.numbers(&h, &picked).ok_or(unknown)?;
-        Ok((h, i))
+        Ok((h, i, new))
     }
 
     /// The numbers of these files in an item, if it has all of them as they are.
@@ -1845,16 +1853,17 @@ impl Net {
     }
 
     /// `of`: the network, and the sign-in it was asked under. After that nothing new is stored.
-    fn put(&self, h: &str, item: Item, of: (usize, &NetGate)) -> Result<(), No> {
+    /// -> was it put there now?
+    fn put(&self, h: &str, item: Item, of: (usize, &NetGate)) -> Result<bool, No> {
         on_disk(|| self.put_now(h, item, of))
     }
 
-    fn put_now(&self, h: &str, item: Item, (n, gate): (usize, &NetGate)) -> Result<(), No> {
+    fn put_now(&self, h: &str, item: Item, (n, gate): (usize, &NetGate)) -> Result<bool, No> {
         let _one = self.save_lock(h);
         {
             let st = self.st();
             if st.items.contains_key(h) {
-                return Ok(());
+                return Ok(false);
             }
             self.still(&st, n, gate)?;
         }
@@ -1874,7 +1883,7 @@ impl Net {
         if over.is_err() {
             let _ = std::fs::remove_dir_all(dir);
         }
-        over
+        over.map(|()| true)
     }
 
     /// Who writes or deletes an item's record holds this from before he looks at the item, so that the last one to write knows
@@ -3178,7 +3187,7 @@ impl Net {
         let f = x.files.get(i)?;
         let r = x.remote(i)?;
         let tag = match (&f.copy, r.check) {
-            (_, Some(c)) => crate::nearby::hex(&c),
+            (_, Some(c)) => format!("{}-{}", crate::nearby::hex(&c), r.size),
             (None, _) => format!("{h}-{i}"),
             (Some(c), _) => {
                 let one = Listed {

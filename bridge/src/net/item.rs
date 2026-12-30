@@ -482,6 +482,16 @@ pub fn load_all(cache: &Path, keep: &Path) -> Vec<(String, Item)> {
                         f.clear();
                     }
                     f.checked &= f.full();
+                    // Bytes that nothing is noted of may be another copy's, and longer than this one: they never stand behind its own.
+                    if f.have.sum() == 0 && f.kept.is_none() {
+                        let part = d.path().join(format!("{n}.part"));
+                        if std::fs::remove_file(&part).is_err() && part.exists() {
+                            let _ = std::fs::OpenOptions::new()
+                                .write(true)
+                                .open(&part)
+                                .and_then(|p| p.set_len(0));
+                        }
+                    }
                 }
                 out.push((h, i));
             }
