@@ -2636,10 +2636,9 @@ function gateAct (id, ev) {
     return openHow(true)
   }
   if (id === 'more') {
-    if (pageRoute().view === 'mote') return trafficSheet() // nobody is sent off the tab: the same switches, here
+    if (pageRoute().view !== 'network') return trafficSheet() // nobody is sent off their page: the same switches, here
     BR.focus = 'gate-group'
-    if (pageRoute().view === 'network') showBridge({ quiet: true }); else location.hash = href.network()
-    return
+    return void showBridge({ quiet: true })
   }
   if (id === 'vpn') return holdTo()
   if (id === 'proxy' || (id === 'set' && !gateHere()?.can.vpn)) return proxyForm()
@@ -2940,7 +2939,7 @@ function gateGroup () {
     said && h('p', { class: 'small bad' }, said), m.note && h('p', { class: 'small' }, m.note),
     remindRow(gateHere()) && h('p', {}, gateButtons(remindRow(gateHere()).acts, 'set')))
 }
-// The group “torrent traffic” of the tab “network” in a sheet, for a press on the tab “this mote”.
+// The group “torrent traffic” of the tab “network” in a sheet, for a press anywhere else.
 const trafficSheet = () => gateSheet(() => [gateModel(gateHere()), stillSaid(GT.said, gateHere()), remindRow(gateHere())], close => {
   const group = gateGroup()
   return group && [sheetHead('torrent traffic'), h('div', { class: 'bset gate-traffic' }, group), h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, sheetClose(close)))]
@@ -2950,9 +2949,8 @@ $('#gate-mark').onclick = () => { openMark(); if (gateHere()?.proxy) engine.read
 const openMark = () => gateSheet(() => markOf(gateHere()), close => {
   const mark = markOf(gateHere()); if (!mark) return null
   return [sheetHead(mark.word), h('p', { role: 'status' }, mark.text), mark.acts.some(a => a.id === 'off') && h('p', { class: 'small' }, offWords(gateHere())),
-    h('div', { class: 'foot wraps' }, pageRoute().view === 'mote'
-      ? h('button', { class: 'link', type: 'button', data: { k: 'gate-settings' }, onclick: ev => { close(); gateAct('more', ev) } }, 'torrent traffic')
-      : h('a', { class: 'link', href: href.network(), data: { k: 'gate-settings' }, onclick: ev => { ev.preventDefault(); close(); gateAct('more') } }, 'network settings'), h('span', { class: 'acts' }, sheetClose(close), gateButtons(mark.acts, 'sheet')))]
+    h('div', { class: 'foot wraps' },
+      h('button', { class: 'link', type: 'button', data: { k: 'gate-settings' }, onclick: ev => { close(); gateAct('more', ev) } }, 'torrent traffic'), h('span', { class: 'acts' }, sheetClose(close), gateButtons(mark.acts, 'sheet')))]
 })
 function drawGate () {
   if (!gateHere()?.trying) GT.calledOff = false
