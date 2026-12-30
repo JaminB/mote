@@ -653,3 +653,58 @@ async fn an_answer_about_sharing_is_no_record_of_another_network() {
     until("written", || file(&k)["on"] == false).await;
     assert_eq!(file(&k)["first"], Value::Null);
 }
+
+#[tokio::test]
+async fn a_name_whose_write_failed_as_the_gate_shut_is_written_before_it_is_sent() {
+    let k = kit().await;
+    k.fake.script(|s| s.no_hello = Some(("taken", 1)));
+    let net = k.net.clone();
+    let asks = tokio::spawn(async move { net.connect_first(0, true, Never::default).await });
+    until("sent", || names(&k).len() == 1).await;
+    until("refused", || now(&k)["account"]["user"] == Value::Null).await;
+    some().await;
+    // the next name is made, and its write waits and then fails
+    let go = k.net.hold_saves(0);
+    let (data, aside) = (k.dir.join("data"), k.dir.join("aside"));
+    std::fs::rename(&data, &aside).unwrap();
+    std::fs::write(&data, "in the way").unwrap();
+    later(&k, 16_000);
+    until("made", || now(&k)["account"]["user"].is_string()).await;
+    k.gate.stop(true);
+    until("waits", || now(&k)["why"] == "first-search").await;
+    drop(go);
+    assert_eq!(asks.await.unwrap(), no(409, "stopped"));
+    k.gate.stop(false);
+    let made = now(&k)["account"]["user"].clone();
+    assert!(made.is_string());
+
+    assert_eq!(first(&k).await, no(500, "not-saved"));
+    some().await;
+    is(&k, false, "off", Some("first-search"));
+    assert_eq!(names(&k).len(), 1);
+    std::fs::remove_file(&data).unwrap();
+    std::fs::rename(&aside, &data).unwrap();
+    k.fake.script(|s| s.never_answers = true);
+    let net = k.net.clone();
+    let asks = tokio::spawn(async move { net.connect_first(0, true, Never::default).await });
+    until("sent", || names(&k).len() == 2).await;
+    assert_eq!(file(&k)["next"][0]["user"], made);
+    assert_eq!(names(&k)[1], made.as_str().unwrap());
+    asks.abort();
+}
+
+#[tokio::test]
+async fn a_gate_that_shuts_for_a_moment_is_not_the_owners_off() {
+    let k = kit().await;
+    k.fake.script(|s| s.never_answers = true);
+    let net = k.net.clone();
+    let asks = tokio::spawn(async move { net.connect_first(0, true, Never::default).await });
+    until("sent", || names(&k).len() == 1).await;
+    k.gate.stop(true);
+    // looked at more often than the search looks
+    while now(&k)["why"] != "first-search" {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    k.gate.stop(false);
+    assert_eq!(asks.await.unwrap(), no(409, "stopped"));
+}

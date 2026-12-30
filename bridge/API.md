@@ -1374,7 +1374,7 @@ typed words. For any other network it changes nothing. For one with `makesName` 
 
 1. `409` `off` when the owner turned it off; `403` `not-this-computer` from another device while there is no login that the network has taken.
 2. It asks the gate. `409` `choose`: how torrents connect is not chosen yet; open that choice, and send the search once more after it. `409` `starting`: the bridge waited 5 s and still has no certain way out.
-   `409` `stopped`: any other reason (`_gate` says which). In all three no name was made, nothing was sent and nothing was turned on.
+   `409` `stopped`: any other reason (`_gate` says which). In all three no name was made, nothing was sent and nothing was turned on. `stopped` is also the answer when the gate closed later than that, be it for a moment: the state is `first-search` again.
 3. It turns the network on. A login that is there is used. Without one it makes a `kept` name and a password, with `share` `false`, writes them down (`500` `not-saved` when it cannot: then they are not used) and signs in.
    A search that comes meanwhile, from this browser or another, waits for the same sign-in and makes nothing.
 4. It waits until the network has answered, at most 15 s for all of this, and searches. `409` `connecting`: not yet; send the same search once more when the state is `ready`. `409` `refused`: `why` in the state says it. `409` `signed-out`: a login was forgotten here, and the owner has to sign in.

@@ -54,9 +54,9 @@ impl Net {
         while self.word(&self.st(), n) == "connecting" && tokio::time::Instant::now() < until {
             tokio::time::sleep(LOOK).await;
         }
-        // the way was shut meanwhile, so it waits for the next one
+        // the way was shut meanwhile, be it for a moment, so it waits for the next one. That is not the owner's "off".
         let waits = self.st().nets[n].who.first.waits;
-        match waits && !self.gate.streams(Purpose::Net).0 {
+        match waits {
             true => Err(No::new(409, "stopped")),
             false => Ok(()),
         }
@@ -109,6 +109,19 @@ impl Net {
         let read = tokio::task::spawn_blocking(move || me.read_late(n)).await;
         if !read.unwrap_or(false) {
             return Err(No::new(500, "not-saved"));
+        }
+        // A made name that nobody took may be in the memory alone: its write failed just as the way was shut. It is on the disk before
+        // it is used, and until then the network is off.
+        let unsent = {
+            let who = &self.st().nets[n].who;
+            who.first.waits && who.auto_waits()
+        };
+        if unsent {
+            let me = self.clone();
+            let saved = tokio::task::spawn_blocking(move || me.save_settings(n)).await;
+            if !saved.unwrap_or(false) {
+                return Err(No::new(500, "not-saved"));
+            }
         }
         let t = unix();
         {
