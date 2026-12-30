@@ -13,6 +13,7 @@ use axum::http::{header, HeaderMap, Request};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_stream::StreamExt;
@@ -72,6 +73,11 @@ impl Bridge {
 
     /// `network`: is one built in?
     async fn made(limit: u64, network: bool) -> Bridge {
+        Bridge::on_disk(limit, network, None).await
+    }
+
+    /// `free`: what the disk of the cache says it has.
+    async fn on_disk(limit: u64, network: bool, free: Option<Arc<AtomicU64>>) -> Bridge {
         let (fake, dir) = (Fake::start().await, folder());
         for (n, name) in ["01 First.flac", "02 Second.flac"].iter().enumerate() {
             fake.share(WHO, DIR, name, flac(MB + n, n as u8));
@@ -86,6 +92,10 @@ impl Bridge {
                 login: Some(login),
             };
             let slots = if network { vec![slot] } else { Vec::new() };
+            if let Some(free) = free {
+                let says = move || (free.load(Ordering::Relaxed), 0);
+                a.space = Some(crate::space::Space::counting(says));
+            }
             a.token = "test-token".into();
             a.origins = vec!["https://mote.example".into()];
             a.gate = gate.clone();
@@ -1680,6 +1690,49 @@ async fn an_item_of_the_cache_that_is_sent_goes_when_the_owner_says_so() {
     let r = b.ask("DELETE", &format!("/t/{h}?kept=delete"), "").await;
     assert!(r.code < 300, "{} {}", r.code, r.text());
     assert!(!b.app.store.has(&h) && !b.app.net.sends.going(&h));
+    f.takes.send_replace(usize::MAX);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(f.given(id).bytes.len() < BIG);
+}
+
+/// Over its limit the cache keeps what somebody fetches, until the disk itself is full.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_comes_before_who_fetches_something() {
+    const BIG: usize = 24 * MB;
+    let free = Arc::new(AtomicU64::new(1 << 40));
+    let b = Bridge::on_disk(u64::MAX, true, Some(free.clone())).await;
+    b.turn_on().await;
+    let h = songs_of(&b, ["one.flac", "two.flac"], false, BIG).await;
+    let v = json!({ &h: { "kind": "music", "artist": "Example Artist", "files": { "0": "One" } } });
+    b.ask("PUT", "/net/shared/names", &v.to_string()).await;
+    b.own("PUT", "/net/example", r#"{"share":true}"#).await;
+    let f = &b.fake;
+    until("told", || f.shares.lock().unwrap().last() == Some(&(1, 1))).await;
+    f.takes.send_replace(100_000);
+    let name = "Music\\Example Artist\\Unknown Album\\One.flac";
+    let id = f.wants_file("one", name, 0);
+    until("on its way", || f.given(id).bytes.len() == 100_000).await;
+    b.app.store.set_limit(1);
+    let song = b.app.store.torrent_dir(&h).join("one.flac");
+    let tick = async || {
+        let space = b.app.space.as_ref().unwrap();
+        // read now, not when it is due
+        space.cache_room_since(std::time::Instant::now(), std::time::Instant::now());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        crate::store::tick(&b.app).await;
+    };
+    for _ in 0..4 {
+        tick().await;
+        assert!(b.app.net.sends.going(&h) && song.exists());
+    }
+    free.store(crate::cache::DISK_MARGIN - 1, Ordering::Relaxed);
+    for _ in 0..100 {
+        tick().await;
+        if !song.exists() {
+            break;
+        }
+    }
+    assert!(!song.exists() && !b.app.net.sends.going(&h));
     f.takes.send_replace(usize::MAX);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(f.given(id).bytes.len() < BIG);
