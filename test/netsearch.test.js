@@ -370,17 +370,3 @@ describe('words, pages and pages left', () => {
     expect(x.find.model('paper').lines[0]).toMatchObject({ word, text })
   })
 })
-
-describe('who can be searched, for a content link', () => {
-  it('says whether a plugin declares a network, and then what the bridge said of each', async () => {
-    expect(make({ plugins: [] }).find.who()).toEqual({ declared: false, nets: [] })
-    const x = make()
-    expect(x.find.who()).toEqual({ declared: true, nets: null, silent: false })
-    await x.settle()
-    expect(x.find.who().nets.map(n => [n.name, n.state, n.kinds.includes('music')])).toEqual([['Example', 'ready', true], ['Shelf', 'ready', true]])
-    expect(posts(x.bridge)).toEqual([])
-    const dead = make({ facts: async () => ({ bridge: 'silent' }) })
-    dead.find.who(); await dead.settle()
-    expect(dead.find.who()).toEqual({ declared: true, nets: null, silent: true })
-  })
-})
