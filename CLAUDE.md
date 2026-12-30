@@ -1018,8 +1018,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   so a torrent's tracker or a plugin's request with a name that looks public (or a redirect) and leads to a home address reaches it, which a direct run refuses; librqbit's
   tracker client follows redirects unchecked. A proxy that lets the two sites of the check alone, or answers them with silence, is not
   caught. Whoever answers for the proxy's name can move it, and gets the login in clear text. An index lost during a proxied run loses the torrents' own `udp:` trackers.
-* **The search for free proxies** (`egress/finder.rs`): run in tests only, against fake proxies on 127.0.0.1, never against a real one. Whether `mote.watch` and `one.one.one.one` answer
-  through free proxies was not measured. That a proxy passed twice says nothing about what it does later or writes down.
+* **The search for free proxies** (`egress/finder.rs`): run in tests against fake proxies on 127.0.0.1, and by hand once (2026-12-29, Windows): the plugin listed more than ten, and a film loaded through one of them, too slowly to play.
+  How often `mote.watch` and `one.one.one.one` answer through free proxies was not measured. That a proxy passed twice says nothing about what it does later or writes down.
 * **The bridge's link in a paired browser** (`pairlink.js`): what it decides is tested; that `app.js` asks, saves and connects by it was looked at in
   headless Chrome and Edge with two stand-in bridges, by hand, never with two real ones.
 * **Networks in the settings and what I share** (`netsettings.js`, `sharing.js`): decisions are tested; the rows, the sign-in, the account, the mark and the list were looked at in headless Chrome at 1280 and 390 px with a stand-in bridge (`test/network-bridge.js`) only,
