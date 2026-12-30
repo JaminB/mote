@@ -360,6 +360,48 @@ async fn a_file_that_is_looked_for_goes_on_from_there() {
     until("off the list", || k.net.looking(0)["items"] == json!([])).await;
 }
 
+/// One that was paused is not searched for, also when nobody touched it since the start.
+#[tokio::test]
+async fn a_paused_file_is_looked_for_later() {
+    let mut k = Kit::on().await;
+    k.fake.script(|s| s.until = Some(300_000));
+    let h = k.wanted(Mode::Warm).await;
+    until("begun", || k.file(&h, 0)["have"] == 300_000).await;
+    k.net.hold(&h, Some(0), true).unwrap();
+    k.net.look_for(0, Some((h.clone(), 0)), None).await.unwrap();
+    k.restart().await;
+    let had = k.fake.count("search");
+    some().await;
+    assert_eq!(k.fake.count("search"), had);
+    k.net.hold(&h, Some(0), false).unwrap();
+    k.leaves(WHO);
+    until("asked", || k.fake.count("search") == had + 1).await;
+}
+
+#[tokio::test]
+async fn a_copy_too_large_for_the_cache_is_not_marked_for_later() {
+    let k = Kit::on().await;
+    k.copy("First.flac");
+    let h = k.wanted(Mode::Stream).await;
+    let nw = |v: &Value| v["infoHash"] == h.as_str();
+    let row = k.found(&h, OTHER).await;
+    k.use_it(&h, &row).unwrap();
+    // listed it would fit
+    let r = k.find("01 first").await;
+    let ask = || Ask::Handles {
+        who: Asker::default(),
+        folder: None,
+        files: vec![r["items"][0]["file"].as_str().unwrap().into()],
+        count: 1,
+        size: MB as u64,
+    };
+    let no = k.net.make(ask(), Mode::Warm, MB as u64).await;
+    assert_eq!(no.unwrap_err().1, "too-large");
+    assert_eq!(k.file(&h, 0)["mode"], "stream");
+    let v = k.net.make(ask(), Mode::Warm, SIZE as u64).await.unwrap();
+    assert!(nw(&v) && k.file(&h, 0)["mode"] == "warm");
+}
+
 #[tokio::test]
 async fn the_list_of_what_is_looked_for_has_its_limits() {
     let k = Kit::on().await;

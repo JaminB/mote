@@ -42,6 +42,8 @@ pub(super) struct Seeks {
     run: Option<JoinHandle<()>>,
     /// No other one before this time.
     at: u64,
+    /// Another one after each "stop all": what was begun before it brings nothing new.
+    pub(super) stops: u64,
     moved: VecDeque<Value>,
     arrived: VecDeque<Value>,
 }
@@ -53,6 +55,18 @@ struct Goal {
     /// From the list of what is looked for, on this network.
     looking: Option<(usize, String)>,
     nets: Vec<usize>,
+    /// `Seeks::stops` when it began.
+    stops: u64,
+}
+
+impl Goal {
+    /// The owner has neither taken it off the list since, nor stopped everything.
+    fn stands(&self, st: &State) -> bool {
+        self.looking.as_ref().is_none_or(|(n, id)| {
+            let all = &st.nets[*n].who.looking;
+            st.seeks.stops == self.stops && all.iter().any(|l| l.id == *id)
+        })
+    }
 }
 
 enum By<'a> {
@@ -227,6 +241,9 @@ impl Net {
             if word != "ready" {
                 return Err(No::new(409, word));
             }
+            if matches!(&by, By::Itself(g) if !g.stands(&st)) {
+                return Err(No::new(409, "changed"));
+            }
             let State { items, live, .. } = &mut *st;
             let item = items.get_mut(h).ok_or(unknown)?;
             let old = item.remote(i).ok_or(No::new(404, "no such file"))?;
@@ -359,6 +376,7 @@ impl Net {
                 of: Some(k.clone()),
                 looking: None,
                 nets: nets.clone(),
+                stops: st.seeks.stops,
             })
         };
         let list = || {
@@ -367,7 +385,7 @@ impl Net {
                 l.of.as_ref().is_none_or(|k| {
                     let f = st.items.get(&k.0).and_then(|x| x.files.get(k.1));
                     let f = f.filter(|f| !f.full());
-                    f.zip(st.live.get(k)).is_none_or(|(f, l)| idle(f, l))
+                    f.is_none_or(|f| !f.held && st.live.get(k).is_none_or(|l| idle(f, l)))
                 })
             };
             let all = nets.iter().find_map(|n| {
@@ -379,6 +397,7 @@ impl Net {
                 of: l.of.clone(),
                 looking: Some((n, l.id.clone())),
                 nets: vec![n],
+                stops: st.seeks.stops,
             })
         };
         // "stop all" leaves what somebody plays
@@ -426,7 +445,7 @@ impl Net {
                 let done = self.bind(h, *i, to, limit, By::Itself(&g));
                 (true, done.map(|()| (h.clone(), *i)))
             }
-            None => (false, self.new_item(to, &g.want, limit).await),
+            None => (false, self.new_item(to, &g, limit).await),
         };
         let Ok((h, i)) = at else { return };
         log::line(log::Level::Info, "networks: another copy was found");
@@ -523,9 +542,12 @@ impl Net {
     async fn new_item(
         self: &Arc<Self>,
         (n, r): (usize, Remote),
-        want: &Want,
+        g: &Goal,
         limit: u64,
     ) -> Result<(String, usize), No> {
+        if r.size > limit {
+            return Err(No::new(409, "too-large"));
+        }
         let (who, size) = (Asker::bridge(), r.size);
         let thing = Thing {
             net: n,
@@ -539,13 +561,32 @@ impl Net {
             count: 1,
             size,
         };
-        let wants = vec![Some(want.clone())];
-        let made = self.make_with(ask, Mode::Warm, limit, wants).await;
+        let wants = vec![Some(g.want.clone())];
+        let had: Vec<String> = self.st().items.keys().cloned().collect();
+        let made = self.make_with(ask, Mode::Stream, limit, wants).await;
         self.st().handles.forget_asker(&who);
         let made = made?;
         let h = made["infoHash"].as_str().unwrap_or("");
         let i = self.numbers(h, &[r]).and_then(|i| i.first().copied());
         let i = i.ok_or(No::new(404, "unknown"))?;
+        // as a stream nothing of it was fetched yet
+        let stands = {
+            let mut st = self.st();
+            let stands = g.stands(&st);
+            let f = st.items.get_mut(h).and_then(|x| x.files.get_mut(i));
+            if let Some(f) = f.filter(|f| stands && f.mode == Mode::Stream) {
+                f.mode = Mode::Warm;
+            }
+            stands
+        };
+        if !stands {
+            if !had.iter().any(|x| x == h) {
+                let _ = self.forget(h, None);
+            }
+            return Err(No::new(409, "changed"));
+        }
+        self.save(h, false);
+        self.poke.notify_one();
         Ok((h.into(), i))
     }
 
@@ -610,6 +651,49 @@ impl Net {
         match self.saved(n).await {
             true => Ok(()),
             false => Err(No::new(500, "not-saved")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::*;
+    use super::*;
+    use crate::testnet::flac;
+
+    /// The owner takes it off the list, or stops everything, while it is still searched for.
+    #[tokio::test]
+    async fn what_is_found_too_late_begins_nothing() {
+        for what in ["found", "off the list", "stop all"] {
+            let k = Kit::on().await;
+            k.beat.abort();
+            k.fake
+                .share("example-friend", "Example Artist", "Song.flac", flac(MB, 5));
+            let want =
+                json!({ "artist": "Example Artist", "title": "Song", "duration": 10, "q": "full" });
+            let want = Want::parse(&want).unwrap();
+            let l = k.net.look_for(0, None, Some(want.clone())).await.unwrap();
+            let id = l["id"].as_str().unwrap().to_string();
+            let g = Goal {
+                want,
+                of: None,
+                looking: Some((0, id.clone())),
+                nets: vec![0],
+                stops: k.net.st().seeks.stops,
+            };
+            let to = k.net.best(&g).await.unwrap();
+            match what {
+                "stop all" => k.net.hold_all(true),
+                "off the list" => k.net.look_no_more(0, &id).await.unwrap(),
+                _ => {}
+            }
+            let r = k.net.new_item(to, &g, u64::MAX).await;
+            if what == "found" {
+                assert_eq!(k.file(&r.unwrap().0, 0)["mode"], "warm");
+                continue;
+            }
+            assert_eq!(r.unwrap_err().1, "changed", "{what}");
+            assert!(k.net.st().items.is_empty(), "{what}: no item stays");
         }
     }
 }

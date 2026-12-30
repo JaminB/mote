@@ -1665,6 +1665,10 @@ impl Net {
         };
         {
             let mut st = self.st();
+            // another copy may be larger than what was listed
+            if let Some(x) = st.items.get(&h) {
+                fits(select.iter().map(|i| x.files[*i].length).sum())?;
+            }
             for (at, &i) in select.iter().enumerate() {
                 let l = st.live.entry((h.clone(), i)).or_default();
                 l.again();
@@ -2205,6 +2209,9 @@ impl Net {
     }
 
     pub fn hold_all(self: &Arc<Self>, held: bool) {
+        if held {
+            self.st().seeks.stops += 1;
+        }
         let mut all: Vec<String> = self.st().items.keys().cloned().collect();
         all.retain(|h| self.hold_now(h, None, held).unwrap_or(false));
         self.note_later(all);

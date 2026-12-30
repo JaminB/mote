@@ -1414,7 +1414,7 @@ It takes only `same`, `size` or `song`, never a source it gave up for that file 
 
 **Looking.** `POST /net/{id}/looking` takes the same body as `/net/find` and answers the entry `{ "id", "want", "last", "next" }` (with `h` and `i` when it is for a file; times in Unix seconds). The network is asked at once and then once an hour, also over a restart: the time is written down before it is asked, and what cannot be written is not asked.
 `GET` → `{ "items", "max": 10, "every": 3600 }`. The same song again is the entry that is there. `409` `too-many` for an eleventh, `409` `cache-off`, `400` `no-search`, `500` `not-saved` (then it is not on the list; after a `DELETE` it is only still in the file). What fits is fetched as `warm`: as the file's other copy, or as an item of its own. The entry then leaves the list, and `_dl.arrived` has `{ "id", "h", "i", "at" }`, the last 20.
-To forget the login does not end it, but nobody is asked while signed out.
+What is found after the entry was deleted, or after "stop all", begins nothing. To forget the login does not end it, but nobody is asked while signed out.
 
 The most the bridge takes from strangers: 2,000 rows for a search, 100 of one source and 500 sources; 2,000 files in a folder; names of 255 bytes, paths of 16 parts; 64 MiB of
 memory for all of it (32 on Android), also for a list that still arrives, which is then `cut`; the oldest list kept for its next page goes first. A name reaches the disk in the keep folder only, cleaned as a torrent's.

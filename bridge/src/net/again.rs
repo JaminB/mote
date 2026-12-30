@@ -144,10 +144,27 @@ fn words(s: &str) -> Vec<String> {
 /// `artist - title`, `artist_-_title`: the parts of a name.
 fn parts(s: &str) -> Vec<Vec<String>> {
     let s = s.replace('_', " ").replace(['\u{2013}', '\u{2014}'], "-");
-    s.split(" - ")
-        .map(words)
-        .filter(|p| !p.is_empty())
-        .collect()
+    let all = s.split(" - ").map(|p| words(&without_guests(p)));
+    all.filter(|p| !p.is_empty()).collect()
+}
+
+/// `First Song (feat. Somebody) (Part 2)`: the guests end with their bracket, or where the next one opens. What follows is the song's.
+fn without_guests(s: &str) -> String {
+    let mut at = 0;
+    for w in s.split(|c: char| !c.is_alphanumeric()) {
+        let (before, end) = (&s[..at], at + w.len());
+        let guests = matches!(&*w.to_lowercase(), "feat" | "ft" | "featuring");
+        if guests && before.contains(char::is_alphanumeric) {
+            let rest = &s[end..];
+            let to = match before.trim_end().ends_with(['(', '[']) {
+                true => rest.find([')', ']']),
+                false => rest.find(['(', '[']),
+            };
+            return format!("{before} {}", &rest[to.unwrap_or(rest.len())..]);
+        }
+        at = end + s[end..].chars().next().map_or(0, char::len_utf8);
+    }
+    s.into()
 }
 
 fn number(w: &str) -> bool {
@@ -182,12 +199,8 @@ fn noise(w: &str) -> bool {
     WORDS.contains(&unit)
 }
 
-/// Without the guests and what is only said of the file, at its end.
+/// Without what is only said of the file, at its end.
 fn bare(mut p: Vec<String>) -> Vec<String> {
-    let guests = p
-        .iter()
-        .position(|w| matches!(w.as_str(), "feat" | "ft" | "featuring"));
-    p.truncate(guests.unwrap_or(p.len()));
     let year = |w: &str| w.len() == 4 && number(w) && (w.starts_with("19") || w.starts_with("20"));
     loop {
         // "2009 remaster", "remastered 2009" and "16 bit"; of "part 2 flac" the number is the song's
@@ -472,6 +485,19 @@ mod tests {
                 Some(320),
                 Song,
             ),
+            (
+                "First Song (feat. Somebody) (Part 2).mp3",
+                Some(200),
+                Some(320),
+                No,
+            ),
+            (
+                "First Song feat. Somebody (Part 2).mp3",
+                Some(200),
+                Some(320),
+                No,
+            ),
+            ("First Song ft. Somebody [FLAC].flac", Some(200), None, Song),
             ("First Song (2009 Remaster).mp3", Some(200), Some(320), Song),
             ("First Song [FLAC 16bit 44khz].flac", Some(200), None, Song),
             // the quality

@@ -51,7 +51,13 @@ pub fn join(to: Router<Arc<App>>, app: &Arc<App>) -> Router<Arc<App>> {
         _ => work(to),
     };
     // an item that a network left is still an item
-    to.layer(from_fn_with_state(app.clone(), of_item))
+    to.route("/{token}/t/{hash}/{idx}/copy", any(no_item))
+        .layer(from_fn_with_state(app.clone(), of_item))
+}
+
+/// A torrent has no other copies.
+async fn no_item() -> Response {
+    err(StatusCode::NOT_FOUND, "unknown")
 }
 
 async fn no_network() -> No {
@@ -728,7 +734,7 @@ pub async fn serve(
     if let Some(r) = not_now(app.net.answer(&h, i, span.start).await) {
         return r;
     }
-    if reader.is_old(len) {
+    if reader.is_old(len) || app.net.tag(&h, i).unwrap_or_default() != tag {
         return waits("changed", "another copy".into(), Some(ASK_AGAIN));
     }
     let reader = reader.take(span.bytes());
