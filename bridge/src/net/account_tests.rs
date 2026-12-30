@@ -815,7 +815,7 @@ async fn sharing_goes_by_the_sign_in_and_can_be_turned_off() {
     // the list of what is left out is another file, and said apart
     let block = k.dir.join("data/net-left.json.tmp/x");
     std::fs::create_dir_all(&block).unwrap();
-    assert_eq!(k.net.share.set_artist("Example", false), Ok(false));
+    assert_eq!(k.net.share.set_artist("Example", false), Ok((false, true)));
     assert_eq!(saved(&k), (json!(true), json!(false)));
     std::fs::remove_dir_all(block.parent().unwrap()).unwrap();
     k.net.share.tend_now();

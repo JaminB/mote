@@ -303,7 +303,7 @@ fn a_song_an_album_and_an_artist_are_left_out_and_put_back() {
     assert_eq!(s.set(&all[0], None, true), Ok(true));
     is(&s, [shared; 4]);
 
-    assert_eq!(s.set_artist("EXAMPLE artist", false), Ok(true));
+    assert_eq!(s.set_artist("EXAMPLE artist", false), Ok((true, true)));
     is(&s, [left, left, shared, shared]);
     assert_eq!(s.set(&all[0], Some(1), true), Err("artist-left"));
     // what comes later is left out too
@@ -314,7 +314,7 @@ fn a_song_an_album_and_an_artist_are_left_out_and_put_back() {
     .unwrap();
     is(&s, [left, left, left, "other"]);
     let s = load(&d);
-    assert_eq!(s.set_artist("Example Artist", true), Ok(true));
+    assert_eq!(s.set_artist("Example Artist", true), Ok((true, true)));
     is(&s, [shared, shared, shared, "other"]);
     assert_eq!(s.set_artist("...", false), Err("artist"));
 }
@@ -894,7 +894,7 @@ fn without_the_names_nothing_is_shared_and_an_artist_stays_out_when_they_come() 
     std::fs::create_dir_all(d.join("cache")).unwrap();
     let s = load(&d);
     both(&s);
-    assert_eq!(s.set_artist("Example Artist", false), Ok(true));
+    assert_eq!(s.set_artist("Example Artist", false), Ok((true, true)));
     std::fs::write(d.join("data").join("net-names.json"), "{").unwrap();
     let s = load(&d);
     let all = [
@@ -983,6 +983,20 @@ fn a_file_may_have_an_album_and_an_artist_of_its_own() {
     s.tidy(|_| false);
     name(&s, of("The Guest")).unwrap();
     assert_eq!(states(&s, &all), left);
+
+    // left out for two artists: when one name is corrected, the other may come back, and the song does not
+    s.set_artist("Guest", true).unwrap();
+    s.set(&all[0], None, true).unwrap();
+    name(&s, of("Guest")).unwrap();
+    s.set_artist("Guest", false).unwrap();
+    s.set_artist("Example Artist", false).unwrap();
+    let l = s.list(all.to_vec());
+    assert_eq!((l.left_by("Guest"), l.left_by("example  artist")), (0, 2));
+    name(&s, of("The Guest")).unwrap();
+    s.set_artist("Example Artist", true).unwrap();
+    assert_eq!(states(&s, &all), left);
+    s.set_artist("Guest", true).unwrap();
+    s.set(&all[0], None, true).unwrap();
 
     // the same rules for each field
     let own = || Own::of(["Some.Group-Album", "Some.Group-Album/02 - Three.flac"]);

@@ -60,7 +60,7 @@ fn torrent(app: &App, h: &str, e: &TorrentEntry, look: bool) -> Option<Holding> 
         return None;
     }
     let private = crate::store::shared::private(app, id);
-    let tracker = crate::store::shared::own_tracker(e);
+    let tracker = e.own_tracker();
     let mut at = match look && !private && !tracker {
         true => crate::store::shared::whole_files(&app.store, id, |id| {
             crate::store::session_bits(&app.session, id)
@@ -263,27 +263,27 @@ async fn file(
     leave(app, own, h, Some(i), b).await
 }
 
-/// `took`: how many songs this press left out, but for those that were left out already.
+/// `took`: how many songs this press left out, but for those that were left out already. It is counted afterwards: a list of many songs
+/// takes a while, and by then they are left out, also when the page is gone.
 async fn artist(State(app): S, Own(own): Own, b: Bytes) -> Response {
     let go = async {
         let o = body(&b, &["artist", "share"])?;
         let share = o.get("share").and_then(Value::as_bool).ok_or(no("share"))?;
         let (artist, share) = (text(&o, "artist")?.to_string(), may(own, share)?);
-        let before = match share {
-            true => 0,
-            false => list(&app, true).await.left(),
-        };
-        let me = app.clone();
+        let (me, a) = (app.clone(), artist.clone());
         let set = tokio::task::spawn_blocking(move || {
-            let saved = me.net.share.set_artist(&artist, share);
+            let saved = me.net.share.set_artist(&a, share);
             me.net.look_again();
             saved
         });
-        let saved = set.await.unwrap_or(Err("not-saved")).map_err(refused)?;
+        let (saved, new) = set.await.unwrap_or(Err("not-saved")).map_err(refused)?;
         if share {
             return Ok(json!({ "saved": saved }));
         }
-        let took = list(&app, true).await.left().saturating_sub(before);
+        let took = match new {
+            true => list(&app, true).await.left_by(&artist),
+            false => 0,
+        };
         Ok(json!({ "saved": saved, "took": took }))
     };
     answer(go.await)

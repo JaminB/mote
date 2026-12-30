@@ -592,9 +592,12 @@ impl Store {
         self.info_path(hex).with_extension("less")
     }
 
-    /// Not all trackers of this torrent are known (`Origin::all` is `false`). Kept beside its info dict too, so that it is still known
-    /// when the index is lost.
+    /// This torrent has, or may have, a tracker that is not on the public list (`TorrentEntry::own_tracker`). Kept beside its info dict
+    /// too, so that it is still known when the index is lost.
     fn less(&self, hex: &str) {
+        if self.is_less(hex) {
+            return;
+        }
         if let Err(e) = std::fs::write(self.less_path(hex), b"") {
             elogln!("cache: {hex}: {}", crate::log::no_paths(&e.to_string()));
         }
@@ -1016,11 +1019,8 @@ async fn register(
     let h = hex(meta.hash);
     app.store.note_private(meta.hash, meta.private);
     store_info(&app.store, &h, &info, meta.hash)?;
-    if told == Some(false) {
-        app.store.less(&h);
-    }
     let less = app.store.is_less(&h);
-    {
+    let own = {
         let mut idx = app.store.index.lock().unwrap();
         let t = now();
         let paths = display_paths(&meta);
@@ -1050,9 +1050,18 @@ async fn register(
                 origin: (!again).then(Origin::default),
             });
         e.trackers = crate::trackers::merge(&e.trackers, &trackers);
-        e.tell(if less { Some(false) } else { told });
+        // where the index knows of such a tracker by itself, the mark says no more
+        e.tell(if less && !e.own_tracker() {
+            Some(false)
+        } else {
+            told
+        });
         e.magnet = e.public_magnet(&h);
         e.last_used = t;
+        e.own_tracker()
+    };
+    if own {
+        app.store.less(&h);
     }
     app.store.mark_dirty();
     ensure_loaded(app, &h, false, peers).await?;
@@ -1287,9 +1296,6 @@ pub async fn add_trackers(app: &Arc<App>, body: &[u8]) -> Result<Value, Fail> {
     let less = all_stored(checked.over, magnet_told(text)) == Some(false);
     with_ops(app, move |a| async move {
         let app = &*a;
-        if less {
-            app.store.less(&h);
-        }
         let e = {
             let mut idx = app.store.index.lock().unwrap();
             let e = idx
@@ -1303,6 +1309,9 @@ pub async fn add_trackers(app: &Arc<App>, body: &[u8]) -> Result<Value, Fail> {
             e.magnet = e.public_magnet(&h);
             e.clone()
         };
+        if e.own_tracker() {
+            app.store.less(&h);
+        }
         app.store.mark_dirty();
         Ok(added_json(&h, &e))
     })
@@ -2389,6 +2398,9 @@ pub async fn reconcile(app: &App) -> Recheck {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     for (hx, e) in entries {
+        if e.own_tracker() {
+            app.store.less(&hx);
+        }
         // A kept file the user deleted or moved: stop tracking it as kept, never re-fetch it behind their back.
         let gone: Vec<usize> = e
             .files

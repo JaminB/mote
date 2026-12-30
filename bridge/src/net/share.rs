@@ -407,8 +407,14 @@ impl Left {
 
     /// Is one of these artists left out?
     fn artist<'a>(&self, artists: impl IntoIterator<Item = &'a str>) -> bool {
-        let mut all = artists.into_iter();
-        all.any(|a| self.all.contains(&Entry::Artist(same_form(a))))
+        !self.of(artists).is_empty()
+    }
+
+    /// Which of these artists are left out?
+    fn of<'a>(&self, artists: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+        let all = artists.into_iter().map(same_form);
+        all.filter(|a| self.all.contains(&Entry::Artist(a.clone())))
+            .collect()
     }
 
     /// Leaves an item or its file out, or puts it back.
@@ -539,6 +545,8 @@ pub struct List {
     bytes: u64,
     /// Files that are only left out by the owner.
     left: usize,
+    /// Of these, by each artist on the list: those that nothing else leaves out.
+    alone: HashMap<String, usize>,
     untold: Untold,
 }
 
@@ -571,6 +579,8 @@ impl List {
                 let i = i as u32;
                 let song = n.and_then(|n| n.files.get(&i));
                 let artists = || n.into_iter().flat_map(|n| n.artists(i));
+                let itself = out || left.is_some_and(|l| l.has(t, Some(i)));
+                let by = left.map(|l| l.of(artists())).unwrap_or_default();
                 let mut is = Is {
                     private: t.private,
                     tracker: t.tracker,
@@ -579,7 +589,7 @@ impl List {
                     whole: f.at.is_some(),
                     fits: true,
                     asked: f.asked,
-                    left: out || left.is_some_and(|l| l.has(t, Some(i)) || l.artist(artists())),
+                    left: itself || !by.is_empty(),
                     unsure: left.is_none(),
                 };
                 // only of a file that is shared but for these the disk is asked
@@ -631,7 +641,12 @@ impl List {
                     l.untold.songs += 1;
                     l.untold.bytes += f.length;
                 }
-                l.left += usize::from(state == Err(Why::Left));
+                if state == Err(Why::Left) {
+                    l.left += 1;
+                    if let (false, 1, Some(a)) = (itself, by.len(), by.into_iter().next()) {
+                        *l.alone.entry(a).or_default() += 1;
+                    }
+                }
                 l.rows.push(Row {
                     h: t.h.clone(),
                     i,
@@ -653,9 +668,10 @@ impl List {
         (&self.untold.items, hex(&mac(&[0; 32], said)))
     }
 
-    /// Songs that would be shared, or could be vouched for, had the owner not left them out.
-    pub fn left(&self) -> usize {
-        self.left
+    /// Songs that would be shared, or could be vouched for, had the owner not left out this artist.
+    pub fn left_by(&self, artist: &str) -> usize {
+        let a = part(artist, NAME_BYTES).map(|a| same_form(&a));
+        a.and_then(|a| self.alone.get(&a).copied()).unwrap_or(0)
     }
 
     /// The file behind a name, compared as a whole. It gives no leave: `shareable` is asked again for whoever wants it.
@@ -939,7 +955,7 @@ impl Sharing {
     }
 
     /// Under `naming`. The names are `now` from here on. A file whose artist was left out stays left out by itself when it loses that
-    /// artist: a corrected name must not share what the owner took out. `of`: the item, where it is here.
+    /// artist, also when another one of it is left out too: a corrected name must not share what the owner took out. `of`: the item, where it is here.
     fn renamed(
         &self,
         was: &Arc<Names>,
@@ -965,8 +981,8 @@ impl Sharing {
             let artists = l.all.iter().any(|e| matches!(e, Entry::Artist(_)));
             for (h, x, y) in moved.into_iter().filter(|_| artists) {
                 let lost = |i: u32| {
-                    let to = y.into_iter().flat_map(|y| y.artists(i));
-                    l.artist(x.artists(i)) && !l.artist(to)
+                    let to = l.of(y.into_iter().flat_map(|y| y.artists(i)));
+                    !l.of(x.artists(i)).is_subset(&to)
                 };
                 let Some(t) = of(h) else {
                     // gone: for when it comes back
@@ -1101,21 +1117,23 @@ impl Sharing {
         })
     }
 
-    /// The same with everything by an artist, now and later.
-    pub fn set_artist(&self, artist: &str, share: bool) -> Saved {
+    /// The same with everything by an artist, now and later. -> is it on the disk, and was it another way before?
+    pub fn set_artist(&self, artist: &str, share: bool) -> Result<(bool, bool), &'static str> {
         let artist = part(artist, NAME_BYTES).ok_or("artist")?;
         // what has no artist is shown under this name, and is no one's
         if same_form(&artist) == same_form(NO_ARTIST) {
             return Err("no-artist");
         }
-        self.leave(|l| {
+        let mut new = false;
+        let saved = self.leave(|l| {
             let e = Entry::Artist(same_form(&artist));
-            match share {
+            new = match share {
                 true => l.all.remove(&e),
                 false => l.all.insert(e),
             };
             Ok(())
-        })
+        })?;
+        Ok((saved, new))
     }
 
     /// The owner has seen that what was left out could not be read. Only now that file is set aside.
