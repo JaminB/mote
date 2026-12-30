@@ -105,7 +105,7 @@ Open **settings**, then **bridge** (or select the `bridge` dot in the header). I
 
 - whether it runs, its version, system and address;
 - while torrents are stopped, from bridge 0.11 on: a mark **stopped** in the header, on every page, says so. Select it for the reason and **go on**;
-- from bridge 0.11 on, while torrents go only through a VPN or a proxy: a mark in the header says which, with a small tunnel for a VPN and a detour by a ring for a proxy. A tunnel without the green dot is a VPN that Mote sees and does not hold to;
+- from bridge 0.11 on, while torrents go only through a VPN or a proxy: a mark in the header says which, with a small tunnel for a VPN and a detour by a ring for a proxy. A VPN that Mote sees but does not hold to is shown too, as a tunnel without the dot inside;
 - figures: download and upload speed, peers, torrents, and what was fetched and sent since it started;
 - **fetching now**: what the bridge is fetching, with pause and resume for each file, **stop all** and **resume all**, and from bridge 0.11 on [**stop all torrent traffic**](#stopping-all-torrent-traffic);
 - **on disk**: the cache's size against its limit, the **cache limit** itself, and the folders for the cache, kept files, and library and settings;
