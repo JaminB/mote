@@ -114,7 +114,7 @@ async function inPage () {
 // source: magnet URI string | Uint8Array (.torrent bytes)
 export async function add (source, extra) {
   const client = await inPage()
-  if (!client) return bridge.add(source, { bg: !!extra?.bg, ...(extra?.torrent && { torrent: true }) })
+  if (!client) return bridge.add(source, { bg: !!extra?.bg })
   const t = await new Promise((resolve, reject) => {
     let t
     try { t = client.add(source, opts(extra)) } catch (e) { return reject(e) }
