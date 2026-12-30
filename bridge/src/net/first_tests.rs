@@ -845,11 +845,12 @@ async fn a_name_nobody_took_does_not_go_another_way_by_itself() {
     // the next look comes only after the press
     k.beat.abort();
     flap();
-    let (went, beat) = tokio::join!(first(&k), async {
+    let mut beat = None;
+    let (went, ()) = tokio::join!(first(&k), async {
         until("pressed", || now(&k)["on"] == true).await;
-        beating(&k.net, &k.starved)
+        beat = Some(beating(&k.net, &k.starved));
     });
-    k.beat = beat;
+    k.beat = beat.unwrap();
     went.unwrap();
     is(&k, true, "refused", Some("home"));
     flap();
