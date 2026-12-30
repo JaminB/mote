@@ -257,6 +257,46 @@ async fn forget_and_share_no_more_end_a_sign_in_that_waits_for_the_proxy() {
     assert_eq!((how(&k).0, asked(&p)), ("off".into(), 0));
 }
 
+/// Between its end and the taking back of its login nothing else goes out with that.
+#[tokio::test]
+async fn while_a_sign_in_is_taken_back_no_other_begins_with_its_login() {
+    let (k, p) = behind(true).await;
+    k.gate.told_fresh(p.addr, false);
+    let net = k.net.clone();
+    let a = Account {
+        kind: Kind::Own,
+        share: false,
+        auto: false,
+        login: Login::new("example-chosen", "example-word").into(),
+    };
+    let asks = tokio::spawn(async move { net.sign_in_as(0, a, false, Never::default).await });
+    until("waits", || k.net.st().nets[0].run.is_some()).await;
+    // from here to the tick nobody else has a turn: this ends the sign-in, and the proxy is found good at that moment
+    let mut done = std::pin::pin!(k.net.set_share(0, false));
+    tokio::select! {
+        biased;
+        _ = &mut done => panic!("it had no turn"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(k.net.st().nets[0].run.is_none());
+    k.gate.told_fresh(p.addr, true);
+    k.net.tick(&crate::net::layer::Around {
+        starved: false,
+        quiet: false,
+        limit: u64::MAX,
+        watched: &|_, _| false,
+        own: &Default::default,
+    });
+    assert!(k.net.st().nets[0].run.is_none());
+    done.await.unwrap();
+    assert_eq!(asks.await.unwrap(), Err(No(409, "stopped", None)));
+    some().await;
+    assert_eq!((how(&k).0, asked(&p)), ("off".into(), 0));
+    // and nothing of it holds the next one back
+    k.net.turn(0, true);
+    k.state("ready").await;
+}
+
 #[tokio::test]
 async fn a_silence_behind_a_proxy_is_not_the_servers() {
     let (k, _p) = behind(true).await;

@@ -232,8 +232,10 @@ pub(super) struct Now {
     pub(super) silent: u32,
     /// The owner wants it now: the next sign-in waits for nothing.
     pub(super) wanted: bool,
-    /// Under `One::account` a sign-in waits until its login may go out.
+    /// Under `One::account` a sign-in waits until its login may go out, or what it changed is not taken back yet: no other one begins.
     asks: bool,
+    /// The record was read after the start and not written since, so it may say something else than what holds.
+    late: bool,
     /// When the last sign-in began that nobody pressed for, and which pause follows it.
     unasked: Option<(u64, usize)>,
     /// When the owner signed in, looked at the password, asked for a name, and another device pressed "sign in".
@@ -758,7 +760,9 @@ impl Net {
         {
             let mut st = self.st();
             let was = std::mem::replace(&mut st.nets[n].who.search, yes);
-            if was == yes {
+            let x = &st.nets[n];
+            // the file may say something else than this run
+            if was == yes && !x.unread && !x.late {
                 return;
             }
             if !yes {
@@ -915,6 +919,7 @@ impl Net {
         let saved = to.is_some_and(|d| super::settings::save(d, id, &what).is_ok());
         let x = &mut self.st().nets[n];
         x.saved = saved;
+        x.late &= !saved;
         x.owed = x.owed.filter(|_| !saved);
         self.sends.saved(n, saved);
         saved
@@ -946,7 +951,7 @@ impl Net {
         let was = super::settings::load(d, self.facts(n));
         if !was.unread {
             let x = &mut self.st().nets[n];
-            x.unread = false;
+            (x.unread, x.late) = (false, true);
             x.who.join(was.who);
             self.sends.join(n, was.up);
             // as at a start: that it was set aside, never what is in it
@@ -1053,7 +1058,7 @@ impl Net {
                 x.who.unchoose(before);
                 // "off" meanwhile was the later press
                 x.who.first.waits |= waited && x.on;
-                (x.hold, x.on) = (false, x.on && was_on);
+                (x.hold, x.asks, x.on) = (false, false, x.on && was_on);
                 if !x.on {
                     x.who.signed_out();
                 }
@@ -1077,19 +1082,17 @@ impl Net {
         let never = own();
         let goes = {
             let mut st = self.st();
-            st.nets[n].hold = false;
+            (st.nets[n].hold, st.nets[n].asks) = (false, true);
             // turned off meanwhile: that was the later press
             let goes = open() && st.nets[n].on;
             if goes {
                 self.sign_in(&mut st, n, never, Some(says));
-                st.nets[n].asks = true;
             }
             goes
         };
         // the gate may close at any moment until the login is used for the first time
-        let went = goes && begun.await == Ok(true);
-        self.st().nets[n].asks = false;
-        if went {
+        if goes && begun.await == Ok(true) {
+            self.st().nets[n].asks = false;
             return Ok(());
         }
         let unchecked = open() && !self.gate.proxy_checked();
@@ -1534,7 +1537,8 @@ impl Net {
             let (word, _) = self.state_word(n, x, open);
             // of what was refused only this ends by itself
             let names = x.signed == Signed::Refused("too-many-names");
-            let due = x.retry_at.is_none_or(|r| r.past <= past) && x.run.is_none() && !x.hold;
+            let due =
+                x.retry_at.is_none_or(|r| r.past <= past) && x.run.is_none() && !x.hold && !x.asks;
             if due && open && (word == "connecting" || word == "refused" && names) {
                 let x = &mut st.nets[n];
                 let last = x.unasked.filter(|_| !x.wanted);

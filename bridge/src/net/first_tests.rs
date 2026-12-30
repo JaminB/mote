@@ -763,6 +763,26 @@ async fn a_gate_that_shuts_for_a_moment_is_not_the_owners_off() {
     assert_eq!(asks.await.unwrap(), no(409, "stopped"));
 }
 
+/// The page's word is newer than a record that is read late, whoever reads it.
+#[tokio::test]
+async fn that_it_is_searched_no_more_is_written_over_a_record_read_late() {
+    for before in [false, true] {
+        let k = read_late(
+            json!({ "v": 1, "on": false, "account": null, "next": [], "made": [], "search": true }),
+        )
+        .await;
+        // as after a start: the kit alone says yes
+        k.net.st().nets[0].who.search = false;
+        if before {
+            assert!(k.net.read_late(0));
+        }
+        assert_eq!(file(&k)["search"], true);
+        k.net.set_search(0, false);
+        assert_eq!(file(&k)["v"], 1);
+        assert_eq!(file(&k)["search"], Value::Null);
+    }
+}
+
 /// Behind the owner's proxy a login waits for a look at it. One that never went out is none of the hour's three.
 #[tokio::test]
 async fn a_name_that_the_proxy_kept_back_gives_its_time_back() {
@@ -802,10 +822,11 @@ async fn a_name_that_the_proxy_kept_back_gives_its_time_back() {
 /// Any other login goes on by the next way. One the bridge made and nobody took yet waits for the owner.
 #[tokio::test]
 async fn a_name_nobody_took_does_not_go_another_way_by_itself() {
-    let k = kit().await;
+    let mut k = kit().await;
+    let gate = k.gate.clone();
     let flap = || {
-        k.gate.stop(true);
-        k.gate.stop(false);
+        gate.stop(true);
+        gate.stop(false);
     };
     k.fake.script(|s| s.never_answers = true);
     let net = k.net.clone();
@@ -821,8 +842,15 @@ async fn a_name_nobody_took_does_not_go_another_way_by_itself() {
     // pressed right after the way changed: it goes by the new one
     k.fake
         .script(|s| (s.never_answers, s.no_hello) = (false, Some(("home", 1))));
+    // the next look comes only after the press
+    k.beat.abort();
     flap();
-    first(&k).await.unwrap();
+    let (went, beat) = tokio::join!(first(&k), async {
+        until("pressed", || now(&k)["on"] == true).await;
+        beating(&k.net, &k.starved)
+    });
+    k.beat = beat;
+    went.unwrap();
     is(&k, true, "refused", Some("home"));
     flap();
     until("waits", || now(&k)["why"] == "first-use").await;
