@@ -24,6 +24,7 @@ describe('torrent', () => {
     const changed = [...t.onDisk].flatMap((b, i) => b === data[i] ? [] : [i])
     expect(changed).toEqual([BAD_PIECE * PIECE])
     expect(t.good).toBe(data.length - PIECE)
+    expect(t.ranges).toEqual([[0, 2 * PIECE], [3 * PIECE, data.length]])
     expect(data[BAD_PIECE * PIECE]).toBe(1)
   })
 })

@@ -25,13 +25,13 @@ const WINDOWS_RUNTIME = ['-C target-feature=+crt-static', '-C link-arg=/NODEFAUL
 // --icf=safe: code that is twice in it is kept once, unless its address may be told apart (C code does that; `all`
 // would not ask). The relocations of a program that may be loaded anywhere, packed: Linux's C library applies them
 // itself at the start, Android's loader reads its own form. No unwind tables where a panic aborts, which is
-// everywhere but Android: a panic's line in bridge.log does not come from them.
+// the Linux builds: a panic's line in bridge.log does not come from them. Not on macOS, where leaving them
+// out saved one byte of the archive.
 const LINUX = ['-C link-arg=-fuse-ld=lld', '-C link-arg=-Wl,--icf=safe', '-C link-arg=-Wl,--build-id=none', '-C force-unwind-tables=no']
 const LINKING = {
   'x86_64-unknown-linux-musl': [...LINUX, '-C link-arg=-Wl,-z,pack-relative-relocs'],
   'aarch64-unknown-linux-musl': LINUX,
-  'aarch64-linux-android': ['-C link-arg=-Wl,--pack-dyn-relocs=android', '-C link-arg=-Wl,--icf=safe'],
-  'universal-apple-darwin': ['-C force-unwind-tables=no']
+  'aarch64-linux-android': ['-C link-arg=-Wl,--pack-dyn-relocs=android', '-C link-arg=-Wl,--icf=safe']
 }
 const NO_C_TABLES = '-fno-asynchronous-unwind-tables -fno-unwind-tables' // the same for the C code (aws-lc)
 

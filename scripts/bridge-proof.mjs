@@ -31,15 +31,16 @@ export function bencode (v) {
 
 const sha1 = b => createHash('sha1').update(b).digest()
 
-// data -> { file, hash, onDisk, good }: the .torrent, its info-hash, the data with one byte of one piece changed, and
-// the bytes of the pieces that are still right
+// data -> { file, hash, onDisk, good, ranges }: the .torrent, its info-hash, the data with one byte of one piece
+// changed, and how many bytes and which of the pieces are still right
 export function torrent (data) {
   const pieces = []
   for (let at = 0; at < data.length; at += PIECE) pieces.push(sha1(data.subarray(at, at + PIECE)))
   const info = { length: data.length, name: 'proof.bin', 'piece length': PIECE, pieces: Buffer.concat(pieces), private: 1 }
   const onDisk = Buffer.from(data)
   onDisk[BAD_PIECE * PIECE] ^= 1
-  return { file: bencode({ info }), hash: sha1(bencode(info)).toString('hex'), onDisk, good: data.length - PIECE }
+  const ranges = [[0, BAD_PIECE * PIECE], [(BAD_PIECE + 1) * PIECE, data.length]]
+  return { file: bencode({ info }), hash: sha1(bencode(info)).toString('hex'), onDisk, good: data.length - PIECE, ranges }
 }
 
 // GET /state -> what it says of our one file, or null while the torrent is not there
@@ -142,6 +143,10 @@ async function prove (program, url, expect, dir, say) {
     await sleep(2000)
     const later = fileOf(await state(), t.hash)
     if (later?.have !== t.good) throw new Error(`it now has ${later?.have} bytes, ${t.good} are right`)
+    // which pieces, not only how many
+    const have = await api(`/t/${t.hash}/0/have`)
+    const ranges = have.status === 200 ? JSON.stringify(JSON.parse(have.body).ranges) : `an answer of ${have.status}`
+    if (ranges !== JSON.stringify(t.ranges)) throw new Error(`it has ${ranges}, the right pieces are ${JSON.stringify(t.ranges)}`)
     say(`it checked the pieces against their SHA-1: ${t.good} bytes taken, the wrong piece refused`)
 
     const part = await api(`/t/${t.hash}/0?peek=1`, { headers: { range: `bytes=0-${PIECE - 1}` } })
@@ -151,7 +156,9 @@ async function prove (program, url, expect, dir, say) {
 
     const quit = await api('/quit', { method: 'POST' })
     if (quit.status !== 202) throw new Error(`quit answered ${quit.status}`)
-    const code = await Promise.race([exit, sleep(30000).then(() => 'still running after 30 s')])
+    let late
+    const code = await Promise.race([exit, new Promise(resolve => { late = setTimeout(resolve, 30000, 'still running after 30 s') })])
+    clearTimeout(late) // or node waits it out
     if (code !== 0) throw new Error(`it did not end cleanly: ${code}`)
     const bad = logProblems(readFileSync(join(data, 'bridge.log'), 'utf8'))
     if (bad.length) throw new Error(`bridge.log: ${bad.join(' | ')}`)

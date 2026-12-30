@@ -270,6 +270,8 @@ jobs:
         working-directory: bridge
     env:
       CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+      # a test harness unwinds: with abort in the profile, a standard library built here does not link into it
+      CARGO_PROFILE_RELEASE_PANIC: unwind
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master

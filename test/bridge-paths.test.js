@@ -50,8 +50,8 @@ describe('buildEnv', () => {
       expect(links(env)).toEqual(['-C link-arg=-Wl,--pack-dyn-relocs=android', '-C link-arg=-Wl,--icf=safe'])
       expect(Object.keys(env)).toEqual(['RUSTFLAGS'])
     })
-    it('only drops the unwind tables on macOS', () => {
-      expect(links(of('universal-apple-darwin'))).toEqual(['-C force-unwind-tables=no'])
+    it('adds none on macOS and Windows but the C runtime\'s', () => {
+      expect(of('universal-apple-darwin').RUSTFLAGS).not.toContain('-C ')
     })
     it('adds nothing to the app\'s library', () => {
       for (const target of ['aarch64-linux-android', 'x86_64-linux-android', 'x86_64-unknown-linux-musl']) {
