@@ -2,9 +2,9 @@
 // the page's side: it appears with its plugin only, the first search says so, one notice after the first song. Stand-in bridge.
 import { describe, it, expect } from 'vitest'
 import { El } from './fakedom.js'
-import { createNetSearch, FIND_TEXT, TOLD } from '../js/netsearch.js'
+import { createNetSearch, FIND_TEXT, TOLD, begunOnMusic, sentFromMusic } from '../js/netsearch.js'
 import { netViews } from '../js/netsearch-view.js'
-import { factsOf, statesOf, firstWord, sentencesAt, appearing, partingOf } from '../js/networks.js'
+import { factsOf, statesOf, firstWord, sentencesAt, appearing, partingOf, partingCall } from '../js/networks.js'
 import { readNets, netsOf, netRow, netMarkOf, signInModel, kindsOf, beginWith, firstDue, accountModel, NETSET_TEXT as T } from '../js/netsettings.js'
 import { headOf } from '../js/sharing.js'
 import { panelModel } from '../js/downloads.js'
@@ -89,7 +89,7 @@ describe('the search', () => {
     expect(x.searches()).toEqual([{ q: 'paper', kind: 'audio', first: 'pressed' }])
     const after = x.find.model('paper')
     expect(after.albums.length + after.songs.length).toBeGreaterThan(0)
-    expect(after.told.text).toMatch(/under a name it made for this Mote: example-made\d+\. They see that name, this computer’s address/)
+    expect(after.told.text).toMatch(/^Mote asks there as example-made\d+\. They see that name, this computer’s address and what you search\.$/)
   })
   it('is asked at once from the music page, also before the bridge was heard', async () => {
     const x = make()
@@ -114,7 +114,7 @@ describe('the search', () => {
     off.find.search('paper'); await off.settle()
     expect([...none.searches(), ...off.searches()]).toEqual([])
   })
-  it('says the line about the name only the first ten times', async () => {
+  it('says the line about the name three times in all', async () => {
     const x = make()
     x.find.model('paper'); await x.settle()
     for (let i = 0; i < TOLD; i++) { x.find.search('paper ' + i); await x.settle() }
@@ -285,5 +285,26 @@ describe('a plugin’s search', () => {
     await expect(call('search', 'example', 'paper')).rejects.toMatchObject({ code: 'unavailable' })
     await kit.nets.typed('org.a', 'paper', {}, () => call('search', 'example', 'paper'))
     expect(bridge.log.filter(x => x.path.endsWith('/search')).map(x => x.body.first)).toEqual(['typed'])
+  })
+})
+
+describe('what decides whether a network is contacted', () => {
+  it('says `left` only where Mote makes the name, and else turns off', () => {
+    expect(partingCall({ makesName: true })).toBe('left')
+    for (const f of [{}, { makesName: false }, undefined, null]) expect(partingCall(f)).toBe('off')
+  })
+  it('keeps on the search page what the page before it was', () => {
+    expect(begunOnMusic('music', false)).toBe(true)
+    expect(begunOnMusic('search', true)).toBe(true)
+    expect(begunOnMusic('search', false)).toBe(false)
+    for (const view of ['home', 'movies', 'shows', 'books', 'files']) expect(begunOnMusic(view, true)).toBe(false)
+  })
+  it('counts only the owner’s own Enter from the music page', () => {
+    expect(sentFromMusic(true, 'music', false)).toBe(true)
+    expect(sentFromMusic(true, 'search', true)).toBe(true)
+    expect(sentFromMusic(true, 'search', false)).toBe(false)
+    expect(sentFromMusic(true, 'movies', true)).toBe(false)
+    expect(sentFromMusic(false, 'music', true)).toBe(false)
+    expect(sentFromMusic(undefined, 'music', true)).toBe(false)
   })
 })

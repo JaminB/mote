@@ -202,6 +202,8 @@ export const networkAccess = manifest => (manifest.networks || []).map(n => `${q
  * `first` of a search: the page's word that a plugin which is on declares this network, and how the owner asked ('typed' or
  * 'pressed'). The bridge then makes a name there if it has none, so it goes only where all of this holds. -> how | undefined
  */
+/** A network's last plugin left: 'left' where Mote makes the name (not the owner's "turn off"), else 'off'. */
+export const partingCall = f => f?.makesName ? 'left' : 'off'
 export const firstWord = (how, f, named, kind) => how && f?.makesName && named && kind === 'audio' ? how : undefined
 
 /* ---- which networks there are for this page ---- */

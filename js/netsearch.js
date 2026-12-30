@@ -36,7 +36,7 @@ export const FIND_TEXT = {
   off: 'turn off',
   searchOne: name => `search ${name}`,
   from: (name, kinds, persons) => `from ${name}${persons ? ` · people who share ${kinds} from their own computers` : ''}`,
-  made: (name, address) => `Mote asks there under a name it made for this Mote: ${name}. They see that name, ${address} and what is searched.`,
+  made: (name, address) => `Mote asks there as ${name}. They see that name, ${address} and what you search.`,
   lateWord: 'not yet',
   late: 'Mote is still finding its way out.'
 }
@@ -65,7 +65,12 @@ export function fetchWords (status, word) {
 }
 
 const KINDS_SAID = { music: 'music', film: 'films', book: 'books' }
-export const TOLD = 10 // times the line about the made name is shown
+/** The search on screen was begun on the music page: the search page keeps what the page before it was. */
+export const begunOnMusic = (view, was) => view === 'search' ? was : view === 'music'
+/** Enter counts as the music page's search, so a network may be asked at once: only the owner's own key (trusted). */
+export const sentFromMusic = (trusted, view, was) => trusted === true && begunOnMusic(view, was)
+
+export const TOLD = 3 // times the line about the made name is shown
 
 const stateLine = (n, state, stopped) => ({
   connecting: { word: 'checking…', text: `Signing in to ${n.name}. What it has comes when that is done.` },

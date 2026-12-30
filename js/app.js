@@ -43,9 +43,9 @@ import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peer
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
 import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, backTries, sharers, headOf, placesOf, shareError, whyLine, tookOf, vouchOf, vouchCalls } from './sharing.js'
 import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, firstDue, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
-import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
+import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, partingCall, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
-import { createNetSearch, FIND_TEXT } from './netsearch.js'
+import { createNetSearch, FIND_TEXT, begunOnMusic, sentFromMusic } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
@@ -3806,8 +3806,7 @@ qInput.addEventListener('input', ev => {
   searchTimer = setTimeout(() => {
     const v = qInput.value
     const target = href.search(v.trim() ? v : '')
-    const from = parseRoute(location.hash).view
-    if (from !== 'search') musicSearch = from === 'music'
+    musicSearch = begunOnMusic(parseRoute(location.hash).view, musicSearch)
     if (parseRoute(location.hash).view === 'search') { putPage(target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
   }, 120)
 })
@@ -3823,11 +3822,11 @@ qInput.addEventListener('keydown', ev => {
       return
     }
     if (ev.isTrusted) TYPED.said(v)
-    const view = parseRoute(location.hash).view
-    const music = view === 'music' || (view === 'search' && musicSearch)
+    const music = sentFromMusic(ev.isTrusted, parseRoute(location.hash).view, musicSearch) // before the search leaves the page
+    musicSearch = begunOnMusic(parseRoute(location.hash).view, musicSearch) // Enter may come before the typing's timer
     searchNow(v)
     // the music page's search, sent by the owner: a network that makes its name by the first search is asked at once
-    if (ev.isTrusted && music) FIND.want(v)
+    if (music) FIND.want(v)
   } else if (ev.key === 'Escape') {
     ev.preventDefault()
     TYPED.said(null)
@@ -10179,7 +10178,7 @@ async function afterParting (nets, forgetToo, does, name, then) {
 /** A network's last plugin left. Where Mote makes the name, that is not the owner's "turn off": the next plugin finds it as it was. */
 async function netLeft (id) {
   const f = NS.drivers.find(d => d.id === id) || (await netFacts()).drivers?.find(d => d.id === id)
-  return f?.makesName ? engine.networks.left(id) : engine.networks.off(id)
+  return engine.networks[partingCall(f)](id)
 }
 const leftQueue = serial()
 const saveLeft = v => Object.keys(v).length ? PL.store.meta.set('leftOn', v) : PL.store.meta.delete('leftOn')

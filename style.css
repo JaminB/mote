@@ -1708,6 +1708,8 @@ p.hline { margin-bottom: 0; }
 
 /* ---- from networks: the search's section and the page of a find ---- */
 .netfind .sec-h { flex-wrap: wrap; }
+.netfind .quietline:has(+ .quietline) { margin-bottom: 0; }
+.netfind .quietline + .quietline { margin-top: var(--s1); }
 .nsub { margin: var(--s4) 0 var(--s2); font-size: var(--t-small); color: var(--faint); font-weight: var(--w-bold); }
 .row.nrow { grid-template-columns: 40px minmax(0, 1fr) auto; }
 .row.ncopy { grid-template-columns: minmax(0, 1fr) auto; }

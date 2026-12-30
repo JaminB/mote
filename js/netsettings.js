@@ -61,7 +61,7 @@ export const NETSET_TEXT = {
   noDriver: 'This bridge cannot speak to it. A newer one may.',
   unread: 'This page cannot read what your bridge says of it. Reload the page.',
   isOff: 'Nothing is asked there.',
-  notYet: 'Not connected yet: at your first search for music Mote makes a name there, which goes with this computer’s address (or your proxy’s or VPN’s) and what you search; nothing is shared until you say so.',
+  notYet: 'Not connected yet. Your first search for music makes a name there. Nothing is shared until you say so.',
   searchThere: 'Search once on the computer Mote runs on.',
   refusesUs: name => `${name} does not take this Mote.`,
   again2: name => `Not connected: your next search for music signs in there again as ${name}.`,
