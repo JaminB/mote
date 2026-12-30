@@ -35,6 +35,10 @@ describe('no network is offered in this release', () => {
     expect(networksOf({ networks: [] })).toEqual([]); expect(nets).toEqual([]); expect(sharers(nets)).toEqual([])
     expect(netMarkOf(nets, { alive: true })).toBeNull()
   })
+  it('and no picture of a search is made or asked for', () => {
+    expect(app).toContain('const d = NETWORKS_OFFERED ? FIND.picture(q) : null')
+    expect(app).toContain('if (NETWORKS_OFFERED && netSong(mine.hash)')
+  })
   it('the words of a stop and of a VPN name none', () => {
     const said = [...Object.values(GATE_TEXT).filter(x => typeof x === 'string'), whyWords({ way: 'closed', why: 'stopped' })]
     expect(said.length).toBeGreaterThan(40); expect(said.at(-1)).toMatch(/^You stopped/)

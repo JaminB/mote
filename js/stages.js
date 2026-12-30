@@ -371,6 +371,7 @@ export const DOCK = {
  *   speed, idle (s since the last new byte), local ('cache' | 'kept' | null), source   as for pipeline()
  *   ahead     s buffered past the playhead, or null
  *   error     null, or a sentence
+ *   net       null, or netwait.js netWait() for a song of a network whose bytes are not there
  *   convert   null, or the converter's progress for a file the browser cannot decode (pipeline's `fix`:
  *             { phase, done, total, ready, need }) plus want: the listener asked for sound
  * }
@@ -386,6 +387,8 @@ export function dockState (s = {}) {
     return r.warn ? r : out('pause', DOCK.held)
   }
   if (f.error) return out('error', 'cannot play', f.error, true)
+  // a song of a network that is not here (netwait.js): its own words, never the converter's or the swarm's
+  if (f.net) return { ...out(f.net.wait ? 'buffer' : 'error', f.net.label, f.net.detail, f.net.warn), announce: f.net.label + '. ' + f.net.detail }
   if (f.convert && !f.opening) {
     const c = f.convert
     if (c.phase === 'failed') return out('error', 'cannot play', DOCK.convertFailed, true)

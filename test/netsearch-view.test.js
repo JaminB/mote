@@ -107,3 +107,14 @@ describe('the page of a find', () => {
     expect(box(views.page(null)).textContent).toContain(T.gone)
   })
 })
+
+describe('the band over the results', () => {
+  it('stands before what is said and found, and the count is then not read out by itself', () => {
+    const band = h('div', { class: 'npic' })
+    const kids = views.section(model({ lines: [{ word: 'off', text: 't' }] }), band)
+    expect(kids.indexOf(band)).toBeGreaterThan(0)
+    expect(kids.indexOf(band)).toBeLessThan(kids.findIndex(k => k.attrs.class?.includes('nstate')))
+    expect(box(kids).all().some(e => e.attrs.role === 'status' && e.attrs.class === 'n')).toBe(false)
+    expect(box(views.section(model())).all().some(e => e.attrs.role === 'status')).toBe(true)
+  })
+})
