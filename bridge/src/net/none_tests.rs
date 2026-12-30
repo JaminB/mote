@@ -81,3 +81,28 @@ async fn what_a_network_left_is_shown_played_and_deleted() {
     assert!(!net.is_item(&h) && !dir.join("cache").join(&h).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What a released bridge says of networks: that there are none. No driver is built without a feature that no release turns on.
+#[tokio::test]
+async fn a_release_has_no_network() {
+    #[cfg(not(feature = "test-drivers"))]
+    assert!(super::slots().await.is_empty());
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |p: &str| std::fs::read_to_string(here.join(p)).unwrap();
+    let cargo = read("Cargo.toml");
+    let on = cargo.lines().find(|l| l.starts_with("default = "));
+    assert_eq!(on, Some(r#"default = ["self-update", "networks"]"#));
+    let registry = read("src/net/registry.rs");
+    let lines = registry.split_once("\nnetworks! {").unwrap().1;
+    let lines = lines.split_once("\n}").unwrap().0;
+    for l in lines.lines().filter(|l| l.contains("=>")) {
+        assert!(l.trim().starts_with(r#""test-drivers" => "#), "{l}");
+    }
+    for w in ["bridge-release.yml", "android-release.yml"] {
+        assert!(!read(&format!("../.github/workflows/{w}")).contains("test-drivers"));
+    }
+    let dir = folder();
+    let v = none(&dir).json();
+    assert_eq!(v["networks"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -10,6 +10,7 @@ mod gate;
 mod http;
 pub mod names;
 mod proxied;
+mod reach;
 mod record;
 mod remind;
 #[allow(dead_code)]
@@ -41,6 +42,7 @@ pub use gate::{follow, opens, said, Gate, GateErr, Made, Place};
 pub use http::{own_client, tls, NoDns};
 pub use names::places;
 pub use proxied::{keep, pin_of, url, Tried};
+pub use reach::Asked;
 pub use record::ask_first;
 #[cfg(test)]
 pub(crate) use socks::testkit;

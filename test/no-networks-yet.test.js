@@ -1,0 +1,40 @@
+// 0.11.0 has the groundwork for networks beside torrents and no network: nobody sees anything of it.
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { NETWORKS_OFFERED, NO_NETWORKS, PERMISSIONS } from '../js/plugin-manifest.js'
+import { readNets, netsOf, netMarkOf } from '../js/netsettings.js'
+import { sharers } from '../js/sharing.js'
+import { createNetSearch } from '../js/netsearch.js'
+import { networksOf } from '../js/netitem.js'
+import { packageOf } from './pluginkit.js'
+
+// what a released bridge without a driver answers (none_tests.rs)
+const NET = { networks: [] }
+const app = readFileSync('js/app.js', 'utf8')
+const own = () => JSON.parse(readFileSync('mote-plugins.json', 'utf8')).plugins.map(p => JSON.parse(readFileSync(p.path + '/plugin.json', 'utf8')))
+const plugins = () => own().map(manifest => ({ state: 'idle', rec: { id: manifest.id, enabled: true, manifest: { networks: [], ...manifest } } }))
+
+describe('no network is offered in this release', () => {
+  it('a plugin that names one is refused with a plain sentence, before any dialog', async () => {
+    expect(NETWORKS_OFFERED).toBe(false); expect(NO_NETWORKS).not.toMatch(/api|manifest|level/i)
+    const files = { 'plugin.json': { mote: 1, id: 'org.example.net', name: 'Song Finder', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', api: 11, main: 'main.js', files: ['main.js'], permissions: ['networks'], networks: [{ id: 'example', name: 'Example', about: 'People who share music.', use: ['search'] }] }, 'main.js': 'export default () => {}' }
+    await expect(packageOf(files)).rejects.toThrow(NO_NETWORKS)
+    for (const m of own()) { expect(m.permissions, m.id).not.toContain('networks'); expect(m.networks, m.id).toBeUndefined() }
+    expect(PERMISSIONS.networks).toBeTruthy() // the words are there for the release that offers it
+  })
+  it('no row, no mark, nothing to share', () => {
+    const states = readNets(NET); const nets = netsOf(plugins(), { drivers: [], states })
+    expect(networksOf({ networks: [] })).toEqual([]); expect(nets).toEqual([]); expect(sharers(nets)).toEqual([])
+    expect(netMarkOf(nets, { alive: true })).toBeNull()
+  })
+  it('no part under a search, and the bridge is not even asked', async () => {
+    let asked = 0
+    const f = createNetSearch({ bridge: {}, facts: async () => { asked++; return { bridge: 'ok', drivers: [], states: [] } }, plugins, stopped: () => '', timers: { setTimeout, clearTimeout }, changed () {}, take () {}, play () {}, say () {} })
+    expect(f.model('paper lanterns')).toBeNull(); await new Promise(resolve => setTimeout(resolve, 0)); expect(f.model('paper lanterns')).toBeNull(); expect(asked).toBe(0)
+  })
+  it('the page draws them only of plugins that name one, or of a network that shares', () => {
+    expect(app).toMatch(/const netList = \(\) => .*\(namesNets\(\) \|\| NS\.states\?\.some\(n => n\.shares\)\) \? netsOf\(.* : \[\]/)
+    expect(app).toContain("t === 'share' ? sharers(netList()).length : true") // the tab "what i share"
+    expect(app).toMatch(/return rows\.length > 0 && h\('section', \{ class: 'nets'/)
+  })
+})

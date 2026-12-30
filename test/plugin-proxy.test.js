@@ -156,8 +156,8 @@ describe('mote.proxy.propose', () => {
 describe('the permission and the gate', () => {
   const m = (over = {}) => ({ mote: 1, id: 'org.a', name: 'Finder', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'main.js', files: ['main.js'], permissions: ['proxy', 'ui'], api: 11, ...over })
   it('comes with level 11, with "ui", and with code only', () => {
-    expect(validateManifest(m(), { level: 11 }).errors).toEqual([])
-    expect(validateManifest(m()).errors.join()).toMatch('needs a newer Mote')
+    expect(validateManifest(m()).errors).toEqual([])
+    expect(validateManifest(m(), { level: 10 }).errors.join()).toMatch('needs a newer Mote')
     expect(validateManifest(m({ api: 10 }), { level: 11 }).errors).toEqual(['the "proxy" permission needs "api": 11'])
     expect(validateManifest(m({ permissions: ['proxy'] }), { level: 11 }).errors.join()).toMatch('needs "ui"')
     expect(validateManifest(m({ main: undefined, files: ['s.json'], contributes: { sources: ['s.json'] }, hosts: ['archive.org'], permissions: ['net', 'ui', 'proxy'] }), { level: 11 }).errors.join()).toMatch('permission "proxy" needs code')

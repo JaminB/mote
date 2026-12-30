@@ -5,6 +5,7 @@ use super::bound::{self, First, Said};
 use super::clock::{self, Moment};
 use super::dns::{Dns, Resolver};
 use super::proxied::{self, Here, Told, Tried};
+use super::reach;
 use super::record::{self, Bad, Hold, Loaded, Proxy, Record};
 use super::remind::{self, Times};
 use super::watch::{self, Adapter, AdapterId, Looks, Sample, Verdict};
@@ -145,6 +146,10 @@ struct Now {
     looks: Looks,
     /// What the watch over the proxy in this record last said.
     proxy: Option<Told>,
+    /// Which of Mote's own trackers were asked for through it, by the watch or by the try before it was stored.
+    trackers: super::Asked,
+    /// A peer was connected through it.
+    met: bool,
     /// So many proxies are being tried out to be stored.
     trying: usize,
     /// The witness on the disk is that of a stop of this run whose record could not be written.
@@ -358,6 +363,8 @@ impl Gate {
                 saved: true,
                 looks,
                 proxy: None,
+                trackers: vec![],
+                met: false,
                 trying: 0,
                 witness: false,
                 stops: 0,
@@ -424,6 +431,32 @@ impl Gate {
                     now.saved = false;
                 }
                 self.turn(now, clock::now());
+            });
+        }
+    }
+
+    /// Where the proxy over which `w` watches led to. For that one only, as in `learned`.
+    pub fn reached(&self, w: &Watched, news: reach::News) {
+        let mut now = self.0.now.lock().unwrap();
+        if self.0.proxy.borrow().as_ref().is_some_and(|p| p.n == w.n) {
+            self.show(&mut now, |now| match news {
+                reach::News::Asked(asked) => (now.trackers, now.met) = (asked, false),
+                reach::News::Met => now.met = true,
+            });
+        }
+    }
+
+    /// The same from the try of a proxy that was stored just now: it is said at once, until its watch says more.
+    pub fn reached_in_try(&self, p: &Proxy, t: Tried) {
+        let mut now = self.0.now.lock().unwrap();
+        let used = watched(&now.record).is_some_and(|o| o.is(p));
+        if used && now.proxy.is_none() {
+            self.show(&mut now, |now| {
+                now.proxy = Some(Told {
+                    sites: t.sites,
+                    ..Told::NOTHING
+                });
+                now.trackers = t.trackers;
             });
         }
     }
@@ -562,6 +595,8 @@ impl Gate {
     /// The proxy in the record has to prove itself from the start.
     fn anew(&self, now: &mut Now, ask: bool) {
         now.proxy = None;
+        now.trackers.clear();
+        now.met = false;
         self.turn(now, clock::now());
         self.0.proxy.send_modify(|p| {
             let n = self.0.proxies.fetch_add(1, Ordering::SeqCst) + 1;
@@ -582,7 +617,8 @@ impl Gate {
                 now.counts(),
                 now.safe(),
                 there,
-                now.proxy.map(|t| t.checks),
+                now.proxy.map(|t| (t.checks, t.sites)),
+                (now.trackers.clone(), now.met),
                 words(now),
                 now.trying > 0,
             )
@@ -920,6 +956,13 @@ impl Gate {
             p.insert("check".into(), check.into());
             p.insert("maybeLogin".into(), maybe.into());
             p.insert("checkedAgo".into(), t.checked_ago().into());
+            let reach = match now.met {
+                true => reach::Reach::Peers,
+                false => reach::reach(&t.sites, &now.trackers),
+            };
+            let reach = reach.word();
+            p.insert("reach".into(), reach.into());
+            p.insert("asked".into(), reach::to_json(&t.sites, &now.trackers));
         }
         v["vpn"] = json!(match self.0.vpn.load(Ordering::SeqCst) {
             true => "likely",
@@ -4342,6 +4385,8 @@ mod tests {
             login: "ok",
             check,
             at: None,
+            sites: [None; 2],
+            trackers: vec![],
         };
         let other_login = Proxy {
             login: None,

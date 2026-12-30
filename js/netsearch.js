@@ -274,13 +274,6 @@ export function createNetSearch (deps) {
     return out
   }
 
-  /** For a content link's card: whether a plugin declares a network, and which can be searched. nets null: not heard yet. */
-  function who () {
-    if (!declared()) return { declared: false, nets: [] }
-    if (!known) { learn(); return { declared: true, nets: null, silent: silent != null } }
-    return { declared: true, nets: nets().map(n => ({ name: n.name, state: n.state, kinds: n.facts.kinds || [] })) }
-  }
-
   // the group of a number: where the copy picked by hand is now, else the same group, else where the copies it had went. Rows that
   // arrive can move copies between groups (an artist's name heard late), and an open page stays with what it showed
   function find (number, q) {
@@ -378,5 +371,5 @@ export function createNetSearch (deps) {
 
   /** A network's name for a row of "fetching now": only while there is more than one to tell apart. */
   const label = id => { if (!known) learn(); return several() ? netName(id) : '' }
-  return { model, who, page, search, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
+  return { model, page, search, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
 }

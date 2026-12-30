@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
-import { GATE_TEXT, gateOf, gateModel, markOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
+import { GATE_TEXT, unreached, doneBut, gateOf, gateModel, markOf, whyWords, offerWords, holdSeen, heldNote, gateMemory, GATE_KEY, mayGoDirect, proxyHostOk, askBody, gateWatch, shownGate, offWords, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, triedWords, codeWords, gateDone, closedNow, askFailed, wasDone, gateKey, stillSaid } from '../js/gate.js'
 import { PRESETS, shownPresets } from '../js/proxy-presets.js'
 
 const WHYS = ['stopped', 'unreadable', 'starting', 'vpn-gone', 'vpn-aside', 'vpn-turned', 'vpn-twice', 'retie', 'unsupported', 'proxy-down', 'proxy-refused', 'proxy-tampered']
@@ -123,6 +123,19 @@ describe('the words', () => {
     expect(says({ checkedAgo: null })).toMatch('Not caught tampering.'); expect(says({ check: 'never', checkedAgo: null })).toMatch('Not checked')
     expect(says({ check: 'unknown' })).toMatch('could not be checked for tampering; the last check that passed was 5 min ago.'); expect(says({ check: 'unknown', checkedAgo: null })).toMatch(/could not be checked for tampering\.$/)
     expect(markOf(gate({ way: 'proxy' })).text).toMatch('through the proxy. Not checked'); expect(markOf(gate({ way: 'proxy' })).icon).toBe('proxy'); expect(markOf(closed('proxy-down')).icon).toBeUndefined()
+  })
+  it('of a proxy that leads to no tracker: it speaks of Mote’s own trackers, and there is a way on', () => {
+    const at = (reach, more) => gate({ way: 'proxy', proxy: { ...PROXY, reach }, ...more })
+    for (const reach of [undefined, 'unknown', 'trackers', 'peers', 'of-a-newer-bridge', 'constructor']) { expect(unreached(at(reach))).toBe(''); expect(markOf(at(reach)).acts).toEqual([]) }
+    expect(unreached(at('web'))).toBe('Mote’s own trackers can’t be reached through this proxy, so fewer torrents start.')
+    expect(unreached(at('nothing'))).toMatch(/^This proxy connected Mote to nothing/); expect(unreached(at('nothing'))).not.toMatch('can’t be reached')
+    for (const reach of ['web', 'nothing']) {
+      const g = at(reach); expect(markOf(g).text).toContain(unreached(g)); expect(row(g, 'proxy').text).toContain(unreached(g)); expect(ids(markOf(g).acts)).toEqual(['proxy', 'off'])
+      expect(markOf(at(reach, { editable: false })).acts).toEqual([]); expect(doneBut('proxy', g)).toBe(unreached(g)); expect(doneBut('off', g)).toBe('')
+      const down = closed('proxy-down', { proxy: { ...PROXY, reach } }); expect(row(down, 'proxy').text).not.toContain(unreached(g)); expect(row(closed('starting', { proxy: { ...PROXY, reach } }), 'proxy').text).toContain(unreached(g))
+      expect(unreached({ ...g, silent: true })).toBe(''); expect(unreached(closed('proxy-down', { proxy: { ...PROXY, reach } }))).toBe('')
+    }
+    expect(unreached(null)).toBe(''); expect(unreached(gate())).toBe(''); expect(doneBut('proxy', gate())).toBe('')
   })
   it('of a VPN that was only seen, and of none', () => {
     expect(markOf(gate())).toBeNull()
@@ -331,6 +344,7 @@ describe('the stop by hand, as the page shows it', () => {
   it('what came of trying a proxy, by the bridge’s words alone', () => {
     const t = more => triedWords({ answers: 'yes', login: 'ok', check: 'pass', says: 'Buy this', ...more })
     expect(t()).toEqual({ ok: true, text: GATE_TEXT.proxyFine }); expect(t({ check: 'unknown' })).toEqual({ ok: true, text: GATE_TEXT.proxyUnchecked })
+    expect(t({ reach: 'web' })).toEqual({ ok: true, text: GATE_TEXT.proxyFine + ' ' + unreached(gate({ way: 'proxy', proxy: { ...PROXY, reach: 'web' } })) }); expect(t({ check: 'unknown', reach: 'nothing' }).text).toMatch(/could not be checked.*connected Mote to nothing/); expect(t({ reach: 'trackers' }).text).toBe(GATE_TEXT.proxyFine)
     const no = [...['no', 'no-name', 'not-allowed', 'not-socks5', 'constructor', undefined].map(answers => t({ answers })), ...['refused', 'needed', 'maybe', 'unknown', undefined].map(login => t({ login })), ...['failed', 'one-failed', 'x', undefined].map(check => t({ check })), triedWords(null), triedWords([])]
     for (const r of no) { expect(r.ok).toBe(false); expect(r.text).toMatch(/^[A-Z].*\.$/); expect(r.text).not.toMatch('Buy') }
     expect(new Set(no.map(r => r.text)).size).toBe(10)
@@ -581,7 +595,7 @@ describe('whose answer counts, and what is remembered of it', () => {
     vi.stubGlobal('fetch', async (url, init) => init?.method === 'PUT' ? new Promise(resolve => { put = () => resolve(new Response(JSON.stringify(now))) }) : new Response(JSON.stringify(new URL(url).pathname.endsWith('/bridge') ? { gate: raw() } : raw())))
     await bridge.info(); const ask = bridge.askGate('proxy', { host: PROXY.host, port: 1080, user: 'u', pass: 'p' }); await bridge.info(); says({ _gate: { way: 'direct', why: null, n: 1, rev: 1, set: true } }); expect(bridge.gateNow().way).toBe('direct')
     put(); const r = await ask; expect(r.text).toBe(''); expect(gateDone('proxy', r.gate)).toBe('Checking the proxy.'); expect(bridge.gateNow()).toMatchObject({ way: 'closed', why: 'starting', rev: 2 }) // and it counts, overtaken or not
-    expect(APP).toMatch('toast(gateDone(kind, r.gate))')
+    expect(APP).toMatch('toast([gateDone(kind, r.gate), doneBut(kind, r.gate)]')
   })
   it('must 1 of the second look: no request waits for another in the browser’s cache, and a stop waits for no other press', async () => {
     const said = []; vi.stubGlobal('fetch', async (url, init) => { said.push([init?.method || 'GET', init?.cache]); return new Response(JSON.stringify(raw())) })

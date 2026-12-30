@@ -349,10 +349,10 @@ describe('the page inside the app', () => {
     expect(appFrontModel({ ...facts, empty: false })).toBeNull(); expect(appFrontModel({ ...facts, empty: false, about: true }).whole).toBe(true)
     expect(frontModel(facts).bridge).not.toBeNull()
   })
-  it('the front page of the version from Google Play leaves Subtitles out; the other one and a browser do not', () => {
+  it('the front page of the version from Google Play leaves Subtitles and Proxy Finder out; the other one and a browser do not', () => {
     const names = m => m.plugins.list.map(p => p.name); const facts = { empty: true, installed: [] }
     expect(names(appFrontModel(facts, 'play'))).toEqual(['Free to Share', 'Cast and facts', 'Music Visualizer'])
-    for (const m of [appFrontModel(facts, 'github'), frontModel(facts)]) expect(names(m)).toEqual(['Free to Share', 'Subtitles', 'Cast and facts', 'Music Visualizer'])
+    for (const m of [appFrontModel(facts, 'github'), frontModel(facts)]) expect(names(m)).toEqual(['Free to Share', 'Subtitles', 'Cast and facts', 'Music Visualizer', 'Proxy Finder'])
   })
   it('the bridge’s page: no start at login, its place, its updates, its own cache default', () => {
     const settings = { autostart: true, cacheLimit: null }
