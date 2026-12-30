@@ -479,6 +479,7 @@ mod tests {
             login: Some(LOGIN),
             leads_to: l.map(|l| l.local_addr().unwrap()),
             instead,
+            by_name: None,
         })
         .await;
         let g = Gate::behind(p.addr, Some(LOGIN), &Settings::default());
