@@ -309,9 +309,11 @@ async fn the_whole_way_over_the_routes() {
     let part = format!("bytes={far}-");
     let r = b.range("GET", &path, "", Some(&part)).await;
     assert_eq!((r.code, r.body == want[far..]), (206, true));
-    assert_eq!(servers.reads(), [far as u64], "only what was asked for");
+    // from here on it goes on by itself for a while, from the start
+    assert_eq!(servers.reads()[0], far as u64, "what was asked for, first");
     let v = b.ask("GET", &format!("{path}/have"), "").await.json();
-    assert_eq!(v["ranges"], json!([[far, SIZE]]));
+    let ranges = v["ranges"].as_array().unwrap();
+    assert_eq!(ranges.last(), Some(&json!([far, SIZE])));
 
     servers.most.send_replace(usize::MAX);
     let keep = r#"{"mode":"keep"}"#;

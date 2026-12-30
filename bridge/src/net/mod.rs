@@ -15,6 +15,7 @@ mod layer;
 mod ranges;
 mod registry;
 mod rules;
+pub mod send;
 mod settings;
 mod share;
 mod shared;
@@ -26,6 +27,8 @@ mod none_tests;
 #[cfg(all(test, not(windows)))]
 mod route_tests;
 #[cfg(test)]
+mod send_tests;
+#[cfg(test)]
 mod share_tests;
 #[cfg(test)]
 mod source_tests;
@@ -36,6 +39,7 @@ mod trouble_tests;
 #[cfg(test)]
 mod unordered_tests;
 
+pub(crate) use layer::on_disk;
 pub use layer::Net;
 pub use registry::slots;
 

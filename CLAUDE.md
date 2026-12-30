@@ -703,7 +703,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 it, driver.rs the trait and all that a driver gets, facts.rs what a network is and which endings may be fetched, rules.rs the limits on what strangers send,
                 handles.rs, id.rs, item.rs (`<cache>/<id>/item.json`), ranges.rs, account.rs (whose login a sign-in uses, names made from words.txt and their
                 limits; given_names.txt is for its test), settings.rs (`<data>/net-<id>.json`), share.rs (what of
-                the music here others may see, by which names, and what is left out: `net-names.json`, `net-left.json`), shared.rs (its routes, and what the store
+                the music here others may see, by which names, and what is left out: `net-names.json`, `net-left.json`), send.rs (who
+                waits for which of it, whose turn it is, and the bytes that go out: a driver has only its `Shelf`), shared.rs (its routes, and what the store
                 knows of a torrent's files), registry.rs (one line each); drivers/ one
                 directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
                 testnet.rs the scripted servers behind `example` and `shelf`, in tests and with the feature `test-drivers` only; testnet_bridge.rs a whole bridge

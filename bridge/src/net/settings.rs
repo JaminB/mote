@@ -1,8 +1,9 @@
 // What stands of one network over a restart, `<data>/net-<id>.json`, readable by the owner alone: whether it is on, the account with its
-// password, and when names were made up. What it says is `Who::file` in `account.rs`.
+// password, and when names were made up. What it says is `Who::file` in `account.rs`, and `up` (`send.rs`): how much may go out and how much did.
 
 use super::account::Who;
 use super::facts::Facts;
+use super::send::Up;
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,7 @@ fn mark(data: &Path, id: &str) -> PathBuf {
 pub struct Loaded {
     pub on: bool,
     pub who: Who,
+    pub up: Up,
     /// The file is there and could not be read, as while another program holds it. What stands in it is not known, so it is read
     /// before anything is written.
     pub unread: bool,
@@ -48,15 +50,24 @@ fn load_by(data: &Path, f: &Facts, marked: std::io::Result<()>) -> Loaded {
         Err(e) => return unread(e.kind()),
         Ok(()) => {}
     }
-    let mut who = read(data, f).who;
+    let Loaded { mut who, up, .. } = read(data, f);
     who.forget();
-    let gone = forget(data, f.id, &who.file(false));
+    let gone = forget(data, f.id, &with(who.file(false), &up));
     let note = "networks: a login that was forgotten is still in its file; it is not used";
     Loaded {
         who,
+        up,
         note: (!gone).then(|| note.into()),
         ..Loaded::default()
     }
+}
+
+/// `Who::file` with the numbers of what went out, where there are any.
+pub fn with(mut who: serde_json::Value, up: &Up) -> serde_json::Value {
+    if let Some(up) = up.file() {
+        who["up"] = up;
+    }
+    who
 }
 
 /// One that makes no sense is set aside, and the network is off: never on without the account that was there.
@@ -67,11 +78,15 @@ pub fn read(data: &Path, f: &Facts) -> Loaded {
         Err(e) if e.kind() == NotFound => return Loaded::default(),
         Err(e) => return unread(e.kind()),
     };
-    let v = serde_json::from_slice(&bytes).ok();
+    let mut v = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+    // for these alone nobody has to sign in again
+    let up = v.as_mut().and_then(|v| v.as_object_mut()?.remove("up"));
+    let up = up.map(|u| Up::parse(&u)).unwrap_or_default();
     if let Some((on, who)) = v.and_then(|v| Who::parse(&v, f)) {
         return Loaded {
             on,
             who,
+            up,
             ..Loaded::default()
         };
     }

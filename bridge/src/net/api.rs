@@ -6,6 +6,7 @@ use super::facts::{AccountKind, Can, Facts};
 use super::handles::Asker;
 use super::id::{self, Listed};
 use super::layer::{Around, Ask, May, No};
+use super::send::Up;
 use crate::api::{
     self, err, jerr, parse_hash, parse_mode, DeleteWhat, Own, Reader, Span, X_STATUS,
 };
@@ -85,6 +86,8 @@ pub async fn run(app: Arc<App>) {
     if app.net.nothing_to_do() {
         return;
     }
+    let music = super::shared::Music(Arc::downgrade(&app));
+    app.net.sends.open(Arc::new(music));
     let mut gate = app.gate.state();
     let mut tidied = std::time::Instant::now();
     loop {
@@ -181,7 +184,7 @@ async fn turn(
 ) -> Response {
     let go = async {
         let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
-        let o = body(&b, &["on", "seen", "share", "listen"])?;
+        let o = body(&b, &["on", "seen", "share", "slots", "limit", "listen"])?;
         let is = |k: &'static str| match o.get(k) {
             None => Ok(None),
             Some(v) => v.as_bool().map(Some).ok_or(no(k)),
@@ -199,6 +202,19 @@ async fn turn(
         if share == Some(true) && !own {
             return Err(No(403, "not-this-computer", None));
         }
+        let num = |k: &'static str, ok: fn(u64) -> bool| match o.get(k) {
+            None => Ok(None),
+            Some(v) => v.as_u64().filter(|n| ok(*n)).map(Some).ok_or(no(k)),
+        };
+        let slots = num("slots", Up::slots_ok)?.map(|n| n as usize);
+        let limit = num("limit", Up::limit_ok)?;
+        let up = slots.is_some() || limit.is_some();
+        if up && !f.can(Can::Share) {
+            return Err(no("share"));
+        }
+        if app.net.is_more(n, slots, limit) && !own {
+            return Err(No(403, "not-this-computer", None));
+        }
         let seen = is("seen")? == Some(true);
         let on = is("on")?;
         if on == Some(true) && f.account == AccountKind::None && !seen {
@@ -210,6 +226,9 @@ async fn turn(
         }
         if let Some(share) = share {
             app.net.set_share(n, share).await?;
+        }
+        if up {
+            app.net.set_up(n, slots, limit);
         }
         if on == Some(true) {
             app.net.turn(n, true);

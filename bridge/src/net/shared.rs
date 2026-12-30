@@ -1,9 +1,11 @@
-// The routes of sharing, and where the layer learns what music is here. Nothing here sends anything to a network.
+// The routes of sharing, and where the layer learns what music is here.
 
 use super::api::{body, no, text, S};
+use super::driver::BoxFut;
 use super::facts::{music, Can};
 use super::layer::No;
-use super::share::{From, Holding, Its, List, Own as Called, Saved};
+use super::send::Here;
+use super::share::{From, Holding, Its, List, Own as Called, Saved, STALE};
 use crate::api::Own;
 use crate::cache::TorrentEntry;
 use crate::App;
@@ -11,13 +13,14 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use librqbit::dht::Id20;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 const NAMES_BODY: usize = 256 * 1024;
 const SMALL: usize = 4096;
@@ -30,6 +33,8 @@ pub fn join(to: Router<Arc<App>>) -> Router<Arc<App>> {
     let names = DefaultBodyLimit::max(NAMES_BODY);
     let files = DefaultBodyLimit::max(FILES_BODY);
     to.route("/{token}/net/{id}/shared", get(shared))
+        .route("/{token}/net/{id}/uploads", get(uploads))
+        .route("/{token}/net/{id}/uploads/{uid}", delete(end_upload))
         .route("/{token}/net/{id}/shared/summary", get(summary))
         .route("/{token}/net/shared/names", put(set_names).layer(names))
         .route("/{token}/net/shared/artist", put(artist).layer(small()))
@@ -93,11 +98,57 @@ fn holding(app: &App, h: &str) -> Option<Holding> {
     own.or_else(|| torrent(app, h, &app.store.entry(h)?, false))
 }
 
+/// For whoever fetches from here.
+pub struct Music(pub Weak<App>);
+
+impl Here for Music {
+    fn holding(&self, h: &str) -> Option<Holding> {
+        let app = self.0.upgrade()?;
+        let own = app.net.holding(h);
+        own.or_else(|| torrent(&app, h, &app.store.entry(h)?, true))
+    }
+
+    fn list(&self, old: Duration) -> BoxFut<'_, Arc<List>> {
+        Box::pin(async move {
+            match self.0.upgrade() {
+                Some(app) => list_by(&app, old).await,
+                None => Arc::default(),
+            }
+        })
+    }
+
+    fn room(&self, bytes: usize) -> BoxFut<'_, ()> {
+        Box::pin(async move {
+            let Some(app) = self.0.upgrade() else { return };
+            let limits = &app.session.ratelimits;
+            let mut left = bytes.try_into().unwrap_or(u32::MAX);
+            // of more than a second's worth at once it takes nothing
+            while let Some(most) = limits.get_upload_bps().filter(|_| left > 0) {
+                let n = most.get().min(left);
+                if let Some(some) = std::num::NonZeroU32::new(n) {
+                    // the limit was changed in between: by the new one
+                    if limits.prepare_for_upload(some).await.is_err() {
+                        tokio::task::yield_now().await;
+                        continue;
+                    }
+                }
+                left -= n;
+            }
+        })
+    }
+}
+
 /// What others would see now. `anew`: also when one was made a moment ago.
 async fn list(app: &Arc<App>, anew: bool) -> Arc<List> {
+    let old = if anew { Duration::ZERO } else { STALE };
+    list_by(app, old).await
+}
+
+/// One not older than this.
+async fn list_by(app: &Arc<App>, old: Duration) -> Arc<List> {
     let share = &app.net.share;
     let _one = share.making.lock().await;
-    if let Some(l) = share.recent().filter(|_| !anew) {
+    if let Some(l) = share.within(old) {
         return l;
     }
     let me = app.clone();
@@ -186,6 +237,7 @@ async fn set_names(State(app): S, b: Bytes) -> Response {
         };
         let here = |h: &str| is_here(&app, h);
         let (taken, saved) = app.net.share.name(all, may, here).map_err(refused)?;
+        app.net.recheck(None);
         app.net.look_again();
         Ok(json!({ "taken": taken, "saved": saved }))
     });
@@ -200,12 +252,14 @@ fn may(own: bool, share: bool) -> Result<bool, No> {
     }
 }
 
+/// Whatever may not go out any more has ended before this answers.
 async fn change(
     app: Arc<App>,
     with: impl FnOnce(&App) -> Result<Saved, No> + Send + 'static,
 ) -> Response {
     let go = tokio::task::spawn_blocking(move || {
         let saved = with(&app)?.map_err(refused)?;
+        app.net.recheck(None);
         app.net.look_again();
         Ok(json!({ "saved": saved }))
     });
@@ -273,6 +327,7 @@ async fn artist(State(app): S, Own(own): Own, b: Bytes) -> Response {
         let (me, a) = (app.clone(), artist.clone());
         let set = tokio::task::spawn_blocking(move || {
             let saved = me.net.share.set_artist(&a, share);
+            me.net.recheck(None);
             me.net.look_again();
             saved
         });
@@ -362,6 +417,22 @@ fn vouch_for(app: &App, h: &str, files: &[u32]) -> Result<usize, No> {
         "unknown" => unknown(),
         _ => No(409, word, None),
     })
+}
+
+/// What goes out now, and how much did: numbers, and never who fetched it.
+async fn uploads(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+    answer(shares(&app, &id).map(|n| app.net.uploads(n)))
+}
+
+async fn end_upload(
+    State(app): S,
+    Path((_t, id, uid)): Path<(String, String, String)>,
+) -> Response {
+    match shares(&app, &id).map(|n| app.net.cut_upload(n, &uid)) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => No(404, "unknown", None).into_response(),
+        Err(no) => no.into_response(),
+    }
 }
 
 /// Takes everything off the list of what was left out that is not here any more.

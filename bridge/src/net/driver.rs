@@ -3,6 +3,7 @@
 
 use super::facts::{Facts, Sources};
 use super::rules::Audio;
+use super::send::Shelf;
 use super::Remote;
 use crate::egress::{Dest, Gate, GateErr, Never, NoStream, Purpose, Stream};
 use std::collections::{HashMap, VecDeque};
@@ -198,6 +199,10 @@ pub trait Driver: Send + Sync + 'static {
     /// After `start` was dropped: whatever it kept for this sign-in goes.
     fn stop(&self) {}
 
+    /// Given once, before the first `start`, where `facts.can` has `Share`. The driver keeps it, and asks it whenever somebody wants to
+    /// know or have something.
+    fn share(&self, _shelf: Shelf) {}
+
     fn search(&self, _q: &Query, _out: Rows<Found>) -> BoxFut<'_, Result<(), NetErr>> {
         Box::pin(async { Err(NetErr::Refused) })
     }
@@ -231,6 +236,9 @@ pub trait Driver: Send + Sync + 'static {
 const PEOPLE: usize = 32;
 const ONE_PERSON: usize = 2;
 const NEW_A_SECOND: usize = 8;
+/// The same for those who want something from here: apart, so that they never hold up what the owner fetches.
+const ASKERS: usize = 32;
+const ASKERS_A_SECOND: usize = 5;
 const WAIT: Duration = Duration::from_secs(30);
 
 /// The gate as one network may use it, for one sign-in: when that ends nothing goes out by it any more, and every link it made is
@@ -239,11 +247,58 @@ const WAIT: Duration = Duration::from_secs(30);
 pub struct NetGate {
     gate: Gate,
     never: Arc<Mutex<Never>>,
-    people: Arc<Semaphore>,
-    each: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
-    lately: Arc<Mutex<VecDeque<Instant>>>,
+    sources: Arc<Budget>,
+    askers: Arc<Budget>,
     over: Arc<watch::Sender<bool>>,
     links: Arc<Mutex<Vec<Weak<Mutex<Io>>>>>,
+}
+
+struct Budget {
+    all: Arc<Semaphore>,
+    each: Mutex<HashMap<String, Arc<Semaphore>>>,
+    lately: Mutex<VecDeque<Instant>>,
+    a_second: usize,
+}
+
+impl Budget {
+    fn new(all: usize, a_second: usize) -> Arc<Budget> {
+        Arc::new(Budget {
+            all: Arc::new(Semaphore::new(all)),
+            each: Mutex::default(),
+            lately: Mutex::default(),
+            a_second,
+        })
+    }
+
+    async fn place(&self, who: &str) -> Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
+        let one = {
+            let mut each = self.each.lock().unwrap();
+            each.retain(|_, s| Arc::strong_count(s) > 1 || s.available_permits() < ONE_PERSON);
+            let fresh = || Arc::new(Semaphore::new(ONE_PERSON));
+            each.entry(who.to_lowercase()).or_insert_with(fresh).clone()
+        };
+        let one = one.acquire_owned().await.ok()?;
+        let any = self.all.clone().acquire_owned().await.ok()?;
+        loop {
+            let wait = {
+                let mut l = self.lately.lock().unwrap();
+                let now = Instant::now();
+                while l
+                    .front()
+                    .is_some_and(|t| now - *t >= Duration::from_secs(1))
+                {
+                    l.pop_front();
+                }
+                if l.len() < self.a_second {
+                    l.push_back(now);
+                    break;
+                }
+                Duration::from_secs(1) - (now - l[0])
+            };
+            tokio::time::sleep(wait).await;
+        }
+        Some((one, any))
+    }
 }
 
 impl NetGate {
@@ -251,9 +306,8 @@ impl NetGate {
         NetGate {
             gate,
             never: Arc::new(Mutex::new(never)),
-            people: Arc::new(Semaphore::new(PEOPLE)),
-            each: Default::default(),
-            lately: Default::default(),
+            sources: Budget::new(PEOPLE, NEW_A_SECOND),
+            askers: Budget::new(ASKERS, ASKERS_A_SECOND),
             over: Arc::new(watch::Sender::new(false)),
             links: Default::default(),
         }
@@ -264,11 +318,7 @@ impl NetGate {
         self.over.send_replace(true);
         let links = std::mem::take(&mut *self.links.lock().unwrap());
         for l in links.iter().filter_map(Weak::upgrade) {
-            let mut io = locked(&l);
-            io.stream = None;
-            for w in [io.reads.take(), io.writes.take()].into_iter().flatten() {
-                w.wake();
-            }
+            locked(&l).cut();
         }
     }
 
@@ -332,37 +382,18 @@ impl NetGate {
         self.link(stream, None)
     }
 
+    /// To somebody who asked for something here, within limits of their own.
+    pub async fn asker(&self, who: &str, to: &Dest) -> Result<Link, NetErr> {
+        self.person(&self.askers, who, to).await
+    }
+
     /// To a source, within the limits on those.
     pub async fn source(&self, who: &str, to: &Dest) -> Result<Link, NetErr> {
-        let all = async {
-            let one = {
-                let mut each = self.each.lock().unwrap();
-                each.retain(|_, s| Arc::strong_count(s) > 1 || s.available_permits() < ONE_PERSON);
-                let fresh = || Arc::new(Semaphore::new(ONE_PERSON));
-                each.entry(who.to_lowercase()).or_insert_with(fresh).clone()
-            };
-            let one = one.acquire_owned().await.ok()?;
-            let any = self.people.clone().acquire_owned().await.ok()?;
-            loop {
-                let wait = {
-                    let mut l = self.lately.lock().unwrap();
-                    let now = Instant::now();
-                    while l
-                        .front()
-                        .is_some_and(|t| now - *t >= Duration::from_secs(1))
-                    {
-                        l.pop_front();
-                    }
-                    if l.len() < NEW_A_SECOND {
-                        l.push_back(now);
-                        break;
-                    }
-                    Duration::from_secs(1) - (now - l[0])
-                };
-                tokio::time::sleep(wait).await;
-            }
-            Some((one, any))
-        };
+        self.person(&self.sources, who, to).await
+    }
+
+    async fn person(&self, of: &Budget, who: &str, to: &Dest) -> Result<Link, NetErr> {
+        let all = of.place(who);
         let places = self.within(tokio::time::timeout(WAIT, all)).await?;
         let places = places.map_err(|_| NetErr::Limit)?.ok_or(NetErr::Limit)?;
         let stream = self.dial(to).await?;
@@ -383,11 +414,38 @@ struct Io {
     writes: Option<Waker>,
 }
 
+impl Io {
+    fn cut(&mut self) {
+        self.stream = None;
+        for w in [self.reads.take(), self.writes.take()]
+            .into_iter()
+            .flatten()
+        {
+            w.wake();
+        }
+    }
+}
+
+/// Cuts one link, whoever holds it.
+pub(super) struct Cutter(Weak<Mutex<Io>>);
+
+impl Cutter {
+    pub(super) fn cut(&self) {
+        if let Some(l) = self.0.upgrade() {
+            locked(&l).cut();
+        }
+    }
+}
+
 fn locked(io: &Mutex<Io>) -> MutexGuard<'_, Io> {
     io.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Link {
+    pub(super) fn cutter(&self) -> Cutter {
+        Cutter(Arc::downgrade(&self.io))
+    }
+
     fn with<T>(
         &self,
         cx: &mut Context<'_>,

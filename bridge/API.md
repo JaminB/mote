@@ -1316,7 +1316,9 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | --- | --- |
 | `GET /{token}/net/drivers` | `{ "drivers": [facts] }`: what each network is, fixed in the driver's code. The only source for what the page says about its risks |
 | `GET /{token}/net` | `{ "networks": [state] }` |
-| `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` turns sharing on or off for the account there: for `true` `409` `signed-out` without one, `400` `share` where the driver cannot share, `403` `not-this-computer` for `true` from another device. `"on": false` holds also when `share` beside it fails. `listen` may only be `false`. `404` `no-driver` |
+| `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` turns sharing on or off for the account there: for `true` `409` `signed-out` without one, `400` `share` where the driver cannot share, `403` `not-this-computer` for `true` from another device. `"on": false` holds also when `share` beside it fails. `slots` (1 to 8, 2 at first) is how many may fetch from here there at once, `limit` how many bytes a second go out there: `0` (at first) or 16384 and more. To allow more than before is only for a page on the bridge's own computer (`403` `not-this-computer`). `listen` may only be `false`. `404` `no-driver` |
+| `GET /{token}/net/{id}/uploads` | what goes out there now: `{ "now": [{ "id", "as", "sent", "length", "speed" }], "waiting", "today": { "songs", "people" }, "week": { … } }`, below. Never who |
+| `DELETE /{token}/net/{id}/uploads/{uid}` | ends one of `now`: `204`, `404` `unknown` |
 | `PUT /{token}/net/{id}/account` | sets the login, turns the network on and signs in: below. `202` `{ "state": "connecting" }` |
 | `DELETE /{token}/net/{id}/account` | signs out, turns it off and forgets the login: at once in the memory, then in every file. `204`; `500` `not-saved` when the disk refused, so that it is still in a file there. An empty `<data>/net-<id>.forget` then keeps later starts from using it, and they try again to delete it |
 | `POST /{token}/net/{id}/account/name` | `{ "user" }`: a made-up name to begin with. Nothing is sent anywhere. 10 in a minute. `400` `kind` where a sign-in makes no account |
@@ -1390,6 +1392,16 @@ A name is `Music\<artist>\<album> (<year>)\<title>.<ending>` and made of what th
 A name that Windows keeps for a device gets a `-`: `CON-`. Names of what is gone are forgotten within a minute. While `net-names.json` makes no sense no item has a name, so nothing is shared until the page has sent them again.
 
 **An artist others are not told.** With `"artistShown": false` (only `true` or `false`, else `400` `artistShown`; left out is `true`) others get "Unknown Artist" for that file, or for every file of the item without an artist of its own. Neither that artist nor the item's hidden one is in any part of the file's name: an artist, an album or a title with either in it, as whole words, becomes "Unknown Artist", "Unknown Album" or "Track 3", also for a song by a guest and whatever the song says itself. The bridge still goes by the name when an artist is left out, for `took`, and when a name is corrected, and tells it to the owner's page alone.
+
+**What goes out.** While `share` is on, the network is `ready`, and the gate is open, others can search what is `shared`, list it and fetch it, through the network's driver. The driver gets names and sizes, never a path, an id or an open file.
+- What others see is at most 60 s old, and made anew at once after the owner changed something. The names of the list before it are understood for 10 minutes more.
+- Whoever asks for a file gives a name. It is compared as a whole with these names, and `shareable` is asked again when the file goes into the line, when its turn comes, and of all that waits or goes out every 5 s. A name that is on no list and a file that may not be shared (any more) get the same answer: not shared.
+- `slots` at once for a network, one for a person; the same address is one person. 100 wait, 20 of one person. Each person's first song comes before anybody's second, and who has just had one is behind the others. A wish that is not repeated in 30 minutes ends, and so does a turn that is not taken in 90 s.
+- With `limit` `0` the songs share the bridge's upload limit with torrents, if the owner has set one. While something played here waits for its data nothing goes out. Who takes less than 64 KiB in 2 minutes is given up.
+- A search is answered with at most 100 songs, 5 times a second, and not under 3 characters.
+- A file that somebody fetches is not evicted, and a move to the keep directory waits for it; so does the cache's own cleaning. Only when the cache is over its limit, nothing else can go and its disk has under 2 GiB free, it is cut and goes.
+- It is cut, and whoever waits is refused, before the route answers: when a file, an item or an artist is left out, an item is no music any more, a tracker off the public list becomes known, the owner deletes the file or moves it back into the cache, `share` or the network is turned off. When the gate closes, at once.
+- `uploads` in a network's state is `{ "now", "waiting", "slots", "limit" }`, numbers. `today` and `week` count whole songs and people, by the day in UTC, a week from Monday; only these numbers are stored, so after a restart a person counts again. `as` is the name others see.
 
 Known limits. A pasted magnet with a tracker counts as complete, and one with `x.mote=all` and none as having none, whoever wrote it: one copied out of a Mote before 0.11 may lack a tracker without saying so. And when `net-names.json` was damaged, an artist who was left out is only known by the name it had then: under a corrected name their songs are shared again.
 
@@ -2930,12 +2942,13 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
 <data>/bridge.pid              the process id of the bridge holding the data directory
 <data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
-<data>/net-<id>.json           a network (0.11): {"v":1,"on","account","next","made"}: is it on, the login as plain text, those with a made password that
-                               the network has not answered yet (at most 8), and when names were made up. Owner-only (on Windows with the
+<data>/net-<id>.json           a network (0.11): {"v":1,"on","account","next","made","up"}: is it on, the login as plain text, those with a made password that
+                               the network has not answered yet (at most 8), when names were made up, and, once there is any, "up": {"slots","limit","day","songs","people"}: how
+                               much may go out and how much did, never to whom. Owner-only (on Windows with the
                                directory's rights); written to net-<id>.json.tmp then renamed. One that makes no sense is renamed
                                net-<id>.json.unusable-<time> and the network is off; one that cannot be read stays, and is read again before
                                anything is written
-<data>/net-names.json          what the page said is music (0.11): {"v":1,"items":{"<h>":{"kind","artist","album","year","files"}}}, only of what is here. Owner-only
+<data>/net-names.json          what the page said is music (0.11): {"v":1,"items":{"<h>":{"kind","artist","artistShown","album","year","files"}}}, only of what is here. Owner-only
 <data>/net-left.json           what the owner left out of sharing, for all networks (0.11): {"v":1,"key","left"}: ids of torrents, `<h>:<i>`, artists, and for
                                what a network brought marks (HMAC-SHA-256 under `key`, which never leaves the bridge). Owner-only. While it cannot be read, or makes
                                no sense, nothing is shared and nothing is written over it; set aside as .unusable-<time> only when the owner has looked
