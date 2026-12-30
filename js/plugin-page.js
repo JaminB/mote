@@ -89,6 +89,11 @@ export function createSharing ({ known, check, sleep = ms => new Promise(resolve
 /** A reduced link that kept some of the plugin's own trackers (the `trackers` permission): it may be a private torrent. */
 export const carriesOwn = link => !!link && link.trackers.some(t => !KNOWN.has(t.replace(/\/+$/, '')))
 export const plainName = s => cutText(String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim(), LINK_NAME_MAX)
+/**
+ * What a plugin's link (reduced) says of its trackers: 'part' when it names one off Mote's list, or nothing. Never that it names all: a
+ * plugin often puts public trackers on a bare info-hash, and whether there are others nobody can tell. The owner may vouch for it.
+ */
+export const pluginTold = link => link?.part || carriesOwn(link) ? 'part' : ''
 // part: some trackers may be missing already
 const reduced = (hash, name, trackers, rules, part = false) => {
   const own = rules?.trackers === true && Array.isArray(rules.hosts) && rules.hosts.length ? rules.hosts : null

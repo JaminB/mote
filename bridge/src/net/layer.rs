@@ -677,7 +677,7 @@ impl Net {
                 None => f.whole().then(|| self.part(h, n)),
             },
             asked: false,
-            before: false,
+            untold: false,
         };
         let any = i.files.iter().any(|f| super::facts::music(&f.name));
         any.then(|| Holding {
@@ -685,7 +685,6 @@ impl Net {
             from: From::Net(i.net.clone(), i.source.clone(), i.folder.clone()),
             private: false,
             tracker: false,
-            untold: false,
             files: i.files.iter().enumerate().map(one).collect(),
         })
     }

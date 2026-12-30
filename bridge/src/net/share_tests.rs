@@ -15,7 +15,7 @@ fn song(name: &str) -> Its {
         length: 100,
         at: None,
         asked: false,
-        before: false,
+        untold: false,
     }
 }
 
@@ -34,7 +34,6 @@ fn torrent(dir: &Path, h: &str, names: &[&str]) -> Holding {
         from: From::Torrent,
         private: false,
         tracker: false,
-        untold: false,
         files: names.iter().map(one).collect(),
     }
 }
@@ -57,7 +56,6 @@ fn nothing(h: &str) -> Holding {
         from: From::Torrent,
         private: false,
         tracker: false,
-        untold: false,
         files: vec![song("one.flac"), song("two.flac")],
     }
 }
@@ -843,19 +841,25 @@ fn what_nobody_can_tell_of_is_counted_apart_and_its_mark_is_of_these_songs_alone
     };
     let none = untold(&of(&|_| ()));
     assert_eq!((&none.0, &none.2), (&json!(0), &json!(0)));
-    let all = of(&|t| t.untold = true);
+    let all = of(&|t| t.files.iter_mut().for_each(|f| f.untold = true));
     assert_eq!(states(&s, &all), ["untold", "untold", "shared", "shared"]);
     let two = untold(&all);
     assert_eq!((&two.0, &two.1, &two.2), (&json!(1), &json!(1), &json!(2)));
-    let all = of(&|t| t.files[1].before = true);
+    let all = of(&|t| t.files[1].untold = true);
     assert_eq!(states(&s, &all), ["shared", "untold", "shared", "shared"]);
     let one = untold(&all);
     assert_eq!((&one.0, &one.2), (&json!(1), &json!(1)));
     assert!(one.3 != two.3 && one.3 != none.3);
+    // the names are part of what was seen
+    let all = of(&|t| t.files[1].untold = true);
+    let v = json!({ A: album("Example Artist", json!({ "0": "01 One", "1": "02 Second" })) });
+    name(&s, v).unwrap();
+    let other = untold(&all);
+    assert!(other.2 == one.2 && other.3 != one.3);
     // each other reason goes before it, and then it is none of these
     let is = |why: &str, with: &dyn Fn(&mut Holding)| {
         let all = of(&|t| {
-            t.untold = true;
+            t.files.iter_mut().for_each(|f| f.untold = true);
             with(t);
         });
         assert_eq!(states(&s, &all)[0], why);
@@ -876,7 +880,7 @@ fn what_nobody_can_tell_of_is_counted_apart_and_its_mark_is_of_these_songs_alone
     is("other", &|t| {
         std::fs::write(t.files[0].at.as_ref().unwrap(), [b'x'; 100]).unwrap()
     });
-    let t = of(&|t| t.untold = true);
+    let t = of(&|t| t.files.iter_mut().for_each(|f| f.untold = true));
     assert_eq!(s.set(&t[0], None, false), Ok(true));
     assert_eq!(states(&s, &t)[..2], ["left", "left"]);
     assert_eq!(untold(&t).0, 0);
@@ -951,14 +955,16 @@ fn a_file_may_have_an_album_and_an_artist_of_its_own() {
     assert_eq!(states(&load(&d), &all), left);
     s.set(&all[0], Some(2), true).unwrap();
     assert_eq!(states(&s, &all), ["shared"; 3]);
-    // the artist of the item, where one song has another
+    // the artist of the item goes with every song on it, also with one by somebody else, and whichever came first
     s.set_artist("Example Artist", false).unwrap();
-    let most = ["left", "left", "shared"];
-    assert_eq!(states(&s, &all), most);
+    assert_eq!(states(&s, &all), ["left"; 3]);
+    assert_eq!(s.set(&all[0], Some(2), true), Err("artist-left"));
+    name(&s, of("Another Guest")).unwrap();
+    assert_eq!(states(&s, &all), ["left"; 3]);
     let mut v = of("The Guest");
     v[A]["artist"] = json!("The Example");
     name(&s, v).unwrap();
-    assert_eq!(states(&s, &all), most);
+    assert_eq!(states(&s, &all), ["left"; 3]);
     // its own artist goes, and it falls under the item's
     s.set_artist("The Guest", false).unwrap();
     name(

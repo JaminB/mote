@@ -17,9 +17,12 @@ pub fn own_tracker(e: &TorrentEntry) -> bool {
         || e.origin.as_ref().and_then(|o| o.all) == Some(false)
 }
 
-/// Can nobody tell whether it has one, and has the owner not vouched for it?
-pub fn untold(e: &TorrentEntry) -> bool {
-    !e.has_all_trackers() && !e.origin.as_ref().is_some_and(|o| o.vouched)
+/// Can nobody tell whether it has one, or who asked for this file, and has the owner not vouched for the file?
+pub fn untold(e: &TorrentEntry, i: u32) -> bool {
+    let Some(o) = &e.origin else {
+        return true;
+    };
+    (!e.has_all_trackers() || o.before.contains(&i)) && !o.vouched.contains(&i)
 }
 
 /// Was this file fetched because another Mote asked for it, and has the owner neither played nor kept it since?
@@ -27,14 +30,10 @@ pub fn asked(e: &TorrentEntry, i: u32) -> bool {
     e.origin.as_ref().is_some_and(|o| o.asked.contains(&i))
 }
 
-/// Can nobody tell whether it was?
-pub fn before(e: &TorrentEntry, i: u32) -> bool {
-    e.origin.as_ref().is_none_or(|o| o.before.contains(&i))
-}
-
-/// The owner vouches for a torrent here: whatever nobody can tell of it, others may have it. Not for a private one, nor for one that is
-/// known to have, or to have had, a tracker off the public list. What another Mote asked for stays out. -> did it change anything?
-pub fn vouch(app: &App, id: Id20) -> Result<bool, &'static str> {
+/// The owner vouches for these files of a torrent here: whatever nobody can tell of them, others may have them. Not for a private one, nor for one that is
+/// known to have, or to have had, a tracker off the public list. What another Mote asked for stays out. -> how many it
+/// changed
+pub fn vouch(app: &App, id: Id20, files: &[u32]) -> Result<usize, &'static str> {
     if private(app, id) {
         return Err("private");
     }
@@ -47,16 +46,12 @@ pub fn vouch(app: &App, id: Id20) -> Result<bool, &'static str> {
     if own_tracker(e) {
         return Err("tracker");
     }
-    let was = e.origin.clone();
-    if untold(e) || !was.as_ref().is_some_and(|o| o.before.is_empty()) {
-        e.vouch();
-    }
-    let new = e.origin != was;
-    drop(idx);
-    if new {
+    let new: Vec<u32> = files.iter().copied().filter(|i| untold(e, *i)).collect();
+    if !new.is_empty() {
+        e.vouch(&new);
         app.store.mark_dirty();
     }
-    Ok(new)
+    Ok(new.len())
 }
 
 /// Where each file is that is whole: kept, or in the cache with every piece of it checked. `None` for all of them when its info dict
@@ -100,17 +95,24 @@ mod tests {
                 all,
                 ..Origin::default()
             });
-            (own_tracker(&e), untold(&e))
+            (own_tracker(&e), untold(&e, 0))
         };
         assert_eq!(told(Some(true)), (false, false));
         assert_eq!(told(Some(false)), (true, true));
         assert_eq!(told(None), (false, true));
         let mut e = entry(vec![]);
-        assert!(untold(&e) && before(&e, 0) && !asked(&e, 0), "no record");
-        e.vouch();
-        assert!(!untold(&e) && !before(&e, 0) && !own_tracker(&e));
+        assert!(untold(&e, 0) && !asked(&e, 0), "no record");
+        e.vouch(&[0]);
+        assert!(!untold(&e, 0) && untold(&e, 1) && !own_tracker(&e));
         e.tell(Some(false));
-        assert!(untold(&e) && own_tracker(&e), "the word is taken back");
+        assert!(untold(&e, 0) && own_tracker(&e), "the word is taken back");
+        let one = Origin {
+            all: Some(true),
+            before: [1].into(),
+            ..Origin::default()
+        };
+        e.origin = Some(one);
+        assert!(!untold(&e, 0) && untold(&e, 1));
         // the list may have been cut
         let one = crate::trackers::public_list()[0].clone();
         assert!(!of(vec![one.clone(); 31]) && of(vec![one; 32]));

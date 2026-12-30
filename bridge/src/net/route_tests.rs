@@ -1120,6 +1120,7 @@ async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
     let artist = |share: bool| json!({ "artist": "example artist", "share": share }).to_string();
     let r = b.ask("PUT", "/net/shared/artist", &artist(false)).await;
     assert_eq!(r.code, 200);
+    assert_eq!(r.json(), json!({ "saved": true, "took": 1 }));
     assert_eq!(rows().await.0, vec![json!("left"); 2]);
     for (m, path, body) in [
         ("PUT", &one[..], yes),
@@ -1241,7 +1242,7 @@ async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
     assert_eq!((r.code, r.json()["on"].clone()), (200, json!(false)));
 }
 
-/// The owner vouches for what nobody can tell of: for one item or for all that he saw, only on this computer, and never against what is
+/// The owner vouches for what nobody can tell of: for one item or for all that they saw, only on this computer, and never against what is
 /// known.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owner_vouches_for_what_nobody_can_tell_of() {
@@ -1298,7 +1299,7 @@ async fn the_owner_vouches_for_what_nobody_can_tell_of() {
     origin(&g, None);
     assert_eq!(vouch("all", &one).await.no(), (409, "changed".into()));
     assert_eq!(untold().await.1["items"], 2);
-    // what he saw became one that he cannot vouch for: the other is taken
+    // one of what they saw became one that nobody can vouch for, a moment ago: the list is made anew
     assert_eq!(untold().await.1["all"], json!(saw));
     b.app
         .store
@@ -1309,6 +1310,8 @@ async fn the_owner_vouches_for_what_nobody_can_tell_of() {
         .get_mut(&g)
         .unwrap()
         .origin = of(Some(false), &[]);
+    assert_eq!(vouch("all", &saw).await.no(), (409, "changed".into()));
+    let saw = untold().await.1["all"].as_str().unwrap().to_string();
     assert_eq!(count(vouch("all", &saw).await), (200, json!(1)));
     let (shared, u) = untold().await;
     assert_eq!((shared, &u["items"]), (json!(2), &json!(0)));
@@ -1317,6 +1320,36 @@ async fn the_owner_vouches_for_what_nobody_can_tell_of() {
         (200, json!(0)),
         "nothing more to say"
     );
+    // a press may name the songs, and then all of them must be listed
+    origin(&h, None);
+    let files = async |f: Value| {
+        let body = json!({ "h": h, "files": f }).to_string();
+        b.own("POST", "/net/shared/vouch", &body).await
+    };
+    assert_eq!(files(json!([1, 7])).await.no(), (409, "changed".into()));
+    assert_eq!(untold().await.0, 0, "none of them was taken");
+    assert_eq!(
+        files(json!([1])).await.json(),
+        json!({ "items": 1, "songs": 1 })
+    );
+    let (shared, u) = untold().await;
+    assert_eq!((shared, &u["songs"]), (json!(1), &json!(1)));
+    assert_eq!(files(json!([0, 1])).await.no(), (409, "changed".into()));
+    for f in [json!([]), json!(1), json!([-1]), Value::Null] {
+        assert_eq!(files(f).await.no(), (400, "files".into()));
+    }
+    // the word was for these songs: what was not whole, left out or without a name then has to be vouched for on its own
+    let one = |i: u32| format!("/net/shared/{h}/{i}");
+    origin(&h, None);
+    b.ask("PUT", &one(1), r#"{"share":false}"#).await;
+    let r = vouch("h", &h).await;
+    assert_eq!(r.json(), json!({ "items": 1, "songs": 1 }));
+    assert_eq!(untold().await.0, 1);
+    b.own("PUT", &one(1), r#"{"share":true}"#).await;
+    let (shared, u) = untold().await;
+    assert_eq!((shared, &u["songs"]), (json!(1), &json!(1)));
+    assert_eq!(count(vouch("h", &h).await), (200, json!(1)));
+    assert_eq!(untold().await.0, 2);
     // and "not all" takes it back
     b.app
         .store
@@ -1332,6 +1365,9 @@ async fn the_owner_vouches_for_what_nobody_can_tell_of() {
 
     // each refusal alone
     assert_eq!(vouch("h", &secret).await.no(), (409, "private".into()));
+    let one = json!({ "h": secret, "files": [0] }).to_string();
+    let r = b.own("POST", "/net/shared/vouch", &one).await;
+    assert_eq!(r.no(), (409, "private".into()));
     assert_eq!(
         vouch("h", &g).await.no(),
         (409, "tracker".into()),
@@ -1376,6 +1412,7 @@ async fn the_owner_vouches_for_what_nobody_can_tell_of() {
         (r#"{"h":"x"}"#, "h"),
         (r#"{"h":"x","all":"x"}"#, "h"),
         (r#"{"all":1}"#, "all"),
+        (r#"{"all":"x","files":[0]}"#, "files"),
         (r#"{"x":1}"#, "key"),
         ("[]", "body"),
     ] {
@@ -1389,4 +1426,44 @@ async fn the_owner_vouches_for_what_nobody_can_tell_of() {
         b.fake.asked.lock().unwrap().is_empty(),
         "nothing was sent to anybody"
     );
+}
+
+/// When the index is lost, an entry made again knows less than the one before: who asked for its files nobody can tell, and that a
+/// tracker may be missing is still known.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_made_again_after_a_lost_index_opens_nothing() {
+    let b = Bridge::new().await;
+    let h = songs(&b, ["one.flac", "two.flac"], false).await;
+    let g = songs(&b, ["five.flac", "sixth.flac"], false).await;
+    let add = async |h: &str, told: &str| {
+        let r = b
+            .own(
+                "POST",
+                "/t",
+                &format!("magnet:?xt=urn:btih:{h}&x.mote={told}"),
+            )
+            .await;
+        assert_eq!(r.code, 200, "{}", r.text());
+    };
+    let origin = |h: &str| b.app.store.entry(h).unwrap().origin.unwrap();
+    add(&g, "part").await;
+    assert_eq!(origin(&g).all, Some(false));
+    assert_eq!((origin(&h).all, origin(&h).before), (Some(true), [].into()));
+    b.app.store.index.lock().unwrap().torrents.clear();
+    crate::store::reconcile(&b.app).await;
+    assert_eq!((origin(&h).all, origin(&h).before), (None, [0, 1].into()));
+    assert_eq!(origin(&g).all, Some(false), "it does not become unknown");
+    // its magnet opened again says nothing of who asked
+    add(&h, "all").await;
+    assert_eq!(
+        (origin(&h).all, origin(&h).before),
+        (Some(true), [0, 1].into())
+    );
+    add(&g, "all").await;
+    assert_eq!(origin(&g).all, Some(false));
+    // removed by the owner and added anew: nothing of it is left
+    let r = b.own("DELETE", &format!("/t/{g}?kept=delete"), "").await;
+    assert!(r.code < 300, "{}", r.text());
+    let g = songs(&b, ["five.flac", "sixth.flac"], false).await;
+    assert_eq!((origin(&g).all, origin(&g).before), (Some(true), [].into()));
 }

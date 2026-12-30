@@ -115,9 +115,10 @@ pub struct Origin {
     /// The files of which nobody can tell who asked for them: they were here before this was kept.
     #[serde(default)]
     pub before: std::collections::BTreeSet<u32>,
-    /// The owner said that others may have what nobody can tell of (`vouch`). Not knowledge: no magnet says it on.
+    /// The files of which the owner said that others may have them though nobody can tell (`vouch`): those they saw, and no other. Not
+    /// knowledge: no magnet says it on.
     #[serde(default)]
-    pub vouched: bool,
+    pub vouched: std::collections::BTreeSet<u32>,
 }
 
 /// What a magnet says about its own trackers, beside them: `all`, none is missing, or `part`, one is held back or nobody can tell. A
@@ -1008,18 +1009,20 @@ impl TorrentEntry {
             before,
             ..Origin::default()
         });
-        o.vouched &= all != Some(false);
+        if all == Some(false) {
+            o.vouched.clear();
+        }
         if o.all != Some(false) {
             o.all = all.or(o.all);
         }
     }
 
-    /// The owner says that others may have it, where nobody can tell. What another Mote is known to have asked for stays asked for.
-    pub fn vouch(&mut self) {
+    /// The owner says that others may have these files, where nobody can tell. What another Mote is known to have asked for stays so.
+    #[cfg(feature = "networks")]
+    pub fn vouch(&mut self, files: &[u32]) {
         self.tell(None);
         if let Some(o) = &mut self.origin {
-            o.vouched = true;
-            o.before.clear();
+            o.vouched.extend(files);
         }
     }
 
@@ -1111,9 +1114,12 @@ mod tests {
         e.tell(Some(true));
         assert!(!e.has_all_trackers());
         assert_eq!(said(&e), Some(false));
-        e.origin = None;
-        e.vouch();
-        assert_eq!(said(&e), Some(false), "his word is not knowledge");
+        #[cfg(feature = "networks")]
+        {
+            e.origin = None;
+            e.vouch(&[0]);
+            assert_eq!(said(&e), Some(false), "the owner's word is not knowledge");
+        }
         assert!(!e.original_magnet(leak::HASH).contains("x.mote"));
 
         let m = |w: &str| format!("magnet:?xt=urn:btih:{}&tr=x{w}", leak::HASH);
@@ -1139,16 +1145,11 @@ mod tests {
         let o = e.origin.as_mut().unwrap();
         assert_eq!((&o.asked, &o.before), (&[].into(), &[1].into()));
         o.asked.insert(1);
-        e.vouch();
-        let o = e.origin.clone().unwrap();
-        assert_eq!(
-            (o.asked, o.before, o.vouched),
-            ([1].into(), [].into(), true)
-        );
+        o.vouched.insert(1);
         e.tell(None);
-        assert!(e.origin.as_ref().unwrap().vouched);
+        assert_eq!(e.origin.as_ref().unwrap().vouched, [1].into());
         e.tell(Some(false));
-        assert!(!e.origin.as_ref().unwrap().vouched, "taken back");
+        assert!(e.origin.as_ref().unwrap().vouched.is_empty(), "taken back");
         let text = serde_json::to_string(&e).unwrap();
         assert_eq!(serde_json::from_str::<TorrentEntry>(&text).unwrap(), e);
         // one that makes no sense, or a newer one, is none

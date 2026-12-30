@@ -1022,7 +1022,7 @@ async fn begin(app: &App, host: &Host, l: &Line, found: Option<&Found>) {
                 if let Some(f) = new {
                     logln!("Asked downloads: {hx} begins");
                     if let Err(e) =
-                        register(app, f.info.clone(), vec![], None, f.peers.clone()).await
+                        register(app, f.info.clone(), vec![], None, false, f.peers.clone()).await
                     {
                         elogln!("cache: adding {hx}: {}", e.logged());
                         host.must(&app.store, |w| w.fail(&l.rid, Why::NoDetails));
@@ -1121,7 +1121,7 @@ mod tests {
         );
         assert_eq!((n("list_magnet("), n("register(")), (1, 1));
         assert_eq!(
-            n("register(app,f.info.clone(),vec![],None,f.peers.clone())"),
+            n("register(app,f.info.clone(),vec![],None,false,f.peers.clone())"),
             1
         );
         assert_eq!(n(".mode=Mode::"), 2);
