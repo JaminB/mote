@@ -76,14 +76,14 @@ fn both(s: &Sharing) {
 
 /// The state of every file, in order.
 fn states(s: &Sharing, all: &[Holding]) -> Vec<String> {
-    let v = s.list(all.to_vec()).page(None, 500).unwrap();
+    let v = s.list(|| all.to_vec()).page(None, 500).unwrap();
     let all = v["items"].as_array().unwrap().iter();
     all.map(|r| r["state"].as_str().unwrap().to_string())
         .collect()
 }
 
 fn names(s: &Sharing, all: &[Holding]) -> Vec<Value> {
-    let v = s.list(all.to_vec()).page(None, 500).unwrap();
+    let v = s.list(|| all.to_vec()).page(None, 500).unwrap();
     let all = v["items"].as_array().unwrap().iter();
     all.map(|r| r["as"].clone()).collect()
 }
@@ -187,7 +187,7 @@ fn only_what_the_page_named_as_music_is_listed_under_the_names_it_gave() {
     assert_eq!(s.why(), None);
     assert_eq!(states(&s, &all), ["shared", "other", "other", "other"]);
     let one = "Music\\Example Artist\\Example Album (2001)\\01 One.flac";
-    let l = s.list(all.to_vec());
+    let l = s.list(|| all.to_vec());
     assert_eq!(names(&s, &all)[0], one);
     assert_eq!(l.find(one), Some(&(A.to_string(), 0)));
     for no in [
@@ -293,7 +293,7 @@ fn a_song_an_album_and_an_artist_are_left_out_and_put_back() {
     is(&s, [left, shared, shared, shared]);
     assert_eq!(s.set(&all[0], None, false), Ok(true));
     is(&s, [left, left, shared, shared]);
-    assert_eq!(s.summary(&s.list(all.to_vec()))["left"], 2);
+    assert_eq!(s.summary(&s.list(|| all.to_vec()))["left"], 2);
     // it is so after a restart as well
     let s = load(&d);
     is(&s, [left, left, shared, shared]);
@@ -539,7 +539,7 @@ fn a_long_list_comes_in_pages() {
     let s = load(&d);
     both(&s);
     let two = ["one.flac", "two.flac"];
-    let l = s.list(vec![torrent(&d, B, &two), torrent(&d, A, &two)]);
+    let l = s.list(|| vec![torrent(&d, B, &two), torrent(&d, A, &two)]);
     let (mut after, mut got) = (None, Vec::new());
     loop {
         let v = l.page(after.as_deref(), 1).unwrap();
@@ -590,7 +590,7 @@ fn an_artist_who_was_left_out_stays_out_under_a_corrected_name() {
     let left = ["left", "left", "shared", "shared"];
     assert_eq!(states(&s, &all), left, "one form of the letter, one space");
     says(&s, "Bjo\u{308}rk Example");
-    assert_eq!(s.summary(&s.list(all.to_vec()))["left"], 2);
+    assert_eq!(s.summary(&s.list(|| all.to_vec()))["left"], 2);
     says(&s, "The Bjork Example");
     assert_eq!(states(&s, &all), left);
     // it is on the disk before the new name is, and only the owner takes it back
@@ -827,7 +827,7 @@ fn what_nobody_can_tell_of_is_counted_apart_and_its_mark_is_of_these_songs_alone
         vec![t, torrent(&d, B, &["one.flac", "two.flac"])]
     };
     let untold = |all: &[Holding]| {
-        let l = s.list(all.to_vec());
+        let l = s.list(|| all.to_vec());
         let v = s.summary(&l)["untold"].clone();
         assert_eq!(v["all"], l.untold().1);
         assert_eq!(v["items"], l.untold().0.len());
@@ -939,7 +939,7 @@ fn a_file_may_have_an_album_and_an_artist_of_its_own() {
     };
     name(&s, of("Guest")).unwrap();
     assert_eq!(names(&s, &all), is("Guest"));
-    assert_eq!(s.summary(&s.list(all.to_vec()))["albums"], 3);
+    assert_eq!(s.summary(&s.list(|| all.to_vec()))["albums"], 3);
     let s = load(&d);
     assert_eq!(names(&s, &all), is("Guest"), "over a restart");
 
@@ -990,7 +990,7 @@ fn a_file_may_have_an_album_and_an_artist_of_its_own() {
     name(&s, of("Guest")).unwrap();
     s.set_artist("Guest", false).unwrap();
     s.set_artist("Example Artist", false).unwrap();
-    let l = s.list(all.to_vec());
+    let l = s.list(|| all.to_vec());
     assert_eq!((l.left_by("Guest"), l.left_by("example  artist")), (0, 2));
     name(&s, of("The Guest")).unwrap();
     s.set_artist("Example Artist", true).unwrap();
@@ -1056,7 +1056,7 @@ fn an_artist_who_is_not_for_others_is_in_no_byte_they_get_and_still_left_out_by_
     let v = json!({ A: item, B: album("Shown Artist", json!({ "0": { "title": "One", "artistShown": false } })) });
     assert_eq!(name(&s, v.clone()), Ok((2, true)));
     let given = |s: &Sharing| {
-        let l = s.list(all.to_vec());
+        let l = s.list(|| all.to_vec());
         let page = l.page(None, 500).unwrap();
         let rows = page["items"].as_array().unwrap().clone();
         for r in &rows {
@@ -1107,7 +1107,7 @@ fn an_artist_who_is_not_for_others_is_in_no_byte_they_get_and_still_left_out_by_
 
     // left out by a name that nobody else sees, and it stays so when the page corrects it
     s.set_artist("SECRET name", false).unwrap();
-    let l = s.list(all.to_vec());
+    let l = s.list(|| all.to_vec());
     assert_eq!(l.left_by("Secret Name"), 8);
     assert_eq!(
         states(&s, &all)[..],

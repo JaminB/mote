@@ -2684,7 +2684,7 @@ impl Net {
                     l.finish = false;
                     // the move waits for whoever fetches it from here
                     let moves = idle && f.mode == Mode::Keep && f.kept.is_none();
-                    if moves && !self.sends.going(&h) {
+                    if moves && !self.sends.move_waits(&h, now) {
                         l.busy = fresh();
                         self.clone().keep(h, i, (l.busy, l.part));
                     }

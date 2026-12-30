@@ -1511,8 +1511,8 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
         pause(app, &h).await;
     }
     hold_prerolls(app, &h, if p.run { &p.preroll } else { &[] }).await;
-    let quiet = !app.store.any_readers(id) && !sending(app, &hx);
-    if app.store.persistent && !p.move_to_keep.is_empty() && quiet {
+    let moves = app.store.persistent && !p.move_to_keep.is_empty();
+    if moves && !app.store.any_readers(id) && !move_waits(app, &hx) {
         if let Err(e) = move_to_keep(app, &hx, &p.move_to_keep).await {
             elogln!("cache: keeping files of {hx}: {}", e.logged());
         }
@@ -1550,6 +1550,16 @@ pub(super) fn sending(app: &App, hx: &str) -> bool {
 }
 #[cfg(not(feature = "networks"))]
 pub(super) fn sending(_: &App, _: &str) -> bool {
+    false
+}
+
+/// The same for a move to the keep directory, which waits only so long.
+#[cfg(feature = "networks")]
+fn move_waits(app: &App, hx: &str) -> bool {
+    app.net.sends.move_waits(hx, app.net.ms())
+}
+#[cfg(not(feature = "networks"))]
+fn move_waits(_: &App, _: &str) -> bool {
     false
 }
 

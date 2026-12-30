@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -169,6 +169,16 @@ impl Named {
         let its = self.artists(i).next().filter(|_| its);
         let item = self.of.artist.as_deref().filter(|_| self.of.hidden);
         its.into_iter().chain(item).collect()
+    }
+
+    /// Is somebody hidden here who was not before?
+    fn hides_more(&self, was: Option<&Named>) -> bool {
+        self.files.keys().any(|i| {
+            let of = |n: &Named| -> BTreeSet<String> {
+                n.hidden(*i).into_iter().map(same_form).collect()
+            };
+            !of(self).is_subset(&was.map(of).unwrap_or_default())
+        })
     }
 }
 
@@ -883,6 +893,7 @@ pub struct Sharing {
     /// One changes the names at a time.
     naming: Mutex<()>,
     changes: AtomicU64,
+    hides: AtomicBool,
     last: Mutex<Last>,
     began: Mutex<Began>,
     /// One list is made at a time.
@@ -908,6 +919,7 @@ impl Sharing {
             saving: Mutex::default(),
             naming: Mutex::default(),
             changes: AtomicU64::new(0),
+            hides: AtomicBool::new(false),
             last: Mutex::default(),
             began: Mutex::default(),
             making: Default::default(),
@@ -1058,9 +1070,21 @@ impl Sharing {
             things.insert(h, t.map(|t| t.0));
         }
         now.retain(|h, _| things.contains_key(h) || here(h));
+        let hides = things.keys().any(|h| {
+            let x = now.get(h);
+            x.is_some_and(|x| x.hides_more(was.get(h)))
+        });
         self.renamed(&was, now, |h| things.get(h).cloned().flatten())?;
+        if hides {
+            self.hides.store(true, Ordering::Relaxed);
+        }
         let f = self.files.lock().unwrap();
         Ok((n, matches!(f.names, Kept::Known(_, Disk::Same))))
+    }
+
+    /// Was an artist hidden since this was last asked? Then the names that others had before are not to be understood any more.
+    pub fn hid_somebody(&self) -> bool {
+        self.hides.swap(false, Ordering::Relaxed)
     }
 
     /// Takes the names of what is gone out of the file.
@@ -1349,10 +1373,13 @@ impl Sharing {
         Ok(file)
     }
 
-    /// Lists these. On a thread that may wait for the disk.
-    pub fn list(&self, mut things: Vec<Holding>) -> Arc<List> {
+    /// Lists what is here. What changes from the moment on when this begins to collect it makes an old list of it. On a thread that may
+    /// wait for the disk.
+    pub fn list(&self, collect: impl FnOnce() -> Vec<Holding>) -> Arc<List> {
+        let as_of = self.changes.load(Ordering::Relaxed);
+        let mut things = collect();
         things.sort_by(|a, b| a.h.cmp(&b.h));
-        let (changes, names, left) = {
+        let (names, left) = {
             let f = self.files();
             let names = match &f.names {
                 Kept::Known(n, _) => n.clone(),
@@ -1362,7 +1389,7 @@ impl Sharing {
                 Kept::Known(l, _) => Some(l.clone()),
                 _ => None,
             };
-            (self.changes.load(Ordering::Relaxed), names, left)
+            (names, left)
         };
         let was = std::mem::take(&mut *self.began.lock().unwrap());
         let mut now = Began::new();
@@ -1383,7 +1410,7 @@ impl Sharing {
         });
         *self.began.lock().unwrap() = now;
         let l = Arc::new(l);
-        *self.last.lock().unwrap() = Some((changes, Instant::now(), l.clone()));
+        *self.last.lock().unwrap() = Some((as_of, Instant::now(), l.clone()));
         l
     }
 

@@ -153,12 +153,14 @@ async fn list_by(app: &Arc<App>, old: Duration) -> Arc<List> {
     }
     let me = app.clone();
     let made = tokio::task::spawn_blocking(move || {
-        let named = me.net.share.named();
-        let mut all = me.net.holdings();
-        for (h, e) in me.store.entries() {
-            all.extend(torrent(&me, &h, &e, named.contains(&h)));
-        }
-        me.net.share.list(all)
+        me.net.share.list(|| {
+            let named = me.net.share.named();
+            let mut all = me.net.holdings();
+            for (h, e) in me.store.entries() {
+                all.extend(torrent(&me, &h, &e, named.contains(&h)));
+            }
+            all
+        })
     });
     made.await.unwrap_or_default()
 }
@@ -237,6 +239,9 @@ async fn set_names(State(app): S, b: Bytes) -> Response {
         };
         let here = |h: &str| is_here(&app, h);
         let (taken, saved) = app.net.share.name(all, may, here).map_err(refused)?;
+        if app.net.share.hid_somebody() {
+            app.net.sends.forget_names();
+        }
         app.net.recheck(None);
         app.net.look_again();
         Ok(json!({ "taken": taken, "saved": saved }))

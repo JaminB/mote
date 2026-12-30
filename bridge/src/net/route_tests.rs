@@ -1534,7 +1534,8 @@ async fn others_fetch_a_torrents_song_and_learn_nothing_else_of_it() {
         &h: { "kind": "music", "artist": "Hidden Artist", "artistShown": false, "album": "Open Album", "files": two("Song") },
         &hidden: { "kind": "music", "artist": "Private Artist", "files": two("Private") },
     });
-    b.ask("PUT", "/net/shared/names", &v.to_string()).await;
+    let names = v;
+    b.ask("PUT", "/net/shared/names", &names.to_string()).await;
     let r = b.own("PUT", "/net/example", r#"{"share":true}"#).await;
     assert_eq!(r.code, 200, "{}", r.text());
     let f = &b.fake;
@@ -1591,6 +1592,25 @@ async fn others_fetch_a_torrents_song_and_learn_nothing_else_of_it() {
     f.takes.send_replace(usize::MAX);
     until("sent", || f.given(id).ended).await;
     assert!(f.given(id).bytes == flac(BIG + 13, 1));
+    until("over", || !b.app.net.sends.going(&h)).await;
+
+    // the bridge's own limit holds, whatever the network's is
+    let ops = &b.app.session.ratelimits;
+    for limit in ["0", "1000000000"] {
+        ops.set_upload_bps(std::num::NonZeroU32::new(1_000_000));
+        let what = format!(r#"{{"limit":{limit}}}"#);
+        assert_eq!(b.own("PUT", "/net/example", &what).await.code, 200);
+        let t = std::time::Instant::now();
+        let id = f.wants_file("one", first, BIG as u64 - 3_000_000);
+        until("sent", || f.given(id).ended).await;
+        // 3 MB, and one second's worth is free
+        assert!(
+            t.elapsed() > Duration::from_millis(1_500),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+    ops.set_upload_bps(None);
     until("over", || !b.app.net.sends.going(&h)).await;
 
     // every way to end it has done so before it is answered
@@ -1666,6 +1686,20 @@ async fn an_item_of_the_cache_that_is_sent_goes_when_the_owner_says_so() {
     b.own("PUT", "/net/example", r#"{"share":true}"#).await;
     let f = &b.fake;
     until("told", || f.shares.lock().unwrap().last() == Some(&(1, 1))).await;
+    // a name that tells the artist is understood no more, at once, when the artist is hidden
+    let id = f.want(json!({ "want": "search", "who": "one", "text": "unknown album" }));
+    until("found", || f.answer(id, "found").is_some()).await;
+    let old = f.answer(id, "found").unwrap()["files"][0][0].clone();
+    assert_eq!(old, "Music\\Example Artist\\Unknown Album\\One.flac");
+    let mut less = v.clone();
+    less[&h]["artistShown"] = json!(false);
+    b.ask("PUT", "/net/shared/names", &less.to_string()).await;
+    let id = f.wants_file("one", old.as_str().unwrap(), 0);
+    until("no", || f.answer(id, "no").is_some()).await;
+    assert_eq!(f.answer(id, "no").unwrap()["why"], "not-shared");
+    b.ask("PUT", "/net/shared/names", &v.to_string()).await;
+    let id = f.want(json!({ "want": "search", "who": "one", "text": "example artist" }));
+    until("shown again", || f.answer(id, "found").is_some()).await;
     let going = async || {
         f.takes.send_replace(100_000);
         let name = "Music\\Example Artist\\Unknown Album\\One.flac";

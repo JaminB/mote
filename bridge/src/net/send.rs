@@ -2,10 +2,11 @@
 // and a file it can only pass on: never a path, an id of an item or an open file.
 // Whether somebody may have a file is asked at the moment it is opened (`Sharing::open`), and again of all that is on its way when the
 // owner changes something (`Net::recheck`): a list only says which file a name stands for.
+// Names go out like files: a driver asks for them (`Names::now`) when the link is there, and writes them at once.
 
 use super::driver::{BoxFut, Cutter, Link, NetErr};
 use super::layer::Net;
-use super::share::{Holding, List, Offered};
+use super::share::{Holding, List, Offered, Sharing};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -15,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 /// Waiting in one network's line, and of one person in it.
 const LINE: usize = 100;
@@ -26,6 +27,10 @@ const TURN: u64 = 90_000;
 /// Somebody who takes less than `CRUMB` in this time, spent on waiting for him alone, is given up.
 const STALL: u64 = 120_000;
 const CRUMB: u64 = 64 * 1024;
+/// The same while somebody else waits for his place.
+const CRUMB_WAITED: u64 = 512 * 1024;
+/// A move to the keep directory waits so long for those who fetch the file, then they are cut.
+const MOVE_WAITS: u64 = 30 * 60_000;
 /// So long the list before the last one still says what a name stood for.
 const OLD_NAMES: u64 = 600_000;
 /// What a driver is told may be so old, when the owner changed nothing.
@@ -35,6 +40,12 @@ const AGAIN: u64 = 5_000;
 const FOUND: usize = 100;
 const ANSWERS_A_SECOND: usize = 5;
 const SEARCHES_A_SECOND: usize = 50;
+const LISTS_A_SECOND: usize = 5;
+/// Of one person. His wishes are counted before anything is looked up, so that this answer says nothing of a name.
+const ASKS_A_MINUTE: usize = 120;
+const LISTS_A_MINUTE: usize = 20;
+/// People remembered for a minute.
+const PEOPLE: usize = 10_000;
 /// Files looked at at once for those who ask.
 const LOOKS: usize = 2;
 const PIECE: usize = 16 * 1024;
@@ -52,6 +63,11 @@ pub struct Taker {
 impl Taker {
     fn named(&self) -> String {
         self.name.to_lowercase()
+    }
+    /// What he is counted under: his name, and his address.
+    fn keys(&self) -> impl Iterator<Item = String> {
+        let ip = self.ip.map(|ip| format!("at {ip}"));
+        [format!("as {}", self.named())].into_iter().chain(ip)
     }
     /// One person, also under another name from the same address.
     fn same(&self, other: &Taker) -> bool {
@@ -191,6 +207,16 @@ struct Its {
 }
 
 impl Its {
+    fn new(says: Stage, now: u64) -> Arc<Its> {
+        Arc::new(Its {
+            says: watch::Sender::new(says),
+            file: Mutex::default(),
+            link: Mutex::default(),
+            at: AtomicU64::new(0),
+            rate: Mutex::new((0, now, 0)),
+        })
+    }
+
     /// Nothing of it goes out after this. `shut`: the file is closed too, whoever reads it now.
     fn cut(&self, why: Deny, shut: bool) {
         self.says.send_replace(Stage::Over(why));
@@ -243,6 +269,9 @@ impl Entry {
     fn waits(&self) -> bool {
         self.turn.is_none()
     }
+    fn looks(&self) -> bool {
+        *self.its.says.borrow() == Stage::Looks
+    }
 }
 
 /// What of one network lasts longer than its line.
@@ -255,8 +284,61 @@ struct Of {
     unsaved: Option<u64>,
     answers: VecDeque<u64>,
     searches: VecDeque<u64>,
+    lists: VecDeque<u64>,
     /// When the next bytes may go out within its own limit.
     next: Option<Instant>,
+}
+
+impl Of {
+    /// Another day may have begun, and then everybody is counted anew.
+    fn roll(&mut self, unix: u64) {
+        let new = self.up.roll(unix);
+        for (seen, new) in self.seen.iter_mut().zip([new.0, new.1]) {
+            if new {
+                seen.clear();
+            }
+        }
+    }
+}
+
+/// What somebody did in the last minute.
+struct Person {
+    asks: VecDeque<u64>,
+    lists: VecDeque<u64>,
+    /// One file is looked at for him at a time.
+    look: Arc<Semaphore>,
+}
+
+impl Default for Person {
+    fn default() -> Person {
+        Person {
+            asks: VecDeque::new(),
+            lists: VecDeque::new(),
+            look: Arc::new(Semaphore::new(1)),
+        }
+    }
+}
+
+/// How somebody takes what he is sent: how long he let us wait, and what he took in that time.
+#[derive(Default)]
+pub(super) struct Patience {
+    waited: u64,
+    took: u64,
+}
+
+impl Patience {
+    /// So long it waits for his next bytes. 0: he is given up.
+    pub(super) fn left(&self) -> u64 {
+        STALL.saturating_sub(self.waited)
+    }
+
+    /// `others`: somebody else waits for his place.
+    pub(super) fn took(&mut self, bytes: u64, waited: u64, others: bool) {
+        (self.took, self.waited) = (self.took + bytes, self.waited + waited);
+        if self.took >= if others { CRUMB_WAITED } else { CRUMB } {
+            *self = Patience::default();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -267,6 +349,8 @@ struct Line {
     /// Items whose files are being changed or taken away.
     shut: HashMap<String, usize>,
     checked: u64,
+    /// Since when a move to the keep directory waits for who fetches this item, and when it asked last.
+    moves: HashMap<String, (u64, u64)>,
 }
 
 impl Line {
@@ -297,10 +381,9 @@ impl Line {
                 let served: Vec<&Entry> =
                     self.all.iter().filter(|e| e.n == n && !e.waits()).collect();
                 let free = served.len() < self.of[n].up.slots;
-                let looks = |e: &Entry| *e.its.says.borrow() == Stage::Looks;
                 let next = self.order(n).into_iter().find(|at| {
                     let e = &self.all[*at];
-                    !looks(e) && !served.iter().any(|s| s.who.same(&e.who))
+                    !e.looks() && !served.iter().any(|s| s.who.same(&e.who))
                 });
                 let Some(at) = next.filter(|_| free) else {
                     break;
@@ -345,7 +428,7 @@ impl Line {
 
 /// So many in the last second, this one with them?
 fn within(of: &mut VecDeque<u64>, most: usize, now: u64) -> bool {
-    of.retain(|t| now.saturating_sub(*t) < 1000);
+    lately(of, now, 1000);
     let ok = of.len() < most;
     if ok {
         of.push_back(now);
@@ -353,22 +436,30 @@ fn within(of: &mut VecDeque<u64>, most: usize, now: u64) -> bool {
     ok
 }
 
+fn lately(of: &mut VecDeque<u64>, now: u64, ms: u64) {
+    of.retain(|t| now.saturating_sub(*t) < ms);
+}
+
 /// The names as others know them.
 #[derive(Default)]
-struct Names {
+struct Lists {
     now: Option<Arc<List>>,
     before: Option<(Arc<List>, u64)>,
+    /// Of the last list, also while there is none.
+    counts: (u32, u32),
 }
 
 pub struct Sends {
     line: Mutex<Line>,
-    names: Mutex<Names>,
+    names: Mutex<Lists>,
     here: OnceLock<Arc<dyn Here>>,
     /// Something of what others see changed.
     changed: watch::Sender<u64>,
     paused: watch::Sender<bool>,
-    looks: Semaphore,
+    looks: Arc<Semaphore>,
+    people: Mutex<HashMap<String, Person>>,
     listing: AtomicBool,
+    checking: AtomicBool,
     marks: RandomState,
 }
 
@@ -388,8 +479,10 @@ impl Sends {
             here: OnceLock::new(),
             changed: watch::Sender::new(0),
             paused: watch::Sender::new(false),
-            looks: Semaphore::new(LOOKS),
+            looks: Arc::new(Semaphore::new(LOOKS)),
+            people: Mutex::default(),
             listing: AtomicBool::new(false),
+            checking: AtomicBool::new(false),
             marks: RandomState::new(),
         }
     }
@@ -470,7 +563,7 @@ impl Sends {
     /// For `GET /net/{id}/uploads`. Never who.
     pub fn uploads(&self, n: usize, now: u64, unix: u64) -> Value {
         let mut l = self.line();
-        l.of[n].up.roll(unix);
+        l.of[n].roll(unix);
         let one = |e: &Entry| {
             let r = *e.its.rate.lock().unwrap();
             // nothing went lately
@@ -521,19 +614,129 @@ impl Sends {
         self.cut(now, Deny::NotShared, true, |e| e.h == h);
     }
 
-    fn note(&self, l: &Arc<List>, now: u64) {
+    /// Is a move of this item to wait for those who fetch it? After a while they are cut, or steady fetching would put it off for good.
+    pub fn move_waits(&self, h: &str, now: u64) -> bool {
+        let going = self.going(h);
+        let since = {
+            let moves = &mut self.line().moves;
+            // one that asks no more does not wait any more
+            moves.retain(|_, (_, asked)| now.saturating_sub(*asked) < MOVE_WAITS);
+            if !going {
+                moves.remove(h);
+                return false;
+            }
+            let m = moves.entry(h.into()).or_insert((now, now));
+            m.1 = now;
+            m.0
+        };
+        if now.saturating_sub(since) < MOVE_WAITS {
+            return true;
+        }
+        self.line().moves.remove(h);
+        self.cut(now, Deny::Late, true, |e| e.h == h && !e.waits());
+        false
+    }
+
+    /// Does somebody else wait who could have this one's place?
+    pub(super) fn others_wait(&self, n: usize, uid: u64) -> bool {
+        let l = self.line();
+        let Some(his) = l.all.iter().find(|e| e.uid == uid) else {
+            return false;
+        };
+        let mut all = l.all.iter().filter(|e| e.n == n && e.waits());
+        all.any(|e| !e.looks() && !e.who.same(&his.who))
+    }
+
+    /// May he do that once more in this minute? It counts under his name and under his address.
+    fn may(
+        &self,
+        who: &Taker,
+        now: u64,
+        most: usize,
+        of: fn(&mut Person) -> &mut VecDeque<u64>,
+    ) -> bool {
+        let mut people = self.people.lock().unwrap();
+        let new = who.keys().filter(|k| !people.contains_key(k)).count();
+        if people.len() + new > PEOPLE {
+            return false;
+        }
+        let ok = who.keys().all(|k| {
+            let did = of(people.entry(k).or_default());
+            lately(did, now, 60_000);
+            did.len() < most
+        });
+        for k in who.keys().filter(|_| ok) {
+            of(people.entry(k).or_default()).push_back(now);
+        }
+        ok
+    }
+
+    /// Before the name is looked up at all: whatever this says, it says of any name.
+    fn may_ask(&self, n: usize, who: &Taker, now: u64) -> Result<(), Deny> {
+        if !self.may(who, now, ASKS_A_MINUTE, |p| &mut p.asks) {
+            return Err(Deny::TooMany);
+        }
+        let l = self.line();
+        let looks = || l.all.iter().filter(|e| e.n == n && e.looks());
+        if looks().count() >= LINE {
+            return Err(Deny::Full);
+        }
+        match looks().filter(|e| e.who.same(who)).count() >= OF_ONE {
+            true => Err(Deny::TooMany),
+            false => Ok(()),
+        }
+    }
+
+    /// One look for a person at a time, and few for all of them.
+    async fn may_look(&self, who: &Taker) -> Vec<OwnedSemaphorePermit> {
+        let mut all: Vec<Arc<Semaphore>> = {
+            let mut people = self.people.lock().unwrap();
+            let one = |k| people.entry(k).or_default().look.clone();
+            who.keys().map(one).collect()
+        };
+        all.push(self.looks.clone());
+        let mut out = Vec::new();
+        for s in all {
+            out.extend(s.acquire_owned().await);
+        }
+        out
+    }
+
+    /// Nobody is remembered for longer than a minute.
+    fn forget_people(&self, now: u64) {
+        let mut people = self.people.lock().unwrap();
+        people.retain(|_, p| {
+            lately(&mut p.asks, now, 60_000);
+            lately(&mut p.lists, now, 60_000);
+            !p.asks.is_empty() || !p.lists.is_empty() || Arc::strong_count(&p.look) > 1
+        });
+    }
+
+    /// An artist is hidden now: a name that says him is understood no more, also when it was given out a moment ago.
+    pub fn forget_names(&self) {
         let mut names = self.names.lock().unwrap();
+        (names.now, names.before) = (None, None);
+    }
+
+    /// `false`: something changed since it was made, so it is not to be used.
+    fn note(&self, share: &Sharing, l: &Arc<List>, now: u64) -> bool {
+        let mut names = self.names.lock().unwrap();
+        if !share.within(FRESH).is_some_and(|x| Arc::ptr_eq(&x, l)) {
+            return false;
+        }
+        names.counts = l.counts();
         let was = names.now.replace(l.clone());
         if let Some(was) = was.filter(|w| !Arc::ptr_eq(w, l)) {
             if was.same_names(l) {
-                return;
+                return true;
             }
             names.before = Some((was, now + OLD_NAMES));
         } else if l.counts().0 == 0 {
-            return;
+            return true;
         }
         drop(names);
         self.tell();
+        true
     }
 
     /// Which file a name stands for: one whole string, compared as it is with those of the last two lists.
@@ -547,6 +750,15 @@ impl Sends {
 
     async fn goes(&self) {
         let _ = self.paused.subscribe().wait_for(|p| !p).await;
+    }
+}
+
+/// The regular look is over.
+struct Checked(Arc<Net>);
+
+impl Drop for Checked {
+    fn drop(&mut self) {
+        self.0.sends.checking.store(false, Ordering::Release);
     }
 }
 
@@ -626,6 +838,7 @@ impl Net {
             Some(t) => !e.open && now.saturating_sub(t) >= TURN,
         };
         s.cut(now, Deny::Late, false, late);
+        s.forget_people(now);
         for n in s.owed(now, false) {
             let me = self.clone();
             tokio::task::spawn_blocking(move || me.save_settings(n));
@@ -638,9 +851,10 @@ impl Net {
             }
             look
         };
-        if look {
-            let me = self.clone();
-            tokio::task::spawn_blocking(move || me.recheck(None));
+        // on a slow disk the last one may still be at it
+        if look && !s.checking.swap(true, Ordering::AcqRel) {
+            let me = Checked(self.clone());
+            tokio::task::spawn_blocking(move || me.0.recheck(None));
         }
         // what others see is made anew also when nobody asks, for networks that are told how much there is
         let old = ready && s.here.get().is_some() && self.share.within(FRESH).is_none();
@@ -653,22 +867,25 @@ impl Net {
         }
     }
 
-    async fn names(&self) -> Arc<List> {
-        let Some(here) = self.sends.here.get() else {
-            return Arc::default();
-        };
-        let l = here.list(FRESH).await;
-        self.sends.note(&l, self.ms());
-        l
+    /// What others may see at this moment. `None`: it changed each time while it was listed, so nothing is said.
+    async fn names(&self) -> Option<Arc<List>> {
+        let here = self.sends.here.get()?;
+        for _ in 0..3 {
+            let l = here.list(FRESH).await;
+            if self.sends.note(&self.share, &l, self.ms()) {
+                return Some(l);
+            }
+        }
+        None
     }
 
-    /// Within the network's own limit, or else the one of all uploads.
+    /// Within the limit of all uploads, and the network's own.
     async fn pace(&self, n: usize, bytes: usize) {
+        if let Some(h) = self.sends.here.get() {
+            h.room(bytes).await;
+        }
         let limit = self.sends.up(n).limit;
         if limit == 0 {
-            if let Some(h) = self.sends.here.get() {
-                h.room(bytes).await;
-            }
             return;
         }
         let wait = {
@@ -711,31 +928,45 @@ impl Shelf {
 
     /// Files and folders, for what a network says of us.
     pub fn counts(&self) -> (u32, u32) {
-        let l = self
-            .net()
-            .and_then(|net| net.sends.names.lock().unwrap().now.clone());
-        l.map_or((0, 0), |l| l.counts())
+        let net = self.net();
+        net.map_or((0, 0), |net| net.sends.names.lock().unwrap().counts)
     }
 
-    /// Everything others see, or one folder of it, by its whole name.
-    pub async fn list(&self, folder: Option<&[u8]>) -> Vec<Offered> {
+    /// Everything others see, or one folder of it, by its whole name. `Err`: he asked too often, or all did.
+    pub async fn list(&self, who: &Taker, folder: Option<&[u8]>) -> Result<Names, Deny> {
+        let none = || Ok(Names::none(self));
         let Some(net) = self.net() else {
-            return Vec::new();
+            return none();
         };
-        let folder = folder.map(std::str::from_utf8);
+        let now = net.ms();
+        let he = net.sends.may(who, now, LISTS_A_MINUTE, |p| &mut p.lists);
+        if !he || !within(&mut net.sends.line().of[self.n].lists, LISTS_A_SECOND, now) {
+            return Err(Deny::TooMany);
+        }
+        let folder = folder.map(|f| std::str::from_utf8(f).map(str::to_string));
         let Ok(folder) = folder.transpose() else {
-            return Vec::new();
+            return none();
         };
-        let l = net.names().await;
-        match net.shares(self.n) {
-            true => l.offered(folder),
-            false => Vec::new(),
+        Ok(self.names(What::Folder(folder)).await)
+    }
+
+    async fn names(&self, what: What) -> Names {
+        let l = match self.net() {
+            Some(net) => net.names().await,
+            None => None,
+        };
+        let rows = l.as_ref().map(|l| what.of(l)).unwrap_or_default();
+        Names {
+            shelf: self.clone(),
+            what,
+            of: l,
+            rows,
         }
     }
 
     /// For somebody's search, or nothing. `never`: words the network does not want answered.
-    pub async fn find(&self, words: &str, never: &[String]) -> Vec<Offered> {
-        let none = Vec::new;
+    pub async fn find(&self, words: &str, never: &[String]) -> Names {
+        let none = || Names::none(self);
         let Some(net) = self.net() else {
             return none();
         };
@@ -750,7 +981,7 @@ impl Shelf {
         if !ok(|o| &mut o.searches, SEARCHES_A_SECOND) {
             return none();
         }
-        let found = net.names().await.with_words(words, FOUND);
+        let found = self.names(What::Words(words.into())).await;
         let some = !found.is_empty() && net.shares(self.n);
         match some && ok(|o| &mut o.answers, ANSWERS_A_SECOND) {
             true => found,
@@ -762,76 +993,172 @@ impl Shelf {
     /// it is over.
     pub async fn ask(&self, who: Taker, name: &[u8]) -> Result<Ticket, Deny> {
         let net = self.net().ok_or(Deny::NotShared)?;
+        net.sends.may_ask(self.n, &who, net.ms())?;
         let name = std::str::from_utf8(name).map_err(|_| Deny::NotShared)?;
         if net.sends.names.lock().unwrap().now.is_none() {
             net.names().await;
         }
         let of = net.sends.find(name, net.ms());
         let (h, i) = of.ok_or(Deny::NotShared)?;
-        let its = Arc::new(Its {
-            says: watch::Sender::new(Stage::Looks),
-            file: Mutex::default(),
-            link: Mutex::default(),
-            at: AtomicU64::new(0),
-            rate: Mutex::new((0, net.ms(), 0)),
-        });
-        // it stands in the line before it is looked at: what changes from here on is asked of it too
-        let place = {
-            let now = net.ms();
-            let mut l = net.sends.line();
-            if l.shut.contains_key(&h) {
-                return Err(Deny::NotShared);
-            }
-            let again = |e: &Entry| {
-                let same = (e.n, e.i) == (self.n, i) && e.h == h;
-                same && e.waits() && e.who.named() == who.named()
+        let place = loop {
+            let mut says = match self.stand(&net, &who, name, &h, i)? {
+                Stand::New(place) => break place,
+                Stand::Again(ticket) => return Ok(ticket),
+                Stand::Looks(says) => says,
             };
-            let at = l.all.iter().position(again);
-            let since = at.map(|at| l.all[at].since);
-            for old in l.take(now, again) {
-                old.cut(Deny::Late, false);
+            // the same wish is being looked at: once is enough for both
+            let s = says.wait_for(|s| *s != Stage::Looks).await.map(|s| *s);
+            match s {
+                Ok(Stage::Over(why)) if why != Deny::Late => return Err(why),
+                _ => {}
             }
-            let waiting = || l.all.iter().filter(|e| e.n == self.n && e.waits());
+        };
+        let f = place.look(h, i, Some(&who)).await;
+        let size = f.and_then(|f| f.metadata().map_err(|_| Deny::NotShared));
+        let mut l = net.sends.line();
+        // whether there is room for it is said only of what he may have
+        let room = || {
+            let here = |e: &&Entry| e.n == self.n && e.waits() && !e.looks();
+            let waiting = || l.all.iter().filter(here);
             if waiting().count() >= LINE {
                 return Err(Deny::Full);
             }
-            if waiting().filter(|e| e.who.same(&who)).count() >= OF_ONE {
-                return Err(Deny::TooMany);
-            }
-            l.last += 1;
-            let uid = l.last;
-            let at = at.unwrap_or(l.all.len());
-            let wish = Entry {
-                uid,
-                n: self.n,
-                who,
-                h: h.clone(),
-                i,
-                name: name.into(),
-                size: 0,
-                asked: now,
-                since: since.unwrap_or(uid),
-                turn: None,
-                open: false,
-                its: its.clone(),
-            };
-            l.all.insert(at, wish);
-            Place {
-                net: net.clone(),
-                n: self.n,
-                uid,
-                its,
+            match waiting().filter(|e| e.who.same(&who)).count() >= OF_ONE {
+                true => Err(Deny::TooMany),
+                false => Ok(()),
             }
         };
-        let f = place.look(h, i).await?;
-        let size = f.metadata().map_err(|_| Deny::NotShared)?.len();
-        let mut l = net.sends.line();
+        let size = match size.and_then(|m| room().map(|_| m.len())) {
+            Ok(size) => size,
+            Err(why) => {
+                drop(l);
+                let it = |e: &Entry| e.uid == place.uid;
+                net.sends.cut(net.ms(), why, false, it);
+                return Err(why);
+            }
+        };
         let e = l.all.iter_mut().find(|e| e.uid == place.uid);
         e.ok_or_else(|| place.over())?.size = size;
         place.its.says.send_replace(Stage::Line(0));
         l.advance(net.ms());
         drop(l);
         Ok(Ticket(place))
+    }
+
+    /// Puts a wish into the line before it is looked at: what changes from here on is asked of it too. One that stands there already is
+    /// handed on, and the ticket before is over. So is one whose turn it is, until its file is open.
+    fn stand(
+        &self,
+        net: &Arc<Net>,
+        who: &Taker,
+        name: &str,
+        h: &str,
+        i: u32,
+    ) -> Result<Stand, Deny> {
+        let now = net.ms();
+        let mut l = net.sends.line();
+        if l.shut.contains_key(h) {
+            return Err(Deny::NotShared);
+        }
+        l.last += 1;
+        let uid = l.last;
+        let place = |its: &Arc<Its>| Place {
+            net: net.clone(),
+            n: self.n,
+            uid,
+            its: its.clone(),
+        };
+        let again = |e: &&mut Entry| {
+            let same = (e.n, e.i) == (self.n, i) && e.h == h;
+            same && !e.open && e.who.named() == who.named()
+        };
+        if let Some(e) = l.all.iter_mut().find(again) {
+            let at = *e.its.says.borrow();
+            if at == Stage::Looks {
+                return Ok(Stand::Looks(e.its.says.subscribe()));
+            }
+            let its = Its::new(at, now);
+            let old = std::mem::replace(&mut e.its, its.clone());
+            (e.uid, e.asked) = (uid, now);
+            old.cut(Deny::Late, false);
+            return Ok(Stand::Again(Ticket(place(&its))));
+        }
+        let its = Its::new(Stage::Looks, now);
+        l.all.push(Entry {
+            uid,
+            n: self.n,
+            who: who.clone(),
+            h: h.into(),
+            i,
+            name: name.into(),
+            size: 0,
+            asked: now,
+            since: uid,
+            turn: None,
+            open: false,
+            its: its.clone(),
+        });
+        Ok(Stand::New(place(&its)))
+    }
+}
+
+enum Stand {
+    New(Place),
+    Again(Ticket),
+    /// The same wish is being looked at.
+    Looks(watch::Receiver<Stage>),
+}
+
+/// What somebody asked to see.
+#[derive(Clone)]
+enum What {
+    Folder(Option<String>),
+    Words(String),
+}
+
+impl What {
+    fn of(&self, l: &List) -> Vec<Offered> {
+        match self {
+            What::Folder(f) => l.offered(f.as_deref()),
+            What::Words(w) => l.with_words(w, FOUND),
+        }
+    }
+}
+
+/// Names for somebody. Whoever sends them first makes the link, then asks `now`, and writes that at once: the owner may have taken
+/// something back meanwhile, and what they took back is not named after they were answered.
+pub struct Names {
+    shelf: Shelf,
+    what: What,
+    of: Option<Arc<List>>,
+    rows: Vec<Offered>,
+}
+
+impl Names {
+    fn none(shelf: &Shelf) -> Names {
+        Names {
+            shelf: shelf.clone(),
+            what: What::Folder(None),
+            of: None,
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// What of it others may see at this moment.
+    pub async fn now(self) -> Vec<Offered> {
+        let (Some(of), Some(net)) = (self.of, self.shelf.net()) else {
+            return Vec::new();
+        };
+        let same = |l: Arc<List>| Arc::ptr_eq(&l, &of);
+        if net.share.within(FRESH).is_some_and(same) {
+            return self.rows;
+        }
+        let l = net.names().await.filter(|_| net.shares(self.shelf.n));
+        l.map(|l| self.what.of(&l)).unwrap_or_default()
     }
 }
 
@@ -859,15 +1186,21 @@ impl Place {
         }
     }
 
-    /// Opens it, if others may have it now.
-    async fn look(&self, h: String, i: u32) -> Result<File, Deny> {
-        let _one = self.net.sends.looks.acquire().await;
+    /// Opens it, if others may have it now. `who`: he only gets into the line, so he waits until the others were looked at. Those whose turn
+    /// it is are few.
+    async fn look(&self, h: String, i: u32, who: Option<&Taker>) -> Result<File, Deny> {
+        let one = match who {
+            Some(who) => self.net.sends.may_look(who).await,
+            None => Vec::new(),
+        };
         // turned off meanwhile
         if !self.net.shares(self.n) {
             return Err(Deny::NotShared);
         }
         let net = self.net.clone();
         let look = move || {
+            // held to its end, also when nobody waits for it any more
+            let _one = one;
             let t = net.sends.here.get()?.holding(&h)?;
             net.share.open(&t, i).ok()
         };
@@ -909,7 +1242,7 @@ impl Ticket {
             e.map(|e| (e.h.clone(), e.i))
         };
         let (h, i) = of.ok_or_else(|| place.over())?;
-        let f = place.look(h, i).await?;
+        let f = place.look(h, i, None).await?;
         let size = f.metadata().map_err(|_| Deny::NotShared)?.len();
         if offset > size {
             return Err(Deny::Range);
@@ -962,8 +1295,7 @@ impl Outgoing {
 
     async fn copy(&self, link: &mut Link) -> Result<(), NetErr> {
         let (net, its) = (&self.place.net, &self.place.its);
-        // how long he let us wait since he took the last `CRUMB`, and where that was
-        let (mut at, mut waited, mut mark) = (self.from, 0, self.from);
+        let (mut at, mut he) = (self.from, Patience::default());
         while at < self.size {
             let (len, me) = ((self.size - at).min(READ as u64) as usize, its.clone());
             let read = tokio::task::spawn_blocking(move || me.read(at, len));
@@ -975,16 +1307,14 @@ impl Outgoing {
                 while !rest.is_empty() {
                     let from = net.ms();
                     let since = AtomicU64::new(from);
-                    let most = STALL.saturating_sub(waited);
-                    let n = net.patient(most, &since, link.write(rest)).await??;
+                    let n = net.patient(he.left(), &since, link.write(rest)).await??;
                     if n == 0 {
                         return Err(NetErr::Protocol);
                     }
                     let now = net.ms();
-                    (at, waited) = (at + n as u64, waited + (now - from));
-                    if at - mark >= CRUMB {
-                        (mark, waited) = (at, 0);
-                    }
+                    at += n as u64;
+                    let others = net.sends.others_wait(self.place.n, self.place.uid);
+                    he.took(n as u64, now - from, others);
                     its.went(at, n as u64, now);
                     rest = &rest[n..];
                 }
@@ -1000,17 +1330,24 @@ impl Place {
     /// All of a file went out.
     fn sent(&self) {
         let (s, now) = (&self.net.sends, self.net.ms());
-        let mut l = s.line();
-        let who = l.all.iter().find(|e| e.uid == self.uid);
-        let Some(mark) = who.map(|e| s.marks.hash_one(e.who.named())) else {
-            return;
+        let who = {
+            let l = s.line();
+            let e = l.all.iter().find(|e| e.uid == self.uid);
+            e.map(|e| e.who.clone())
         };
-        let of = &mut l.of[self.n];
-        let new = of.up.roll(super::layer::unix());
-        for (i, new) in [new.0, new.1].into_iter().enumerate() {
-            if new {
-                of.seen[i].clear();
-            }
+        if let Some(who) = who {
+            s.count(self.n, &who, now, super::layer::unix());
+        }
+    }
+}
+
+impl Sends {
+    /// He got a whole song.
+    pub(super) fn count(&self, n: usize, who: &Taker, now: u64, unix: u64) {
+        let mark = self.marks.hash_one(who.named());
+        let of = &mut self.line().of[n];
+        of.roll(unix);
+        for i in 0..2 {
             of.up.songs[i] += 1;
             of.up.people[i] += u64::from(of.seen[i].insert(mark));
         }

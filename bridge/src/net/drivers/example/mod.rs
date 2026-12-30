@@ -110,9 +110,20 @@ impl Want {
         self.what[k].as_str().unwrap_or("").into()
     }
 
+    fn taker(&self) -> Taker {
+        Taker {
+            name: self.word("who"),
+            ip: self.word("from").parse().ok(),
+        }
+    }
+
+    async fn dial(&self) -> Result<Link, NetErr> {
+        let to = Dest::Here(self.to);
+        self.gate.asker(&self.word("who"), &to).await
+    }
+
     async fn call(&self, what: Value) -> Result<Link, NetErr> {
-        let (who, to) = (self.word("who"), Dest::Here(self.to));
-        let mut link = self.gate.asker(&who, &to).await?;
+        let mut link = self.dial().await?;
         write(&mut link, what).await?;
         Ok(link)
     }
@@ -122,6 +133,7 @@ impl Want {
         if self.what["want"] == "file" {
             return self.file(id).await;
         }
+        let search = self.what["want"] == "search";
         let found = match self.what["want"].as_str() {
             Some("search") => {
                 let never = ["example-never".to_string()];
@@ -129,25 +141,30 @@ impl Want {
             }
             Some("list") => {
                 let folder = self.what["folder"].as_str().map(str::as_bytes);
-                self.shelf.list(folder).await
+                match self.shelf.list(&self.taker(), folder).await {
+                    Ok(found) => found,
+                    // he may ask again
+                    Err(_) => return Ok(()),
+                }
             }
             _ => return Err(NetErr::Protocol),
         };
         // nobody is called for nothing, but a list may be empty
-        if found.is_empty() && self.what["want"] == "search" {
+        if found.is_empty() && search {
             return Ok(());
         }
-        let rows: Vec<Value> = found.iter().map(|o| json!([o.name, o.size])).collect();
-        self.call(json!({ "do": "found", "id": id, "files": rows }))
-            .await
-            .map(drop)
+        let mut link = self.dial().await?;
+        // only now: the owner may have taken something back while the link was made
+        let rows = found.now().await;
+        if rows.is_empty() && search {
+            return Ok(());
+        }
+        let rows: Vec<Value> = rows.iter().map(|o| json!([o.name, o.size])).collect();
+        write(&mut link, json!({ "do": "found", "id": id, "files": rows })).await
     }
 
     async fn file(&self, id: &Value) -> Result<(), NetErr> {
-        let who = Taker {
-            name: self.word("who"),
-            ip: self.word("from").parse().ok(),
-        };
+        let who = self.taker();
         let no = |d: Deny| {
             let why = match d {
                 Deny::NotShared => "not-shared",

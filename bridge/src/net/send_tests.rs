@@ -9,6 +9,7 @@ use super::tests::{beating, folder, some, until, Kit, MB};
 use crate::testnet::{flac, Fake, Given};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,26 +22,58 @@ const SECOND: &str = "Music\\Example Artist\\Example Album (2001)\\02 Second.fla
 struct Music {
     net: std::sync::Weak<Net>,
     all: Arc<Mutex<Vec<Holding>>>,
+    disk: Arc<Disk>,
+}
+
+/// A slow disk: whoever reads from it waits while it is held.
+#[derive(Default)]
+struct Disk {
+    held: AtomicBool,
+    asked: AtomicUsize,
+    /// Bytes that asked for the bridge's own upload limit.
+    room: AtomicUsize,
+}
+
+impl Disk {
+    fn hold(&self, yes: bool) {
+        self.held.store(yes, SeqCst);
+    }
+    fn asked(&self) -> usize {
+        self.asked.load(SeqCst)
+    }
 }
 
 impl Here for Music {
     fn holding(&self, h: &str) -> Option<Holding> {
+        self.disk.asked.fetch_add(1, SeqCst);
+        // not for ever: a test that failed ends too
+        for _ in 0..2_000 {
+            if !self.disk.held.load(SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let all = self.all.lock().unwrap();
         all.iter().find(|t| t.h == h).cloned()
     }
     fn list(&self, old: Duration) -> BoxFut<'_, Arc<List>> {
         Box::pin(async move {
+            while self.disk.held.load(SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             let net = self.net.upgrade().unwrap();
             let was = net.share.within(old);
-            was.unwrap_or_else(|| net.share.list(self.all.lock().unwrap().clone()))
+            was.unwrap_or_else(|| net.share.list(|| self.all.lock().unwrap().clone()))
         })
     }
-    fn room(&self, _: usize) -> BoxFut<'_, ()> {
+    fn room(&self, bytes: usize) -> BoxFut<'_, ()> {
+        self.disk.room.fetch_add(bytes, SeqCst);
         Box::pin(async {})
     }
 }
 
 struct Out {
+    disk: Arc<Disk>,
     k: Kit,
     all: Arc<Mutex<Vec<Holding>>>,
 }
@@ -72,9 +105,10 @@ impl Out {
     async fn new(sizes: &[usize]) -> Out {
         let k = Kit::on().await;
         let all = Arc::new(Mutex::new(vec![album(&k, A, sizes)]));
-        let o = Out { k, all };
+        let disk = Arc::default();
+        let o = Out { disk, k, all };
         o.name(json!({ "0": "01 First", "1": "02 Second", "2": "03 Third" }));
-        open(&o.k.net, &o.all);
+        open(&o.k.net, &o.all, &o.disk);
         o.k.net.set_share(0, true).await.unwrap();
         let n = sizes.len().min(3) as u64;
         until("told", || o.shares() == Some((n, 1))).await;
@@ -167,12 +201,22 @@ impl Out {
     fn shelf(&self) -> Shelf {
         Shelf::new(&self.k.net, 0)
     }
+
+    /// All that others see, whoever asks.
+    async fn list(&self) -> Vec<Offered> {
+        self.k.later(1000);
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let who = he(&format!("reader {}", N.fetch_add(1, SeqCst)));
+        let l = self.shelf().list(&who, None).await;
+        l.unwrap().now().await
+    }
 }
 
-fn open(net: &Arc<Net>, all: &Arc<Mutex<Vec<Holding>>>) {
+fn open(net: &Arc<Net>, all: &Arc<Mutex<Vec<Holding>>>, disk: &Arc<Disk>) {
     net.sends.open(Arc::new(Music {
         net: Arc::downgrade(net),
         all: all.clone(),
+        disk: disk.clone(),
     }));
 }
 
@@ -227,6 +271,7 @@ async fn others_find_list_and_fetch_what_is_shared() {
         "found",
     );
     assert_eq!(v.await["files"].as_array().unwrap().len(), 3);
+    o.k.later(1000);
     for folder in ["Music", "Music\\Example Artist", "", ".."] {
         let v = o.said(list(json!(folder)), "found").await;
         assert_eq!(v["files"], json!([]), "{folder}");
@@ -288,7 +333,7 @@ async fn the_names_of_the_list_before_hold_for_ten_minutes_and_none_older() {
     let name = |t: &str| FIRST.replace("01 First", t);
     let renamed = async |t: &str| {
         o.name(json!({ "0": t }));
-        let l = o.shelf().list(None).await;
+        let l = o.list().await;
         assert_eq!(l[0].name, name(t));
     };
     renamed("Second name").await;
@@ -383,7 +428,7 @@ async fn it_is_asked_again_when_the_turn_comes() {
     assert_eq!(t.send(0).await.err(), Some(Deny::NotShared));
     let no = o.shelf().ask(he("one"), FIRST.as_bytes()).await;
     assert_eq!(no.err(), Some(Deny::NotShared));
-    assert!(o.shelf().list(None).await.is_empty());
+    assert!(o.shelf().list(&he("x"), None).await.unwrap().is_empty());
     assert!(o.shelf().find("example", &[]).await.is_empty());
     assert_eq!(o.shelf().counts(), (0, 0));
 }
@@ -435,7 +480,7 @@ async fn the_line_is_no_longer_than_its_limits_and_a_repeated_wish_keeps_its_pla
         .map(|i| (i.to_string(), json!(format!("n{i}"))))
         .collect();
     o.name(Value::Object(titles));
-    o.shelf().list(None).await;
+    o.list().await;
     let s = o.shelf();
     let name = |i: usize| FIRST.replace("01 First", &format!("n{i}"));
     let ask = async |who: &str, i: usize| s.ask(he(who), name(i).as_bytes()).await;
@@ -462,7 +507,13 @@ async fn the_line_is_no_longer_than_its_limits_and_a_repeated_wish_keeps_its_pla
     let up = o.k.net.json()["networks"][0]["uploads"].clone();
     assert_eq!(up["waiting"], 100);
     assert_eq!(ask("g", 0).await.err(), Some(Deny::Full));
-    assert_eq!(ask("g", 99).await.err(), Some(Deny::NotShared));
+    // a full line says nothing of a name: one that is here and left out sounds like one that never was
+    let t = o.all.lock().unwrap()[0].clone();
+    o.k.net.share.set(&t, Some(29), false).unwrap();
+    for who in ["a", "g"] {
+        assert_eq!(ask(who, 29).await.err(), Some(Deny::NotShared));
+        assert_eq!(ask(who, 99).await.err(), Some(Deny::NotShared));
+    }
 
     // whose turn came and who does not come, and whoever does not ask again in half an hour
     o.k.later(90_000);
@@ -517,7 +568,7 @@ async fn what_is_on_its_way_ends_when_it_may_not_go_on() {
         o.cut(id).await;
         assert_eq!(o.refused("one", FIRST).await, "not-shared", "{what}");
         way(true).unwrap();
-        o.shelf().list(None).await;
+        o.list().await;
     }
     // the other song of the album goes on
     let id = o.going("one", FIRST).await;
@@ -555,7 +606,7 @@ async fn nothing_goes_on_when_sharing_the_sign_in_or_the_gate_ends() {
         assert_eq!(why == Deny::NotShared, what == "share");
         o.cut(id).await;
         let shelf = o.shelf();
-        assert!(shelf.list(None).await.is_empty() && shelf.counts() == (0, 0));
+        assert!(shelf.list(&he("x"), None).await.unwrap().is_empty() && shelf.counts() == (0, 0));
         assert!(shelf.ask(he("one"), SECOND.as_bytes()).await.is_err());
         // others see an empty list at once, and everything again after
         if what == "share" {
@@ -735,7 +786,7 @@ async fn two_networks_share_one_list_and_each_has_its_own_line() {
     let v = parse_names(v.as_object().unwrap()).unwrap();
     let may = |_: &str| Some((t.clone(), Own::of([])));
     net.share.name(v, may, |_| true).unwrap();
-    open(&net, &all);
+    open(&net, &all, &Arc::default());
     for n in 0..2 {
         net.turn(n, true);
         net.set_share(n, true).await.unwrap();
@@ -792,7 +843,7 @@ async fn an_item_that_is_sent_stays_until_the_owner_wants_it_gone() {
         fn list(&self, old: Duration) -> BoxFut<'_, Arc<List>> {
             let net = self.0.upgrade().unwrap();
             let was = net.share.within(old);
-            Box::pin(async move { was.unwrap_or_else(|| net.share.list(net.holdings())) })
+            Box::pin(async move { was.unwrap_or_else(|| net.share.list(|| net.holdings())) })
         }
         fn room(&self, _: usize) -> BoxFut<'_, ()> {
             Box::pin(async {})
@@ -805,7 +856,9 @@ async fn an_item_that_is_sent_stays_until_the_owner_wants_it_gone() {
     k.net.share.name(v, may, |_| true).unwrap();
     k.net.set_share(0, true).await.unwrap();
     let shelf = Shelf::new(&k.net, 0);
-    let name = shelf.list(None).await[0].name.clone();
+    let name = shelf.list(&he("x"), None).await.unwrap().now().await[0]
+        .name
+        .clone();
     let going = async || {
         k.fake.takes.send_replace(100_000);
         let id = k.fake.wants_file("one", &name, 0);
@@ -838,4 +891,242 @@ async fn an_item_that_is_sent_stays_until_the_owner_wants_it_gone() {
     assert!(k.fake.given(id).bytes.len() < BIG);
     let no = shelf.ask(he("one"), name.as_bytes()).await;
     assert_eq!(no.err(), Some(Deny::NotShared));
+}
+
+#[tokio::test]
+async fn a_list_is_as_old_as_what_was_collected_for_it() {
+    let o = Out::new(&[3_000]).await;
+    let share = &o.k.net.share;
+    let day = Duration::from_secs(86_400);
+    let l = share.list(|| {
+        let was = o.all.lock().unwrap().clone();
+        // the owner takes something back in between
+        share.changed();
+        was
+    });
+    assert_eq!(l.counts(), (1, 1));
+    assert!(share.within(day).is_none());
+    share.list(|| o.all.lock().unwrap().clone());
+    assert!(share.within(day).is_some());
+}
+
+/// A name that says who made it is not understood any more, at once.
+#[tokio::test]
+async fn no_old_name_tells_an_artist_who_is_hidden_now() {
+    let o = Out::new(&[3_000]).await;
+    let shown = |s: bool, title: &str| json!({ A: { "kind": "music", "artist": "Example Artist", "artistShown": s, "album": "Example Album", "year": 2001, "files": { "0": title } } });
+    o.named(shown(true, "New"));
+    assert!(!o.k.net.share.hid_somebody());
+    o.list().await;
+    assert!(is_file(&o.get("one", FIRST, 0).await, 0, 3_000, 0));
+    // what the route for names does
+    o.named(shown(false, "New"));
+    assert!(o.k.net.share.hid_somebody() && !o.k.net.share.hid_somebody());
+    o.k.net.sends.forget_names();
+    assert_eq!(o.shelf().counts(), (1, 1), "nobody is told of none");
+    for old in [FIRST, &FIRST.replace("01 First", "New")] {
+        assert_eq!(o.refused("one", old).await, "not-shared");
+    }
+    let l = o.list().await;
+    assert!(!l[0].name.contains("Example Artist"));
+    assert!(is_file(&o.get("one", &l[0].name, 0).await, 0, 3_000, 0));
+    // a title alone hides nobody more
+    o.named(shown(false, "Newer"));
+    assert!(!o.k.net.share.hid_somebody());
+}
+
+/// They were looked up, and are written only now.
+#[tokio::test]
+async fn names_are_asked_for_again_just_before_they_go_out() {
+    let o = Out::new(&[3_000, 4_000]).await;
+    let (s, t) = (o.shelf(), o.all.lock().unwrap()[0].clone());
+    let names = async || {
+        o.k.later(1000);
+        let found = s.find("example", &[]).await;
+        let listed = s.list(&he("one"), None).await.unwrap();
+        assert!(!found.is_empty() && !listed.is_empty());
+        (found, listed)
+    };
+    let (found, listed) = names().await;
+    assert_eq!((found.now().await.len(), listed.now().await.len()), (2, 2));
+    let (found, listed) = names().await;
+    o.k.net.share.set(&t, Some(0), false).unwrap();
+    for l in [found.now().await, listed.now().await] {
+        let l: Vec<&str> = l.iter().map(|o| &o.name[..]).collect();
+        assert_eq!(l, [SECOND]);
+    }
+    let (found, listed) = names().await;
+    o.k.net.set_share(0, false).await.unwrap();
+    assert!(found.now().await.is_empty() && listed.now().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_same_wish_again_joins_the_look_that_is_under_way() {
+    let o = Out::new(&[3_000, 4_000]).await;
+    let ask = |who: &str, name: &str| {
+        let (s, who, name) = (o.shelf(), he(who), name.to_string());
+        tokio::spawn(async move { s.ask(who, name.as_bytes()).await })
+    };
+    o.disk.hold(true);
+    let was = o.disk.asked();
+    let first = ask("one", FIRST);
+    some().await;
+    let more = [ask("one", FIRST), ask("one", FIRST)];
+    // his other wish waits for the first, and somebody else's does not
+    let other = ask("one", SECOND);
+    some().await;
+    assert_eq!(o.disk.asked() - was, 1);
+    let two = ask("two", FIRST);
+    some().await;
+    assert_eq!(o.disk.asked() - was, 2);
+    o.disk.hold(false);
+    let first = first.await.unwrap().unwrap();
+    let mut good = 0;
+    for t in more {
+        good += usize::from(t.await.unwrap().unwrap().turn().await.is_ok());
+    }
+    assert_eq!(first.turn().await, Err(Deny::Late));
+    assert!(good >= 1);
+    other.await.unwrap().unwrap();
+    two.await.unwrap().unwrap();
+    assert_eq!(o.disk.asked() - was, 3, "one look for each wish");
+}
+
+#[tokio::test]
+async fn nobody_asks_or_lists_without_end_and_that_answer_says_nothing_of_a_name() {
+    let o = Out::new(&[3_000]).await;
+    let s = o.shelf();
+    let from = |name: &str| Taker {
+        name: name.into(),
+        ip: Some([203, 0, 113, 1].into()),
+    };
+    let ask = async |who: &str, name: &str| s.ask(from(who), name.as_bytes()).await.err();
+    for _ in 0..120 {
+        assert_eq!(ask("one", "none").await, Some(Deny::NotShared));
+    }
+    // also under another name from there
+    for who in ["one", "two"] {
+        for name in ["none", FIRST] {
+            assert_eq!(ask(who, name).await, Some(Deny::TooMany));
+        }
+    }
+    let r = s.ask(he("three"), FIRST.as_bytes()).await;
+    assert!(r.is_ok());
+    o.k.later(60_000);
+    assert_eq!(ask("one", FIRST).await, None);
+
+    let list = async |who: Taker| s.list(&who, None).await.err();
+    for n in 0..20 {
+        if n % 5 == 0 {
+            o.k.later(1000);
+        }
+        assert_eq!(list(from("one")).await, None);
+    }
+    o.k.later(1000);
+    assert_eq!(list(from("two")).await, Some(Deny::TooMany));
+    // and five a second for all of them
+    for n in 0..5 {
+        assert_eq!(list(he(&n.to_string())).await, None);
+    }
+    assert_eq!(list(he("six")).await, Some(Deny::TooMany));
+}
+
+#[tokio::test]
+async fn on_a_slow_disk_the_regular_look_runs_once() {
+    let o = Out::new(&[3_000]).await;
+    let t = o.shelf().ask(he("one"), FIRST.as_bytes()).await.unwrap();
+    o.k.later(5_000);
+    some().await;
+    let was = o.disk.asked();
+    o.disk.hold(true);
+    for _ in 0..4 {
+        o.k.later(5_000);
+        some().await;
+    }
+    let n = o.disk.asked() - was;
+    o.disk.hold(false);
+    assert_eq!(n, 1);
+    some().await;
+    o.now(|t| t.private = true);
+    o.k.later(5_000);
+    until("seen", || t.place() == 0 && !o.k.net.sends.wanted(A)).await;
+}
+
+/// He asked while it was on, and got into the line when it was off.
+#[tokio::test]
+async fn a_wish_that_comes_in_after_the_switch_is_refused() {
+    let o = Out::new(&[3_000]).await;
+    o.k.net.sends.forget_names();
+    o.disk.hold(true);
+    let s = o.shelf();
+    let late = tokio::spawn(async move { s.ask(he("one"), FIRST.as_bytes()).await });
+    some().await;
+    o.k.net.set_share(0, false).await.unwrap();
+    o.disk.hold(false);
+    assert_eq!(late.await.unwrap().err(), Some(Deny::NotShared));
+}
+
+#[tokio::test]
+async fn both_limits_hold_and_a_move_does_not_wait_for_ever() {
+    let o = Out::new(&[300_000]).await;
+    for limit in [0, 1 << 30] {
+        o.k.net.set_up(0, None, Some(limit));
+        o.disk.room.store(0, SeqCst);
+        assert!(is_file(&o.get("one", FIRST, 0).await, 0, 300_000, 0));
+        assert_eq!(o.disk.room.load(SeqCst), 300_000, "{limit}");
+    }
+    let sends = &o.k.net.sends;
+    until("over", || !sends.going(A)).await;
+    assert!(!sends.move_waits(A, 0));
+    let send = async || {
+        let t = o.shelf().ask(he("one"), FIRST.as_bytes()).await.unwrap();
+        t.send(0).await.unwrap()
+    };
+    let out = send().await;
+    let half = 30 * 60_000;
+    assert!(sends.move_waits(A, 5) && sends.move_waits(A, half + 4));
+    assert!(sends.going(A));
+    // one after the other keeps it no longer
+    drop(out);
+    let _out = send().await;
+    assert!(!sends.move_waits(A, half + 5) && !sends.going(A));
+    // another move later waits anew
+    let _out = send().await;
+    assert!(sends.move_waits(A, half + 6));
+}
+
+#[test]
+fn who_takes_little_is_given_up_sooner_while_others_wait() {
+    let goes = |bytes: u64, others: bool| {
+        let mut he = Patience::default();
+        for _ in 0..60 {
+            if he.left() == 0 {
+                return false;
+            }
+            he.took(bytes, 10_000, others);
+        }
+        true
+    };
+    // in ten seconds each: 64 KiB and 512 KiB are due in two minutes
+    assert!(goes(6_000, false) && !goes(5_000, false));
+    assert!(goes(44_000, true) && !goes(43_000, true));
+}
+
+/// The page asks for the numbers at midnight, and then the same person fetches once more.
+#[test]
+fn people_are_counted_anew_on_another_day_and_in_another_week() {
+    let s = Sends::new(vec![Up::default()]);
+    let at = |day: u64| day * 86_400 + 1;
+    let gets = |day: u64| {
+        s.uploads(0, 0, at(day));
+        s.count(0, &he("one"), 0, at(day));
+        s.count(0, &he("ONE"), 0, at(day));
+        let v = s.uploads(0, 0, at(day));
+        [&v["today"], &v["week"]]
+            .map(|v| (v["songs"].as_u64().unwrap(), v["people"].as_u64().unwrap()))
+    };
+    // day 4 was a Monday
+    assert_eq!(gets(4), [(2, 1), (2, 1)]);
+    assert_eq!(gets(5), [(2, 1), (4, 1)]);
+    assert_eq!(gets(11), [(2, 1), (2, 1)]);
 }
