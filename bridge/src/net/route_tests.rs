@@ -821,6 +821,25 @@ async fn every_message_of_the_events_has_the_networks() {
     assert!(!text.contains("example-word"), "never the password");
 }
 
+/// The address may be the owner's own: a page elsewhere, and what every page is told all the time, do not have it.
+#[tokio::test(flavor = "multi_thread")]
+async fn where_the_network_sees_us_is_told_on_this_computer_alone() {
+    let b = Bridge::on().await;
+    until("said", || {
+        !b.app.net.json_here()["networks"][0]["seenAt"].is_null()
+    })
+    .await;
+    let here = b.own("GET", "/net", "").await.json();
+    let want = json!({ "ip": "203.0.113.9", "public": false });
+    assert_eq!(here["networks"][0]["seenAt"], want);
+    for path in ["/net", "/net/drivers"] {
+        assert!(!b.get(path).await.text().contains("203.0.113.9"), "{path}");
+    }
+    assert!(!b.app.net.json().to_string().contains("203.0.113.9"));
+    b.app.net.turn(0, false);
+    assert!(b.app.net.json_here()["networks"][0]["seenAt"].is_null());
+}
+
 const TYPED: &str = r#"{"kind":"own","share":false,"user":"example-typed","pass":"a-typed-word"}"#;
 
 #[tokio::test(flavor = "multi_thread")]

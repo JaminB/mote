@@ -408,6 +408,7 @@ impl Net {
         let ready = |st: &State, n| self.state_word(n, &st.nets[n], open).0 == "ready";
         let nets: Vec<usize> = (0..self.count())
             .filter(|n| self.finds(*n) && st.nets[*n].who.search && ready(st, *n))
+            .filter(|n| self.slots[*n].driver.may_look())
             .collect();
         if nets.is_empty() {
             return;
@@ -792,9 +793,13 @@ impl Net {
 
 #[cfg(test)]
 mod tests {
+    use super::super::driver::Login;
+    use super::super::drivers::example::Example;
+    use super::super::layer::{Places, Slot};
     use super::super::tests::*;
     use super::*;
     use crate::testnet::flac;
+    use std::sync::atomic::Ordering;
 
     fn goal(k: &Kit, l: &Value, title: &str) -> Goal {
         let want =
@@ -944,6 +949,45 @@ mod tests {
         k.net.seek(&mut k.net.st(), true, &around);
         assert!(k.net.st().seeks.run.is_some() && !due());
         drop(r);
+    }
+
+    /// A network that says when it may be asked again.
+    #[tokio::test]
+    async fn what_nobody_pressed_for_waits_until_the_network_may_be_asked() {
+        let mut k = Kit::on().await;
+        k.beat.abort();
+        k.net.stop();
+        let driver = Example::new(k.fake.addr);
+        let slot = Slot {
+            driver: driver.clone(),
+            login: Some(Login::new("example-owner", "example-word")),
+        };
+        let places = Places {
+            cache: k.dir.join("cache"),
+            keep: k.dir.join("keep"),
+            data: Some(k.dir.join("data")),
+        };
+        driver.rests.store(true, Ordering::Relaxed);
+        k.net = Net::new(vec![slot], k.gate.clone(), places).searchable();
+        k.beat = beating(&k.net, &k.starved);
+        k.net.turn(0, true);
+        k.state("ready").await;
+        let want =
+            json!({ "artist": "Example Artist", "title": "First", "duration": 10, "q": "full" });
+        let l = k.net.look_for(0, None, Want::parse(&want), u64::MAX);
+        l.await.unwrap();
+        // the owner's own search does not wait
+        k.find("first").await;
+        some().await;
+        let itself = || {
+            let all = k.fake.asked.lock().unwrap();
+            let all = all.iter().filter(|v| v["do"] == "search");
+            all.map(|v| v["itself"] == true).collect::<Vec<_>>()
+        };
+        assert_eq!(itself(), [false]);
+        assert!(k.net.st().nets[0].who.looking[0].due(unix()), "not lost");
+        driver.rests.store(false, Ordering::Relaxed);
+        until("searched", || itself() == [false, true]).await;
     }
 
     /// A copy that was just bound and waits, and a file that is only played: neither has failed.

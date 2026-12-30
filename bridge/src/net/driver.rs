@@ -107,6 +107,8 @@ pub struct Query {
     pub text: String,
     /// Only sound files are wanted. The layer drops others anyway.
     pub audio: bool,
+    /// Nobody pressed for it: the bridge looks for a copy by itself, or once more for what the owner keeps looking for.
+    pub itself: bool,
 }
 
 /// Where to look: a folder of a source, a source, or the network's own top.
@@ -212,6 +214,11 @@ pub trait Driver: Send + Sync + 'static {
 
     fn search(&self, _q: &Query, _out: Rows<Found>) -> BoxFut<'_, Result<(), NetErr>> {
         Box::pin(async { Err(NetErr::Refused) })
+    }
+
+    /// May a search that nobody pressed for (`Query::itself`) go out now? Until then it waits, and none is lost.
+    fn may_look(&self) -> bool {
+        true
     }
 
     fn browse(&self, at: &Place, out: Rows<Entry>) -> BoxFut<'_, Result<(), NetErr>>;

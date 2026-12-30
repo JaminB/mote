@@ -653,6 +653,7 @@ async fn what_goes_out_ends_when_another_copy_takes_its_place() {
         let who = Taker {
             name: "one".into(),
             ip: None,
+            first: false,
         };
         let t = shelf.ask(who, name.as_bytes()).await?;
         t.send(0).await

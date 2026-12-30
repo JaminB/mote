@@ -58,6 +58,8 @@ pub const SLOTS: usize = 2;
 pub struct Taker {
     pub name: String,
     pub ip: Option<IpAddr>,
+    /// He goes before those who are not, as the network has it for some people.
+    pub first: bool,
 }
 
 impl Taker {
@@ -355,10 +357,10 @@ struct Line {
 }
 
 impl Line {
-    /// Those who wait at one network, the next one first: each person's first wish by its time, then each one's second. Who gets
-    /// something now is behind all of them.
+    /// Those who wait at one network, the next one first: whoever goes `first` there, then each person's first wish by its time, then
+    /// each one's second. Who gets something now is behind all of them.
     fn order(&self, n: usize) -> Vec<usize> {
-        let mut all: Vec<(usize, u64, usize)> = Vec::new();
+        let mut all: Vec<(bool, usize, u64, usize)> = Vec::new();
         let here = |e: &&Entry| e.n == n;
         for (at, e) in self
             .all
@@ -369,10 +371,10 @@ impl Line {
             let before = self.all[..at].iter().filter(here);
             let served = self.all[at..].iter().filter(here).filter(|x| !x.waits());
             let round = before.chain(served).filter(|x| x.who.same(&e.who)).count();
-            all.push((round, e.since, at));
+            all.push((!e.who.first, round, e.since, at));
         }
         all.sort_unstable();
-        all.into_iter().map(|x| x.2).collect()
+        all.into_iter().map(|x| x.3).collect()
     }
 
     /// Gives the free places to those who are next, and tells the others where they are.
@@ -1087,8 +1089,9 @@ impl Shelf {
             }
             let its = Its::new(at, now);
             let old = std::mem::replace(&mut e.its, its.clone());
-            (e.uid, e.asked) = (uid, now);
+            (e.uid, e.asked, e.who.first) = (uid, now, who.first);
             old.cut(Deny::Late, false);
+            l.advance(now);
             return Ok(Stand::Again(Ticket(place(&its))));
         }
         let its = Its::new(Stage::Looks, now);
@@ -1227,6 +1230,13 @@ impl Ticket {
             Stage::Line(n) => n,
             _ => 0,
         }
+    }
+
+    /// Of the whole file, as it was when he asked. `Outgoing::size` is what goes out.
+    pub fn size(&self) -> u64 {
+        let l = self.0.net.sends.line();
+        let e = l.all.iter().find(|e| e.uid == self.0.uid);
+        e.map_or(0, |e| e.size)
     }
 
     /// Until his turn comes. He has 90 seconds then to take it (`send`).

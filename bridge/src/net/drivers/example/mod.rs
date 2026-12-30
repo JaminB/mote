@@ -84,6 +84,9 @@ pub struct Example {
     server: SocketAddr,
     gate: Mutex<Option<NetGate>>,
     shelf: Mutex<Option<Shelf>>,
+    /// Nothing is to be searched for there now that nobody pressed for.
+    #[cfg(test)]
+    pub rests: std::sync::atomic::AtomicBool,
 }
 
 type Lines = BufReader<Link>;
@@ -129,6 +132,7 @@ impl Want {
         Taker {
             name: self.word("who"),
             ip: self.word("from").parse().ok(),
+            first: self.what["first"] == true,
         }
     }
 
@@ -274,6 +278,8 @@ impl Example {
             server,
             gate,
             shelf: Mutex::default(),
+            #[cfg(test)]
+            rests: Default::default(),
         })
     }
 
@@ -394,7 +400,7 @@ impl Driver for Example {
     }
 
     fn search(&self, q: &Query, out: Rows<Found>) -> BoxFut<'_, Result<(), NetErr>> {
-        let ask = json!({ "do": "search", "text": q.text, "audio": q.audio });
+        let ask = json!({ "do": "search", "text": q.text, "audio": q.audio, "itself": q.itself });
         Box::pin(async move {
             let link = self.gate()?.server(&Dest::Here(self.server)).await?;
             let mut r = say(link, ask).await?;
@@ -406,6 +412,11 @@ impl Driver for Example {
             }
             Ok(())
         })
+    }
+
+    #[cfg(test)]
+    fn may_look(&self) -> bool {
+        !self.rests.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn browse(&self, at: &Place, out: Rows<Entry>) -> BoxFut<'_, Result<(), NetErr>> {

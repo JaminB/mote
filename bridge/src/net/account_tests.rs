@@ -477,6 +477,9 @@ async fn a_server_that_says_nothing_is_given_up() {
         .script(|s| (s.never_answers, s.no_hello) = (false, Some(("full", 1))));
     k.net.at_once(0);
     until("full", || now(&k)["why"] == "full").await;
+    // it may be too many of one address: nobody is quick to try that again
+    let at = now(&k)["retryAt"].as_u64().unwrap();
+    assert!(at >= now(&k)["since"].as_u64().unwrap() + 300, "{at}");
     k.fake.script(|s| s.never_answers = true);
     for n in 6..=7 {
         k.net.at_once(0);
@@ -725,7 +728,7 @@ async fn a_clock_that_is_set_back_does_not_hold_up_the_next_try() {
     assert!((863_990..=864_010).contains(&(at - then)), "{at} {then}");
     some().await;
     assert_eq!(hellos(&k).len(), 1, "nor does it come sooner");
-    k.later(15_000);
+    k.later(300_000);
     k.state("ready").await;
     assert_eq!(hellos(&k).len(), 2);
 }
