@@ -64,7 +64,7 @@ describe('the sentences', () => {
       operatorSees: { seen: { ...EXAMPLE.seen, operator: [] } }, othersSee: { seen: { ...EXAMPLE.seen, others: ['name', 'address', 'searches'] } }, shareNow: { can: [], shares: [] }, unused: { unusedNameDays: null }, wayReads: { clearData: false }, elsewhere: { onePlace: false }, looked: { listSeen: false }, offered: { checks: true }, foundProxy: { clearLogin: false }
     }
     for (const [id, not] of Object.entries(flip)) { expect(at(EXAMPLE, id), id).toBe(true); expect(at({ ...EXAMPLE, ...not }, id), id).toBe(false) }
-    const reverse = { checked: { checks: true }, madeUp: { madeUpNames: 'against' }, shareOpen: { account: 'none' }, more: { more: true } }
+    const reverse = { checked: { checks: true }, madeUp: { madeUpNames: 'against' }, shareOpen: { account: 'none' }, more: { more: true }, made: { makesName: true } }
     for (const [id, yes] of Object.entries(reverse)) { expect(at(EXAMPLE, id), id).toBe(false); expect(at({ ...EXAMPLE, ...yes }, id), id).toBe(true) }
     expect(Object.keys({ ...flip, ...reverse, budget: 1 }).sort()).toEqual(SENTENCES.map(s => s.id).sort()) // none without a case here
   })

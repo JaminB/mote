@@ -519,15 +519,15 @@ js/playlists.js one playlist: every change to it, limits, cleaning a stranger's 
 js/netitem.js   library items that are no torrent (`nw`): what an item is fetched as, why one cannot be fetched (tested; also over the
                 library of 0.10.2, `test/old-page.js`)
 js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), every sentence made from them, a manifest's
-                networks in the dialog, which networks appear, a network's last plugin leaving, those left on at a bridge that did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
+                networks in the dialog, which networks appear, when a search carries `first` (`firstWord`), a network's last plugin leaving, those left on at a bridge that did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
 js/netsettings.js  networks in the settings: a row for each that appears (`netRow`), the sign-in's three kinds of account and its request's body, a sent sign-in's outcome (`since` tells
-                it from the account before), the bridge's refusals in words and what leads on from each, the account's sheet, the one mark in the header. app.js draws it (`NS`, `netSection`, `netSignIn`, `netAccount`). A password is in the field, the
+                it from the account before), the one notice after the first song where the bridge makes the name (`firstDue`), the bridge's refusals in words and what leads on from each, the account's sheet, the one mark in the header. app.js draws it (`NS`, `netSection`, `netSignIn`, `netAccount`). A password is in the field, the
                 request's body and the element that shows it, and nowhere else (tested)
 js/sharing.js   what I share: the names the bridge is told of the library's music (`namesOf`, `nameCalls`), the list by artist and album with the reason
                 beside each (`shareList`), the calls for leaving out and sharing again (`callsFor`, `backTries`), how it stands (`headOf`). app.js draws it (`SH`, `shareView`) (tested)
 js/copies.js    the rows of a network search as albums and songs: which copy is which person's, its quality from the file's own facts, the order
                 they are picked in, the words for why (pure) (tested)
-js/netsearch.js  the owner's search over the networks: asked only at a press, stop, the words of each state, the page of a find, the
+js/netsearch.js  the owner's search over the networks: asked only at a press, or from the music page where the bridge makes the name at the first search, stop, the words of each state, the page of a find, the
                 fetch of a copy; over given functions (tested with `test/network-bridge.js`)
 js/netsearch-view.js  draws it: the "from networks" section of the search and the page of an album or song, names as text (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,

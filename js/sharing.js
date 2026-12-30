@@ -270,6 +270,7 @@ export function headOf (nets, list, { alive = true, gate = null, own = false } =
   if (on.some(n => n.now.state === 'stopped')) return say('stopped', `${stoppedWords(gate)} Nobody can see or fetch your music now.`, stop)
   if (on.some(n => n.now.state === 'connecting')) return say('waits', `Your list is on no network yet: ${names(on)} is not connected.`, stop)
   const inThere = can.filter(n => n.now.on && (n.now.account || n.facts?.account === 'none'))
+  if (!inThere.length && can.every(n => n.facts?.makesName && n.now.why === 'first-search')) return say('out', `Your list is on no network. ${names(can)} connects at your first search for music.`)
   if (!inThere.length) return say('out', `Your list is on no network. You are not signed in to ${names(can)}.`)
   return on.length
     ? say('waits', `Your list is on no network yet: ${names(on)} did not take the sign-in.`, stop)

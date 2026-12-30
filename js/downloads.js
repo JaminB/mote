@@ -13,6 +13,7 @@ const WHYS = new Set(['watching', 'keep', 'warm', 'peek'])
 const STATUSES = new Set(['fetching', 'paused', 'waiting'])
 // a file from a network (an item with `net`) has these too, and `place` in a line, and may say why it failed
 const NET_STATUSES = new Set([...STATUSES, 'queued', 'asking', 'stopped', 'failed'])
+export const ONLY_SHARERS = { text: 'Some people there give only to those who share.', link: 'what I would share' }
 export const NET_WHYS = {
   offline: 'whoever has it is not there now',
   refused: 'it is not given to you now',
@@ -128,11 +129,12 @@ const nameOf = p => p.split('/').pop() || p
 const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th')
 
 // "arriving", "in line" or the reason, for a file from a network
-function netFileText (f, stopped) {
+function netFileText (f, stopped, person) {
   const got = `${pct(f.have, f.length)}% · ${ofBytes(f.have, f.length)}`
   if (f.status === 'paused') return 'paused'
   if (stopped || f.status === 'stopped') return `stopped · ${got}${stopped ? ' · ' + stopped : ''}`
   if (f.status === 'failed') {
+    if (person && f.why === 'refused') return 'Refused by that person.'
     const why = Object.hasOwn(NET_WHYS, f.why) ? NET_WHYS[f.why] : 'it could not be fetched'
     return `${why[0].toUpperCase()}${why.slice(1)}.${NET_ENDED.has(f.why) ? '' : ' Mote tries again later.'}`
   }
@@ -143,11 +145,12 @@ function netFileText (f, stopped) {
   return ['arriving', got, f.down > 0 ? fmtSpeed(f.down) : '', e].filter(Boolean).join(' · ')
 }
 
-function groupOf (it, title, motes, stopped, asked, netName) {
+function groupOf (it, title, motes, stopped, asked, netName, netRefused) {
   const name = it.name || title?.(it.infoHash) || it.infoHash.slice(0, 12)
   if (it.state === 'resolving') {
     return { key: 't:' + it.infoHash, hash: it.infoHash, name, line: `${asked ? asked + ' · ' : ''}${whyWord('metadata')} · ${stopped || it.since + ' s'}`, action: null, label: '', more: '', files: [] }
   }
+  const refused = it.net ? netRefused?.(it.net) : null
   const files = it.files.map(f => {
     const op = f.why === 'peek' ? null : f.status === 'paused' ? 'resume' : 'pause'
     return {
@@ -155,7 +158,8 @@ function groupOf (it, title, motes, stopped, asked, netName) {
       idx: f.index,
       name: nameOf(f.path),
       why: it.net ? '' : whyWord(f.why), // a network's file says where it stands instead
-      text: it.net ? netFileText(f, stopped) : fileText(f, stopped),
+      text: it.net ? netFileText(f, stopped, !!refused) : fileText(f, stopped),
+      ...(refused?.sharers && f.status === 'failed' && f.why === 'refused' && !stopped && { only: true }),
       fraction: f.length ? f.have / f.length : 1,
       action: op && actionKey(op, it.infoHash, f.index),
       label: op || ''
@@ -189,10 +193,11 @@ function groupOf (it, title, motes, stopped, asked, netName) {
  * as a peer, and is named while it gives pieces. closed: why the bridge lets no torrent out at all ({ word, text, own: the owner
  * stopped it }, gate.js closedNow) or null: pause and resume of a file stay, and none of them lifts it.
  * asked(hash): whom it is fetched for (wants.js forWhom), or ''. netName(id): a network's name, said only while there are several.
+ * netRefused(id): for a network of persons where Mote makes the name, { sharers: some give only to those who share, and nothing is shared }.
  */
-export function panelModel (snap, { title, motes, closed = null, asked, netName } = {}) {
+export function panelModel (snap, { title, motes, closed = null, asked, netName, netRefused } = {}) {
   if (!snap) return null
-  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title, motes, closed?.word, asked?.(it.infoHash), netName))
+  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title, motes, closed?.word, asked?.(it.infoHash), netName, netRefused))
   const fetching = snap.items.some(it => it.state === 'resolving' || it.files.some(f => f.status !== 'paused' && f.why !== 'peek'))
   const rest = snap.items.length - groups.length
   return {

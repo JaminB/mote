@@ -666,6 +666,10 @@ export const networks = {
   name: id => pcall(`/net/${id}/account/name`, { method: 'POST' }),
   show: id => pcall(`/net/${id}/account/show`, { method: 'POST' }),
   again: id => pcall(`/net/${id}/signin`, { method: 'POST' }),
+  // the last plugin for it left, where Mote makes the name: disconnected, and not turned off by the owner
+  left: id => pcall(`/net/${id}`, jbody('PUT', { on: false, left: true })),
+  // the owner was asked about sharing there, once and for good
+  asked: id => pcall(`/net/${id}`, jbody('PUT', { asked: true })),
   // what is offered there (js/netsettings.js); the sum contacts nobody
   share: (id, on) => pcall(`/net/${id}`, jbody('PUT', { share: on })),
   sum: id => pcall(`/net/${id}/shared/summary`),

@@ -17,13 +17,13 @@ function h (tag, props, ...kids) {
 }
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
 
-function sheet ({ id = 'example', before = null, get = null, on = null, older = new Map() } = {}) {
+function sheet ({ id = 'example', before = null, get = null, on = null, older = new Map(), example = EXAMPLE } = {}) {
   const b = on || createNetworkBridge()
   if (!on) b.accounts.clear()
   if (before) b.accounts.set('example', before)
   if (!on) { b.turn('example', before ? 'ready' : 'off'); b.turn('shelf', 'off'); b.accept = 'connecting' }
   let states = readNets(b.net()); let now = null; let page = null
-  const list = () => netsOf(PLUGIN, { drivers: [EXAMPLE, SHELF], states })
+  const list = () => netsOf(PLUGIN, { drivers: [example, SHELF], states })
   const deps = {
     h, signInModel, beginWith, olderOf, loginBody, outcomeOf, netError, sumWords,
     NETSET_TEXT: T,
@@ -56,6 +56,13 @@ function sheet ({ id = 'example', before = null, get = null, on = null, older = 
 const own = async (s, user = 'example-typed') => { await s.choose('own'); s.field('net-user').value = user; s.field('net-pass').value = 'hidden-word' }
 
 describe('the sign-in sheet, pressed', () => {
+  it('has one kind where Mote makes the name: your own account, nothing shared until the tick says so', async () => {
+    const s = sheet({ example: { ...EXAMPLE, makesName: true } }); await tick()
+    expect(s.box.querySelector('[name=net-kind]')).toBeFalsy()
+    s.field('net-user').value = 'mine'; s.field('net-pass').value = 'word'
+    await s.press(T.signInNot)
+    expect(s.puts()).toEqual([{ kind: 'own', share: false, user: 'mine', pass: '' }]) // the word is wiped once sent
+  })
   it('while it is asked no other kind can be marked, and what is marked is what the next press sends', async () => {
     const s = sheet(); await tick()
     await s.choose('fresh'); await s.press(T.signInShare)

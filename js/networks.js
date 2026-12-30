@@ -18,8 +18,10 @@ const listOf = all => v => Array.isArray(v) && v.every(x => all.includes(x)) && 
 const count = v => Number.isSafeInteger(v) && v >= 0
 const orNull = ok => v => v === null || ok(v)
 const shaped = shape => Object.assign(v => isObj(v) && Object.entries(shape).every(([k, ok]) => ok(v[k])), { shape })
+// a fact a bridge may leave out: left out it reads as no. makesName: the bridge makes the name itself at the first search
+const MAY = { makesName: bool }
 // a key this page has no words for, also one level down
-const hasMore = (v, shape) => Object.keys(v).some(k => !Object.hasOwn(shape, k) || (isObj(v[k]) && shape[k].shape && hasMore(v[k], shape[k].shape)))
+const hasMore = (v, shape) => Object.keys(v).some(k => !Object.hasOwn(shape, k) && !(shape === FACTS && Object.hasOwn(MAY, k)) || (Object.hasOwn(shape, k) && isObj(v[k]) && shape[k].shape && hasMore(v[k], shape[k].shape)))
 function httpsAddress (v) {
   if (!plainText(v, FACT_LIMITS.rules)) return false
   try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password } catch { return false }
@@ -64,8 +66,9 @@ const FACTS = {
  */
 export function factsOf (v) {
   if (!isObj(v) || !Object.entries(FACTS).every(([k, ok]) => ok(v[k]))) return null
+  if (Object.entries(MAY).some(([k, ok]) => v[k] !== undefined && !ok(v[k]))) return null
   if (v.shares.some(k => !v.kinds.includes(k)) || v.can.includes('share') !== v.shares.length > 0) return null
-  return { ...Object.fromEntries(Object.keys(FACTS).map(k => [k, v[k]])), name: v.name.trim(), ...(hasMore(v, FACTS) && { more: true }) }
+  return { ...Object.fromEntries(Object.keys(FACTS).map(k => [k, v[k]])), name: v.name.trim(), ...(v.makesName && { makesName: true }), ...(hasMore(v, FACTS) && { more: true }) }
 }
 /** The answer of GET /net/drivers, { drivers: [record] } -> the usable records, each id once. */
 export function driversOf (answer) {
@@ -77,7 +80,7 @@ const STATES = ['off', 'signed-out', 'connecting', 'ready', 'refused', 'stopped'
 export function statesOf (answer) {
   if (!Array.isArray(answer?.networks)) return null
   return answer.networks.filter(n => isObj(n) && typeof n.id === 'string' && NET_ID.test(n.id) && bool(n.on))
-    .map(n => ({ id: n.id, on: n.on, state: STATES.includes(n.state) ? n.state : 'unavailable', account: isObj(n.account), shares: n.on && n.share?.on === true }))
+    .map(n => ({ id: n.id, on: n.on, state: STATES.includes(n.state) ? n.state : 'unavailable', account: isObj(n.account), shares: n.on && n.share?.on === true, ...(typeof n.why === 'string' && /^[a-z-]{1,32}$/.test(n.why) && { why: n.why }) }))
 }
 
 /* ---- the sentences ---- */
@@ -105,7 +108,8 @@ export const SENTENCES = [
   { id: 'clearData', at: ['install'], when: f => f.clearData, say: () => 'Searches and files travel unencrypted: whoever carries your connection can read and change them.' },
   { id: 'unchecked', at: ['install'], when: f => !f.checks, say: () => 'Nothing can check that a file arrived unchanged.' },
   { id: 'checked', at: ['install'], when: f => f.checks, say: () => 'Files are checked when they arrive.' },
-  { id: 'share', at: ['install'], when: f => shares(f) && account(f), say: w => `Signing in there shares your kept and cached ${w.kinds}, unless you say no at the sign-in.` },
+  { id: 'share', at: ['install'], when: f => shares(f) && account(f) && !f.makesName, say: w => `Signing in there shares your kept and cached ${w.kinds}, unless you say no at the sign-in.` },
+  { id: 'made', at: ['install'], when: f => f.makesName === true && account(f), say: (w, f) => `At your first search for music Mote makes a name there, which goes there with this computer’s address (or your proxy’s or VPN’s) and what you search${shares(f) ? '; nothing of yours is shared until you say so' : ''}.` },
   { id: 'shareOpen', at: ['install'], when: f => shares(f) && !account(f), say: w => `Turning it on shares your kept and cached ${w.kinds} there, unless you say no then.` },
   { id: 'foreign', at: ['install'], when: f => f.foreign, say: w => `${w.name} is run by others. They have rules of their own${w.rules ? ` (${w.rules})` : ''} and can refuse Mote.` },
 
@@ -193,6 +197,12 @@ export function networkBlocks (manifest, { bridge = 'none', drivers = [], speaks
 }
 /** An installed plugin's networks in its row's list of access: "“Example”: search, fetch". */
 export const networkAccess = manifest => (manifest.networks || []).map(n => `${quoted(n.name)}: ${n.use.filter(u => USES.includes(u)).join(', ')}`)
+
+/**
+ * `first` of a search: the page's word that a plugin which is on declares this network, and how the owner asked ('typed' or
+ * 'pressed'). The bridge then makes a name there if it has none, so it goes only where all of this holds. -> how | undefined
+ */
+export const firstWord = (how, f, named, kind) => how && f?.makesName && named && kind === 'audio' ? how : undefined
 
 /* ---- which networks there are for this page ---- */
 
@@ -286,7 +296,7 @@ export function partingOf (last, { drivers = [], states = null, speaks = [] } = 
     lines: there.map(n => {
       const does = !n.s
         ? 'This page could not read the bridge’s answer about it, so it may still be on there. Mote asks the bridge to turn it off.'
-        : n.s.on && `Mote ${n.s.account ? 'signs out there' : 'turns it off'}, for your other browsers too${n.f && !shares(n.f) ? '' : ', and stops sharing with it'}.`
+        : n.s.on && `Mote ${n.f?.makesName ? 'disconnects from it' : n.s.account ? 'signs out there' : 'turns it off'}, for your other browsers too${n.f && !shares(n.f) ? '' : ', and stops sharing with it'}.`
       return [update ? `This version no longer uses ${n.name}, and no other plugin that is on in this browser does.` : `This is the last plugin for ${n.name} in this browser.`, does, 'What has arrived stays in your library.'].filter(Boolean).join(' ')
     }),
     names: Object.fromEntries(there.map(n => [n.id, n.name])),

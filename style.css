@@ -888,6 +888,10 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .askbar.over { top: 72px; right: var(--s5); }
 .askcard { background: var(--raised); border: 1px solid var(--ctl); border-top: 2px solid var(--accent); border-radius: var(--r); padding: var(--s4); text-align: left; }
 .askcard p { margin: 0; }
+.firstcard { position: relative; background: var(--raised); border: 1px solid var(--ctl); border-top: 2px solid var(--accent); border-radius: var(--r); padding: var(--s4); text-align: left; }
+.firstcard p { margin: 0 var(--s5) var(--s3) 0; overflow-wrap: anywhere; }
+.firstcard .uact { display: flex; flex-wrap: wrap; gap: var(--s2); margin: 0; }
+.firstx { position: absolute; top: var(--s2); right: var(--s3); text-decoration: none; }
 .askt { font-size: var(--t-lead); line-height: 1.35; overflow-wrap: anywhere; }
 .askn { margin-left: var(--s2); font-size: var(--t-small); color: var(--dim); white-space: nowrap; }
 .askcard .askc { display: flex; align-items: center; gap: var(--s4); margin: var(--s3) 0 var(--s4); color: var(--dim); font-size: var(--t-small); line-height: 1.4; }

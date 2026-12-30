@@ -28,14 +28,15 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     if (!m.of.has(name)) { const h = handle(kind); m.of.set(name, h); m.things.set(h, what) }
     return m.of.get(name)
   }
-  const states = new Map(drivers.map(d => [d.id, 'ready']))
+  // where the bridge makes the name (makesName) nothing is connected, and no login is there, until a search says `first`
+  const states = new Map(drivers.map(d => [d.id, d.makesName ? 'off' : 'ready']))
   const searches = new Map()
   const items = new Map() // info-hash -> item
   const fetching = new Map() // `${h}:${i}` -> the row of `_dl`
   const log = []
   // accounts: scripted too. waiting: names with a made password that wait; accept: what the network does with the next login
-  const accounts = new Map(drivers.filter(d => d.account !== 'none').map(d => [d.id, { kind: 'kept', user: 'example-owner', pass: 'made-by-the-bridge' }]))
-  const more = new Map(drivers.map(d => [d.id, {}])) // what else GET /net says of it
+  const accounts = new Map(drivers.filter(d => d.account !== 'none' && !d.makesName).map(d => [d.id, { kind: 'kept', user: 'example-owner', pass: 'made-by-the-bridge' }]))
+  const more = new Map(drivers.map(d => [d.id, d.makesName ? { why: 'first-search' } : {}])) // what else GET /net says of it
   let clock = 1000
   const b = {
     accounts,
@@ -62,7 +63,7 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     /** Rows that arrive later; done: nothing more does. */
     arrive (sid, n = Infinity, done = false) { const s = searches.get(sid); s.here = Math.min(s.rows.length, s.here + n); s.done ||= done },
     /** GET /net, and `_net` of the stream. */
-    net: () => ({ networks: drivers.map(d => ({ id: d.id, on: states.get(d.id) !== 'off', state: states.get(d.id), why: null, whyUser: null, since: 1000, retryAt: null, via: 'direct', account: accounts.has(d.id) ? { kind: b.kind || accounts.get(d.id).kind, user: accounts.get(d.id).user, accepted: !accounts.get(d.id).asked } : null, share: { on: (accounts.has(d.id) || d.account === 'none') && (accounts.get(d.id)?.share ?? d.shares.length > 0), saved: true, why: null, files: 21 }, ...more.get(d.id) })) }),
+    net: () => ({ networks: drivers.map(d => ({ id: d.id, on: states.get(d.id) !== 'off', state: states.get(d.id), why: null, whyUser: null, since: 1000, retryAt: null, via: 'direct', account: accounts.has(d.id) ? { kind: b.kind || accounts.get(d.id).kind, user: accounts.get(d.id).user, accepted: !accounts.get(d.id).asked, ...(accounts.get(d.id).auto && { auto: true }) } : null, share: { on: (accounts.has(d.id) || d.account === 'none') && (accounts.get(d.id)?.share ?? d.shares.length > 0), saved: true, why: null, files: 21 }, ...more.get(d.id) })) }),
     /** `_dl` of the stream. */
     dl () {
       const by = new Map()
@@ -161,6 +162,12 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
       if (!net) return no(404, 'no-driver')
       if (two === 'search') {
         if (!net.can.includes('search')) return no(400, 'no-search')
+        if (body.first && net.makesName && states.get(one) !== 'ready') {
+          if (states.get(one) === 'off' && more.get(one).why !== 'first-search') return no(409, 'off')
+          if (!accounts.has(one) && !b.own) return no(403, 'not-this-computer')
+          if (!accounts.has(one)) accounts.set(one, { kind: 'kept', user: 'example-made' + ++made, pass: 'made-by-the-bridge', auto: true, share: false })
+          b.turn(one, 'ready')
+        }
         if (open(one)) return open(one)
         const words = body.q.toLowerCase().split(/\s+/)
         const rows = sources[one].flatMap(s => s.files.filter(f => (body.kind === 'any' || SOUND.test(f.name)) && words.some(w => (s.path.join(' ') + ' ' + f.name).toLowerCase().includes(w))).map(f => b.row(body.for, one, s, f)))
@@ -169,6 +176,11 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         return { status: 200, json: { search: sid } }
       }
       if (method === 'PUT' && !two) {
+        if (body.asked === true) { if (!b.own) return no(403, 'not-this-computer'); delete more.get(one).first; return { status: 200, json: b.net().networks.find(n => n.id === one) } }
+        if (net.makesName && (body.left || (body.on === true && !accounts.has(one)))) {
+          b.turn(one, 'off', { why: 'first-search' })
+          return { status: 200, json: b.net().networks.find(n => n.id === one) }
+        }
         if (body.on === true && net.account === 'none' && body.seen !== true) return no(400, 'seen')
         if (typeof body.share === 'boolean') { if (!accounts.has(one)) return no(409, 'signed-out'); accounts.get(one).share = body.share }
         // signed out: a typed login that was not taken is forgotten, a name with a made password stays
@@ -215,6 +227,8 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     name: id => call('POST', `/net/${id}/account/name`),
     show: id => call('POST', `/net/${id}/account/show`),
     share: (id, on) => call('PUT', `/net/${id}`, { share: on }),
+    left: id => call('PUT', `/net/${id}`, { on: false, left: true }),
+    asked: id => call('PUT', `/net/${id}`, { asked: true }),
     sum: id => call('GET', `/net/${id}/shared/summary`),
     looked: () => call('POST', '/net/shared/looked'),
     shared: (id, after = '', limit = 500) => call('GET', `/net/${id}/shared?after=${after}&limit=${limit}`),

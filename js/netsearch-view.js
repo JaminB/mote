@@ -15,7 +15,7 @@ export function refocus (keys, at) {
   return keys.includes(to) ? to : null
 }
 
-/** on: { search(), stop(), more(what), fetch(copy, mode), use(id, key), href(id), back(), settings } */
+/** on: { search(), stop(), more(what), fetch(copy, mode), use(id, key), href(id), back(), settings, about, off(id) } */
 export function netViews (h, on) {
   const button = (k, label, run, cls = 'btn sm sec', name = null) => h('button', { class: cls, type: 'button', data: { k }, 'aria-label': name, onclick: run }, label)
   // key: the row or page; no: the copy's number; the artist tells two songs of one title apart
@@ -47,9 +47,11 @@ export function netViews (h, on) {
     ]
     // two keys, and the second click of a double press does nothing: else it would stop what the first began
     const once = run => ev => { if (!secondClick(ev)) run() }
-    const act = m.listening ? button('nstop', T.stop, once(on.stop)) : m.can && button('ngo', m.searched ? T.again : T.search, once(on.search))
+    const act = m.listening ? button('nstop', T.stop, once(on.stop)) : m.can && button('ngo', m.searched ? T.again : m.search || T.search, once(on.search))
     return [
       h('div', { class: 'sec-h' }, h('h2', {}, T.head), h('span', { class: 'n', role: 'status' }, m.head), h('span', { class: 'more' }, act)),
+      m.about && h('p', { class: 'quietline', dir: 'auto' }, m.about, ' · ', h('a', { class: 'link', href: on.about, target: '_blank', rel: 'noopener', data: { k: 'nabout', pad: 'no' } }, T.about)),
+      m.told && h('p', { class: 'quietline', dir: 'auto' }, m.told.text, ' ', button('noff', T.off, once(() => on.off(m.told.id)), 'link')),
       m.lines.map(state),
       list('albums', m.albums, m.moreAlbums),
       list('songs', m.songs, m.moreSongs),
