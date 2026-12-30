@@ -131,7 +131,7 @@ A row says how it stands: **off**, **waits for a device**, **checking…**, **wo
 
 ## Networks beside torrents
 
-**Not offered yet**: no released bridge speaks a network. This is how it will be.
+**Not offered yet**: this page does not offer networks. The bridge you download can speak one, [Soulseek](https://www.slsknet.org/); the one in the Play Store app speaks none. This is how it will be.
 
 When a plugin that names a network is installed and on, **settings**, **this mote** has a part called **networks**, with a row for each network that such a plugin names. A row says how the network stands: **works**, **checking…**, **off**, **stopped** or **one thing is missing**, with the reason and a button.
 
@@ -167,7 +167,7 @@ Where others can fetch from you, the screen has a tick for sharing your music th
 
 ### A network's own link
 
-A network can have links of its own, as torrents have magnets. Paste one, drop it, or give it to **open**, and Mote shows a card: what it names, whose it is, and what opening it tells the other side. Nothing goes to the network until you press **open** there, also when the link came with a web address, another app or a plugin.
+A network can have links of its own, as torrents have magnets; Soulseek's begin with `slsk://`. Searching a network needs a [plugin that names it](plugins.md#plugins-that-name-a-network); a link needs none. Paste one, drop it, or give it to **open**, and Mote shows a card: what it names, whose it is, and what opening it tells the other side. Nothing goes to the network until you press **open** there, also when the link came with a web address, another app or a plugin.
 
 - The card then lists the folder, with the file the link names marked. Tick what you want, and press **play** or **keep**.
 - It opens only on the computer the bridge runs on. Other devices show the card and say so.

@@ -85,10 +85,11 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           RUSTFLAGS= cargo install cargo-ndk --version 4.1.2 --locked
-          cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native build -p mote-bridge-jni --release --locked
-          node ../scripts/elf-align.mjs ../android/native/*/*.so
-          node ../scripts/no-updater.mjs ../android/native/*/libmote_bridge_jni.so
-          ls -l ../android/native/*/
+          cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native/play build -p mote-bridge-jni --release --locked
+          cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native/github build -p mote-bridge-jni --release --locked --features networks
+          node ../scripts/elf-align.mjs ../android/native/*/*/*.so
+          node ../scripts/no-updater.mjs ../android/native/*/*/libmote_bridge_jni.so
+          ls -l ../android/native/*/*/
       - uses: actions/upload-artifact@v7
         if: steps.look.outputs.have == 'yes'
         with:

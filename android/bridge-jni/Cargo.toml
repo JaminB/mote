@@ -14,6 +14,10 @@ crate-type = ["cdylib"]
 test = false
 doctest = false
 
+[features]
+# The app from GitHub, with the drivers that releases have. Without it, as the Play Store app's library is built, there is none.
+networks = ["mote-bridge/drivers"]
+
 [dependencies]
 # Without the bridge's own updater: Google Play forbids it, and a new bridge comes with a new app.
 mote-bridge = { path = "../../bridge", default-features = false }

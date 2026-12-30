@@ -170,8 +170,8 @@ installed one. Nothing is ever installed or updated automatically.
 ## Networks
 
 A **network** is a way to get files that is not a torrent. The bridge has to speak it: a plugin names networks, it cannot
-bring the code for one. **`networks` belongs to API level 10 and is not offered yet,** though this page's level is higher: no released bridge speaks a
-network, and a plugin that names one is refused as needing a newer Mote (`NETWORKS_OFFERED` in `js/plugin-manifest.js`). The page has the calls, and they are tested against a stand-in for the bridge only.
+bring the code for one. **`networks` belongs to API level 10 and is not offered yet,** though this page's level is higher: the released bridge speaks one
+(the Play Store app speaks none), but a plugin that names a network is still refused as needing a newer Mote (`NETWORKS_OFFERED` in `js/plugin-manifest.js`). The page has the calls, and they are tested against a stand-in for the bridge only.
 
 ```json
 "api": 10,

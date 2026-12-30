@@ -1,4 +1,5 @@
-// A bridge without a network, as the released one is until the first driver: it still serves what a bridge with a network left behind.
+// A bridge without a network, as the one in the Play Store app is: it still serves what a bridge with a network left behind. And which
+// networks a released bridge has.
 
 use super::handles::Asker;
 use super::layer::*;
@@ -82,24 +83,38 @@ async fn what_a_network_left_is_shown_played_and_deleted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What a released bridge says of networks: that there are none. No driver is built without a feature that no release turns on.
+/// Every released build is a default one, but for the Play Store app's library, which has no network. Which networks the default
+/// one has is pinned in `registry.rs`, which alone may name them.
 #[tokio::test]
-async fn a_release_has_no_network() {
-    #[cfg(not(feature = "test-drivers"))]
-    assert!(super::slots().await.is_empty());
+async fn a_release_is_a_default_build_and_the_play_apps_has_no_network() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |p: &str| std::fs::read_to_string(here.join(p)).unwrap();
+    let read = |p: &str| {
+        let s = std::fs::read_to_string(here.join(p)).unwrap();
+        s.replace('\r', "")
+    };
     let cargo = read("Cargo.toml");
     let on = cargo.lines().find(|l| l.starts_with("default = "));
-    assert_eq!(on, Some(r#"default = ["self-update", "networks"]"#));
-    let registry = read("src/net/registry.rs");
-    let lines = registry.split_once("\nnetworks! {").unwrap().1;
-    let lines = lines.split_once("\n}").unwrap().0;
-    for l in lines.lines().filter(|l| l.contains("=>")) {
-        assert!(l.trim().starts_with(r#""test-drivers" => "#), "{l}");
-    }
-    for w in ["bridge-release.yml", "android-release.yml"] {
-        assert!(!read(&format!("../.github/workflows/{w}")).contains("test-drivers"));
+    assert_eq!(
+        on,
+        Some(r#"default = ["self-update", "networks", "drivers"]"#)
+    );
+    let bridge = read("../.github/workflows/bridge-release.yml");
+    assert!(!bridge.contains("test-drivers") && !bridge.contains("--no-default-features"));
+    // the app's library has a driver only when it is asked for, and only the app from GitHub asks
+    let jni = read("../android/bridge-jni/Cargo.toml");
+    assert!(jni.contains(r#"mote-bridge = { path = "../../bridge", default-features = false }"#));
+    assert!(jni.contains("\nnetworks = [\"mote-bridge/drivers\"]\n"));
+    assert!(!jni.contains("\ndefault = "));
+    for w in ["android.yml", "android-release.yml", "android-bridge.yml"] {
+        let w = read(&format!("../.github/workflows/{w}"));
+        assert!(!w.contains("test-drivers"));
+        let builds: Vec<&str> = w
+            .lines()
+            .filter(|l| l.contains("cargo ndk ") && l.contains(" build "))
+            .collect();
+        assert_eq!(builds.len(), 2);
+        assert!(builds[0].contains("native/play ") && !builds[0].contains("--features"));
+        assert!(builds[1].contains("native/github ") && builds[1].ends_with("--features networks"));
     }
     let dir = folder();
     let v = none(&dir).json();

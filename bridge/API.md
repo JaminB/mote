@@ -1303,7 +1303,8 @@ directory.
 
 Added in 0.11. A network is a place other than BitTorrent that files come from: persons who hold lists, or a server. The bridge has
 one part that does all the work (`bridge/src/net/`) and one driver for each network, which knows how that network talks and nothing
-else. **No released bridge has a driver yet**: `networks` in `GET /bridge` is `[]`, `GET /net` and `GET /net/drivers` answer empty lists, and
+else. Released bridges have one driver, `soulseek` ([Soulseek](https://www.slsknet.org/)). The library in the Play Store app has none:
+there `networks` in `GET /bridge` is `[]`, `GET /net` and `GET /net/drivers` answer empty lists, and
 every other route under `/net/` answers `404` `no-driver`. What a bridge with a network left in the cache is still shown, read, kept, counted and deleted by the routes of `/t/{h}`.
 
 Everything goes out through [the gate](#the-gate) and by no other way. While it is closed nothing is opened, streams that were open end at
@@ -1314,7 +1315,7 @@ names of the driver and names the owner typed go to the proxy as they are, addre
 nobody here can check where it leads. Whoever runs the proxy can read what the network does not encrypt, a login too. With either, a server at home is not reached: `refused` with `why` `home`.
 A login goes through the proxy only once that was greeted and [checked](#the-gate) since it last rested or was gone; until then the network is `connecting`, and the request that sets a login waits, at most 45 s (`409` `unchecked`, below). A network that is on keeps the proxy looked at, also with no torrent.
 A proxy that a plugin suggested carries no network: it is `stopped`, with `why` `plugin-proxy`.
-Nobody can connect to the bridge from a network (`listen`), under a VPN hold neither: two people who both cannot be reached cannot fetch from each other. What of the music here would be shared is worked out and listed (**Sharing**, below), and nothing of it is sent yet.
+Nobody can connect to the bridge from a network (`listen`), under a VPN hold neither: two people who both cannot be reached cannot fetch from each other. What of the music here is listed for others, and when it is sent, is under **Sharing**, below.
 
 An error is `{ "error": word }` with a fixed word, never text or a name from the other side. `400` names what is wrong (`key`: a key the route does not know).
 
@@ -1477,7 +1478,7 @@ fetched from this network).
   always given, and a read that waits past them ends when its network is turned off, signed out or refused; while the gate is closed it waits. An answer that needs the source begins with its first
   word, or after 5 s. `?peek=1` never fetches what is paused: it ends after the bytes that are here. A play asks the source again at once, whenever its next try was due.
 - `/downloads`: an item has `net`; a file's `status` may also be `asking`, `queued` (with `place`), `stopped` or `failed` (with `why`: `offline`, `refused`, `full`, `gone`, `unreachable`, `changed`, `slow`, `cut`, `limit`, `disk`). `moved` and `arrived`: [another copy](#another-copy).
-- What does not arrive is asked for again after 1, 5, 15 and 60 minutes, then each hour for a day. A file of another size than the list said, or with other first bytes than its ending has, or with a wrong check value, is `changed`.
+- What does not arrive is asked for again after 1, 5, 15 and 60 minutes, then each hour for a day. `refused`, `gone` and `changed` are not asked again by themselves, with one exception: what was asked, in their line or arriving when the bridge cut it off itself (stop, a pause, the gate, another way, the network off, a restart) may be refused at the next ask by somebody who still has the old one. That one refusal is asked once more, 45 s later; the next one stays. A file of another size than the list said, or with other first bytes than its ending has, or with a wrong check value, is `changed`.
   A file is `complete`, and is kept, only after that look over all of it, also when the bridge ended or the network was turned off in the middle; until then `GET …/have` says `checking`.
 - A source that takes the connection and says nothing about the file for a minute (unless the file waits in a line there), or stops in the middle of it for two, is given up as `slow` and asked again as above.
 - Turned off, or stopped by the gate, a network ends its searches, lists and transfers at once: a request that waits for a list gets `409` with the state's word, and makes no item.

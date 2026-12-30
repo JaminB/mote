@@ -33,7 +33,7 @@ describe('scripts/no-updater.mjs', () => {
     for (const m of all) expect(missing(Buffer.from(all.filter(x => x !== m).join('\0')))).toHaveLength(1)
   })
   it('the desktop bridges are built with it, and the release looks before it hands them on', () => {
-    expect(read('bridge/Cargo.toml')).toMatch(/^default = \["self-update", "networks"\]$/m)
+    expect(read('bridge/Cargo.toml')).toMatch(/^default = \["self-update", "networks", "drivers"\]$/m)
     const w = read('.github/workflows/bridge-release.yml')
     const builds = w.match(/^ +cargo (?:ndk .*)?build .*$/gm)
     expect(builds.length).toBeGreaterThanOrEqual(5)
@@ -44,6 +44,6 @@ describe('scripts/no-updater.mjs', () => {
   })
   it('the app asks for the bridge without it, and every workflow that builds it looks', () => {
     expect(read('android/bridge-jni/Cargo.toml')).toMatch(/^mote-bridge = \{ path = "\.\.\/\.\.\/bridge", default-features = false \}$/m)
-    for (const w of ['android.yml', 'android-bridge.yml', 'android-release.yml']) expect(read('.github/workflows/' + w)).toContain('node ../scripts/no-updater.mjs ../android/native/*/libmote_bridge_jni.so')
+    for (const w of ['android.yml', 'android-bridge.yml', 'android-release.yml']) expect(read('.github/workflows/' + w)).toContain('node ../scripts/no-updater.mjs ../android/native/*/*/libmote_bridge_jni.so')
   })
 })

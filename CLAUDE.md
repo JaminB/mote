@@ -746,7 +746,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 waits for which of it, whose turn it is, and the bytes that go out: a driver has only its `Shelf`), shared.rs (its routes, and what the store
                 knows of a torrent's files), registry.rs (one line each); drivers/ one
                 directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
-                the first real network's driver, behind a feature of its own that no released build turns on: mod.rs (its facts, its links), wire.rs (how messages are written, bounded reading,
+                the first real network's driver (Soulseek), behind a feature of its own that is on in every released build but the Play Store app's (`default` in bridge/Cargo.toml; `networks` in android/bridge-jni): mod.rs (its facts, its links), wire.rs (how messages are written, bounded reading,
                 unpacking with a limit, names in old letters), md5.rs, session.rs (the sign-in and all the server tells), people.rs (links to people, each dialled from here, and how much one of them may have done at once), fetch.rs (files
                 and lists of others), give.rs (answers, lists and files for others, from the `Shelf`), tree.rs (the tree that passes searches down); standin_tests.rs is its server and its
                 people on 127.0.0.1. Its tests never dial another address
@@ -840,7 +840,8 @@ scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
 android/bridge-jni/  the bridge as the library in Mote's Android app: five functions over `host.rs` and `signature.rs`, a member of bridge/'s
-                workspace (one Cargo.lock); built with panic=unwind; its budget is android/size-budget.txt, and it is
+                workspace (one Cargo.lock); built with panic=unwind, twice: without a network for the Play Store app (android/native/play), with
+                the drivers for the app from GitHub (android/native/github); its budget is android/size-budget.txt, and it is
                 never in mote-bridge.manifest, whose names every bridge in the field knows
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/speed-file.mjs  the site's speed-1.bin, always the same bytes: released bridges know its hash (tested; ci.yml, never in an app)
@@ -851,7 +852,7 @@ scripts/app-release.mjs   the app's version code and the signed note about its n
 scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)
 scripts/driver-alone.mjs fails a pull request that brings a network's driver and changes more in bridge/src/net/ than that driver and its own lines in the two lists (tested; CI)
 scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library, which Google Play forbids, and is in every released desktop program, or no installed bridge could update again (tested; CI)
-scripts/play-clean.mjs   the app's own updater is not in the built Google Play version, and is in the one from GitHub (tested; CI)
+scripts/play-clean.mjs   the app's own updater and the networks' drivers are not in the built Google Play version, and are in the one from GitHub (tested; CI)
 scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
 scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):

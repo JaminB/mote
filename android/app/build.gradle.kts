@@ -2,7 +2,7 @@ plugins {
   alias(libs.plugins.android)
 }
 
-// The bridge library is built by cargo into android/native/<abi>/ (not committed). Which processors go into the APK:
+// The bridge library is built by cargo into android/native/<channel>/<abi>/ (not committed): the one for `play` has no network. Which processors go into the APK:
 // phones are arm64; the emulator in CI is x86_64.
 val abis = providers.gradleProperty("mote.abis").orElse("arm64-v8a").map { it.split(',') }
 
@@ -71,7 +71,10 @@ android {
     assets.directories.add(rootDir.resolve("../test/fixtures/android").path)
     assets.directories.add(rootDir.resolve("../plugins").path)
   }
-  sourceSets.getByName("main") { jniLibs.directories.add(rootDir.resolve("native").path) }
+  // two libraries: only the app from GitHub has networks in it (scripts/play-clean.mjs checks the built APKs)
+  for (channel in listOf("github", "play")) {
+    sourceSets.getByName(channel) { jniLibs.directories.add(rootDir.resolve("native/$channel").path) }
+  }
 
   lint {
     warningsAsErrors = true

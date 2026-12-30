@@ -71,7 +71,7 @@ At the bottom, the dialog says what no plugin can do: "Plugins run in a sandbox:
 
 ## Plugins that name a network
 
-**Not offered yet.** A plugin will be able to name a network: a way to get files that is not a torrent, which the bridge has to speak. No released bridge speaks one, and this page refuses such a plugin with "needs a newer Mote". This is how it will be.
+**Not offered yet.** A plugin will be able to name a network: a way to get files that is not a torrent, which the bridge has to speak. The bridge you download speaks [Soulseek](https://www.slsknet.org/) (the Play Store app speaks none), but this page does not offer networks yet and refuses such a plugin with "needs a newer Mote". This is how it will be.
 
 The dialog has a part for each network. What the plugin says about it stands in quotation marks. Below that is what the plugin may do there: search, look through what others offer, or fetch files after you press something. What there is to know about risk comes from your bridge and never from the plugin, such as whether your password travels unencrypted, what others there can see, and whether signing in shares your music. Without a bridge that speaks the network the dialog says "This bridge cannot speak to" it, or that it needs the bridge.
 

@@ -1,4 +1,4 @@
-// 0.11.0 has the groundwork for networks beside torrents and no network: nobody sees anything of it.
+// The page does not offer networks yet, though the released bridge speaks one (NETWORKS_OFFERED): nobody sees anything of it.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { NETWORKS_OFFERED, NO_NETWORKS, PERMISSIONS } from '../js/plugin-manifest.js'
@@ -16,7 +16,7 @@ import { linkIn } from '../js/motelink.js'
 import { handedText } from '../js/handed.js'
 import { netHash } from '../js/codec.js'
 
-// what a released bridge without a driver answers (none_tests.rs)
+// what a bridge without a driver answers, as the one in the Play Store app (none_tests.rs)
 const NET = { networks: [] }
 const app = readFileSync('js/app.js', 'utf8')
 const own = () => JSON.parse(readFileSync('mote-plugins.json', 'utf8')).plugins.map(p => JSON.parse(readFileSync(p.path + '/plugin.json', 'utf8')))

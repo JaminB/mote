@@ -78,6 +78,8 @@ const OWED: u64 = 10_000;
 const RETRY_MINUTES: [u64; 4] = [1, 5, 15, 60];
 /// Then hourly, for a day.
 const RETRIES: u32 = 4 + 24;
+/// Before what was refused right after we cut its ask is asked once more, in ms (`File::cut`).
+const AGAIN: u64 = 45_000;
 /// Files asked of one source at once.
 const OF_ONE: usize = 2;
 /// So many files are looked over at once.
@@ -208,7 +210,7 @@ pub(super) struct State {
     pub(super) live: HashMap<(String, usize), Live>,
     pub(super) seeks: Seeks,
     /// The number of the way at the last look.
-    way: u64,
+    pub(super) way: u64,
 }
 
 #[derive(Default)]
@@ -371,8 +373,9 @@ impl Live {
     pub(super) fn tell(&self) {
         self.says.send_modify(|n| *n += 1);
     }
-    /// Its transfers.
-    pub(super) fn stop(&mut self) {
+    /// Its transfers. -> was one of them asking somebody, in their line or arriving? Then it is for `File::cut`.
+    pub(super) fn stop(&mut self) -> bool {
+        let all = self.jobs.len();
         self.jobs.retain(|j| {
             if !j.look {
                 j.run.abort();
@@ -380,6 +383,7 @@ impl Live {
             j.look
         });
         self.rate = (0, 0, 0);
+        self.jobs.len() < all
     }
     /// All of it: its bytes go.
     pub(super) fn end(&mut self) {
@@ -1336,11 +1340,16 @@ impl Net {
         if !st.nets[n].on {
             st.handles.forget(n);
         }
-        for ((h, i), l) in st.live.iter_mut() {
-            if st.items.get(h).is_some_and(|x| x.net_of(*i) == id) {
-                l.stop();
-                l.tell();
+        let State { items, live, .. } = st;
+        for ((h, i), l) in live.iter_mut() {
+            let Some(item) = items.get_mut(h).filter(|x| x.net_of(*i) == id) else {
+                continue;
+            };
+            let asked = l.stop();
+            if let Some(f) = item.files.get_mut(*i) {
+                f.cut |= asked;
             }
+            l.tell();
         }
     }
 
@@ -2686,7 +2695,7 @@ impl Net {
                     l.finish = false;
                     if l.reads.is_empty() {
                         l.left = 0;
-                        l.stop();
+                        f.cut |= l.stop();
                     }
                 }
             }
@@ -2728,7 +2737,7 @@ impl Net {
                 f.held = held;
                 l.stopped = held && l.played();
                 if held {
-                    l.stop();
+                    f.cut |= l.stop();
                     l.tell();
                 } else {
                     (l.tries, l.try_at, l.failed) = (0, 0, None);
@@ -2773,7 +2782,7 @@ impl Net {
                         }
                     } else {
                         f.held = true;
-                        l.stop();
+                        f.cut |= l.stop();
                         paused += 1;
                     }
                 }
@@ -3179,7 +3188,7 @@ impl Net {
                 || !(reads || background || small || lingers)
             {
                 if !l.jobs.is_empty() {
-                    l.stop();
+                    item.files[i].cut |= l.stop();
                 }
                 if !reads && !lingers && !small {
                     l.finish = false;
@@ -3457,18 +3466,33 @@ impl Net {
         {
             let mut st = self.st();
             let now = self.ms();
-            let Some(l) = st.live.get_mut(&(h.to_string(), i)) else {
+            // a gate that closed or changed its way, before the tick ends what goes by it: that is our cut too
+            let cut = st.way != self.gate.now().n || !self.gate.streams(Purpose::Net).0;
+            let State { items, live, .. } = &mut *st;
+            let Some(l) = live.get_mut(&(h.to_string(), i)) else {
                 return;
             };
             // taken away by somebody meanwhile: its end says nothing any more
             let Some(at) = l.jobs.iter().position(|j| j.n == job) else {
                 return;
             };
-            l.jobs.remove(at);
+            let asked = !l.jobs.remove(at).look;
+            // Somebody may refuse what they still have of an ask that we cut: the first one after it is then asked once more.
+            // A refusal uses the mark up, so the next one stays.
+            let mut once_more = false;
+            if let Some(f) = items.get_mut(h).and_then(|x| x.files.get_mut(i)) {
+                let ours = r == Err("gate") || (r.is_err() && r != Err("refused") && cut);
+                if asked && ours {
+                    f.cut = true;
+                } else if asked {
+                    once_more = std::mem::take(&mut f.cut) && r == Err("refused");
+                }
+            }
             match r {
                 Ok(()) => (l.tries, l.try_at) = (0, 0),
                 // the gate wakes it, not a timer
                 Err("gate") | Err("again") => {}
+                Err(_) if once_more => l.try_at = now + AGAIN,
                 Err(why) => l.fail(why, now),
             }
             l.tell();

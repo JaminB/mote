@@ -1,4 +1,5 @@
-// Mote knows no network by name (rule: only a driver in the bridge and the plugin that brings it may name one). The names come from
+// Mote knows no network by name (rule: only a driver in the bridge and the plugin that brings it may name one). The documents for people
+// (docs/, bridge/API.md) may say which networks the released bridge speaks; nothing that runs does. The names come from
 // the bridge's drivers themselves, so none has to stand here. The two test drivers have everyday words for names and are left out.
 import { describe, it, expect } from 'vitest'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
@@ -8,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const DRIVERS = 'bridge/src/net/drivers'
 const TEST_DRIVERS = ['example', 'shelf']
-const PLACES = ['js', 'remote', 'docs', 'android', 'scripts', 'test', 'index.html', 'style.css', 'sw.js', 'PLUGINS.md', 'SOURCES.md', 'README.md', 'bridge/API.md']
+const PLACES = ['js', 'remote', 'android', 'scripts', 'test', 'index.html', 'style.css', 'sw.js', 'PLUGINS.md', 'SOURCES.md', 'README.md']
 const TEXT = new Set(['.js', '.mjs', '.html', '.css', '.md', '.json', '.kt', '.kts', '.xml', '.toml', '.rs', '.sh', '.py', '.txt', '.properties', '.webmanifest', '.pro'])
 
 function * files (path) {

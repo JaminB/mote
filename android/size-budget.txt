@@ -13,3 +13,6 @@
 # Both raised with trying out free proxies (#278) on top of the first choice (#382): 17,668 and 18,536 bytes over in that pull request's run; its size + 1 %.
 libmote_bridge_jni-arm64-v8a.so 8060722
 libmote_bridge_jni-x86_64.so 9388039
+# The `-play` files: the library of the Play Store app, which has no network and keeps the numbers from before.
+libmote_bridge_jni-play-arm64-v8a.so 8060722
+libmote_bridge_jni-play-x86_64.so 9388039
