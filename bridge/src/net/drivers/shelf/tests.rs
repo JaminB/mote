@@ -166,9 +166,9 @@ async fn a_file_that_does_not_fit_its_check_value_is_fetched_once_more() {
     assert_eq!(k.servers.reads(), [0, 0]);
 }
 
-/// As every network, whoever found the proxy: until there is a way through one, nothing goes out, and never past it.
+/// As every network: all of it goes to the proxy, here one that says nothing, and never past it.
 #[tokio::test]
-async fn behind_a_proxy_it_is_stopped_and_nobody_is_dialled() {
+async fn behind_a_proxy_nobody_else_is_dialled() {
     // bare listeners: a connection counts, also one that says nothing
     let one = || tokio::net::TcpListener::bind("127.0.0.1:0");
     let (servers, proxy) = (one().await.unwrap(), one().await.unwrap());
@@ -188,14 +188,15 @@ async fn behind_a_proxy_it_is_stopped_and_nobody_is_dialled() {
     net.turn(0, true);
     some().await;
     let v = net.json()["networks"][0].clone();
-    assert_eq!((&v["on"], &v["state"]), (&json!(true), &json!("stopped")));
-    assert_eq!((&v["why"], &v["via"]), (&json!("gate"), &json!("proxy")));
+    let state = &json!("connecting");
+    assert_eq!((&v["state"], &v["via"]), (state, &json!("proxy")));
     let no = net.browse(Asker::default(), Err(0), None).await;
-    assert_eq!(no.unwrap_err().1, "stopped");
-    for l in [&servers, &proxy] {
-        let came = tokio::time::timeout(Duration::from_millis(500), l.accept()).await;
-        assert!(came.is_err(), "somebody was dialled");
-    }
+    assert_eq!(no.unwrap_err().1, "connecting");
+    let came = |l: tokio::net::TcpListener| async move {
+        let one = tokio::time::timeout(Duration::from_millis(500), l.accept()).await;
+        one.is_ok()
+    };
+    assert!(came(proxy).await && !came(servers).await);
     beat.abort();
 }
 

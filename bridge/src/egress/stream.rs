@@ -436,11 +436,11 @@ mod tests {
 
     const LOGIN: (&str, &str) = ("Nn-user-5", "Nn-pass-5");
 
-    /// A proxy that leads to `l`, whatever it is asked for, and a gate behind it.
-    async fn behind(l: &TcpListener, instead: Vec<(At, Does)>) -> (FakeProxy, Gate) {
+    /// A proxy that leads to `l`, whatever it is asked for, or nowhere, and a gate behind it.
+    async fn behind(l: Option<&TcpListener>, instead: Vec<(At, Does)>) -> (FakeProxy, Gate) {
         let p = FakeProxy::start(Manners {
             login: Some(LOGIN),
-            leads_to: Some(l.local_addr().unwrap()),
+            leads_to: l.map(|l| l.local_addr().unwrap()),
             instead,
         })
         .await;
@@ -451,7 +451,7 @@ mod tests {
     #[tokio::test]
     async fn through_the_owners_proxy_and_cut_with_it() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (proxy, g) = behind(&l, vec![]).await;
+        let (proxy, g) = behind(Some(&l), vec![]).await;
         assert_eq!(g.streams(Purpose::Net), (true, "proxy"));
         // nobody is there: only the proxy can lead to `l`
         let to = Dest::Heard("8.8.8.8:5000".parse().unwrap());
@@ -493,20 +493,17 @@ mod tests {
         // as long as it answers wrong the watch has not seen it yet. "Closed" would be tried again at once
         for (instead, want) in [
             (
-                (At::Greeting, Does::Closes),
+                vec![(At::Greeting, Does::Closes)],
                 io::ErrorKind::ConnectionRefused,
             ),
             (
-                (At::Login, Does::Says(vec![1, 1])),
+                vec![(At::Login, Does::Says(vec![1, 1]))],
                 io::ErrorKind::ConnectionRefused,
             ),
-            (
-                (At::Request, Does::Says(vec![5, 5, 0, 1, 0, 0, 0, 0, 0, 0])),
-                io::ErrorKind::HostUnreachable,
-            ),
+            (vec![], io::ErrorKind::HostUnreachable),
         ] {
             let (l, to) = here().await;
-            let (_proxy, g) = behind(&l, vec![instead]).await;
+            let (_proxy, g) = behind(None, instead).await;
             assert_eq!(go(&g, &to).await.err(), Some(NoStream::Io(want)));
             nobody(&l).await;
         }
@@ -620,7 +617,7 @@ mod tests {
     #[tokio::test]
     async fn only_a_network_goes_by_a_hold() {
         let (l, to) = here().await;
-        let (proxy, behind) = behind(&l, vec![]).await;
+        let (proxy, behind) = behind(Some(&l), vec![]).await;
         let held = Gate::vpn_set(Place {
             dir: None,
             mine: false,

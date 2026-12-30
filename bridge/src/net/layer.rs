@@ -404,7 +404,10 @@ impl Net {
     pub fn new(slots: Vec<Slot>, gate: Gate, places: Places) -> Arc<Net> {
         let some = ANY && !slots.is_empty();
         let share = Sharing::load(places.data.as_deref().filter(|_| some));
-        let mut st = State::default();
+        let mut st = State {
+            way: gate.now().n,
+            ..State::default()
+        };
         for s in slots.iter().filter(|_| ANY) {
             let Loaded {
                 on,
