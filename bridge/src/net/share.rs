@@ -105,6 +105,8 @@ pub fn shareable(f: &Is) -> Result<(), Why> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Of {
     artist: Option<String>,
+    /// The page knows the artist only from where nothing may go out, as a torrent's name. The owner is told, and leaves out by it.
+    hidden: bool,
     album: Option<String>,
     year: Option<u16>,
 }
@@ -131,6 +133,29 @@ impl Named {
     fn artists(&self, i: u32) -> impl Iterator<Item = &str> {
         let own = self.files.get(&i).and_then(|s| s.of.artist.as_deref());
         own.into_iter().chain(self.of.artist.as_deref())
+    }
+
+    /// The artist of one file whom others are not told. One who is not told of the item is not told of a song that has the same.
+    fn hidden(&self, i: u32) -> Option<&str> {
+        let artist = self.artists(i).next()?;
+        let of = self.files.get(&i).map(|s| &s.of);
+        let same = |a: &String| same_form(a) == same_form(artist);
+        let by_item = || self.of.hidden && self.of.artist.as_ref().is_some_and(same);
+        (of.is_some_and(|of| of.hidden) || by_item()).then_some(artist)
+    }
+}
+
+/// Does this say the artist, in whole words?
+fn says(text: &str, artist: &str) -> bool {
+    let (text, artist) = (same_form(text), same_form(artist));
+    let words = |s: &str| -> Vec<String> {
+        let all = s.split(|c: char| !c.is_alphanumeric());
+        all.filter(|w| !w.is_empty()).map(str::to_string).collect()
+    };
+    let (all, of) = (words(&text), words(&artist));
+    match of.is_empty() {
+        true => text.contains(&artist),
+        false => all.windows(of.len()).any(|w| w == of),
     }
 }
 
@@ -252,7 +277,12 @@ fn fields(v: &Map<String, Value>) -> Result<Of, &'static str> {
     };
     // that is the name of none
     let none = |a: &String| same_form(a) == same_form(NO_ARTIST);
+    let shown = match v.get("artistShown") {
+        None => true,
+        Some(b) => b.as_bool().ok_or("artistShown")?,
+    };
     Ok(Of {
+        hidden: !shown,
         artist: text(v.get("artist"), "artist")?.filter(|a| !none(a)),
         album: text(v.get("album"), "album")?,
         year,
@@ -260,7 +290,7 @@ fn fields(v: &Map<String, Value>) -> Result<Of, &'static str> {
 }
 
 fn song(v: &Map<String, Value>) -> Result<Song, &'static str> {
-    let keys = ["title", "artist", "album", "year"];
+    let keys = ["title", "artist", "artistShown", "album", "year"];
     if !v.keys().all(|k| keys.contains(&k.as_str())) {
         return Err("key");
     }
@@ -282,7 +312,7 @@ pub fn parse_names(o: &Map<String, Value>) -> Result<Vec<(String, Option<Named>)
             Some(Value::Null | Value::String(_)) if v.len() == 1 => return Ok((h.clone(), None)),
             _ => return Err("kind"),
         }
-        let keys = ["kind", "artist", "album", "year", "files"];
+        let keys = ["kind", "artist", "artistShown", "album", "year", "files"];
         if !v.keys().all(|k| keys.contains(&k.as_str())) {
             return Err("key");
         }
@@ -315,11 +345,13 @@ fn names_json(all: &Names) -> Value {
         }
         let Of {
             artist,
+            hidden,
             album,
             year,
         } = &s.of;
         let mut o = Map::from_iter([("title".to_string(), json!(s.title))]);
         o.extend(artist.iter().map(|a| ("artist".into(), json!(a))));
+        o.extend(hidden.then(|| ("artistShown".into(), json!(false))));
         o.extend(album.iter().map(|a| ("album".into(), json!(a))));
         o.extend(year.map(|y| ("year".into(), json!(y))));
         Value::Object(o)
@@ -329,10 +361,14 @@ fn names_json(all: &Names) -> Value {
             (n.files.iter().map(|(i, s)| (i.to_string(), song(s)))).collect();
         let Of {
             artist,
+            hidden,
             album,
             year,
         } = &n.of;
-        let v = json!({ "kind": "music", "artist": artist, "album": album, "year": year, "files": files });
+        let mut v = json!({ "kind": "music", "artist": artist, "album": album, "year": year, "files": files });
+        if *hidden {
+            v["artistShown"] = json!(false);
+        }
         (h.clone(), v)
     };
     let all: Map<String, Value> = all.iter().map(one).collect();
@@ -531,6 +567,9 @@ struct Row {
     i: u32,
     /// The name others see, or would see.
     name: Option<String>,
+    /// For the owner alone: whose it is, and whether the name says so.
+    artist: Option<String>,
+    shown: bool,
     length: u64,
     state: Result<(), Why>,
 }
@@ -603,16 +642,21 @@ impl List {
                     is.fits = f.at.as_ref().is_some_and(|p| fits(p, &f.name, f.length));
                 }
                 let state = shareable(&is);
+                let artist = artists().next();
+                let secret = n.and_then(|n| n.hidden(i));
+                // nothing of a name says whom others are not told
+                let told = |s: &&str| !secret.is_some_and(|a| says(s, a));
                 let name = n.zip(song).map(|(n, Song { title, of })| {
                     let album = of.album.as_deref().or(n.of.album.as_deref());
+                    let album = album.filter(told);
                     let mut album = album.unwrap_or("Unknown Album").to_string();
                     if let Some(y) = of.year.or(n.of.year) {
                         album = format!("{} ({y})", cut(&album, NAME_BYTES - 7));
                     }
-                    let folder =
-                        format!("Music\\{}\\{album}", artists().next().unwrap_or(NO_ARTIST));
+                    let artist = artist.filter(|_| secret.is_none());
+                    let folder = format!("Music\\{}\\{album}", artist.unwrap_or(NO_ARTIST));
                     let e = ending(&f.name);
-                    let title = match &title[..] {
+                    let title = match Some(&title[..]).filter(told).unwrap_or("") {
                         "" => format!("Track {}", i + 1),
                         t => cut(t, NAME_BYTES - AGAIN - e.len() - 1).to_string(),
                     };
@@ -637,7 +681,9 @@ impl List {
                 if let (Err(Why::Untold), Some((folder, name))) = (state, &name) {
                     untold.insert(folder.clone());
                     l.untold.items.entry(t.h.clone()).or_default().push(i);
-                    l.untold.said += &format!("{}:{i}:{name}\n", t.h);
+                    // the owner sees whose it is, also where the name does not say it
+                    let whose = secret.unwrap_or("");
+                    l.untold.said += &format!("{}:{i}:{name}:{whose}\n", t.h);
                     l.untold.songs += 1;
                     l.untold.bytes += f.length;
                 }
@@ -651,6 +697,8 @@ impl List {
                     h: t.h.clone(),
                     i,
                     name: name.map(|n| n.1),
+                    artist: artist.map(str::to_string),
+                    shown: secret.is_none(),
                     length: f.length,
                     state,
                 });
@@ -693,7 +741,7 @@ impl List {
         let next = some.last().filter(|_| from + limit < self.rows.len());
         let one = |r: &Row| {
             let state = r.state.map_or_else(Why::word, |_| "shared");
-            json!({ "h": r.h, "i": r.i, "as": r.name, "length": r.length, "state": state })
+            json!({ "h": r.h, "i": r.i, "as": r.name, "artist": r.artist, "artistShown": r.shown, "length": r.length, "state": state })
         };
         let items: Vec<Value> = some.iter().map(one).collect();
         Some(json!({ "items": items, "next": next.map(|r| format!("{}:{}", r.h, r.i)) }))

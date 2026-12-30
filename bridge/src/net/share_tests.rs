@@ -1031,3 +1031,125 @@ fn a_file_may_have_an_album_and_an_artist_of_its_own() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The page has the artist from a torrent's name: the owner is told, others are not.
+#[test]
+fn an_artist_who_is_not_for_others_is_in_no_byte_they_get_and_still_left_out_by_name() {
+    let dir = folder();
+    let s = load(&dir);
+    let six = ["1.flac", "2.flac", "3.flac", "4.flac", "5.flac", "6.flac"];
+    let all = [torrent(&dir, A, &six), torrent(&dir, B, &["1.flac"])];
+    let item = json!({
+        "kind": "music", "artist": "Secret Name", "artistShown": false, "album": "Live with SECRET  name, 2001", "year": 2001,
+        "files": {
+            "0": "01 One",
+            "1": "02 secret-name - Two",
+            "2": { "title": "Three", "album": "Good Album", "artist": "secret  NAME" },
+            "3": { "title": "Four", "album": "Good Album", "artist": "Guest" },
+            "4": { "title": "Five", "album": "Secret Names", "artist": "Other Secret", "artistShown": false },
+            "5": { "title": "Six", "album": "Good Album" }
+        }
+    });
+    let v = json!({ A: item, B: album("Shown Artist", json!({ "0": { "title": "One", "artistShown": false } })) });
+    assert_eq!(name(&s, v.clone()), Ok((2, true)));
+    let given = |s: &Sharing| {
+        let l = s.list(all.to_vec());
+        let page = l.page(None, 500).unwrap();
+        let rows = page["items"].as_array().unwrap().clone();
+        for r in &rows {
+            assert_eq!(r["state"], "shared");
+            assert!(l.find(r["as"].as_str().unwrap()).is_some());
+        }
+        rows
+    };
+    let rows = given(&s);
+    let of = |k: &str| rows.iter().map(|r| r[k].clone()).collect::<Vec<_>>();
+    assert_eq!(
+        of("as"),
+        [
+            "Music\\Unknown Artist\\Unknown Album (2001)\\01 One.flac",
+            "Music\\Unknown Artist\\Unknown Album (2001)\\Track 2.flac",
+            "Music\\Unknown Artist\\Good Album (2001)\\Three.flac",
+            "Music\\Guest\\Good Album (2001)\\Four.flac",
+            "Music\\Unknown Artist\\Secret Names (2001)\\Five.flac",
+            "Music\\Unknown Artist\\Good Album (2001)\\Six.flac",
+            "Music\\Unknown Artist\\Example Album (2001)\\One.flac",
+        ]
+    );
+    // "Secret Names" alone is another word
+    let bytes = json!(of("as")).to_string().to_lowercase();
+    assert_eq!(bytes.matches("secret").count(), 1);
+    assert!(!bytes.contains("shown"));
+    // the owner's page is told
+    let whose = [
+        "Secret Name",
+        "Secret Name",
+        "secret  NAME",
+        "Guest",
+        "Other Secret",
+        "Secret Name",
+        "Shown Artist",
+    ];
+    assert_eq!(of("artist"), whose);
+    assert_eq!(
+        of("artistShown"),
+        [false, false, false, true, false, false, false]
+    );
+    // over a restart too
+    assert_eq!(given(&load(&dir)), rows);
+
+    // left out by a name that nobody else sees, and it stays so when the page corrects it
+    s.set_artist("SECRET name", false).unwrap();
+    let l = s.list(all.to_vec());
+    assert_eq!(l.left_by("Secret Name"), 6);
+    assert_eq!(
+        states(&s, &all)[..],
+        ["left", "left", "left", "left", "left", "left", "shared"]
+    );
+    let mut better = v.clone();
+    better[A]["artist"] = json!("Right Name");
+    better[A]["artistShown"] = json!(true);
+    better[A]["files"]["2"]["artist"] = Value::Null;
+    name(&s, better).unwrap();
+    s.set_artist("Secret Name", true).unwrap();
+    assert_eq!(states(&s, &all)[..6], ["left"; 6]);
+
+    // to show or hide a name brings nothing back and leaves nothing out
+    s.set_artist("Shown Artist", false).unwrap();
+    let mut other = v.clone();
+    other[B]["files"]["0"] = json!("One");
+    name(&s, other).unwrap();
+    assert_eq!(states(&s, &all)[6], "left");
+    s.set_artist("Shown Artist", true).unwrap();
+    assert_eq!(states(&s, &all)[6], "shared");
+    assert_eq!(
+        names(&s, &all)[6],
+        "Music\\Shown Artist\\Example Album (2001)\\One.flac"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn whether_an_artist_is_shown_is_yes_or_no_and_a_sign_for_a_name_is_hidden_too() {
+    let dir = folder();
+    let s = load(&dir);
+    let all = [torrent(&dir, A, &["1.flac", "2.flac"])];
+    for bad in [json!(null), json!(0), json!("false"), json!([])] {
+        let mut v = json!({ A: album("Example Artist", json!({ "0": "One" })) });
+        v[A]["artistShown"] = bad.clone();
+        assert_eq!(name(&s, v), Err("artistShown"), "{bad}");
+        let v = json!({ A: album("Example Artist", json!({ "0": { "artistShown": bad } })) });
+        assert_eq!(name(&s, v), Err("artistShown"));
+    }
+    let mut v = json!({ A: album("!!!", json!({ "0": "Songs of !!!", "1": "Songs" })) });
+    v[A]["artistShown"] = json!(false);
+    name(&s, v).unwrap();
+    assert_eq!(
+        names(&s, &all),
+        [
+            "Music\\Unknown Artist\\Example Album (2001)\\Track 1.flac",
+            "Music\\Unknown Artist\\Example Album (2001)\\Songs.flac",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
