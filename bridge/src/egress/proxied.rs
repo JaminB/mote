@@ -748,6 +748,9 @@ pub async fn keep(app: Arc<crate::App>) {
             it.for_each(|(_, h)| runs |= !h.is_paused());
             runs
         });
+        // a network that is signed in may send at any time, and one that waits is woken by nothing but this watch
+        #[cfg(feature = "networks")]
+        let any = any || app.net.wants_out();
         // both are asked: the first forgets by being asked
         app.gate.used() | any
     };

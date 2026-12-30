@@ -41,6 +41,7 @@ fn how(k: &Kit) -> (Value, Value, Value) {
 #[tokio::test]
 async fn through_the_owners_proxy_and_never_beside_it() {
     let (k, p) = behind(true).await;
+    assert!(!k.net.wants_out());
     k.net.turn(0, true);
     k.state("ready").await;
     assert_eq!(how(&k).2, "proxy");
@@ -52,6 +53,12 @@ async fn through_the_owners_proxy_and_never_beside_it() {
     k.gate.told(ProxyNow::Down);
     k.state("stopped").await;
     assert_eq!(how(&k), ("stopped".into(), "gate".into(), "closed".into()));
+    // else nobody would look whether the proxy is back
+    assert!(k.net.wants_out());
+    let watch: String = include_str!("../egress/proxied.rs")
+        .split_whitespace()
+        .collect();
+    assert!(watch.contains("letany=any||app.net.wants_out();"));
     let (n, m) = (asked(&p), k.fake.asked.lock().unwrap().len());
     k.fake.script(|s| s.until = None);
     k.later(3_600_000);
@@ -87,6 +94,7 @@ async fn a_proxy_that_a_plugin_found_gets_no_login() {
     some().await;
     let want = ("stopped".into(), "plugin-proxy".into(), "proxy".into());
     assert_eq!(how(&k), want);
+    assert!(!k.net.wants_out(), "it is not looked at for a network");
     assert!(k.fake.asked.lock().unwrap().is_empty());
 }
 

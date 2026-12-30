@@ -585,6 +585,19 @@ impl Net {
         json!({ "networks": nets })
     }
 
+    /// Is there a network that sends, or would if the gate were open? The watch over the proxy goes on for it.
+    pub fn wants_out(&self) -> bool {
+        let (open, via) = self.gate.streams(Purpose::Net);
+        // a way that is open and still not for a network
+        if !open && via != "closed" {
+            return false;
+        }
+        let st = self.st();
+        let word = |(n, x)| self.state_word(n, x, open).0;
+        let wants = |w| matches!(w, "ready" | "connecting" | "stopped");
+        st.nets.iter().enumerate().map(word).any(wants)
+    }
+
     fn word(&self, st: &State, n: usize) -> &'static str {
         let (open, _) = self.gate.streams(Purpose::Net);
         self.state_word(n, &st.nets[n], open).0
