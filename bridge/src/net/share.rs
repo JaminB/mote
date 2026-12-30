@@ -1242,6 +1242,26 @@ impl Sharing {
         })
     }
 
+    /// Which artists that were left out keep this item, or one file of it, out: as the page named them, each once.
+    pub fn kept_out_by(&self, t: &Holding, file: Option<u32>) -> Vec<String> {
+        let f = self.files();
+        let (Kept::Known(names, _), Kept::Known(left, _)) = (&f.names, &f.left) else {
+            return Vec::new();
+        };
+        let songs = (0..).zip(&t.files).filter(|(i, f)| match file {
+            Some(one) => *i == one,
+            None => music(&f.name),
+        });
+        let named = names.get(&t.h);
+        let mut all = BTreeMap::new();
+        for a in songs.flat_map(|(i, _)| named.into_iter().flat_map(move |n| n.artists(i))) {
+            if left.artist([a]) {
+                all.entry(same_form(a)).or_insert_with(|| a.to_string());
+            }
+        }
+        all.into_values().collect()
+    }
+
     /// The same with everything by an artist, now and later. -> is it on the disk, and was it another way before?
     pub fn set_artist(&self, artist: &str, share: bool) -> Result<(bool, bool), &'static str> {
         let artist = part(artist, NAME_BYTES).ok_or("artist")?;

@@ -1160,3 +1160,27 @@ fn whether_an_artist_is_shown_is_yes_or_no_and_a_sign_for_a_name_is_hidden_too()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn it_says_which_artists_keep_a_song_out() {
+    let dir = folder();
+    let s = load(&dir);
+    let all = [torrent(&dir, A, &["1.flac", "2.flac", "3.flac", "4.txt"])];
+    let files = json!({ "0": "One", "1": { "title": "Two", "artist": "Guest  One" }, "2": { "title": "Three", "artist": "Other" } });
+    let v = json!({ A: album("Various", files) });
+    name(&s, v).unwrap();
+    let by = |file: Option<u32>| s.kept_out_by(&all[0], file);
+    assert!(by(None).is_empty() && by(Some(1)).is_empty());
+    s.set_artist("guest one", false).unwrap();
+    assert_eq!(by(Some(1)), ["Guest  One"]);
+    assert!(by(Some(0)).is_empty() && by(Some(2)).is_empty());
+    s.set_artist("VARIOUS", false).unwrap();
+    assert_eq!(by(Some(0)), ["Various"]);
+    assert_eq!(by(Some(1)), ["Guest  One", "Various"]);
+    assert_eq!(by(None), ["Guest  One", "Various"]);
+    // a song that is left out by itself is not kept out by anybody
+    s.set_artist("various", true).unwrap();
+    s.set(&all[0], Some(0), false).unwrap();
+    assert!(by(Some(0)).is_empty() && by(Some(9)).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

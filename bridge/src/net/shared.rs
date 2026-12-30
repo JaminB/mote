@@ -19,7 +19,7 @@ use librqbit::dht::Id20;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 const NAMES_BODY: usize = 256 * 1024;
@@ -275,7 +275,9 @@ fn said(b: &[u8], own: bool) -> Result<bool, No> {
 }
 
 async fn leave(app: Arc<App>, own: bool, h: String, i: Option<String>, b: Bytes) -> Response {
-    change(app, move |app| {
+    let by = Arc::new(OnceLock::new());
+    let tell = by.clone();
+    let r = change(app, move |app| {
         let share = said(&b, own)?;
         if !crate::cache::is_hex_hash(&h) {
             return Err(no("h"));
@@ -294,9 +296,20 @@ async fn leave(app: Arc<App>, own: bool, h: String, i: Option<String>, b: Bytes)
         if i.is_some_and(|i| i as usize >= t.files.len()) {
             return Err(No(404, "unknown", None));
         }
-        Ok(app.net.share.set(&t, i, share))
+        let set = app.net.share.set(&t, i, share);
+        if set == Err("artist-left") {
+            let _ = tell.set(app.net.share.kept_out_by(&t, i));
+        }
+        Ok(set)
     })
-    .await
+    .await;
+    match by.get() {
+        Some(by) => {
+            let v = json!({ "error": "artist-left", "artists": by });
+            (r.status(), Json(v)).into_response()
+        }
+        None => r,
+    }
 }
 
 async fn item(

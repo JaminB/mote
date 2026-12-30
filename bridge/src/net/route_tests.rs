@@ -1158,10 +1158,11 @@ async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
         let r = b.ask(m, path, body).await;
         assert_eq!(r.no(), (403, "not-this-computer".into()), "{path}");
     }
-    assert_eq!(
-        b.own("PUT", &one[..], yes).await.no(),
-        (409, "artist-left".into())
-    );
+    for path in [&one[..], &format!("/net/shared/{h}")[..]] {
+        let r = b.own("PUT", path, yes).await;
+        let by = json!({ "error": "artist-left", "artists": ["Example Artist"] });
+        assert_eq!((r.code, r.json()), (409, by), "{path}");
+    }
     assert_eq!(
         b.own("PUT", "/net/shared/artist", &artist(true)).await.code,
         200
