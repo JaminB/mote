@@ -301,10 +301,11 @@ impl Item {
     /// From now on a file comes from there. Its bytes are the caller's to throw away.
     pub fn bind(&mut self, i: usize, net: &str, at: Remote) {
         let back = self.net == net && self.first(i).as_ref() == Some(&at);
+        let again = self.net_of(i) == net && self.remote(i).as_ref() == Some(&at);
         if let Some(f) = self.files.get_mut(i) {
             let (listed, net) = (f.listed(), net.to_string());
-            // whoever it comes from now was not asked yet
-            (f.length, f.cut) = (at.size, false);
+            // somebody else was not asked yet; the very copy it was may still have what we cut
+            (f.length, f.cut) = (at.size, f.cut && again);
             f.copy = (!back).then_some(Copy { net, at, listed });
         }
     }

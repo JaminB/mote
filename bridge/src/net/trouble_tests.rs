@@ -939,6 +939,21 @@ async fn cut_in_line(k: &mut Kit, how: &str, no: &'static str) -> String {
     h
 }
 
+/// The layer looks now, by this clock: what it would ask of anybody has its job when this returns, and nothing else runs in between
+/// (these tests have one thread). So nothing that is late can make it pass.
+fn asks_nothing(k: &Kit, h: &str, how: &str) {
+    k.net.tick(&Around {
+        starved: false,
+        quiet: false,
+        limit: u64::MAX,
+        watched: &|_, _| false,
+        own: &Default::default,
+    });
+    let st = k.net.st();
+    let file = st.live.get(&(h.to_string(), 0));
+    assert!(file.is_none_or(|l| l.jobs.is_empty()), "{how}: asked");
+}
+
 #[tokio::test]
 async fn refused_right_after_our_cut_is_asked_once_more_after_a_pause_and_once_only() {
     for how in [
@@ -957,14 +972,14 @@ async fn refused_right_after_our_cut_is_asked_once_more_after_a_pause_and_once_o
         until("asked", || k.fake.count("get") == 2).await;
         until("waits", || k.row(&h)["status"] == "waiting").await;
         k.later(29_000);
-        some().await;
+        asks_nothing(&k, &h, how);
         assert_eq!(k.fake.count("get"), 2, "{how}: not without a pause");
         k.later(31_000);
         until("failed", || k.row(&h)["status"] == "failed").await;
         assert_eq!(k.row(&h)["why"], "refused", "{how}");
         assert_eq!(k.fake.count("get"), 3, "{how}");
         k.later(90_000_000);
-        some().await;
+        asks_nothing(&k, &h, how);
         assert_eq!(k.fake.count("get"), 3, "{how}: and no more");
     }
 }
@@ -1015,7 +1030,7 @@ async fn any_other_refusal_stays_as_it_is() {
     let (h, _) = k.fetch(Mode::Warm).await;
     until("failed", || k.row(&h)["status"] == "failed").await;
     k.later(90_000_000);
-    some().await;
+    asks_nothing(&k, &h, "never cut");
     assert_eq!(k.fake.count("get"), 1);
     // cut, but the first ask after it heard something else
     let mut k = Kit::on().await;
@@ -1028,6 +1043,6 @@ async fn any_other_refusal_stays_as_it_is() {
     k.later(61_000);
     until("failed", || k.row(&h)["status"] == "failed").await;
     k.later(90_000_000);
-    some().await;
+    asks_nothing(&k, &h, "heard something else first");
     assert_eq!(k.fake.count("get"), 3);
 }

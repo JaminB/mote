@@ -317,7 +317,7 @@ impl Net {
             let same = (old.0 == facts.id && old.1 == to) || same_bytes(&old.1, &to);
             if same {
                 // what is here stays, and whoever reads goes on
-                l.stop();
+                item.files[i].cut |= l.stop();
             } else {
                 l.end();
                 item.files[i].clear();

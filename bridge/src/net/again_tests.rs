@@ -157,6 +157,32 @@ async fn the_owner_takes_another_copy_and_no_byte_of_the_first_stays() {
     assert_eq!(k.use_it(&h, &row).unwrap_err().1, "kept");
 }
 
+/// The very copy it was, taken again: the same person is asked for the same file, so the one retry after our own cut stays. The cut
+/// was the pause's, or the choice's own.
+#[tokio::test]
+async fn the_same_copy_taken_again_keeps_the_one_retry_after_our_cut() {
+    for paused in [true, false] {
+        let k = Kit::on().await;
+        k.fake.script(|s| s.queued = Some(3));
+        let h = k.wanted(Mode::Warm).await;
+        until("in line", || k.row(&h)["status"] == "queued").await;
+        let row = k.found(&h, WHO).await;
+        if paused {
+            k.net.hold(&h, Some(0), true).unwrap();
+        }
+        k.fake
+            .script(|s| (s.queued, s.no) = (None, Some("refused")));
+        k.use_it(&h, &row).unwrap();
+        until("waits", || {
+            k.fake.count("get") == 2 && k.row(&h)["status"] == "waiting"
+        })
+        .await;
+        k.later(61_000);
+        until("failed", || k.row(&h)["status"] == "failed").await;
+        assert_eq!(k.fake.count("get"), 3, "paused: {paused}");
+    }
+}
+
 #[tokio::test]
 async fn what_is_no_copy_for_the_owner() {
     let k = Kit::on().await;
