@@ -93,11 +93,12 @@ fn untouched(st: &State, h: &str) -> bool {
     !any && st.items.get(h).is_some_and(|x| x.files.iter().all(plain))
 }
 
-/// While the list of what was left out makes no sense nothing is shared, and the owner is told that it is lost. Else it must be there.
+/// While the list of what was left out makes no sense nothing is shared, and the owner is told that it is lost. Else it
+/// must be on the disk: one that is only in the memory is gone with the bridge.
 fn noted(r: share::Saved) -> Result<(), No> {
     match r {
-        Ok(_) | Err("left-unreadable") => Ok(()),
-        Err(_) => Err(No::new(500, "not-saved")),
+        Ok(true) | Err("left-unreadable") => Ok(()),
+        _ => Err(No::new(500, "not-saved")),
     }
 }
 
@@ -362,16 +363,8 @@ impl Net {
             return Ok(());
         };
         let from = share::From::Net(net.into(), to.source.clone(), to.folder.clone());
-        let its = share::Its {
-            name: to.name.clone(),
-            ..t.files[i].clone()
-        };
-        let to = share::Holding {
-            from,
-            files: vec![its],
-            ..t.clone()
-        };
-        noted(self.share.leave_along(&t, i as u32, &to))
+        let now = (from, to.name.clone());
+        noted(self.share.leave_along(t, i as u32, now))
     }
 
     /// The files that go on from elsewhere, and what was looked for and found: the last ones, for `_dl`. They name nobody.
@@ -706,8 +699,33 @@ impl Net {
             }
         }
         let want = self.wanted(of.as_ref(), said)?;
-        // its own source is asked first: another copy is taken only once that one failed
-        if let Some((h, i)) = &of {
+        let new = Looking {
+            id: random(),
+            want,
+            of,
+            last: None,
+            next: unix(),
+        };
+        let there = {
+            let all = &mut self.st().nets[n].who.looking;
+            // one without a file has one as soon as something was found
+            let same = |l: &&Looking| l.want == new.want && (new.of.is_none() || l.of == new.of);
+            let there = all.iter().find(same).map(Looking::to_json);
+            if there.is_none() {
+                if all.len() >= LOOKING {
+                    return Err(No::new(409, "too-many"));
+                }
+                all.push(new.clone());
+            }
+            there
+        };
+        if there.is_none() && !self.saved(n).await {
+            let all = &mut self.st().nets[n].who.looking;
+            all.retain(|l| l.id != new.id);
+            return Err(No::new(500, "not-saved"));
+        }
+        // only now: its own source is asked first, and another copy is taken once that one failed
+        if let Some((h, i)) = &new.of {
             let mut st = self.st();
             let f = st.items.get_mut(h).and_then(|x| x.files.get_mut(*i));
             if let Some(f) = f.filter(|f| f.mode == Mode::Stream) {
@@ -716,32 +734,8 @@ impl Net {
                 self.save(h, false);
             }
         }
-        let new = Looking {
-            id: random(),
-            want,
-            of,
-            last: None,
-            next: unix(),
-        };
-        {
-            let all = &mut self.st().nets[n].who.looking;
-            // one without a file has one as soon as something was found
-            let same = |l: &&Looking| l.want == new.want && (new.of.is_none() || l.of == new.of);
-            if let Some(l) = all.iter().find(same) {
-                return Ok(l.to_json());
-            }
-            if all.len() >= LOOKING {
-                return Err(No::new(409, "too-many"));
-            }
-            all.push(new.clone());
-        }
-        if !self.saved(n).await {
-            let all = &mut self.st().nets[n].who.looking;
-            all.retain(|l| l.id != new.id);
-            return Err(No::new(500, "not-saved"));
-        }
         self.poke.notify_one();
-        Ok(new.to_json())
+        Ok(there.unwrap_or_else(|| new.to_json()))
     }
 
     /// At once in the memory; `Err`: it is still in the file.

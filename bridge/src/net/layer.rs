@@ -697,6 +697,10 @@ impl Net {
         let one = |(n, f): (usize, &item::File)| Its {
             name: f.name.clone(),
             called: f.called(),
+            now: f.copy.as_ref().map(|c| {
+                let at = (c.net.clone(), c.at.source.clone(), c.at.folder.clone());
+                (From::Net(at.0, at.1, at.2), c.at.name.clone())
+            }),
             length: f.length,
             at: match &f.kept {
                 Some(k) => crate::paths::join_inside(&self.places.keep, k),

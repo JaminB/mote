@@ -73,6 +73,7 @@ fn torrent(app: &App, h: &str, e: &TorrentEntry, look: bool) -> Option<Holding> 
         Its {
             name: name.into(),
             called: name.into(),
+            now: None,
             length: f.length,
             at,
             asked: asked(app, e, &id, i as u32),

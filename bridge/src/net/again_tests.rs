@@ -558,20 +558,26 @@ impl Kit {
 
 #[tokio::test]
 async fn what_is_left_out_stays_out_wherever_it_goes_on() {
-    for left in [false, true] {
+    for when in ["never", "before", "after"] {
         let k = Kit::on().await;
         let theirs = k.copy("First.flac");
         let h = k.wanted(Mode::Warm).await;
         k.whole(&h).await;
         assert_eq!(k.shared(&h)["state"], "shared");
-        if left {
+        let set = |share| {
             let t = k.net.holding(&h).unwrap();
-            k.net.share.set(&t, Some(0), false).unwrap();
+            k.net.share.set(&t, Some(0), share).unwrap()
+        };
+        if when == "before" {
+            set(false);
         }
-        let is = if left { "left" } else { "shared" };
+        let is = if when == "never" { "shared" } else { "left" };
         let row = k.found(&h, OTHER).await;
         k.use_it(&h, &row).unwrap();
         assert!(k.whole(&h).await == theirs);
+        if when == "after" {
+            set(false);
+        }
         assert_eq!(k.shared(&h)["state"], is);
         // no name for others is what they call it there
         let own = k.net.named_there(&h);
@@ -591,7 +597,59 @@ async fn what_is_left_out_stays_out_wherever_it_goes_on() {
         assert_ne!(other, h);
         k.whole(other).await;
         assert_eq!(k.shared(other)["state"], is);
+        set(true);
+        assert_eq!(k.shared(&h)["state"], "shared", "{when}");
+        assert_eq!(k.shared(other)["state"], "shared", "{when}");
     }
+}
+
+/// What was left out is not on the disk for the new copy: the file stays where it was.
+#[tokio::test]
+async fn a_mark_that_is_only_in_the_memory_is_not_enough() {
+    let k = Kit::on().await;
+    let theirs = k.copy("First.flac");
+    let h = k.wanted(Mode::Warm).await;
+    k.whole(&h).await;
+    let t = k.net.holding(&h).unwrap();
+    assert_eq!(k.net.share.set(&t, Some(0), false), Ok(true));
+    let row = k.found(&h, OTHER).await;
+    let at = k.dir.join("data").join("net-left.json");
+    std::fs::remove_file(&at).unwrap();
+    std::fs::create_dir(&at).unwrap();
+    let no = k.use_it(&h, &row).unwrap_err();
+    assert_eq!((no.0, no.1), (500, "not-saved"));
+    assert_eq!(k.file(&h, 0)["moved"], false);
+    std::fs::remove_dir(&at).unwrap();
+    k.use_it(&h, &row).unwrap();
+    assert!(k.whole(&h).await == theirs);
+}
+
+/// A press that comes to nothing fetches nothing.
+#[tokio::test]
+async fn a_file_is_wanted_here_only_once_it_is_on_the_list() {
+    let k = Kit::on().await;
+    k.beat.abort();
+    let h = k.wanted(Mode::Stream).await;
+    let look = |of| k.net.look_for(0, of, Some(song("First")), u64::MAX);
+    let mode = || k.file(&h, 0)["mode"].clone();
+    for n in 0..LOOKING {
+        let l = k
+            .net
+            .look_for(0, None, Some(song(&format!("Song {n}"))), u64::MAX);
+        l.await.unwrap();
+    }
+    let of = Some((h.clone(), 0));
+    assert_eq!(look(of.clone()).await.unwrap_err().1, "too-many");
+    assert_eq!(mode(), "stream");
+    let id = k.net.looking(0)["items"][0]["id"].clone();
+    k.net.look_no_more(0, id.as_str().unwrap()).await.unwrap();
+    std::fs::remove_file(k.settings()).unwrap();
+    std::fs::create_dir(k.settings()).unwrap();
+    assert_eq!(look(of.clone()).await.unwrap_err().1, "not-saved");
+    assert_eq!(mode(), "stream");
+    std::fs::remove_dir(k.settings()).unwrap();
+    look(of).await.unwrap();
+    assert_eq!(mode(), "warm");
 }
 
 /// Nobody can tell whether it is the song that was left out, so the owner says it.

@@ -13,6 +13,7 @@ fn song(name: &str) -> Its {
     Its {
         name: name.into(),
         called: name.into(),
+        now: None,
         length: 100,
         at: None,
         asked: false,
@@ -213,6 +214,40 @@ fn another_copy_is_shared_as_what_it_is() {
             assert_eq!(is(&s).unwrap()["state"], "left", "{listed} {now}");
         }
     }
+}
+
+/// One that comes from another place already is left out there too, and both are taken back.
+#[test]
+fn a_file_is_left_out_where_it_was_listed_and_where_it_comes_from() {
+    let d = folder();
+    let s = load(&d);
+    both(&s);
+    let there = fetched(&d, B, "there");
+    let mut here = fetched(&d, A, "here");
+    here.files[0].now = Some((there.from.clone(), "one.flac".into()));
+    let all = [here.clone(), there.clone()];
+    let is = |s: &Sharing| states(s, &all).join(" ");
+    s.set(&here, Some(0), false).unwrap();
+    assert_eq!(is(&s), "left shared left shared");
+    // it is here, so its place is not gone
+    let dropped = s.drop_gone(|_| true, &all[..1]);
+    assert_eq!(dropped, Ok((0, true)));
+    assert_eq!(is(&load(&d)), "left shared left shared");
+    s.set(&here, Some(0), true).unwrap();
+    assert_eq!(is(&s), "shared shared shared shared");
+    // with all of the item
+    s.set(&here, None, false).unwrap();
+    assert_eq!(is(&s), "left left left shared");
+    s.set(&here, Some(1), true).unwrap();
+    assert_eq!(is(&s), "left shared left shared");
+    s.set(&here, None, true).unwrap();
+    assert_eq!(is(&s), "shared shared shared shared");
+    // bound after its album was left out
+    here.files[0].now = None;
+    s.set(&here, None, false).unwrap();
+    let now = (there.from.clone(), "one.flac".to_string());
+    s.leave_along(here, 0, now).unwrap();
+    assert_eq!(is(&s), "left left left shared");
 }
 
 #[test]

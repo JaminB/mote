@@ -420,20 +420,30 @@ impl Left {
         match (&t.from, file) {
             (From::Torrent, None) => Some(Entry::Item(t.h.clone())),
             (From::Torrent, Some(i)) => Some(Entry::File(t.h.clone(), i)),
-            (From::Net(net, source, folder), i) => {
-                let name = match i {
-                    Some(i) => Some(&t.files.get(i as usize)?.name),
-                    None => None,
-                };
-                let mut msg = Vec::new();
-                let parts = [&net[..], source, folder].into_iter();
-                for p in parts.chain(name.map(String::as_str)) {
-                    msg.extend((p.len() as u64).to_be_bytes());
-                    msg.extend(p.as_bytes());
-                }
-                Some(Entry::Mark(mac(self.key.as_ref()?, &msg)))
-            }
+            (from, None) => self.mark(from, None),
+            (from, Some(i)) => self.mark(from, Some(&t.files.get(i as usize)?.name)),
         }
+    }
+
+    fn mark(&self, from: &From, name: Option<&str>) -> Option<Entry> {
+        let From::Net(net, source, folder) = from else {
+            return None;
+        };
+        let mut msg = Vec::new();
+        for p in [&net[..], source, folder].into_iter().chain(name) {
+            msg.extend((p.len() as u64).to_be_bytes());
+            msg.extend(p.as_bytes());
+        }
+        Some(Entry::Mark(mac(self.key.as_ref()?, &msg)))
+    }
+
+    /// A file's own entry, and after it the one for the place it comes from now, when that is another.
+    fn entries(&self, t: &Holding, i: u32) -> Option<Vec<Entry>> {
+        let mut all = vec![self.entry(t, Some(i))?];
+        if let Some((from, name)) = &t.files.get(i as usize)?.now {
+            all.push(self.mark(from, Some(name))?);
+        }
+        Some(all)
     }
 
     fn has(&self, t: &Holding, file: Option<u32>) -> bool {
@@ -457,12 +467,18 @@ impl Left {
         if self.key.is_none() && t.from != From::Torrent {
             self.key = Some(random().map_err(|_| "no-random")?);
         }
-        let of = |l: &Left, i: u32| l.entry(t, Some(i)).ok_or("i");
+        let of = |l: &Left, i: u32| l.entries(t, i).ok_or("i");
         let (whole, all) = (self.entry(t, None).ok_or("h")?, t.files.len() as u32);
         match (file, share) {
             (None, _) => {
                 for i in 0..all {
-                    self.all.remove(&of(self, i)?);
+                    for (n, e) in of(self, i)?.into_iter().enumerate() {
+                        // the item's entry stands for its own files, and not for another place
+                        match share || n == 0 {
+                            true => self.all.remove(&e),
+                            false => self.all.insert(e),
+                        };
+                    }
                 }
                 match share {
                     true => self.all.remove(&whole),
@@ -470,18 +486,19 @@ impl Left {
                 };
             }
             (Some(i), false) => {
-                if !self.all.contains(&whole) {
-                    self.all.insert(of(self, i)?);
-                }
+                let own = usize::from(self.all.contains(&whole));
+                self.all.extend(of(self, i)?.into_iter().skip(own));
             }
             (Some(i), true) => {
                 // one song of an album that is left out: all the others stay out, also one that another copy makes music of
                 if self.all.remove(&whole) {
                     for o in (0..all).filter(|o| sound(&t.files[*o as usize].name)) {
-                        self.all.insert(of(self, o)?);
+                        self.all.extend(of(self, o)?);
                     }
                 }
-                self.all.remove(&of(self, i)?);
+                for e in of(self, i)? {
+                    self.all.remove(&e);
+                }
             }
         }
         Ok(())
@@ -545,6 +562,8 @@ pub struct Its {
     pub name: String,
     /// The same with the ending of the copy it comes from now, of which only that is ever seen: it says what the bytes are.
     pub called: String,
+    /// Where it comes from now and its name there, when that is another copy.
+    pub now: Option<(From, String)>,
     pub length: u64,
     /// Where all of it is, when it is whole.
     pub at: Option<PathBuf>,
@@ -1122,10 +1141,9 @@ impl Sharing {
     ) -> Result<(usize, bool), &'static str> {
         let mut n = 0;
         let saved = self.leave(|l| {
-            let files = |t: &Holding| (0..t.files.len() as u32).map(Some).collect::<Vec<_>>();
             let all = net.iter().flat_map(|t| {
-                let of = files(t).into_iter().chain([None]);
-                of.filter_map(|i| l.entry(t, i)).collect::<Vec<_>>()
+                let files = (0..t.files.len() as u32).filter_map(|i| l.entries(t, i));
+                files.flatten().chain(l.entry(t, None)).collect::<Vec<_>>()
             });
             let marks: BTreeSet<Entry> = all.collect();
             let was = l.all.len();
@@ -1167,11 +1185,14 @@ impl Sharing {
         })
     }
 
-    /// The owner left out this file, and it goes on from `to` (one file): that place stays out too, as an item of its own.
-    pub fn leave_along(&self, t: &Holding, i: u32, to: &Holding) -> Saved {
-        self.leave(|l| match l.has(t, None) || l.has(t, Some(i)) {
-            true => l.change(to, Some(0), false),
-            false => Ok(()),
+    /// A file goes on from another place: when the owner left it out, that place is out too, as an item of its own.
+    pub fn leave_along(&self, mut t: Holding, i: u32, now: (From, String)) -> Saved {
+        self.leave(|l| {
+            if l.has(&t, None) || l.has(&t, Some(i)) {
+                t.files.get_mut(i as usize).ok_or("i")?.now = Some(now);
+                l.change(&t, Some(i), false)?;
+            }
+            Ok(())
         })
     }
 
