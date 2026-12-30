@@ -62,7 +62,7 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     /** Rows that arrive later; done: nothing more does. */
     arrive (sid, n = Infinity, done = false) { const s = searches.get(sid); s.here = Math.min(s.rows.length, s.here + n); s.done ||= done },
     /** GET /net, and `_net` of the stream. */
-    net: () => ({ networks: drivers.map(d => ({ id: d.id, on: states.get(d.id) !== 'off', state: states.get(d.id), why: null, whyUser: null, since: 1000, retryAt: null, via: 'direct', account: accounts.has(d.id) ? { kind: b.kind || accounts.get(d.id).kind, user: accounts.get(d.id).user, accepted: !accounts.get(d.id).asked } : null, share: { on: accounts.get(d.id)?.share ?? d.shares.length > 0, saved: true, why: null, files: 21 }, ...more.get(d.id) })) }),
+    net: () => ({ networks: drivers.map(d => ({ id: d.id, on: states.get(d.id) !== 'off', state: states.get(d.id), why: null, whyUser: null, since: 1000, retryAt: null, via: 'direct', account: accounts.has(d.id) ? { kind: b.kind || accounts.get(d.id).kind, user: accounts.get(d.id).user, accepted: !accounts.get(d.id).asked } : null, share: { on: (accounts.has(d.id) || d.account === 'none') && (accounts.get(d.id)?.share ?? d.shares.length > 0), saved: true, why: null, files: 21 }, ...more.get(d.id) })) }),
     /** `_dl` of the stream. */
     dl () {
       const by = new Map()
@@ -140,16 +140,21 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         }
         if (two === 'looked') { b.sum.why = null; return { status: 204, json: null } }
         if (body.share === true && !b.own) return no(403, 'not-this-computer')
-        const by = r => b.names[r.h]?.artist
+        // a song is its own artist's and its album's; capitals and spaces do not matter
+        const form = s => s.normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ')
+        const by = r => { const it = b.names[r.h]; return [it?.files?.[r.i]?.artist, it?.artist].filter(Boolean).map(form) }
+        const out = r => by(r).some(a => b.leftArtists.has(a))
         if (two === 'artist') {
-          if (body.share) b.leftArtists.delete(body.artist); else b.leftArtists.add(body.artist)
-          const took = b.shared.filter(r => by(r) === body.artist && ['shared', 'untold'].includes(r.state)).length
-          for (const r of b.shared) if (by(r) === body.artist && ['shared', 'left', 'untold'].includes(r.state) && !r.alone) r.state = body.share ? 'shared' : 'left'
+          const a = form(body.artist)
+          if (a === 'unknown artist') return no(409, 'no-artist')
+          if (body.share) b.leftArtists.delete(a); else b.leftArtists.add(a)
+          const its = b.shared.filter(r => by(r).includes(a)); const took = its.filter(r => ['shared', 'untold'].includes(r.state)).length
+          for (const r of its) if (['shared', 'left', 'untold'].includes(r.state) && !r.alone) r.state = out(r) ? 'left' : 'shared'
           return { status: 200, json: { saved: true, ...(!body.share && { took }) } }
         }
         const meant = b.shared.filter(r => r.h === two && (three === undefined || r.i === +three))
-        if (body.share && meant.some(r => b.leftArtists.has(by(r)))) return no(409, 'artist-left')
-        for (const r of meant) if (['shared', 'left', 'untold'].includes(r.state)) { r.state = body.share ? 'shared' : 'left'; r.alone = !body.share }
+        if (body.share && (three === undefined ? meant.length && meant.every(out) : meant.some(out))) return no(409, 'artist-left')
+        for (const r of meant) if (['shared', 'left', 'untold'].includes(r.state)) { r.alone = !body.share; r.state = r.alone || out(r) ? 'left' : 'shared' }
         return { status: 200, json: { saved: true } }
       }
       const net = drivers.find(d => d.id === one)
