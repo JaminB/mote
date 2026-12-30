@@ -25,6 +25,12 @@ const card = (id, over = {}) => ({ id, title: hostile, artist: 'Ada Wren', sub: 
 const model = (over = {}) => ({ q: 'x', listening: false, searched: true, can: true, lines: [], head: 'head', albums: [], songs: [], moreAlbums: 0, moreSongs: 0, foot: '', ...over })
 
 describe('the section', () => {
+  it('has a mark for where each find came from, and none without', () => {
+    const marked = netViews(h, { mark: net => new El('span', {}, [net]), href: () => '#' })
+    const m = model({ albums: [card(1, { copy: { net: 'a1' } })] })
+    expect(box(marked.section(m)).querySelector('.srccol').textContent).toBe('a1')
+    expect(box(views.section(m)).querySelector('.srccol')).toBeNull()
+  })
   it('has the albums and songs as rows, with a name as text', () => {
     const el = box(views.section(model({ albums: [card(1)], songs: [card(2, { sub: '', others: '' })], moreAlbums: 3, foot: 'foot' })))
     expect(el.querySelectorAll('.nrow')).toHaveLength(2)

@@ -533,6 +533,7 @@ js/copies.js    the rows of a network search as albums and songs: which copy is 
                 they are picked in, the words for why (pure) (tested)
 js/netsearch.js  the owner's search over the networks: asked only at a press, or from the music page where the bridge makes the name at the first search, stop, the words of each state, the page of a find, the
                 fetch of a copy; over given functions (tested with `test/network-bridge.js`)
+js/marks.js     where an item came from: which mark, whether any shows at all (decided once per draw), its elements; the shape from the network's facts (tested)
 js/netsearch-view.js  draws it: the "from networks" section of the search and the page of an album or song, names as text (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,
                 net rows; over given functions, so tested with `test/network-bridge.js`, a scripted stand-in of the bridge's layer (tested)

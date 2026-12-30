@@ -177,6 +177,7 @@ function groupOf (it, title, motes, stopped, asked, netName, netRefused) {
   return {
     key: 't:' + it.infoHash,
     hash: it.infoHash,
+    ...(it.net && { net: it.net }),
     name,
     line: line.join(' · '),
     action: op && actionKey(op, it.infoHash),

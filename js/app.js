@@ -45,6 +45,7 @@ import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, backTri
 import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, firstDue, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
 import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, partingCall, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
+import { markDraw, marking, factsNamed, hashesOf, markNode } from './marks.js'
 import { createNetSearch, FIND_TEXT, begunOnMusic, sentFromMusic } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
@@ -589,7 +590,7 @@ function drawNow () {
 }
 
 function nowPanel () {
-  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked), netName: id => FIND.label(id), netRefused })
+  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked), netName: id => marks().on ? '' : FIND.label(id), netRefused })
   const btn = (act, label, extra = '') => {
     const busy = DL.busy.has(act)
     return h('button', { class: 'btn sm sec ' + extra, type: 'button', data: { act }, disabled: busy || null, onclick: () => runAct(act) }, label)
@@ -601,7 +602,7 @@ function nowPanel () {
   return [head, m.note && h('p', { class: 'small', role: 'status' }, m.note),
     h('div', { class: 'nowlist' }, ...m.groups.map(g => h('div', { class: 'nowgroup' },
       h('div', { class: 'nowrow' }, h('span', { class: 'nowname' }, g.name), g.action ? btn(g.action, g.label) : h('span', {})),
-      h('p', { class: 'nowline small' }, g.line),
+      h('p', { class: 'nowline small' }, nowSrc(g), g.line),
       ...g.files.map(f => h('div', { class: 'nowfile' },
         h('div', { class: 'nowrow' }, h('span', { class: 'nowname' }, f.name), f.action ? btn(f.action, f.label) : h('span', {})),
         h('p', { class: 'nowline small' }, [f.why, f.text].filter(Boolean).join(' · ')),
@@ -611,6 +612,11 @@ function nowPanel () {
     m.more && h('p', { class: 'small' }, m.more), gateLine()].filter(Boolean)
 }
 
+// where a group of "fetching now" came from, before its line: the bridge's own word on the network, else what the library knows
+function nowSrc (g) {
+  const s = g.net ? marks().net(g.net) : null
+  return s ? [markNode(h, svgNode, s), ' · '] : !g.net && srcOf([g.hash]) ? [srcOf([g.hash]), ' · '] : null
+}
 /** For a refused row of a network of persons where Mote makes the name (downloads.js). */
 function netRefused (id) {
   const n = netList().find(x => x.id === id)
@@ -1960,6 +1966,31 @@ function paintHealth (el) {
 // Four rising bars, 15 x 13: 3 px wide, 1 px apart, 1 px radius; lit ones take the mark's colour, the rest --line
 // (a poor band's unlit ones a faint wash of its colour; style.css .hm)
 const SVG_NS = 'http://www.w3.org/2000/svg'
+
+/* ---- where an item came from (marks.js decides and draws) ---- */
+// draw: what the first that asks in a turn works out, for all of that draw; rows: the search on screen has finds from a network
+const MARKS = { draw: null, rows: false, named: '[]' }
+function marks () {
+  if (MARKS.draw) return MARKS.draw
+  const screen = MARKS.rows && pageRoute().view === 'search'
+  const on = marking({ entries: lib.all(), fetched: [...(DL.snap?.items || []), ...(C.state?.torrents || [])], screen, netOf })
+  MARKS.draw = markDraw({ on, netOf, facts: factsNamed(netList()) })
+  queueMicrotask(() => { MARKS.draw = null })
+  return MARKS.draw
+}
+function svgNode (tag, attrs, kids = []) {
+  const el = document.createElementNS(SVG_NS, tag)
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
+  el.append(...kids)
+  return el
+}
+/** The marks of these torrents' items, or null: then nothing is added to the page. alone: the picture without its name. */
+function srcOf (hashes, alone = false) {
+  const list = marks().of(hashes)
+  return list.length ? list.map(m => markNode(h, svgNode, m, { alone })) : null
+}
+const srcCell = hashes => { const s = srcOf(hashes); return s && h('span', { class: 'srccol' }, s) } // at the end of a row
+const srcLine = hashes => { const s = srcOf(hashes); return s && h('p', { class: 'small srcline' }, s) } // on an item's page
 function healthBars (lit, dash = false) {
   const svg = document.createElementNS(SVG_NS, 'svg')
   for (const [k, v] of Object.entries({ viewBox: '0 0 15 13', width: 15, height: 13, 'aria-hidden': 'true', focusable: 'false', class: 'hb' })) svg.setAttribute(k, v)
@@ -3682,7 +3713,7 @@ function dartOf ({ th, own, seed, title, year, kind }) {
   return h('div', { class: sq ? 'dart sq' : 'dart', ...art }, made && made.kids)
 }
 // caption: the line under the tile, when it is not the title (a linked library's torrent name)
-function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, here = !!disk, ph, badge, said, hh, need, corner = null }) {
+function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, here = !!disk, ph, badge, said, hh, need, src = null, corner = null }) {
   // stream health at the right end of the line under it: never for what is on disk (it keeps the disk mark; a show or
   // an album shows none, here says its first part is on disk all the same)
   const mark = hh && healthMark(hh, { need, onDisk: here })
@@ -3700,11 +3731,11 @@ function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
         progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
       h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, caption, said && h('span', { class: 'sr' }, ', ' + said), unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
-      tileLine(sub, mark)))
+      tileLine(sub, mark, src && srcOf(src, true))))
   return corner ? withCorner(el, { k: k || link, name: title, ...corner }) : el
 }
 // the line under a tile; with a stream-health glyph at its right end (its slot is kept while it is checked)
-const tileLine = (sub, mark) => mark ? h('div', { class: 's hs' }, h('span', { class: 'st' }, sub), mark) : sub && h('div', { class: 's' }, sub)
+const tileLine = (sub, mark, from) => mark || from ? h('div', { class: 's hs' }, h('span', { class: 'st' }, sub), from, mark) : sub && h('div', { class: 's' }, sub)
 const firstPart = item => item.versions?.[0]?.parts?.[0]
 const hashOf = item => item.refs?.[0]?.h || firstPart(item)?.h
 const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.i) : null }
@@ -3712,11 +3743,11 @@ const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.
 const allHere = item => { const hh = hashOf(item); const rs = (item.refs || []).filter(r => r.h === hh); return rs.length > 0 && rs.every(r => !!refMark(r.h, r.i)) }
 // what one version of a film or a book needs to play (stream health), from its size and running time
 const versionNeed = v => v ? needFor({ kind: 'video', size: v.size, dur: v.dur }) : 0
-const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv), hh: markHash(mv), need: versionNeed(mv.versions?.[0]), corner: itemCorner(mv, 'movie', { rs: mv.versions?.[0]?.parts, version: versionWord(mv.versions?.[0]) }) })
-const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s), hh: hashOf(s), here: allHere(s), corner: itemCorner(s, 'show', { noun: 'episode' }) })
-const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al), hh: hashOf(al), here: allHere(al), corner: itemCorner(al, 'album', { noun: 'track' }) })
-const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
-const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b), hh: hashOf(b), corner: itemCorner(b, 'book', { rs: b.versions?.[0]?.parts }) })
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), src: hashesOf(mv), ph: hashOf(mv), hh: markHash(mv), need: versionNeed(mv.versions?.[0]), corner: itemCorner(mv, 'movie', { rs: mv.versions?.[0]?.parts, version: versionWord(mv.versions?.[0]) }) })
+const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, src: hashesOf(s), ph: hashOf(s), hh: hashOf(s), here: allHere(s), corner: itemCorner(s, 'show', { noun: 'episode' }) })
+const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, src: hashesOf(al), ph: hashOf(al), hh: hashOf(al), here: allHere(al), corner: itemCorner(al, 'album', { noun: 'track' }) })
+const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true, src: a.albums.flatMap(hashesOf) })
+const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), src: hashesOf(b), ph: hashOf(b), hh: hashOf(b), corner: itemCorner(b, 'book', { rs: b.versions?.[0]?.parts }) })
 
 /* ---- home ---- */
 
@@ -3780,6 +3811,7 @@ function deckTile (x, { sq = false } = {}) {
     shape,
     progress: book ? x.next ? null : x.done : x.d > 0 && !x.next ? x.t / x.d : null,
     disk: refMark(x.ref.h, x.ref.i),
+    src: [x.ref.h],
     corner
   })
 }
@@ -3919,7 +3951,8 @@ function searchFileRow (x) {
       h('a', { class: 'rt', href: link, onclick: rememberOrigin, data: { k: 's:' + e.h.slice(0, 12) + ':' + x.i } }, name),
       h('div', { class: 'rs' }, f && e.n && h('span', {}, e.n), h('span', {}, fmtBytes(f ? f.l : e.size || 0)), !acts(e.h) && h('span', {}, badgeFor({ refs: [{ h: e.h }] })), f && diskChip(e.h, x.i),
         healthMark(e.h, { num: true, onDisk: f ? !!refMark(e.h, x.i) : false })),
-      why(x.why)))
+      why(x.why)),
+    marks().on && h('div', { class: 'ract' }, srcCell([e.h])))
 }
 const why = w => w?.length ? h('div', { class: 'why' }, whyText(w)) : null
 // sort:health: a catalog item by its first torrent, a search's file row by its own
@@ -3959,7 +3992,7 @@ function tile (e) {
         (e.files || word) && h('span', { class: 'badge' }, e.files && KIND_LABEL[k], e.files && word && ' · ', word && h('span', { class: 'disk ' + word }, MARK_LABEL[word]))),
       // Without art the title is already drawn inside the tile; keep this one for screen readers only.
       h('div', { class: e.th ? 't' : 't vh' }, name),
-      tileLine(e.files ? [e.cls?.detail, fmtBytes(e.size)].filter(Boolean).join(' · ') : 'No file list yet', healthMark(e.h, { onDisk: mark === 'kept' || mark === 'cached' }))),
+      tileLine(e.files ? [e.cls?.detail, fmtBytes(e.size)].filter(Boolean).join(' · ') : 'No file list yet', healthMark(e.h, { onDisk: mark === 'kept' || mark === 'cached' }), srcOf([e.h], true))),
     ib('close', 'Remove ' + name, () => removeTorrent(e.h, () => { rerender(); view.focus(); toast('Removed') }), { cls: 'x', tip: 'Remove' })), { k: href.torrent(e.h), name, ...torrentCorner(e) })
 }
 
@@ -4024,6 +4057,7 @@ function diskRow (r) {
         x.fs.localPath ? pathText(x.fs.localPath) : keptPlace(x.fs), ' ',
         h('button', { class: 'link danger', type: 'button', data: { k: 'dk:' + k + ':' + x.i }, 'aria-label': 'Delete kept file ' + x.f.path, onclick: () => deleteKept(r.hash, x.i) }, 'delete file'))))),
     h('div', { class: 'ract' },
+      srcCell([r.hash]),
       r.inLibrary
         ? ib('link', 'Share ' + r.name, () => openShare(r.hash, null), { tip: 'Share link', data: { k: 'ds:' + k } })
         : !r.net && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'da:' + k }, onclick: () => { adopt(r.t); toast('Added to the library') } }, 'add to library'),
@@ -4063,7 +4097,7 @@ function moviesView (c, query) {
   if (st.tab === 'collections') {
     const list = sortItems(c.collections, st.sort === 'year' ? 'title' : st.sort)
     return [heading('collections', list.length), list.length
-      ? h('div', { class: 'grid pt' }, list.map(col => mediaTile({ link: href.collection(col.id), shape: 'poster', title: col.name, sub: plural(col.movies.length, 'movie'), th: col.th, own: col.ownTh, seed: col.id })))
+      ? h('div', { class: 'grid pt' }, list.map(col => mediaTile({ link: href.collection(col.id), shape: 'poster', title: col.name, sub: plural(col.movies.length, 'movie'), th: col.th, own: col.ownTh, seed: col.id, src: col.movies.flatMap(hashesOf) })))
       : empty('No collections.')]
   }
   if (st.tab === 'other') {
@@ -4181,6 +4215,7 @@ function movieView (c, id) {
         h('h1', { class: 'display' }, mv.title),
         mv.edition && h('p', { class: 'edition' }, mv.edition),
         h('p', { class: 'small' }, movieLine(lineItem(mv))),
+        srcLine(hashesOf(mv)),
         healthLine(first.h, { need: versionNeed(v), local: !!refMark(first.h, first.i) }),
         whyNotLine(first.h, v.parts.length === 1 ? first.i : null),
         mediaAbout('movie', mv),
@@ -4234,7 +4269,7 @@ function versionRow (ver, n) {
     h('div', { class: 'ficon video' }, icon('video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'v:' + key(r.h, r.i) } }, label),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: ver.parts })), diskWord(corner.refs(), true),
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: ver.parts })), diskWord(corner.refs(), true), srcOf([r.h]),
         healthMark(r.h, { need: versionNeed(ver), num: true, share: true, onDisk: !!refMark(r.h, r.i) }))),
     h('div', { class: 'ract' }, acts(r.h)
       ? [ib('link', 'Share ' + label, () => openShare(r.h, r.i), { tip: 'Share link' }),
@@ -4310,6 +4345,7 @@ function showView (c, id, season) {
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, s.title),
         h('p', { class: 'small' }, showLine(lineItem(s)) + (own.counts.unwatched && !own.watched ? ` · ${own.counts.unwatched} unwatched` : '')),
+        srcLine(hashesOf(s)),
         mediaAbout('show', s),
         ...showState(own),
         h('div', { class: 'actions' },
@@ -4432,6 +4468,7 @@ function albumView (c, id) {
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, al.title),
         h('p', { class: 'small' }, albumLine(lineItem(al))),
+        srcLine(hashesOf(al)),
         first && healthLine(first.h, { local: !!refMark(first.h, first.i) }),
         first && whyNotLine(first.h),
         mediaAbout('album', al),
@@ -4466,7 +4503,7 @@ function albumVersionRow (v) {
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => playFile(r.h, r.i) }, albumVersionLine(v)),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true), srcOf([r.h])))), corner)
 }
 
 /* ---- playlists (listview.js: what is said and drawn of one; library.js keeps them) ---- */
@@ -4564,7 +4601,7 @@ function playlistView (id) {
 function playlistRow ({ id, name, songs }, r) {
   const { artist, album } = r
   const note = rowNote(r, r.state === 'far' ? badgeFor({ refs: [r] }) : '')
-  const row = h('div', { class: 'row trk pl' + (plays(r) ? '' : ' gone'), data: { ref: key(r.h, r.i), entry: r.id } },
+  const row = h('div', { class: 'row trk pl' + (plays(r) ? '' : ' gone') + (marks().on ? ' marked' : ''), data: { ref: key(r.h, r.i), entry: r.id } },
     h('button', { class: 'ib grip', type: 'button', 'aria-label': 'Move ' + r.title, title: 'Drag to move', data: { k: 'grip:' + r.id }, onkeydown: ev => gripPressed(ev, id, r, row), onpointerdown: ev => dragRow(ev, id, r, row), onblur: gripLeft }, icon('grip')),
     h('span', { class: 'num' }, r.at + 1),
     h('div', { class: 'ficon audio', ...artProps(album?.th, album?.id) }, !album?.th && icon('audio')),
@@ -4576,6 +4613,7 @@ function playlistRow ({ id, name, songs }, r) {
         // data-pad="no", as addButton: bringing a torrent into the library is the owner's own press
         r.state === 'gone' && h('button', { class: 'link', type: 'button', 'aria-label': 'add back the torrent of ' + r.title, data: { k: 'back:' + r.id, pad: 'no' }, onclick: () => addBack(r.h) }, 'add it back'))),
     album ? h('a', { class: 'al', href: href.album(album.artistId, album.id), data: { k: 'al:' + r.id } }, album.title) : h('span', { class: 'al' }),
+    srcCell([r.h]),
     h('time', { class: 'dur' }, r.dur ? fmtTime(r.dur) : ''),
     rowMenuBtn({ title: r.title, ref: { h: r.h, i: r.i } }, {
       kind: 'song',
@@ -4832,6 +4870,7 @@ function bookView (c, id) {
         h('h1', { class: 'display' }, b.title),
         b.series && h('p', { class: 'edition' }, seriesLine(b)),
         h('p', { class: 'small' }, bookLine(b)),
+        srcLine(hashesOf(b)),
         heard && h('p', { class: 'small' }, heard),
         b.versions[0]?.chapters[0] && healthLine(b.versions[0].chapters[0].ref.h, { local: !!refMark(b.versions[0].chapters[0].ref.h, b.versions[0].chapters[0].ref.i) }),
         ...lookupLines('book', b, b.info ? (b.info.from === 'apple' ? 'from Apple Books' : 'from Open Library') : ''),
@@ -4897,7 +4936,7 @@ function recordingRow (v) {
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'r:' + key(r.h, r.i) }, onclick: () => { const { at, t } = resumePlace(v.chapters); playBookAt(v.chapters, at, t) } }, recordingLine(v)),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true), srcOf([r.h])))), corner)
 }
 
 // Music or audiobook, and whose: said once for every file of the album or book. A corrected author goes to
@@ -5072,7 +5111,7 @@ function renderTorrent () {
 
   const head = h('div', { class: 'thead' },
     h('h1', { class: 'display' }, name),
-    h('div', { class: 'sub' }, e.files && h('span', {}, KIND_LABEL[k]), e.cls?.detail && h('span', {}, e.cls.detail), e.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono', title: e.h }, e.h.slice(0, 12))),
+    h('div', { class: 'sub' }, e.files && h('span', {}, KIND_LABEL[k]), e.cls?.detail && h('span', {}, e.cls.detail), e.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono', title: e.h }, e.h.slice(0, 12)), srcOf([e.h || hash])),
     healthLine(e.h, { local: e.files ? defaultRef(e) != null && !!refMark(e.h, defaultRef(e)) : false }),
     whyNotLine(e.h),
     actions)
@@ -9382,6 +9421,7 @@ const FINDS = netViews(h, {
   // the button he pressed becomes "picked": on to the play of what he chose
   use: (n, k) => { FIND.use(n, k); document.querySelector('#netfind [data-k^="npage:play:"]')?.focus() },
   href: n => href.search(findWords().trim(), n),
+  mark: net => markNode(h, svgNode, marks().named(net)), // a find is from a network: marked whatever else is here
   get about () { return docsHref('bridge', 'on-without-a-sign-in') },
   off: id => netDo(id, 'off', () => engine.networks.off(id)),
   back: () => history.back(),
@@ -9399,7 +9439,12 @@ function fillFinds (el) {
   FIND.at(q)
   const m = FIND.model(q)
   el.hidden = !m
+  const rows = !!m && (!!n || m.albums.length + m.songs.length > 0)
+  const changed = rows !== MARKS.rows
+  Object.assign(MARKS, { rows, draw: changed ? null : MARKS.draw })
   el.replaceChildren(...(!m ? [] : n ? FINDS.page(FIND.page(Number(n), q)) : FINDS.section(m)))
+  // the library's results on the same page are marked, or no longer are
+  if (changed && el.isConnected && !lib.all().some(e => netOf(e.h))) queueMicrotask(() => refreshSection(true))
 }
 /* ---- the card of a content link (linkcard.js decides and draws) ---- */
 const CARD = { torrent: null, content: null, looked: false }
@@ -9781,9 +9826,19 @@ function dropFirst () {
 }
 document.addEventListener('fullscreenchange', () => firstNotice())
 new MutationObserver(() => firstNotice()).observe($('#modal'), { attributes: true, attributeFilter: ['hidden'] })
+/** A network got its name, or lost it: what carries a mark is drawn anew. */
+function marksNamed () {
+  const named = JSON.stringify([...factsNamed(netList())].map(([id, f]) => [id, f.name, f.sources]))
+  if (named === MARKS.named) return
+  Object.assign(MARKS, { named, draw: null })
+  if (!marks().on) return
+  if (S.cur) renderTorrent(); else refreshSection(true)
+  drawNow()
+}
 function drawNets () {
   firstNotice()
   header({ net: netMarkOf(netList(), { alive: engine.alive(), gate: gateHere() }) })
+  marksNamed()
   NS.sheet?.()
   sharingNow()
   const was = document.getElementById('nets')

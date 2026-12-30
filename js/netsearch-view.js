@@ -15,7 +15,7 @@ export function refocus (keys, at) {
   return keys.includes(to) ? to : null
 }
 
-/** on: { search(), stop(), more(what), fetch(copy, mode), use(id, key), href(id), back(), settings, about, off(id) } */
+/** on: { mark?(net) -> an element or null: where a find came from, stop(), more(what), fetch(copy, mode), use(id, key), href(id), back(), settings, about, off(id) } */
 export function netViews (h, on) {
   const button = (k, label, run, cls = 'btn sm sec', name = null) => h('button', { class: cls, type: 'button', data: { k }, 'aria-label': name, onclick: run }, label)
   // key: the row or page; no: the copy's number; the artist tells two songs of one title apart
@@ -26,13 +26,14 @@ export function netViews (h, on) {
       button(`${k}:keep:${no}`, T.keep, () => on.fetch(copy, 'keep'), 'btn sm sec', `${T.keep}: ${named}`)
     ]
   }
+  const from = net => { const m = on.mark?.(net); return m && h('span', { class: 'srccol' }, m) }
   const row = (c, like) => h('div', { class: 'row nrow' },
     h('div', { class: 'ficon audio', 'aria-hidden': 'true' }),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', dir: 'auto', href: on.href(c.id), data: { k: `n${c.id}` } }, c.title),
       c.sub && h('div', { class: 'rs', dir: 'auto' }, c.sub),
       h('div', { class: 'rs', dir: 'auto' }, [like?.(c), c.line, c.others].filter(Boolean).join(' · '))),
-    h('div', { class: 'ract' }, playKeep(`n${c.id}`, c)))
+    h('div', { class: 'ract' }, from(c.copy.net), playKeep(`n${c.id}`, c)))
   const words = () => h('details', { class: 'nwords' }, h('summary', { data: { k: 'nwords' } }, T.words),
     h('dl', {}, MEANINGS.map(([word, text]) => [h('dt', {}, word), h('dd', {}, text)])))
   const state = l => h('p', { class: 'quietline nstate', dir: 'auto' }, l.word && h('b', {}, l.word + ' '), l.text,
@@ -67,6 +68,7 @@ export function netViews (h, on) {
       back,
       h('h2', { class: 'ntitle', dir: 'auto' }, p.title),
       p.sub && h('p', { class: 'small', dir: 'auto' }, p.sub),
+      p.copy && on.mark?.(p.copy.net) && h('p', { class: 'small srcline' }, on.mark(p.copy.net)),
       h('p', { dir: 'auto' }, p.picked),
       h('p', { class: 'small', dir: 'auto' }, p.facts),
       h('p', { class: 'nacts' }, playKeep('npage', p)),

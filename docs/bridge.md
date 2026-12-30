@@ -200,6 +200,10 @@ When a song stops because its source is gone, Mote can go on with another copy o
 
 While a network is on that could take music from you, the header has one mark for all networks together: a triangle with **sharing**, **not sharing** or **sharing stopped**. On a phone only the triangle is there. Press it to see how each network stands, and to stop sharing on all of them at once.
 
+### Where an item came from
+
+Once your library or what is being fetched holds something from a network, or the search on screen has finds from one, each item has a small mark and a name: grey **BitTorrent** for a torrent, teal and the network's own name for anything else. Two people stand for a network of single people's computers, two boxes for one with servers, a ring for one of neither kind or one that this browser cannot name, which then reads **from a network**. On a tile, and on a phone, the mark stands alone and its name is read out and shown on pointing at it. With torrents only there is no mark at all. A mark changes nothing in a link or a backup.
+
 This has been run in headless Chrome against a stand-in for the bridge only.
 
 ## Settings
