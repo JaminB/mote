@@ -711,7 +711,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 addresses a plugin found? what may be tried, how long each is left alone, the words; tested), sample_*.rs (the look itself, per system: the adapters,
                 which way a socket connected to `PROBES` would leave, and being told of a change; it sends nothing), tie.rs (a socket tied to an
                 adapter; tested on loopback), proxied.rs (the watch over the proxy: greetings, pauses, tampering checks; trying one out
-                before it is stored; tested against `testkit` in paused time), bound.rs (the watch over the chosen VPN, and the gate's own sockets tied to it), dns.rs (names under a
+                before it is stored; tested against `testkit` in paused time), reach.rs (where the proxy leads: a CONNECT to
+                the built-in trackers, the proxy's answers in words, one log line per change; a round is dropped and its answers are forgotten when the proxy is no longer open at that address; tested), bound.rs (the watch over the chosen VPN, and the gate's own sockets tied to it), dns.rs (names under a
                 VPN hold, asked through it and never of the system; tested)
                 net/ networks beside BitTorrent (#293), the feature `networks`: layer.rs does the work for all of them (sign-in, searches,
                 lists, items, the one place that fetches their files, waiting reads), api.rs the routes and where the rest of the bridge asks
@@ -1008,9 +1009,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the owner goes on or chooses it again, or the bridge starts anew; from the second time in a run on only the owner or a new start opens it. A plugin's request is
   compared only when an answer came, the engine's requests to `http` trackers never. What is a VPN is a guess: PPP, phone cards, and Ethernet or Wi-Fi adapters that
   Windows does not call hardware and whose description names no tunnel are "cannot tell".
-* **Torrents through a SOCKS5 proxy** (`egress/proxied.rs`, `gate.rs`): run in tests only, against the fake proxy of `socks.rs` on
-  127.0.0.1, with the engine and the real HTTP client; never against a real proxy, and whether the five built-in `http` trackers answer was not
-  tried. The page's form was not run against a bridge with a real proxy either. What cannot be closed: a proxy on this computer or in the home network looks names up from there,
+* **Torrents through a SOCKS5 proxy** (`egress/proxied.rs`, `gate.rs`): run in tests against the fake proxy of `socks.rs` on
+  127.0.0.1, with the engine and the real HTTP client, and with two real ones (2026-12-29). Through one, without a login, trackers and peers were reached and a torrent was loaded, at about 0.1 MB/s, too slow to play. The other was accepted, but did
+  not connect to any of the five built-in `http` trackers (ports 1337 and 6969), so no peer was ever tried. That it refuses the ports is likely, not proven; since then `reach.rs` says what a proxy answers, and no real proxy was run with it.
+  `reach` speaks for the built-in trackers only: a torrent's own trackers and peers can fare otherwise. What cannot be closed: a proxy on this computer or in the home network looks names up from there,
   so a torrent's tracker or a plugin's request with a name that looks public (or a redirect) and leads to a home address reaches it, which a direct run refuses; librqbit's
   tracker client follows redirects unchecked. A proxy that lets the two sites of the check alone, or answers them with silence, is not
   caught. Whoever answers for the proxy's name can move it, and gets the login in clear text. An index lost during a proxied run loses the torrents' own `udp:` trackers.

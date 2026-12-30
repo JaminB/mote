@@ -982,6 +982,10 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
   /* two rows: picture and title, then the buttons (44 px in a book, and on touch screens) */
   :root { --gutter: 16px; }
   body { --dockh: calc(var(--s2) * 2 + 48px + var(--s4) + var(--tap)); } /* on body, where a book changes --tap */
+  /* a warning's sentence would push the buttons under the edge: two lines of it, without the word before it */
+  .dock:not(.full) .dstate.warn .dl, .dock:not(.full) .dstate.warn .dd::before { display: none; }
+  .dock:not(.full) .dstate.warn .dd { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .dock:not(.full):has(.dstate.warn) .info { margin: calc(-1 * var(--s2)) 0; }
   .pivots { gap: var(--s5); }
   .dock { grid-template-columns: auto 1fr; }  .dock .ctl { grid-column: 1 / -1; justify-content: center; }
   body:has(.dock.book:not([hidden])) { --tap: 44px; }
