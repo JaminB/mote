@@ -6,7 +6,7 @@
 import { appearing, saidAt } from './networks.js'
 import { NET_ID } from './netitem.js'
 import { GATE_TEXT, whyWords } from './gate.js'
-import { isolate } from './format.js'
+import { fmtBytes, isolate } from './format.js'
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const STATES = ['off', 'signed-out', 'connecting', 'ready', 'refused', 'stopped']
@@ -14,9 +14,9 @@ const KINDS = ['kept', 'fresh', 'own']
 const secs = v => Number.isSafeInteger(v) && v >= 0 ? v : null
 const word = v => typeof v === 'string' && /^[a-z-]{1,32}$/.test(v) ? v : null
 // a name there: on one line, without marks that turn the text around it
-const nameOf = v => typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, 100) || null : null
+const nameOf = v => typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, 1000) || null : null // a network without a longest name takes 255 letters
 
-/** GET /net or `_net` of the stream -> [{ id, on, state, why, whyUser, since, retryAt, account, saved, shares }], null when it is no such answer. */
+/** GET /net or `_net` of the stream -> [{ id, on, state, why, whyUser, since, retryAt, account, saved, leftSaved, share, shares }], null when it is no such answer. */
 export function readNets (answer) {
   if (!Array.isArray(answer?.networks)) return null
   return answer.networks.filter(n => isObj(n) && typeof n.id === 'string' && NET_ID.test(n.id) && typeof n.on === 'boolean').map(n => ({
@@ -29,6 +29,8 @@ export function readNets (answer) {
     retryAt: secs(n.retryAt),
     account: isObj(n.account) ? { kind: KINDS.includes(n.account.kind) ? n.account.kind : null, user: nameOf(n.account.user), waits: n.account.accepted === false } : null,
     saved: n.share?.saved !== false,
+    leftSaved: n.share?.leftSaved !== false, // what was left out of sharing: is it on the disk?
+    share: isObj(n.share) ? { on: n.share.on === true, why: word(n.share.why), songs: secs(n.share.files) ?? 0 } : null,
     shares: n.on && n.share?.on === true
   }))
 }
@@ -39,6 +41,8 @@ export function netsOf (plugins, { drivers = [], states = null } = {}) {
 
 /* ---- words ---- */
 
+const KINDS_SAID = { music: 'music', film: 'films', book: 'books' }
+const kindWords = l => l.map(k => KINDS_SAID[k]).join(' and ')
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`
 /** "in 40 seconds". left: seconds, which a clock that is off can make less than none. */
 export const dueWords = left => !(left > 1) ? 'in a moment' : left < 90 ? `in ${plural(Math.ceil(left), 'second')}` : left < 5400 ? `in ${plural(Math.ceil(left / 60), 'minute')}` : `in ${plural(Math.ceil(left / 3600), 'hour')}`
@@ -65,6 +69,7 @@ export const NETSET_TEXT = {
   noVpn: 'Mote sends nothing there while it holds to a VPN: networks cannot do that yet.',
   notSavedOn: 'The bridge could not save this. After a restart it may be as it was before.',
   notSavedOff: 'The bridge could not save this and keeps trying. If it ends before that, this network is on again at its next start.',
+  leftNotSaved: 'The bridge could not save what you left out of sharing and keeps trying. If it ends before that, it may be shared again.',
   leftBehind: 'The bridge could not read or change what is saved about it, so a login may still be in a file on that computer.',
   deleteIt: 'delete it',
   traffic: 'torrent traffic',
@@ -83,13 +88,32 @@ export const NETSET_TEXT = {
   freshSays: 'The bridge makes a name and a password at each start and writes neither down.',
   freshAddress: 'It does not hide the address they see.',
   freshLine: 'After a restart you lose your place in every line there.',
-  nothingShared: 'Nothing of yours is shared there.',
+  nothingShared: 'Nothing of yours is shared: this network cannot fetch from you.',
+  shareTick: kinds => `Share my ${kinds} there`,
+  shareWhat: 'It is what you kept and what is in the cache, also songs you only tried once.',
+  shareLater: 'What you keep or play later joins the list by itself.',
+  shareMore: 'more about sharing',
+  shareUntold: 'Music from before, of which Mote cannot tell where it came from, waits until you say so under “what i share”.',
+  shareNever: 'Only whole files, and never anything from a private torrent.',
+  shareApart: 'The setting for sending torrents changes nothing here.',
+  shareRight: 'You are responsible for having the right to share what you share.',
+  signInShare: 'sign in and share',
+  signInNot: 'sign in without sharing',
+  share: 'share my music',
+  unshare: 'stop sharing',
+  shareOff: 'Nothing of yours is shared.',
+  unnamed: 'Mote has not told the bridge yet what of it is music, so nothing is shared so far.',
+  leftUnread: 'The bridge cannot read now what you left out of sharing, so nothing is shared until it can.',
+  leftLost: 'The list of what you left out of sharing is damaged, so nothing is shared. If you go on, everything counts as not left out, and you have to leave it out again.',
+  looked: 'share without that list',
   more: 'your name there, and what others see',
   keeps: 'The bridge keeps the login on this computer, as plain text. This page forgets a password as soon as it is sent.',
   asking: 'Asking the bridge…',
   cancel: 'cancel',
   cancelling: 'Stopping it…',
-  cancelled: name => `Mote stopped. ${name} may have got the login before that. You are signed out there now.`,
+  // older: the account that was signed in until then
+  cancelled: (name, older = null) => `Mote stopped. ${name} may have got the login before that. ${older ? `The account before, ${isolate(older)}, is signed out there now too.` : 'You are signed out there now.'}`,
+  notSent: name => `Mote stopped before anything was sent to ${name}. Nothing changed there.`,
   cancelledOn: name => `Mote stopped. ${name} is off.`,
   notCancelled: name => `The bridge did not say that it stopped, so it may still sign in. The row of ${name} says how it stands.`,
   typeName: 'Type a name.',
@@ -139,6 +163,27 @@ function refusedWords (n, { own, left }) {
   return (say[why]?.() || `${n.name} refused the sign-in, for a reason this page does not know.`) + before
 }
 
+/** How sharing stands on a network that can take from here. share: of readNets() */
+function shareWords (share) {
+  if (!share?.on) return T.shareOff
+  if (share.why === 'unnamed') return T.unnamed
+  if (share.why === 'left-unread') return T.leftUnread
+  if (share.why === 'left-unreadable') return T.leftLost
+  return share.why ? 'Nothing is shared, for a reason this page does not know.' : `Sharing ${songs(share.songs)}.`
+}
+const many = n => n.toLocaleString('en-US')
+const songs = n => `${many(n)} ${n === 1 ? 'song' : 'songs'}`
+/** What would be shared, for beside the tick. sum: GET /net/{id}/shared/summary, or null: it was not said. */
+export function sumWords (sum) {
+  const n = k => secs(sum?.[k])
+  if (!isObj(sum) || [n('albums'), n('songs'), n('bytes')].includes(null)) return ''
+  if (sum.why === 'unnamed') return T.unnamed
+  if (sum.why === 'left-unread') return T.leftUnread
+  if (sum.why === 'left-unreadable') return T.leftLost
+  if (!n('songs')) return 'Nothing is there to share yet.'
+  return `Now that is ${many(n('albums'))} ${n('albums') === 1 ? 'album' : 'albums'}, ${songs(n('songs'))}, ${fmtBytes(n('bytes'))}.`
+}
+
 // the row says "stopped" already
 const beside = t => { const s = t.replace(/^Stopped: /, ''); return s[0].toUpperCase() + s.slice(1) }
 
@@ -161,20 +206,27 @@ export function netRow (n, at) {
   const can = kindsOf(n.facts).length > 0
   const sheet = own && can && act('signin', T.signIn)
   const account = login && own && s.account && act('account', T.account)
-  const saved = s.saved ? '' : s.on ? T.notSavedOn : T.notSavedOff
+  const gives = login && n.facts.can.includes('share') && !!s.account && s.on
+  const lost = gives && s.share?.on && s.share.why === 'left-unreadable'
+  const shared = !gives ? '' : shareWords(s.share)
+  const share = gives && (s.share?.on ? act('unshare', T.unshare) : own && act('share', T.share))
+  const leftOut = s.leftSaved ? '' : T.leftNotSaved
+  const saved = [s.saved ? '' : s.on ? T.notSavedOn : T.notSavedOff, leftOut].filter(Boolean).join(' ')
   const left = s.retryAt === null ? 0 : s.retryAt - now
   if (login && !s.account && ['off', 'signed-out'].includes(s.state)) {
-    return row(s.on || !s.saved ? 'missing' : 'off', [T.notSignedIn, !can ? T.noWay : own === false && T.elsewhere, !s.saved && T.leftBehind], [sheet, !s.saved && own && act('delete', T.deleteIt)])
+    return row(s.on || !s.saved ? 'missing' : 'off', [T.notSignedIn, !can ? T.noWay : own === false && T.elsewhere, !s.saved && T.leftBehind, leftOut], [sheet, !s.saved && own && act('delete', T.deleteIt)])
   }
+  // a name that was called off or signed out before the network took it: another account may be kept behind it, so the owner says which one
+  if (s.state === 'off' && login && s.account.waits) return row('off', [T.signedOut, own === false && T.elsewhere, saved], [sheet, account])
   if (s.state === 'off') return row('off', [login ? T.signedOut : T.isOff, saved], [login ? act('on', T.signIn) : act('signin', T.turnOn), account])
-  if (s.state === 'stopped') return row('stopped', [beside(stoppedWords(gate)), saved], [gate && (gate.why === 'choose' && gate.editable ? act('choose', GATE_TEXT.chooseHow) : act('gate', T.traffic)), out, account])
+  if (s.state === 'stopped') return row('stopped', [beside(stoppedWords(gate)), saved], [gate && (gate.why === 'choose' && gate.editable ? act('choose', GATE_TEXT.chooseHow) : act('gate', T.traffic)), out, s.share?.on && share, account])
   if (s.state === 'connecting') {
     if (s.why) return row('missing', [`${n.name} ${s.why === 'full' ? 'is full' : 'does not answer'}. Mote tries again ${dueWords(left)}.`, saved], [act('again', T.again), out, account])
     return row('checking', [!login ? 'Connecting.' : s.account?.kind === 'fresh' && !s.account.user ? 'Signing in with a new name.' : own && s.account?.user ? `Signing in as ${isolate(s.account.user)}.` : 'Signing in.', saved], [out, account])
   }
   if (s.state === 'ready') {
     const as = own && s.account?.user ? `Signed in as ${isolate(s.account.user)}${s.account.kind === 'fresh' ? ', a new name since the bridge started' : ''}.` : 'Signed in.'
-    return row('works', [login ? as : T.noAccount, saved], [out, account])
+    return row(lost ? 'missing' : 'works', [login ? as : T.noAccount, shared, saved], [lost && own && act('looked', T.looked), out, share, account])
   }
   if (s.state === 'refused') {
     const mayTry = (s.account || !login) && s.why !== 'too-many-names'
@@ -188,8 +240,9 @@ export function netRow (n, at) {
 const SEEN = ['persons', 'operatorSees', 'othersSee', 'searchesSeen', 'sharersFirst', 'noReset', 'unused']
 /**
  * What the screen says before a sign-in, or before a network without an account is turned on: all from the bridge's facts.
- * In sight is what has to be known before the press, in few lines; the rest is said in full under a fold (`more`).
- * -> { title, kinds: [{ id, label, text, notes: in sight, more: in the fold }], lead, near, more: { label, lines } | null, press, nothing }
+ * In sight is what has to be known before the press, in few lines; the rest is said in full under two folds (`more`).
+ * -> { title, kinds: [{ id, label, text, notes: in sight, more: in the fold }], lead, near, more: { label, lines } | null, press, nothing,
+ *      share: { label, on, lines, right, more: { label, lines } } | null }
  */
 export function signInModel (n) {
   const f = n.facts
@@ -198,6 +251,7 @@ export function signInModel (n) {
   const lead = pick(['rules', 'more'])
   if (f.account === 'none') return { title: n.name, kinds: [], lead: [...lead, ...pick(SEEN)], near: pick(['addressSeen', 'wayReads']), nothing: T.nothingShared, more: null, press: T.turnOn }
   const kinds = kindsOf(f)
+  const gives = f.can.includes('share')
   const fresh = saidAt('fresh', f).map(s => s.text)
   const notes = {
     kept: [[...pick(['nameSeen']), ...fresh], [...pick(['newName']), T.keeps]],
@@ -211,9 +265,12 @@ export function signInModel (n) {
     kinds: kinds.map(id => ({ id, label: T.ways[id][0], text: T.ways[id][1] || typed, notes: notes[id][0], more: notes[id][1] })),
     lead,
     near: near ? [near[0].toUpperCase() + near.slice(1) + '.'] : [],
-    nothing: T.nothingShared,
+    nothing: gives ? null : T.nothingShared,
+    // on when nothing was chosen before; else as the owner left it
+    share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : true, lines: [...pick(['shareNow']), T.shareWhat], right: T.shareRight, more: { label: T.shareMore, lines: [T.shareLater, T.shareUntold, T.shareNever, T.shareApart] } } : null,
     more: { label: T.more, lines: pick(['addressSeen', 'wayReads', ...SEEN]) },
-    press: T.signIn
+    press: gives ? T.signInShare : T.signIn,
+    pressNot: T.signInNot
   }
 }
 /** The kinds of account this network can have, the one Mote proposes first. */
@@ -226,17 +283,29 @@ function nameOk (user, form) {
   const n = [...user].length
   return !form ? n <= 255 : n >= form.min && n <= form.max && (!ASCII[form.chars] || ASCII[form.chars].test(user))
 }
-/** The body of PUT /net/{id}/account -> { body } or { error, field }: what is wrong with what was typed, without repeating it. */
-export function loginBody (kind, typed, f) {
-  if (kind === 'fresh') return { body: { kind, share: false } }
+/** The body of PUT /net/{id}/account. give: the tick for sharing. -> { body } or { error, field }: what is wrong with what was typed, without repeating it. */
+export function loginBody (kind, typed, f, give = false) {
+  const share = give && f.can.includes('share')
+  if (kind === 'fresh') return { body: { kind, share } }
   const user = String(typed.user ?? '').trim()
   if (!user) return { error: T.typeName, field: 'user' }
   if (!nameOk(user, f.nameForm)) return { error: formWords(f), field: 'user' }
-  if (kind === 'kept') return { body: { kind, share: false, user, make: true } }
+  if (kind === 'kept') return { body: { kind, share, user, make: true } }
   const pass = String(typed.pass ?? '')
   if (!pass) return { error: T.typePass, field: 'pass' }
   if (new TextEncoder().encode(pass).length > 128 || /\p{Cc}/u.test(pass)) return { error: T.badPass, field: 'pass' }
-  return { body: { kind, share: false, user, pass } }
+  return { body: { kind, share, user, pass } }
+}
+/** The account that a new sign-in would take the place of: the one that the network took. sent: the login that goes out. -> { kind, user, on } | null */
+export function olderOf (n, sent) {
+  const a = n?.now?.account
+  return a && a.user && !a.waits && a.user !== nameOf(sent?.user) ? { kind: a.kind, user: a.user, on: n.now.on } : null
+}
+/** What the sign-in begins with: the account before a called-off one, else the name that waits (its password is still there), else nothing typed. */
+export function beginWith (n, older = null) {
+  const a = n.now?.account; const kinds = kindsOf(n.facts)
+  if (older && kinds.includes(older.kind)) return { kind: older.kind, user: older.kind === 'fresh' ? '' : older.user }
+  return { kind: firstKind(n), user: a?.waits && a.kind === 'kept' && firstKind(n) === 'kept' ? a.user : '' }
 }
 /**
  * How the sign-in that was just sent stands. floor: `since` of the first answer after it was taken: what says less is from before, and
@@ -246,7 +315,8 @@ export function loginBody (kind, typed, f) {
 export function outcomeOf (n, floor, at, as = null) {
   if (!n?.now || floor === null || (n.now.since !== null && n.now.since < floor)) return { is: 'wait', text: T.asking }
   const { state, account, whyUser } = n.now
-  if (as && ((state === 'ready' && (account?.kind !== as.kind || (as.user && account.user !== as.user))) || (state === 'refused' && as.user && whyUser && whyUser !== as.user))) return { is: 'other', text: '' }
+  const user = as && nameOf(as.user) // as the bridge's answer is read
+  if (as && ((state === 'ready' && (account?.kind !== as.kind || (user && account.user !== user))) || (state === 'refused' && user && whyUser && whyUser !== user))) return { is: 'other', text: '' }
   const r = netRow(n, { ...at, own: true })
   return { is: { works: 'ready', checking: 'wait' }[r.state] || (n.now.state === 'connecting' || n.now.state === 'stopped' ? 'later' : 'no'), text: r.words }
 }
@@ -271,6 +341,7 @@ export function netError (err, n, { what = 'signin', gate = null } = {}) {
   if (message === 'cache-off') return say('This bridge keeps nothing in this run, so it cannot keep a password it makes. Choose another way to sign in.')
   if (message === 'signed-out' || message === 'no-account') return say(what === 'show' ? 'There is no password to show.' : T.notSignedIn)
   if (message === 'off') return say(T.isOff)
+  if (message === 'share') return say(T.nothingShared)
   if (message === 'user') return say(formWords(n.facts))
   if (message === 'pass') return say(T.badPass)
   if (message === 'no-driver') return say(T.noDriver)
@@ -305,15 +376,16 @@ export function forgetModel (n, all = false) {
 
 /**
  * One mark for all networks together: is music from here offered to anybody? null while no network is on that can take any.
- * -> { word, is: 'on' | 'stopped' | '', text, lines: [a sentence for each network] }
+ * -> { word, is: 'on' | 'stopped' | '', text, lines: [a sentence for each network], stop: the ids to end it for in one press }
  */
 export function netMarkOf (nets, { alive = true, gate = null } = {}) {
   const on = nets.filter(n => n.now?.on && (n.now.shares || n.facts?.can.includes('share')))
   if (!on.length) return null
   const lines = on.map(n => `${n.name}: ${!n.now.shares ? 'nothing of yours is shared.' : n.now.state === 'ready' ? 'others there can see what you share and fetch it.' : 'sharing waits until you are connected there.'}`)
-  if (!alive) return { word: 'not known', is: '', text: T.silent, lines: [] }
+  if (!alive) return { word: 'not known', is: '', text: T.silent, lines: [], stop: [] }
   const sharing = on.filter(n => n.now.shares)
-  if (sharing.some(n => n.now.state === 'ready')) return { word: 'sharing', is: 'on', text: 'Others can fetch what you share.', lines }
-  if (sharing.some(n => n.now.state === 'stopped')) return { word: 'sharing stopped', is: 'stopped', text: `${stoppedWords(gate)} Nobody can see or fetch what you share.`, lines: [] }
-  return { word: 'not sharing', is: '', text: 'Nobody can see or fetch anything of yours.', lines }
+  const stop = sharing.map(n => n.id)
+  if (sharing.some(n => n.now.state === 'ready')) return { word: 'sharing', is: 'on', text: 'Others can fetch what you share.', lines, stop }
+  if (sharing.some(n => n.now.state === 'stopped')) return { word: 'sharing stopped', is: 'stopped', text: `${stoppedWords(gate)} Nobody can see or fetch what you share.`, lines: [], stop }
+  return { word: 'not sharing', is: '', text: 'Nobody can see or fetch anything of yours.', lines, stop }
 }

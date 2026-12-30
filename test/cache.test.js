@@ -303,6 +303,7 @@ describe('mergeState', () => {
 
 describe('bridgeError', () => {
   it('turns refusals into what to do', () => {
+    expect(bridgeError(409, '{"error":"none"}')).toBe('none'); expect(bridgeError(409, '{"error":"the torrent is being read"}')).toMatch(/being played/) // never the braces
     expect(bridgeError(409, 'the torrent is being read')).toMatch(/being played/)
     expect(bridgeError(409, 'larger than the cache limit')).toMatch(/Keep it instead/)
     expect(bridgeError(409, 'the cache is off (--no-cache)')).toBe(CONTROLS_TEXT.off)

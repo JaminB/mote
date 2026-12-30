@@ -26,9 +26,9 @@
 # All lowered with what only a network's driver needs left out for as long as there is none (#390); that run, plus 1 %. The first driver brings most of it back.
 # All raised with holding to a VPN (#376): the watch, the names asked through it, reading the adapters; that run, plus 1 %.
 # All but Android raised with trying out free proxies (#278) on top of the first choice (#382): 8,321 to 28,918 bytes over in that pull request's run; its size + 1 %.
-# Android raised with another copy of a network's file (#293, step 11): 6,729 bytes over in that pull request's run; its size + 1 %.
-mote-bridge-windows-x64.exe 6551911
-mote-bridge-macos.tar.gz 6479192
-mote-bridge-linux-x64.tar.gz 3818896
-mote-bridge-linux-arm64.tar.gz 3503482
-mote-bridge-android-arm64.tar.gz 4258184
+# All raised with what of the music here others may see (#293, step 7): its rule, names, list and routes, and what is known of a torrent's trackers; 7,145 to 41,625 bytes over in that pull request's run, Android 15,743 in an earlier one; its size + 1 %.
+mote-bridge-windows-x64.exe 6659472
+mote-bridge-macos.tar.gz 6557005
+mote-bridge-linux-x64.tar.gz 3865277
+mote-bridge-linux-arm64.tar.gz 3545734
+mote-bridge-android-arm64.tar.gz 4296770

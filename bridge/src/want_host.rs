@@ -485,6 +485,8 @@ pub fn settle(app: &App, shared: bool) {
             kept: files.map(|(i, _)| i as u32).collect(),
         })
     };
+    let marked = host.read(|w| w.hashes());
+    crate::store::asked::note(app, host, marked.into_iter().map(Id20::new));
     host.must(&app.store, |w| w.settle(&may, &all, index));
     drop(n);
     host.wake.notify_one();

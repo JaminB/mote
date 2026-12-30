@@ -1804,4 +1804,12 @@ describe('library: the source an item uses, and which pictures are covers', () =
     expect(ov[2]).toEqual({ type: 'episode', show: 'Night Harbor', use: 'looked' })
     expect(lib.get(H(3)).files[0].m).toMatchObject({ show: 'Night Harbor', season: 2, episode: 5 })
   })
+  it('keeps that some trackers may be missing, and nothing else under that key', async () => {
+    lib.upsert(H(4), { n: 'x', tp: 1 })
+    const doc = lib.wireDoc(H(4))
+    expect(doc.tp).toBe(1)
+    await lib.applyImport({ put: [{ ...doc, h: H(5) }, { ...doc, h: H(6), tp: 'all' }] })
+    expect(lib.get(H(5)).tp).toBe(1)
+    expect(lib.get(H(6))).not.toHaveProperty('tp')
+  })
 })

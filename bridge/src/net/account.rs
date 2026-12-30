@@ -144,6 +144,17 @@ impl Who {
         last.or(self.account.as_ref())
     }
 
+    /// May the owner's music be shared there? Only with an account, and only as he said at the sign-in or since.
+    pub fn shares(&self) -> bool {
+        self.current().is_some_and(|a| a.share)
+    }
+
+    /// For the account that is there and each that waits. `false`: there is none.
+    pub fn set_share(&mut self, on: bool) -> bool {
+        let next = self.next.iter_mut().map(|t| &mut t.account);
+        next.chain(&mut self.account).map(|a| a.share = on).count() > 0
+    }
+
     /// The login to use now. `None`: a name has to be made (`make`).
     pub fn login(&self) -> Option<Login> {
         self.current()?.login.clone()

@@ -20,6 +20,8 @@ networks = []
 test-drivers = ["networks"]
 
 [dependencies]
+# Names of artists in one form of each letter (`net/share.rs`). `url` brings it anyway.
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
 # None of the fork's features `file-regex`, `utp`, `upnp` and `blocklist`: the bridge uses none of them, and they are
 # 1.2 MB of the Windows program. librqbit refuses an option that needs one, so name the feature here first.
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls", "disable-upload"] }

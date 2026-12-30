@@ -183,6 +183,11 @@ pub fn largest(kinds: &[Kind], name: &str) -> Option<u64> {
         .max()
 }
 
+/// A song by its ending.
+pub fn music(name: &str) -> bool {
+    table(Kind::Music)[0].0.contains(&ending(name).as_str())
+}
+
 /// A sound file by its ending, of whatever kind.
 pub fn sound(name: &str) -> bool {
     let e = ending(name);
@@ -256,6 +261,7 @@ mod tests {
         ] {
             assert!(!alike(a, b), "{a} {b}");
         }
+        assert!(music("a.WV") && !music("a.m4b") && !music("a.jpg") && !music("a"));
         assert!(sound("a.m4b") && sound("a.wv") && !sound("a.jpg") && !sound("a.mp4"));
     }
 }

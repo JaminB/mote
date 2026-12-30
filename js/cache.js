@@ -9,6 +9,7 @@ import { parseMagnet, libraryTrackers } from './codec.js'
 import { sourceOf } from './netitem.js'
 import { parseVersion, compareVersions } from './plugin-manifest.js'
 import { peersText, fromText } from './stages.js'
+import { bridgeMessage } from './plugin-net.js'
 
 export const MODES = ['stream', 'warm', 'keep']
 
@@ -311,7 +312,7 @@ export function adoptEntry (t, trackers = []) {
 /** A bridge refusal, in words for a toast. resolving: it was asked for the torrent's file details first; closed: why the bridge lets no torrent out (gate.js closedNow), or null. */
 export const NO_DETAILS = 'The bridge could not get this torrent\'s file details. Try again when it has peers.'
 export function bridgeError (status, text = '', { resolving = false, closed = null } = {}) {
-  const t = String(text || '').trim()
+  const t = bridgeMessage(text) // some routes answer { "error": "..." }: nobody is shown the braces
   if (resolving && closed && (status === 404 || status === 504 || (status === 409 && /stopped/.test(t)))) return closed.text
   if (resolving && (status === 404 || status === 504)) return NO_DETAILS
   if (resolving && status === 409 && /stopped/.test(t)) return 'Everything was stopped on the bridge page. Resume there, then try again.'

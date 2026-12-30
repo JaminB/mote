@@ -1,13 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { NETSET_TEXT as T, readNets, netsOf, netRow, dueWords, stoppedWords, signInModel, kindsOf, firstKind, loginBody, outcomeOf, netError, accountModel, forgetModel, netMarkOf } from '../js/netsettings.js'
+import { NETSET_TEXT as T, readNets, netsOf, netRow, dueWords, stoppedWords, signInModel, sumWords, kindsOf, firstKind, loginBody, outcomeOf, netError, accountModel, forgetModel, netMarkOf } from '../js/netsettings.js'
 import { SENTENCES, saidAt, sentencesAt } from '../js/networks.js'
 import { GATE_TEXT, whyWords } from '../js/gate.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
 import { createNetworkBridge } from './network-bridge.js'
 
 const NOW = 5000
-const now = more => ({ id: 'example', on: true, state: 'ready', why: null, whyUser: null, since: 10, retryAt: null, account: { kind: 'kept', user: 'example-owner' }, saved: true, shares: false, ...more })
+const now = more => ({ id: 'example', on: true, state: 'ready', why: null, whyUser: null, since: 10, retryAt: null, account: { kind: 'kept', user: 'example-owner' }, saved: true, leftSaved: true, share: { on: false, why: null, songs: 0 }, shares: false, ...more })
 const net = (more = {}, facts = EXAMPLE) => ({ id: facts.id, name: facts.name, said: false, facts, only: null, now: now({ id: facts.id, ...(facts.account === 'none' && { account: null }), ...more }) })
 const gate = more => ({ way: 'closed', why: 'stopped', editable: true, can: { stop: true }, ...more })
 const AT = { own: true, gate: { way: 'direct' }, speaks: ['example', 'shelf'], now: NOW }
@@ -19,7 +19,7 @@ const NAMES = [{ id: 'example', name: 'A name', about: 'x', use: ['search'] }]
 describe('what the bridge says', () => {
   it('is read field by field', () => {
     const [n] = readNets({ networks: [{ id: 'example', on: true, state: 'refused', why: 'wrong-password', whyUser: 'a\u202eb\n', since: 3, retryAt: 9, account: { kind: 'own', user: 'x', accepted: false }, share: { on: true, saved: false } }] })
-    expect(n).toEqual({ id: 'example', on: true, state: 'refused', why: 'wrong-password', whyUser: 'a b', since: 3, retryAt: 9, account: { kind: 'own', user: 'x', waits: true }, saved: false, shares: true })
+    expect(n).toEqual({ id: 'example', on: true, state: 'refused', why: 'wrong-password', whyUser: 'a b', since: 3, retryAt: 9, account: { kind: 'own', user: 'x', waits: true }, saved: false, leftSaved: true, share: { on: true, why: null, songs: 0 }, shares: true })
   })
   it('and what makes no sense is left out', () => {
     for (const v of [null, {}, { networks: 1 }]) expect(readNets(v)).toBe(null)
@@ -52,8 +52,8 @@ describe('a row', () => {
     expect(row(net({ on: false, state: 'off' }, SHELF))).toMatchObject({ state: 'off', words: T.isOff, acts: [{ id: 'signin', label: 'turn on' }] })
   })
   it('works, with the name', () => {
-    expect(row(net())).toMatchObject({ state: 'works', words: 'Signed in as example-owner.', acts: [{ id: 'off', label: 'sign out' }, { id: 'account' }] })
-    expect(row(net({ account: { kind: 'fresh', user: 'example-day' } })).words).toBe('Signed in as example-day, a new name since the bridge started.')
+    expect(row(net())).toMatchObject({ state: 'works', words: 'Signed in as example-owner. Nothing of yours is shared.', acts: [{ id: 'off', label: 'sign out' }, { id: 'share' }, { id: 'account' }] })
+    expect(row(net({ account: { kind: 'fresh', user: 'example-day' } })).words).toMatch(/^Signed in as example-day, a new name since the bridge started\./)
     expect(row(net({}, SHELF))).toMatchObject({ state: 'works', words: T.noAccount, acts: [{ id: 'off', label: 'turn off' }] })
   })
   it('connecting, and when Mote tries again', () => {
@@ -87,6 +87,24 @@ describe('a row', () => {
     expect(ids(row(net({ state: 'refused', why: 'silent' }, SHELF)))).toEqual(['again', 'off']) // without an account there is one all the same
     expect(no('wrong-password', { whyUser: '\u05d0\u05d1' }).words).toContain('\u2068\u05d0\u05d1\u2069') // a name from right to left turns nothing around it
   })
+  it('how sharing stands, with a switch of its own', () => {
+    const is = (share, more = {}, at) => row(net({ share: { songs: 0, why: null, ...share }, ...more }), at)
+    expect(is({ on: true, songs: 1 })).toMatchObject({ state: 'works', words: 'Signed in as example-owner. Sharing 1 song.' }); expect(ids(is({ on: true }))).toEqual(['off', 'unshare', 'account'])
+    expect(is({ on: true, why: 'unnamed' }).words).toMatch(T.unnamed); expect(is({ on: true, why: 'left-unread' }).words).toMatch(T.leftUnread); expect(is({ on: true, why: 'newer' }).words).toMatch(/does not know/)
+    const lost = is({ on: true, why: 'left-unreadable' }); expect(lost).toMatchObject({ state: 'missing' }); expect(ids(lost)).toEqual(['looked', 'off', 'unshare', 'account'])
+    // another device may share less, never more
+    expect(ids(is({ on: true, why: 'left-unreadable' }, {}, { own: false }))).toEqual(['off', 'unshare']); expect(ids(is({ on: false }, {}, { own: false }))).toEqual(['off'])
+    expect(ids(is({ on: true }, { state: 'stopped' }))).toEqual(['gate', 'off', 'unshare', 'account']); expect(ids(is({ on: false }, { state: 'stopped' }))).toEqual(['gate', 'off', 'account'])
+    expect(row(net({}, { ...EXAMPLE, can: ['search'], shares: [] })).words).toBe('Signed in as example-owner.')
+  })
+  it('what was left out of sharing and is not on the disk is another matter than the login', () => {
+    const is = more => row(net({ leftSaved: false, ...more }))
+    expect(is({}).words).toContain(T.leftNotSaved); expect(is({}).words).not.toContain(T.notSavedOn)
+    const off = is({ on: false, state: 'off' }); expect(off.words).toContain(T.leftNotSaved); expect(off.words).not.toContain(T.notSavedOff)
+    const out = is({ on: false, state: 'off', account: null }); expect(out).toMatchObject({ state: 'off' }); expect(out.words).toContain(T.leftNotSaved); expect(out.words).not.toContain(T.leftBehind); expect(ids(out)).toEqual(['signin'])
+    const both = is({ saved: false }).words; expect(both).toContain(T.notSavedOn); expect(both).toContain(T.leftNotSaved)
+    expect(readNets({ networks: [{ id: 'example', on: true, state: 'ready', share: { on: true, saved: true, leftSaved: false } }] })[0]).toMatchObject({ saved: true, leftSaved: false })
+  })
   it('that could not be saved', () => {
     expect(row(net({ saved: false })).words).toMatch(T.notSavedOn)
     expect(row(net({ on: false, state: 'off', saved: false })).words).toMatch(T.notSavedOff)
@@ -109,31 +127,31 @@ describe('a row', () => {
 })
 
 describe('the sign-in screen', () => {
-  const said = m => [...m.lead, ...m.near, m.nothing, ...(m.more?.lines || []), ...m.kinds.flatMap(k => [k.text, ...k.notes, ...k.more])]
+  const said = m => [...m.lead, ...m.near, m.nothing, ...(m.more?.lines || []), ...(m.share ? [...m.share.lines, m.share.right, ...m.share.more.lines] : []), ...m.kinds.flatMap(k => [k.text, ...k.notes, ...k.more])]
   it('three kinds, with what each means', () => {
     const m = signInModel(net())
-    expect(m.kinds.map(k => k.id)).toEqual(['kept', 'fresh', 'own']); expect(m.press).toBe('sign in')
+    expect(m.kinds.map(k => k.id)).toEqual(['kept', 'fresh', 'own']); expect(m.press).toBe('sign in and share')
     expect(m.kinds[1]).toMatchObject({ notes: [], more: [T.freshSays, T.freshAddress, T.freshLine] })
     expect(m.kinds[2].notes.join(' ')).toMatch(/unencrypted/); expect(m.kinds[2].text).toBe('If this name is new, it is made now.')
     expect(kindsOf({ ...EXAMPLE, newEachStart: false })).toEqual(['kept', 'own']); expect(kindsOf({ ...EXAMPLE, firstSignInMakesAccount: false })).toEqual(['own']); expect(kindsOf({ ...EXAMPLE, nameForm: null })).toEqual(['kept', 'own'])
     expect(firstKind(net())).toBe('kept'); expect(firstKind(net({ account: { kind: 'own', user: 'x' } }))).toBe('own'); expect(firstKind({ ...net(), now: null })).toBe('kept')
   })
-  it('is short: what must be known before the press is in sight, in few lines, and the rest is under a fold', () => {
+  it('is short: what must be known before the press is in sight, in few lines, and the rest is under two folds', () => {
     const m = signInModel(net({ account: null }))
     for (const k of m.kinds) {
-      const inSight = [...m.lead, ...k.notes, ...m.near, m.nothing]
-      expect(inSight.length).toBeLessThanOrEqual(4); expect(inSight).toContain('Others there see your address, and whoever carries your connection can read your searches.')
+      const inSight = [...m.lead, ...k.notes, ...m.share.lines, m.share.right, ...m.near]
+      expect(inSight.length).toBeLessThanOrEqual(6); expect(inSight).toEqual(expect.arrayContaining([T.shareWhat, T.shareRight, 'Others there see your address, and whoever carries your connection can read your searches.']))
     }
     expect(m.kinds[0].notes).toEqual(['Everyone there sees this name, so do not use your own.'])
     expect(signInModel(net({}, { ...EXAMPLE, clearData: false })).near).toEqual(['Others there see your address.']); expect(signInModel(net({}, { ...EXAMPLE, clearData: false, seen: { operator: [], others: [] } })).near).toEqual([])
     expect(signInModel(net({}, { ...EXAMPLE, madeUpNames: 'against' })).kinds.map(k => k.notes.some(t => /made-up/.test(t)))).toEqual([true, true, false])
   })
-  it('leaves out no sentence that is true, but for what is shared: nothing is yet', () => {
+  it('leaves out no sentence that is true', () => {
     const f = { ...EXAMPLE, more: true, madeUpNames: 'against' }
     const all = said(signInModel(net({}, f)))
-    for (const s of saidAt('signin', f)) if (s.id !== 'shareNow') expect(all, s.id).toContain(s.text)
+    for (const s of saidAt('signin', f)) expect(all, s.id).toContain(s.text)
     for (const at of ['typed', 'fresh']) for (const t of sentencesAt(at, f)) expect(all).toContain(t)
-    expect(all).toContain(T.nothingShared)
+    expect(all).not.toContain(T.nothingShared); expect(signInModel(net({}, { ...EXAMPLE, can: ['search'], shares: [] }))).toMatchObject({ share: null, nothing: T.nothingShared, press: 'sign in' })
     expect(SENTENCES.filter(s => s.at.includes('signin')).length).toBeGreaterThan(10)
   })
   it('a network without an account: what it sees, and one button', () => {
@@ -144,6 +162,19 @@ describe('the sign-in screen', () => {
     expect(loginBody('fresh', { user: 'x', pass: 'y' }, EXAMPLE)).toEqual({ body: { kind: 'fresh', share: false } })
     expect(loginBody('kept', { user: ' example-name ', pass: 'left over' }, EXAMPLE)).toEqual({ body: { kind: 'kept', share: false, user: 'example-name', make: true } })
     expect(loginBody('own', { user: 'example-name', pass: ' a word ' }, EXAMPLE)).toEqual({ body: { kind: 'own', share: false, user: 'example-name', pass: ' a word ' } })
+  })
+  it('sharing: said before the sign-in, on by itself, and as it was left after that', () => {
+    const m = signInModel(net({ account: null })).share
+    expect(m).toMatchObject({ on: true, label: 'Share my music there' }); expect(m.lines).toEqual(['Anyone on Example can then see the list and fetch the files.', T.shareWhat]); expect(m.more.lines).toEqual([T.shareLater, T.shareUntold, T.shareNever, T.shareApart])
+    expect(T.shareWhat).toMatch(/only tried once/); expect(T.shareNever).toMatch(/private torrent/)
+    expect(signInModel(net()).share.on).toBe(false); expect(signInModel(net({ share: { on: true } })).share.on).toBe(true)
+    for (const k of ['kept', 'fresh', 'own']) { const typed = { user: 'example-name', pass: 'x' }; expect(loginBody(k, typed, EXAMPLE, true).body.share).toBe(true); expect(loginBody(k, typed, EXAMPLE).body.share).toBe(false); expect(loginBody(k, typed, { ...EXAMPLE, can: ['search'] }, true).body.share).toBe(false) }
+  })
+  it('how much that is', () => {
+    const sum = { albums: 1, songs: 2431, bytes: 0, left: 0, why: null }
+    expect(sumWords(sum)).toBe('Now that is 1 album, 2,431 songs, 0 B.'); expect(sumWords({ ...sum, albums: 2, songs: 1 })).toMatch(/2 albums, 1 song,/); expect(sumWords({ ...sum, songs: 0 })).toMatch(/Nothing is there/)
+    expect(sumWords({ ...sum, why: 'unnamed' })).toBe(T.unnamed); expect(sumWords({ ...sum, why: 'left-unread' })).toBe(T.leftUnread); expect(sumWords({ ...sum, why: 'left-unreadable' })).toBe(T.leftLost)
+    for (const v of [null, {}, { ...sum, songs: '5' }, { ...sum, bytes: -1 }]) expect(sumWords(v)).toBe('')
   })
   it('refuses what the bridge would, and repeats nothing of it', () => {
     const bad = (typed, f = EXAMPLE) => loginBody('own', { user: 'example-name', pass: 'secret-word', ...typed }, f)
@@ -181,7 +212,7 @@ describe('what the bridge would not do', () => {
     expect(no(403, 'not-this-computer').text).toBe(T.elsewhere)
     expect(no(0, '').text).toMatch(/does not know whether/); expect(no(0, '', { what: 'show' }).text).toMatch(/Try again/); expect(netError(null, net()).text).toMatch(/did not answer/)
     expect(no(404, 'no-account', { what: 'show' }).text).toBe('There is no password to show.'); expect(no(409, 'signed-out').text).toBe(T.notSignedIn)
-    for (const [status, word] of [[409, 'cache-off'], [409, 'off'], [400, 'user'], [400, 'pass'], [404, 'no-driver'], [500, 'no-random']]) expect(no(status, word).text.length).toBeGreaterThan(10)
+    for (const [status, word] of [[409, 'cache-off'], [409, 'off'], [400, 'user'], [400, 'pass'], [400, 'share'], [404, 'no-driver'], [500, 'no-random']]) expect(no(status, word).text.length).toBeGreaterThan(10)
   })
   it('and nothing the bridge or a stranger wrote is shown word for word', () => {
     expect(no(400, 'secret-word <b>').text).not.toMatch(/secret/)
@@ -208,7 +239,7 @@ describe('the mark', () => {
     const shelf = net({}, SHELF); const quiet = net(); const gives = net({ shares: true })
     expect(netMarkOf([])).toBe(null); expect(netMarkOf([shelf])).toBe(null); expect(netMarkOf([net({ on: false, state: 'off' })])).toBe(null)
     expect(netMarkOf([shelf, quiet])).toMatchObject({ word: 'not sharing', is: '', lines: ['Example: nothing of yours is shared.'] })
-    expect(netMarkOf([quiet, gives, shelf])).toMatchObject({ word: 'sharing', is: 'on' }); expect(netMarkOf([gives]).lines[0]).toMatch(/can see what you share/)
+    expect(netMarkOf([quiet, gives, shelf])).toMatchObject({ word: 'sharing', is: 'on', stop: ['example'] }); expect(netMarkOf([gives]).lines[0]).toMatch(/can see what you share/)
     expect(netMarkOf([net({ shares: true, state: 'stopped' })], { gate: gate() })).toMatchObject({ word: 'sharing stopped', is: 'stopped', text: `${whyWords(gate())} Nobody can see or fetch what you share.` })
     expect(netMarkOf([net({ shares: true, state: 'connecting' })])).toMatchObject({ word: 'not sharing', lines: ['Example: sharing waits until you are connected there.'] })
     expect(netMarkOf([gives], { alive: false })).toMatchObject({ word: 'not known', lines: [] })
@@ -223,9 +254,15 @@ describe('with the bridge\u2019s own answers', () => {
     await b.networks.forget('example'); expect(row(look(b)).words).toBe(T.notSignedIn)
     const { user } = await b.networks.name('example')
     await b.networks.account('example', loginBody('kept', { user }, EXAMPLE).body)
-    expect(outcomeOf(look(b), look(b).now.since, AT)).toMatchObject({ is: 'ready', text: `Signed in as ${user}.` })
+    expect(outcomeOf(look(b), look(b).now.since, AT)).toMatchObject({ is: 'ready', text: `Signed in as ${user}. Nothing of yours is shared.` })
     expect((await b.networks.show('example')).pass).toBeTruthy(); expect(JSON.stringify(row(look(b)))).not.toMatch(/made-by/)
     await b.networks.off('example'); expect(ids(row(look(b)))).toEqual(['on', 'account']); await b.networks.on('example'); expect(row(look(b)).state).toBe('works')
+  })
+  it('sharing goes off and on without a new sign-in', async () => {
+    const b = createNetworkBridge({ drivers: [EXAMPLE] })
+    await b.networks.account('example', loginBody('fresh', {}, EXAMPLE, true).body); expect(row(look(b)).words).toMatch(/Sharing 21 songs/); expect(sumWords(await b.networks.sum('example'))).toMatch(/2 albums, 21 songs/)
+    await b.networks.share('example', false); expect(row(look(b)).words).toMatch(/Nothing of yours is shared/); expect(netMarkOf([look(b)]).stop).toEqual([])
+    await b.networks.forget('example'); expect(netError(await b.networks.share('example', true).catch(e => e), look(b), { what: 'share' }).text).toBe(T.notSignedIn)
   })
   it('each kind of login fits the route, and another device is refused', async () => {
     const b = createNetworkBridge({ drivers: [EXAMPLE] })

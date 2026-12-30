@@ -260,6 +260,25 @@ fn avail(h: &Held, l: &Layout, k: usize) -> Avail {
     }
 }
 
+/// Where each file is that is whole: kept, or in the cache with every piece that has bytes of it verified.
+#[cfg(feature = "networks")]
+pub fn whole(h: &Held, l: &Layout) -> Vec<Option<PathBuf>> {
+    let bits = bits_of(h, l).unwrap_or_default();
+    let one = |(k, f): (usize, &FileAt)| {
+        let a = avail(h, l, k);
+        if f.padding || f.len == 0 {
+            return None;
+        }
+        if a.kept {
+            return h.kept.get(k).cloned().flatten();
+        }
+        let of = f.offset / l.g.piece_len()..=(f.offset + f.len - 1) / l.g.piece_len();
+        let here = a.cache_len == f.len && of.into_iter().all(|p| bit(&bits, p as u32));
+        here.then(|| cache_path(h, l, k)).flatten()
+    };
+    l.files.iter().enumerate().map(one).collect()
+}
+
 /// `have`'s answer: `{"v":1,"pieces","pieceLen","have","epoch"}` (`relay::have_ok`).
 pub fn read_have(h: &Held, l: &Layout, epoch: &[u8; 8]) -> Option<Vec<u8>> {
     let avail: Vec<Avail> = (0..l.files.len()).map(|k| avail(h, l, k)).collect();

@@ -140,17 +140,41 @@ To sign in, press **sign in** in its row. The screen says who sees what there, f
 - **A new name each time Mote starts**: there is nothing to type, and neither the name nor its password is written down. It does not hide the address others see.
 - **I have an account**: type its name and password.
 
-Only the ways that network allows are there. Nothing is sent before you press **sign in**, and nothing of yours is shared. A network without an account has **turn on** in place of the sign-in, with what its servers see.
+Only the ways that network allows are there. Nothing is sent before you press **sign in**. A network without an account has **turn on** in place of the sign-in, with what its servers see.
+
+Where others can fetch from you, the screen has a tick for sharing your music there. It is on, and the button then says **sign in and share**. Without it the button says **sign in without sharing**. What this means:
+
+- From the sign-in on, anyone on that network can see a list of your music and fetch whole files from this computer.
+- The list has the music you kept and what is in the cache, also a song you only tried once. The screen says how much that is before you sign in. What you keep or play later joins it.
+- Only whole files are shared, and never anything from a private torrent.
+- This is a switch of its own: the setting for sending torrents changes nothing about it.
+- You are responsible for having the right to share what you share.
+
+**stop sharing** in the network's row ends it there, and **share my music** begins it again. You stay signed in either way.
+
+### What I share
+
+**music**, **what i share** is the one list for all networks. It is there while a plugin names a network that can fetch from you, and while the bridge shares on one, also when this browser has no plugin for it.
+
+- At the top: whether your music is shared, how many albums and songs that is, and with whom. **stop sharing** ends it on every network. With more than one network, each has a switch of its own.
+- Below, artist by artist, each album says how many of its songs are shared, or why not: you left it out, it is not whole yet, it is from a private torrent, its torrent uses a tracker that is not on a public list, Mote cannot tell where it came from, or another Mote asked for it and you have neither played nor kept it.
+- **leave out** takes an artist, an album or a song off the list of every network at once. Music by that artist that comes later stays out too, and so do their songs on compilations. If the bridge does not take your library's names at that moment, the page leaves out what is here and says that later music may still be shared. **share again** puts it back, only on the computer the bridge runs on. Putting back one album of an artist you left out shares later music by that artist again; the others that are here stay out.
+- Of music from before, or added by its id alone, nobody may be able to tell where it came from. It is not shared, and the page says how much of it there is. **share them too** shares exactly what the page shows then, and **share this too** beside an album only that album's songs. Both are there only on the computer the bridge runs on.
+- **the list as others read it** shows the names others see. Mote makes them from what your library says (artist, album, year, song), never from a place on your disk, and from a torrent's name only in one case, below. An artist that only the torrent's name says is "Unknown Artist" there, and such an album "Unknown Album", until the songs' tags or your own words say it; **leave out** works by the artist you see all the same. A song without a title in its tags has its file's name there, without the ending; where a torrent is that one file, this is the torrent's name too. A song on a compilation stands under its own artist.
+
+Your browser tells the bridge what of your library is music and how it is called, and audiobooks are not music. Music that arrives while no browser is open is shared once one was.
+
+### Your account there
 
 - **sign out** or **turn off** ends it at once. The account stays, and **sign in** in the row brings it back.
 - **account** shows the name. **show the password** is there for a name that Mote made the password for; it hides again after half a minute, and when you close the screen or go to another tab. **use another account** opens the sign-in again. **forget this account** deletes the login from this computer. The account itself stays at the network.
-- While a sign-in waits for its answer, **cancel** ends it. The network may have got the login before that.
+- While a sign-in waits for its answer, **cancel** ends it. The network may have got the login before that. An account you were signed in with is signed out too; it is kept, and the next sign-in offers it first.
 - When a sign-in is refused, the row says why. The account you used before is kept until the network takes the new one.
 - When a network does not answer, Mote tries again by itself, and the row says when. **try again** does it at once.
 - While [all torrent traffic is stopped](#stopping-all-torrent-traffic), or your VPN or proxy is not there, networks are stopped too, and the row says why. A network cannot go through a proxy or be held to a VPN yet: with either one set, it stays stopped.
 - When the bridge could not save a change, the row says so, and what may happen after a restart.
 
-You can sign in, see a password and forget an account only on the computer the bridge runs on. Other devices see how the network stands without the name, and can turn it off.
+You can sign in, see a password and forget an account only on the computer the bridge runs on. Other devices see how the network stands without the name, and can turn it off or stop sharing.
 
 When a song stops because its source is gone, Mote can go on with another copy of the same song. The buttons for this are not in Mote yet; this is what the bridge does with them:
 
@@ -160,7 +184,7 @@ When a song stops because its source is gone, Mote can go on with another copy o
 - Nobody is asked while torrent traffic is stopped, or while the network is off or signed out.
 - You can start this only on the computer the bridge runs on.
 
-While a network is on that could take music from you, the header has one mark for all networks together: a triangle with **sharing**, **not sharing** or **sharing stopped**. On a phone only the triangle is there. Press it to see how each network stands.
+While a network is on that could take music from you, the header has one mark for all networks together: a triangle with **sharing**, **not sharing** or **sharing stopped**. On a phone only the triangle is there. Press it to see how each network stands, and to stop sharing on all of them at once.
 
 This has been run in headless Chrome against a stand-in for the bridge only.
 
