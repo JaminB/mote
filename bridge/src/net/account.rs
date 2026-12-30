@@ -388,8 +388,10 @@ impl Who {
             }
         }
         // a name that the bridge made and they took lies free after a while without a sign-in: it is somebody else's now, and no
-        // mistake of the owner. Another one is made as for a name that was never taken, and this one stays until that is
-        if e == NetErr::Taken && self.next.is_empty() {
+        // mistake of the owner. Another one is made as for a name that was never taken, and this one stays until that is. Not once they
+        // refused it for something else: no other name is a way around that
+        let denied = self.first.past == Past::Denied;
+        if e == NetErr::Taken && self.next.is_empty() && !denied {
             if let Some(a) = self.account.clone().filter(|a| a.auto) {
                 self.next.push(Try {
                     account: Account { login: None, ..a },
@@ -994,6 +996,16 @@ mod tests {
         w.choose(auto(false), true);
         w.accepted();
         assert_eq!(w.refused(NetErr::Refused, NOW).0, After::Stop("denied"));
+        // nor is it one when they say later that its password is wrong, also after a start
+        let (_, after) = Who::parse(&w.file(true), facts()).unwrap();
+        for mut w in [w, after] {
+            assert_eq!(
+                w.refused(NetErr::Taken, NOW),
+                (After::Stop("wrong-password"), false)
+            );
+            assert!(!w.auto_waits());
+            assert_eq!(w.login().unwrap().user(), "example-made");
+        }
         for kind in [Kind::Own, Kind::Kept] {
             let mut w = Who::default();
             w.choose(one(kind, "example-name"), kind == Kind::Kept);
