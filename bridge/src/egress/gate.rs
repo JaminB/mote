@@ -148,6 +148,8 @@ struct Now {
     proxy: Option<Told>,
     /// Which of Mote's own trackers were asked for through it, by the watch or by the try before it was stored.
     trackers: super::Asked,
+    /// A peer was connected through it.
+    met: bool,
     /// So many proxies are being tried out to be stored.
     trying: usize,
     /// The witness on the disk is that of a stop of this run whose record could not be written.
@@ -362,6 +364,7 @@ impl Gate {
                 looks,
                 proxy: None,
                 trackers: vec![],
+                met: false,
                 trying: 0,
                 witness: false,
                 stops: 0,
@@ -432,11 +435,14 @@ impl Gate {
         }
     }
 
-    /// Which trackers the proxy over which `w` watches led to. For that one only, as in `learned`.
-    pub fn reached(&self, w: &Watched, asked: super::Asked) {
+    /// Where the proxy over which `w` watches led to. For that one only, as in `learned`.
+    pub fn reached(&self, w: &Watched, news: reach::News) {
         let mut now = self.0.now.lock().unwrap();
         if self.0.proxy.borrow().as_ref().is_some_and(|p| p.n == w.n) {
-            self.show(&mut now, |now| now.trackers = asked);
+            self.show(&mut now, |now| match news {
+                reach::News::Asked(asked) => (now.trackers, now.met) = (asked, false),
+                reach::News::Met => now.met = true,
+            });
         }
     }
 
@@ -590,6 +596,7 @@ impl Gate {
     fn anew(&self, now: &mut Now, ask: bool) {
         now.proxy = None;
         now.trackers.clear();
+        now.met = false;
         self.turn(now, clock::now());
         self.0.proxy.send_modify(|p| {
             let n = self.0.proxies.fetch_add(1, Ordering::SeqCst) + 1;
@@ -611,7 +618,7 @@ impl Gate {
                 now.safe(),
                 there,
                 now.proxy.map(|t| (t.checks, t.sites)),
-                now.trackers.clone(),
+                (now.trackers.clone(), now.met),
                 words(now),
                 now.trying > 0,
             )
@@ -949,7 +956,11 @@ impl Gate {
             p.insert("check".into(), check.into());
             p.insert("maybeLogin".into(), maybe.into());
             p.insert("checkedAgo".into(), t.checked_ago().into());
-            let reach = reach::reach(&t.sites, &now.trackers).word();
+            let reach = match now.met {
+                true => reach::Reach::Peers,
+                false => reach::reach(&t.sites, &now.trackers),
+            };
+            let reach = reach.word();
             p.insert("reach".into(), reach.into());
             p.insert("asked".into(), reach::to_json(&t.sites, &now.trackers));
         }

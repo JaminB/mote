@@ -12,16 +12,24 @@ use crate::netguard::{tracker_target, TrackerTarget};
 use crate::trackers::PUBLIC_WEB;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::future::{poll_fn, Future};
 use std::net::SocketAddr;
+use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::time::sleep;
 
-/// How long one tracker may take, with the greeting.
-const KNOCK_WAIT: Duration = Duration::from_secs(10);
+/// How long the proxy may take to connect to one tracker, once it took the greeting.
+pub const KNOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// While none was reached and something runs, they are asked again this often.
 const AGAIN: Duration = Duration::from_secs(5 * 60);
+
+/// The same after a round in which the proxy did not take a greeting.
+const SOONER: Duration = Duration::from_secs(30);
+
+/// How often it is looked in between whether a peer is there.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
 
 /// What became of one CONNECT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +142,8 @@ pub enum Reach {
     Web,
     /// Neither: then it is not the trackers' ports.
     Nothing,
+    /// A peer came through it, whatever became of the trackers.
+    Peers,
 }
 
 impl Reach {
@@ -143,6 +153,7 @@ impl Reach {
             Reach::Trackers => "trackers",
             Reach::Web => "web",
             Reach::Nothing => "nothing",
+            Reach::Peers => "peers",
         }
     }
 }
@@ -184,9 +195,9 @@ pub fn to_json(sites: &Sites, trackers: &Asked) -> Value {
     sites.chain(trackers).collect()
 }
 
-/// The built-in trackers of a run behind a proxy, which such a run asks anyway: first one for each port they have, then
-/// the others.
-fn trackers() -> Vec<(String, u16)> {
+/// The built-in trackers, which a run behind a proxy asks anyway for torrents that are not private: first one for each
+/// port they have, then the others.
+fn trackers() -> [Vec<(String, u16)>; 2] {
     let mut first: Vec<(String, u16)> = vec![];
     let mut others = vec![];
     for t in PUBLIC_WEB {
@@ -197,22 +208,35 @@ fn trackers() -> Vec<(String, u16)> {
             }
         }
     }
-    first.extend(others);
-    first
+    [first, others]
 }
 
-/// Asks the proxy at `at` for one after the other, until one is reached or the proxy itself is not there.
-pub async fn ask<W: World + Sync>(w: &W, at: SocketAddr, login: Option<&Login>) -> Asked {
-    let mut asked = vec![];
-    for (host, port) in trackers() {
-        let r = timeout(KNOCK_WAIT, w.knock(at, login, To::Name(&host, port))).await;
-        let k = r.unwrap_or(Knock::Silent);
-        asked.push((format!("{host}:{port}"), k));
-        if matches!(k, Knock::Open | Knock::NotAsked) {
-            break;
+/// Asks the proxy at `at` for one of each port at once, then for the others, until one is reached or the proxy itself is
+/// not there. Each answer is in `asked` as soon as it came: who drops this keeps those.
+pub async fn ask<W: World + Sync>(w: &W, at: SocketAddr, login: Option<&Login>, asked: &mut Asked) {
+    for some in trackers() {
+        let mut open: Vec<_> = some
+            .iter()
+            .map(|(host, port)| Box::pin(w.knock(at, login, To::Name(host, *port))))
+            .collect();
+        let mut names: Vec<String> = some.iter().map(|(h, p)| format!("{h}:{p}")).collect();
+        while !open.is_empty() {
+            let (n, k) = poll_fn(|cx| {
+                for (n, one) in open.iter_mut().enumerate() {
+                    if let Poll::Ready(k) = one.as_mut().poll(cx) {
+                        return Poll::Ready((n, k));
+                    }
+                }
+                Poll::Pending
+            })
+            .await;
+            drop(open.remove(n));
+            asked.push((names.remove(n), k));
+            if matches!(k, Knock::Open | Knock::NotAsked) {
+                return;
+            }
         }
     }
-    asked
 }
 
 /// What the log says of a round: only what is another answer than the last one from there.
@@ -234,46 +258,90 @@ fn lines(last: &mut HashMap<String, Knock>, asked: &Asked) -> Vec<String> {
     out
 }
 
-/// For as long as the proxy is watched. Asks while it is open and something runs: until a tracker is reached, and anew
-/// once the proxy was gone or is at another address.
+/// What is found of the proxy while it is watched.
+pub enum News {
+    /// A round's answers; none once the proxy is gone, was caught or is at another address.
+    Asked(Asked),
+    /// A peer is connected through it.
+    Met,
+}
+
+/// For as long as the proxy is watched: `rounds` for each time that it is open at one address. What was found is
+/// forgotten when that ends, also in the middle of a round.
 pub async fn keep<W: World + Sync>(
     w: &W,
     login: Option<&Login>,
     mut told: watch::Receiver<Told>,
     mut running: watch::Receiver<bool>,
-    tell: impl Fn(Asked),
+    met: impl Fn(SocketAddr) -> bool,
+    tell: impl Fn(News),
 ) {
     let mut last = HashMap::new();
-    let mut reached = None;
     loop {
         let now = told.borrow_and_update().now;
-        let runs = *running.borrow_and_update();
-        if reached.is_some_and(|at| now != ProxyNow::Ok(at)) {
-            reached = None;
-        }
-        let at = match now {
-            ProxyNow::Ok(at) if runs && reached.is_none() => at,
-            _ => {
-                let gone = tokio::select! {
-                    r = told.changed() => r.is_err(),
-                    r = running.changed() => r.is_err(),
-                };
-                if gone {
-                    return std::future::pending().await;
-                }
-                continue;
+        let ProxyNow::Ok(at) = now else {
+            if told.changed().await.is_err() {
+                return std::future::pending().await;
             }
+            continue;
         };
-        let asked = ask(w, at, login).await;
-        for l in lines(&mut last, &asked) {
+        tokio::select! {
+            // first: an answer that comes with the news that the proxy was caught does not count
+            biased;
+            r = async { told.wait_for(|t| t.now != now).await.is_err() } => if r {
+                return std::future::pending().await;
+            },
+            () = rounds(w, login, at, &mut running, &met, &tell, &mut last) => {}
+        }
+        tell(News::Asked(vec![]));
+    }
+}
+
+/// Asks while something runs, until a tracker is reached or a peer is there. A round ends when nothing runs any more.
+async fn rounds<W: World + Sync>(
+    w: &W,
+    login: Option<&Login>,
+    at: SocketAddr,
+    running: &mut watch::Receiver<bool>,
+    met: &impl Fn(SocketAddr) -> bool,
+    tell: &impl Fn(News),
+    last: &mut HashMap<String, Knock>,
+) {
+    let mut rest = Duration::ZERO;
+    loop {
+        if rest.is_zero() {
+            if running.wait_for(|r| *r).await.is_err() {
+                return std::future::pending().await;
+            }
+        } else {
+            sleep(LOOK_EVERY).await;
+            rest = rest.saturating_sub(LOOK_EVERY);
+        }
+        if met(at) {
+            tell(News::Met);
+            return std::future::pending().await;
+        }
+        if !rest.is_zero() {
+            continue;
+        }
+        let mut asked = vec![];
+        tokio::select! {
+            () = ask(w, at, login, &mut asked) => {}
+            _ = running.wait_for(|r| !*r) => continue,
+        }
+        for l in lines(last, &asked) {
             log::line(log::Level::Info, &format!("Torrent traffic: {l}"));
         }
-        let open = asked.iter().any(|(_, k)| *k == Knock::Open);
-        tell(asked);
-        match open {
-            true => reached = Some(at),
-            false => tokio::time::sleep(AGAIN).await,
+        let is = |k: Knock| asked.iter().any(|(_, t)| *t == k);
+        let (open, cut_short) = (is(Knock::Open), is(Knock::NotAsked));
+        // cut short it says nothing of where the proxy leads: what was known stays
+        if !cut_short {
+            tell(News::Asked(asked));
         }
+        if open {
+            return std::future::pending().await;
+        }
+        rest = if cut_short { SOONER } else { AGAIN };
     }
 }
 
@@ -300,7 +368,8 @@ mod tests {
         })
         .await;
         let login = login_ok("Tt-user-7", "Tt-pass-7");
-        let got = ask(&Here::TRY, f.addr, login.as_ref()).await;
+        let mut got = vec![];
+        ask(&Here::TRY, f.addr, login.as_ref(), &mut got).await;
         (got, f.heard())
     }
 
@@ -373,7 +442,8 @@ mod tests {
             ..Default::default()
         })
         .await;
-        let got = ask(&Here::TRY, f.addr, None).await;
+        let mut got = vec![];
+        ask(&Here::TRY, f.addr, None, &mut got).await;
         assert_eq!((got.len(), got[0].1), (1, Knock::NotAsked));
         assert_eq!(reach(&PASS, &got), Reach::Unknown);
         assert!(lines(&mut HashMap::new(), &got).is_empty());
@@ -433,6 +503,6 @@ mod tests {
 
     #[test]
     fn all_five_are_asked_by_name() {
-        assert_eq!(trackers().len(), PUBLIC_WEB.len());
+        assert_eq!(trackers().concat().len(), PUBLIC_WEB.len());
     }
 }

@@ -1658,10 +1658,10 @@ checks in a row came to nothing) or `never`; `checkedAgo`: seconds since one las
 say of `pass`. `maybeLogin`: it hangs up where the login is sent, as some do that refuse it.
 
 `reach`: where the proxy leads. `trackers`: to at least one of the five built-in trackers; `web`: to none of them, but to a site of the check on port 443; `nothing`: to neither, so it
-is not the trackers' ports; `unknown`: not asked yet, or not to be told. It speaks for the built-in trackers only, not for a torrent's own or for peers. `asked`: each `CONNECT` it rests on, first the last check of
+is not the trackers' ports; `peers`: a peer that is no other Mote was connected through it since it opened, whatever became of the trackers; `unknown`: not asked yet, or not to be told. The others speak for the built-in trackers only, not for a torrent's own or for peers. `asked`: each `CONNECT` it rests on, first the last check of
 each site, then the trackers: `open`, `reply-<n>` (the proxy's own number, RFC 1928), `closed` (it closed the connection without a reply), `silent`, `odd` (no SOCKS5) or `not-asked` (it did not take the greeting).
-While the proxy is open and something runs the bridge asks for the trackers by name, one after the other until one is reached (at most 10 s each), sends nothing to it and closes. While none was reached it asks
-again every 5 minutes, else only once the proxy was gone. Each answer that is another than the last one from there is one line in the log, and so is each new result of the check at a site.
+While the proxy is open and something runs the bridge asks for the trackers by name, first for one of each port at once, then for the others, until one is reached (at most 10 s each, after the greeting), sends nothing to it and closes. While none
+was reached and no peer came it asks again every 5 minutes (after 30 seconds when the proxy did not take a greeting: the last answers then stay), else only once the proxy was gone. All of it is forgotten when the proxy closes, is caught or is found at another address. Each answer that is another than the last one from there is one line in the log, and so is each new result of the check at a site.
 
 `trying`: a proxy from a `PUT` is being tried out now, and is stored if it is good, also when the page that sent it is gone.
 

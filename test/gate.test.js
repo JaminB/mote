@@ -126,12 +126,13 @@ describe('the words', () => {
   })
   it('of a proxy that leads to no tracker: it speaks of Mote’s own trackers, and there is a way on', () => {
     const at = (reach, more) => gate({ way: 'proxy', proxy: { ...PROXY, reach }, ...more })
-    for (const reach of [undefined, 'unknown', 'trackers', 'of-a-newer-bridge', 'constructor']) { expect(unreached(at(reach))).toBe(''); expect(markOf(at(reach)).acts).toEqual([]) }
+    for (const reach of [undefined, 'unknown', 'trackers', 'peers', 'of-a-newer-bridge', 'constructor']) { expect(unreached(at(reach))).toBe(''); expect(markOf(at(reach)).acts).toEqual([]) }
     expect(unreached(at('web'))).toBe('Mote’s own trackers can’t be reached through this proxy, so fewer torrents start.')
     expect(unreached(at('nothing'))).toMatch(/^This proxy connected Mote to nothing/); expect(unreached(at('nothing'))).not.toMatch('can’t be reached')
     for (const reach of ['web', 'nothing']) {
       const g = at(reach); expect(markOf(g).text).toContain(unreached(g)); expect(row(g, 'proxy').text).toContain(unreached(g)); expect(ids(markOf(g).acts)).toEqual(['proxy', 'off'])
       expect(markOf(at(reach, { editable: false })).acts).toEqual([]); expect(doneBut('proxy', g)).toBe(unreached(g)); expect(doneBut('off', g)).toBe('')
+      const down = closed('proxy-down', { proxy: { ...PROXY, reach } }); expect(row(down, 'proxy').text).not.toContain(unreached(g)); expect(row(closed('starting', { proxy: { ...PROXY, reach } }), 'proxy').text).toContain(unreached(g))
       expect(unreached({ ...g, silent: true })).toBe(''); expect(unreached(closed('proxy-down', { proxy: { ...PROXY, reach } }))).toBe('')
     }
     expect(unreached(null)).toBe(''); expect(unreached(gate())).toBe(''); expect(doneBut('proxy', gate())).toBe('')

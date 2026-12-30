@@ -199,6 +199,19 @@ pub fn scan(listening: bool, reached: bool) -> Scan {
     }
 }
 
+/// Is a peer connected? librqbit's local peer, through which other Motes' pieces come, is not counted (`relay_peer.rs`).
+pub fn any(session: &Session) -> bool {
+    session.with_torrents(|it| {
+        let mut any = false;
+        it.for_each(|(_, h)| {
+            any |= h
+                .live()
+                .is_some_and(|l| l.stats_snapshot().peer_stats.live > 0);
+        });
+        any
+    })
+}
+
 /// Read the counters (`tally`). Atomic loads and librqbit's short locks; nothing waits. Peers that
 /// connected in are counted only while the session listens (librqbit keeps no total of them: each
 /// peer's own counter is read, its address dropped at once), in every state until `reached`

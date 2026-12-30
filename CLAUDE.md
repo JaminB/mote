@@ -709,7 +709,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 which way a socket connected to `PROBES` would leave, and being told of a change; it sends nothing), tie.rs (a socket tied to an
                 adapter; tested on loopback), proxied.rs (the watch over the proxy: greetings, pauses, tampering checks; trying one out
                 before it is stored; tested against `testkit` in paused time), reach.rs (where the proxy leads: a CONNECT to
-                the built-in trackers, the proxy's answers in words, one log line per change; tested), bound.rs (the watch over the chosen VPN, and the gate's own sockets tied to it), dns.rs (names under a
+                the built-in trackers, the proxy's answers in words, one log line per change; a round is dropped and its answers are forgotten when the proxy is no longer open at that address; tested), bound.rs (the watch over the chosen VPN, and the gate's own sockets tied to it), dns.rs (names under a
                 VPN hold, asked through it and never of the system; tested)
                 net/ networks beside BitTorrent (#293), the feature `networks`: layer.rs does the work for all of them (sign-in, searches,
                 lists, items, the one place that fetches their files, waiting reads), api.rs the routes and where the rest of the bridge asks

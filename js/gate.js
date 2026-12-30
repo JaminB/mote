@@ -427,7 +427,7 @@ export function gateModel (g) {
   if (g.can.proxy) {
     const trying = g.trying && (g.calledOff ? GATE_TEXT.calledOff : GATE_TEXT.proxyStill)
     const via = viaProxy(g); const now = g.why?.startsWith('proxy-') || ['starting', 'other'].includes(g.why) ? whyWords(g) : g.proxy ? checkWords(g.proxy) : ''
-    row('proxy', GATE_TEXT.proxy, via ? [trying, g.proxy ? `${g.proxy.host}, port ${g.proxy.port}.` : 'A proxy is in use.', now, reachWords(g.proxy), offWords(g), g.proxy?.auth && GATE_TEXT.proxyForget] : toVpn ? GATE_TEXT.proxyHold : [trying, GATE_TEXT.proxyNone],
+    row('proxy', GATE_TEXT.proxy, via ? [trying, g.proxy ? `${g.proxy.host}, port ${g.proxy.port}.` : 'A proxy is in use.', now, (g.way === 'proxy' || g.why === 'starting') && reachWords(g.proxy), offWords(g), g.proxy?.auth && GATE_TEXT.proxyForget] : toVpn ? GATE_TEXT.proxyHold : [trying, GATE_TEXT.proxyNone],
       { acts: via ? [mayCheck(g) && act('check', GATE_TEXT.check), !g.trying && act('proxy', GATE_TEXT.other), act('off', GATE_TEXT.off)] : toVpn ? [] : [g.trying ? !g.calledOff && act('off', GATE_TEXT.callOff) : act('proxy', GATE_TEXT.proxySet)] })
   }
   if (g.can.stop) row('stop', GATE_TEXT.stop, stopWords(g), { acts: g.stop ? [act('go', GATE_TEXT.go)] : [g.saved === false && g.way !== 'closed' && act('saveGo', GATE_TEXT.saveAgain), act('stop', GATE_TEXT.stop)] })

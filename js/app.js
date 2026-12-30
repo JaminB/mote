@@ -2585,7 +2585,8 @@ document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closes
 /** What had the focus went with a press: the group has it then, not the page. */
 const gateFocus = () => { if (document.activeElement === document.body && $('#modal').hidden) (document.getElementById('gate-group') || document.querySelector('.nowgate button'))?.focus({ preventScroll: true }) }
 const gateClosed = () => closedNow(gateHere())
-const noTrackers = () => unreached(gateHere())
+// not for a private torrent, where the page knows: Mote's own trackers are never asked for one
+const noTrackers = hh => [entryAt(hh), HL.cache.get(hh)].some(e => e?.facts?.state === 'private') ? '' : unreached(gateHere())
 const gateRow = k => gateModel(gateHere())?.rows.find(r => r.k === k)
 // stop and go on share a name, so the keyboard stays on the button when one takes the other's place; not `disabled` meanwhile, for the same reason
 const gateButtons = (acts, at) => acts.map((a, i) => {
@@ -5810,7 +5811,7 @@ function factsOf (mine) {
     publicTrackers: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.publicTrackers === true,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
     closed: gateClosed(),
-    unreached: noTrackers(),
+    unreached: noTrackers(mine.hash),
     pieceWait: sv?.waited || 0,
     health: loaderHealth(mine.hash)
   }
@@ -6808,7 +6809,7 @@ function dockFacts () {
     local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
     closed: gateClosed(),
-    unreached: noTrackers(),
+    unreached: noTrackers(ref.h),
     ahead: m ? m.ahead : null,
     convert: dc && !o ? { ...dc.fx, want: convWant() } : null
   }
