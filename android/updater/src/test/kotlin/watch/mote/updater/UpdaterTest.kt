@@ -67,7 +67,7 @@ class UpdaterTest {
 
   private fun offers(note: ByteArray, app: ByteArray = apk, version: String = "0.2.0") {
     answers["/app-latest/mote-app.manifest"] = Answer(200, note)
-    answers["/app-v$version/mote-$version.apk"] = Answer(200, app)
+    answers["/$version/mote-$version.apk"] = Answer(200, app)
   }
 
   private inner class Pretend : Phone {
@@ -411,7 +411,7 @@ class UpdaterTest {
 
   @Test fun `GitHub alone, over https`() {
     val ok = Source.GITHUB.allows
-    assertEquals("https://github.com/JaminB/mote/releases/download/app-v0.2.0/mote-0.2.0.apk", Source.GITHUB.apk(Note.read(signed(text()), check)!!))
+    assertEquals("https://github.com/JaminB/mote/releases/download/0.2.0/mote-0.2.0.apk", Source.GITHUB.apk(Note.read(signed(text()), check)!!))
     for (a in listOf(Source.GITHUB.note, "https://release-assets.githubusercontent.com/x?a=b%2Fc", "https://objects.githubusercontent.com/x")) assertTrue(a, ok(URI.create(a)))
     for (a in listOf("http://github.com/x", "https://github.com:444/x", "https://u@github.com/x", "https://github.com.evil.example/x", "https://raw.githubusercontent.com/x", "file:///x")) assertFalse(a, ok(URI.create(a)))
   }
