@@ -1624,6 +1624,14 @@ p.hline { margin-bottom: 0; }
 /* ==== what the bridge holds back (js/gate.js): its mark in the header, the stop by hand under "fetching now" ==== */
 .gmark { display: inline-flex; align-items: center; gap: var(--s2); }
 .gglyph { width: 9px; height: 9px; border: 2px solid var(--faint); flex: none; }
+/* a VPN or a proxy is drawn (gate.js markOf, icon); everything else keeps the square */
+.gglyph svg { display: none; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.gmark:is([data-icon="vpn"], [data-icon="likely"], [data-icon="proxy"]) .gglyph { display: inline-flex; width: auto; height: 16px; border: 0; }
+.gmark:is([data-icon="vpn"], [data-icon="likely"]) .gvpn, .gmark[data-icon="proxy"] .gproxy { display: block; }
+.gdeep { opacity: .55; }
+.gglyph .gmote { fill: var(--accent); stroke: none; } .gglyph .gend { fill: currentColor; stroke: none; }
+.gmark[data-icon="likely"] .gmote { display: none; }
+@media (forced-colors: active) { .gglyph .gmote { fill: Highlight; } }
 .gmark[data-is="stopped"] { color: var(--text); }
 .gmark[data-is="stopped"] .gglyph { border-color: var(--warn); background: var(--warn); }
 @media (forced-colors: active) { .gmark[data-is="stopped"] .gglyph { forced-color-adjust: none; border-color: CanvasText; background: CanvasText; } }

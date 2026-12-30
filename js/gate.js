@@ -353,7 +353,8 @@ function closedActs (g) {
 }
 
 /**
- * The mark in the header and its sheet, or null for none. -> { word, stopped, text, acts: [{ id, label }] }
+ * The mark in the header and its sheet, or null for none. -> { word, stopped, text, acts: [{ id, label }], icon }
+ * icon: 'vpn' a tunnel with a mote in it, 'likely' the tunnel alone (Mote does not hold to it), 'proxy' a way round by a station; absent: the square.
  * It says what Mote does, never what the VPN or the proxy is worth.
  */
 export function markOf (g) {
@@ -363,9 +364,9 @@ export function markOf (g) {
   if (g.why === 'stopped' && g.saved === false) return { word: 'stopped', stopped: true, text: GATE_TEXT.stoppedOnce, acts: acts(closedActs(g)) }
   if (g.why === 'choose') return { word: 'not chosen', stopped: false, text: whyWords(g), acts: acts(closedActs(g)) }
   if (g.way === 'closed') return { word: g.why === 'starting' ? 'checking' : 'stopped', stopped: g.why !== 'starting', text: whyWords(g), acts: acts(closedActs(g)) }
-  if (g.way === 'proxy') return { word: 'proxy', stopped: false, text: `Torrents and plugin requests go through the proxy${g.proxy ? ' at ' + g.proxy.host : ''}. ${checkWords(g.proxy || { check: 'never', checkedAgo: null })}`, acts: [] }
-  if (g.way === 'vpn') return { word: 'VPN', stopped: false, text: `Torrents connect only through ${vpnName(g)}. Mote cannot check what the VPN does with them.${heldWords(g) && ' ' + heldWords(g)}${g.noNames ? ' ' + noNames(vpnName(g)) : ''}${g.hold && !g.hold.v6 ? ' ' + GATE_TEXT.noV6 : ''}`, acts: [] }
-  return g.likely ? { word: 'VPN, probably', stopped: false, text: 'This computer seems to send through a VPN. Mote does not hold to it.', acts: acts(g.can.vpn ? [act('vpn', GATE_TEXT.holdTo)] : []) } : null
+  if (g.way === 'proxy') return { word: 'proxy', icon: 'proxy', stopped: false, text: `Torrents and plugin requests go through the proxy${g.proxy ? ' at ' + g.proxy.host : ''}. ${checkWords(g.proxy || { check: 'never', checkedAgo: null })}`, acts: [] }
+  if (g.way === 'vpn') return { word: 'VPN', icon: 'vpn', stopped: false, text: `Torrents connect only through ${vpnName(g)}. Mote cannot check what the VPN does with them.${heldWords(g) && ' ' + heldWords(g)}${g.noNames ? ' ' + noNames(vpnName(g)) : ''}${g.hold && !g.hold.v6 ? ' ' + GATE_TEXT.noV6 : ''}`, acts: [] }
+  return g.likely ? { word: 'VPN, probably', icon: 'likely', stopped: false, text: 'This computer seems to send through a VPN. Mote does not hold to it.', acts: acts(g.can.vpn ? [act('vpn', GATE_TEXT.holdTo)] : []) } : null
 }
 
 
