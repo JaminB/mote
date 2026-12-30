@@ -447,6 +447,12 @@ export function updateModel (info, { mem = null, latest = null } = {}) {
   return tag ? out(`bridge ${tag} is out`, 'update', `update to ${tag}`) : out('', 'update', 'check for updates')
 }
 
+/**
+ * What a press of an "update the bridge" button does, away from the bridge's own page. info: read just now.
+ * app: the page is inside the Android app. -> 'ask' (the update dialog) or 'row' (the bridge tab, at its updates).
+ */
+export const updatePress = (info, { app = false } = {}) => !app && updateModel(info)?.action === 'update' ? 'ask' : 'row'
+
 /** The update dialog. */
 export const updateConfirm = () => ({ title: 'update the bridge?', body: 'Playback pauses for a few seconds. This page stays paired.' })
 

@@ -10,6 +10,7 @@ mod copies;
 mod driver;
 mod drivers;
 mod facts;
+mod first;
 mod handles;
 mod id;
 mod item;
@@ -17,6 +18,7 @@ mod layer;
 mod ranges;
 mod registry;
 mod rules;
+pub mod send;
 mod settings;
 mod share;
 mod shared;
@@ -26,9 +28,13 @@ mod account_tests;
 #[cfg(test)]
 mod again_tests;
 #[cfg(test)]
+mod first_tests;
+#[cfg(test)]
 mod none_tests;
 #[cfg(all(test, not(windows)))]
 mod route_tests;
+#[cfg(test)]
+mod send_tests;
 #[cfg(test)]
 mod share_tests;
 #[cfg(test)]
@@ -39,7 +45,10 @@ mod tests;
 mod trouble_tests;
 #[cfg(test)]
 mod unordered_tests;
+#[cfg(test)]
+mod way_tests;
 
+pub(crate) use layer::on_disk;
 pub use layer::Net;
 pub use registry::slots;
 

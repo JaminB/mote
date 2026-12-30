@@ -1,7 +1,7 @@
 // What holds now, made from the record and what the bridge can see, and who is held under it. Pure: no socket, no
 // file, no clock. One bad sign closes; only all of them together open.
 
-use super::record::{addr_allowed, Hold, Host, Loaded, Login, Proxy};
+use super::record::{addr_allowed, By, Hold, Host, Loaded, Login, Proxy};
 use super::rules;
 use super::watch::{Adapter, AdapterId, Look, Turned, Verdict};
 use crate::settings::Settings;
@@ -14,7 +14,8 @@ pub enum Way {
     Direct,
     /// Only through this adapter.
     Bound(Adapter),
-    Proxied(ProxyUse),
+    /// And who chose it, beside what is dialled: the engine cares for that alone, and does not start anew for the other.
+    Proxied(ProxyUse, By),
     Closed(Why),
 }
 
@@ -148,7 +149,7 @@ pub fn decide(f: &Facts) -> Way {
             Err(why) => Way::Closed(why),
         },
         Hold::Proxy(p) => match dialled(p, f.proxy) {
-            Ok(to) => Way::Proxied(to),
+            Ok(to) => Way::Proxied(to, p.by.clone()),
             Err(why) => Way::Closed(why),
         },
     }
@@ -269,6 +270,8 @@ pub enum Route {
     Plain,
     /// By the way that holds, tied or through the proxy.
     Through,
+    /// Open, but not for this traffic.
+    Not,
     Refuse(Why),
 }
 
@@ -291,7 +294,10 @@ fn policy_by(r: &Rules, who: Purpose, way: &Way) -> Route {
     match way {
         Way::Direct => Route::Plain,
         _ if !held => Route::Plain,
-        Way::Bound(_) | Way::Proxied(_) => Route::Through,
+        // whoever runs a free proxy could read a login there and change the files. For every network, whatever it says of
+        // itself, until the owner decides otherwise
+        Way::Proxied(_, By::Plugin(_)) if who == Purpose::Net => Route::Not,
+        Way::Bound(_) | Way::Proxied(..) => Route::Through,
         Way::Closed(why) => Route::Refuse(*why),
     }
 }
@@ -406,7 +412,7 @@ fn engine_opts_by(
                 Host::Name(_) => pin,
             };
             let (open, to) = match way {
-                Way::Proxied(to) => (true, Some(to.clone())),
+                Way::Proxied(to, _) => (true, Some(to.clone())),
                 _ => {
                     let addr = pin.filter(|a| leads(p, *a));
                     let login = p.login.clone();
@@ -522,7 +528,7 @@ mod tests {
         match w {
             Way::Direct => "Direct".into(),
             Way::Bound(a) => format!("Bound {a:?}"),
-            Way::Proxied(p) => format!("Proxied {}", p.addr),
+            Way::Proxied(p, by) => format!("Proxied {} {by:?}", p.addr),
             Way::Closed(w) => format!("Closed {w:?}"),
         }
     }
@@ -719,7 +725,12 @@ mod tests {
         p(&clean, ProxyNow::Refused, Way::Closed(ProxyRefused), "16");
         p(&clean, ProxyNow::Down, Way::Closed(ProxyDown), "16");
         p(&clean, ProxyNow::Unproven, Way::Closed(Starting), "16");
-        p(&clean, ok, Way::Proxied(used("127.0.0.1:1080")), "17");
+        p(
+            &clean,
+            ok,
+            Way::Proxied(used("127.0.0.1:1080"), By::Owner),
+            "17",
+        );
     }
 
     /// All facts there are, in every combination.
@@ -743,7 +754,7 @@ mod tests {
         let mut ways = vec![
             Way::Direct,
             Way::Bound(a()),
-            Way::Proxied(used("127.0.0.1:1080")),
+            Way::Proxied(used("127.0.0.1:1080"), By::Owner),
         ];
         ways.extend(others().map(Way::Bound));
         ways.extend([Why::Starting, Why::VpnGone, Why::Stopped].map(Way::Closed));
@@ -833,7 +844,8 @@ mod tests {
                     assert!(f.first || l.good_ms >= SETTLE || *f.was == got);
                     open[1] += 1;
                 }
-                (Way::Proxied(to), Hold::Proxy(p)) => {
+                (Way::Proxied(to, by), Hold::Proxy(p)) => {
+                    assert!(*by == p.by);
                     assert!(f.proxy == ProxyNow::Ok(to.addr));
                     assert!(to.addr.port() == p.port && p.tampered.is_none());
                     assert!(p.by == By::Owner || to.addr == at("8.8.8.8:1080"));
@@ -968,7 +980,7 @@ mod tests {
             Way::Closed(Why::Starting),
             Way::Closed(Why::Stopped),
             Way::Direct,
-            Way::Proxied(used("127.0.0.1:1080")),
+            Way::Proxied(used("127.0.0.1:1080"), By::Owner),
         ] {
             assert!(go(&was, a(), SETTLE - 1) == Way::Closed(Why::Starting));
             assert!(go(&was, a(), SETTLE) == Way::Bound(a()));
@@ -990,8 +1002,8 @@ mod tests {
                 asked: Asked::Nothing,
                 fits: true,
             });
-            assert!(matches!(got, Way::Proxied(_)) || got == Way::Closed(Why::Starting));
-            matches!(got, Way::Proxied(_))
+            assert!(matches!(got, Way::Proxied(..)) || got == Way::Closed(Why::Starting));
+            matches!(got, Way::Proxied(..))
         };
         let plugin = || By::Plugin("org.example.x".into());
         assert!(go(home(), "127.0.0.1:1080"));
@@ -1028,6 +1040,25 @@ mod tests {
         assert_eq!(policy_by(&turned, Purpose::Plugin, &choose), held);
     }
 
+    #[test]
+    fn a_proxy_that_a_plugin_found_carries_no_network() {
+        let by = |by| Way::Proxied(used("8.8.8.8:1080"), by);
+        let theirs = by(By::Plugin("some.plugin".into()));
+        for who in WHO {
+            let want = match who {
+                Purpose::Net => Route::Not,
+                Purpose::Torrent | Purpose::Plugin => Route::Through,
+                Purpose::Own | Purpose::Upkeep => Route::Plain,
+            };
+            assert_eq!(policy(who, &theirs), want, "{who:?}");
+        }
+        assert_eq!(policy(Purpose::Net, &by(By::Owner)), Route::Through);
+        assert!(
+            by(By::Owner) != theirs,
+            "another way, so what was open ends"
+        );
+    }
+
     /// Made as one that nothing holds, so that "go on without" opens it as it is.
     #[test]
     fn a_session_before_the_choice_is_shut() {
@@ -1042,7 +1073,7 @@ mod tests {
     fn policy_table() {
         use Route::*;
         let bound = Way::Bound(a());
-        let proxied = Way::Proxied(used("127.0.0.1:1080"));
+        let proxied = Way::Proxied(used("127.0.0.1:1080"), By::Owner);
         let (gone, stop) = (Way::Closed(Why::VpnGone), Way::Closed(Why::Stopped));
         let ways = [&Way::Direct, &bound, &proxied, &gone, &stop];
         let held = [
@@ -1178,7 +1209,7 @@ mod tests {
                 format!("shut {tied} dht udp v4")
             );
         }
-        let to = || Way::Proxied(used("127.0.0.1:1080"));
+        let to = || Way::Proxied(used("127.0.0.1:1080"), By::Owner);
         assert_eq!(go(to(), home(), None, None), "open by 127.0.0.1:1080");
         assert_eq!(
             go(closed(Why::ProxyDown), home(), None, None),
@@ -1274,7 +1305,7 @@ mod tests {
         for r in [RULES, loose] {
             for s in [settings(true), settings(false)] {
                 for way in [
-                    Way::Proxied(used("127.0.0.1:1080")),
+                    Way::Proxied(used("127.0.0.1:1080"), By::Owner),
                     Way::Closed(Why::ProxyDown),
                     Way::Closed(Why::Stopped),
                     Way::Direct,

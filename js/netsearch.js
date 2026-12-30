@@ -86,6 +86,9 @@ const stateLine = (n, state, stopped) => ({
 /** A search that the bridge refused: its own word first. */
 function searchLine (n, e, stopped) {
   const word = e?.message
+  // also a 429, and no matter of searches
+  if (word === 'too-many-names') return { word: 'wait', text: 'Mote has made as many new names as it may for now. Try again later.' }
+  if (word === 'not-saved') return { word: FIND_TEXT.notConnectedWord, text: 'Mote could not write the new name down, so nothing was searched there.' }
   if (e?.status === 429) {
     const secs = Number(e.retry) > 0 ? Math.ceil(e.retry) : null
     return { word: 'wait a moment', text: `${n.name} takes only so many searches a minute.${secs ? ` Try again in ${plural(secs, 'second')}.` : ''}` }

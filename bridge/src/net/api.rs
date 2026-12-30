@@ -7,6 +7,7 @@ use super::facts::{AccountKind, Can, Facts};
 use super::handles::Asker;
 use super::id::{self, Listed};
 use super::layer::{Around, Ask, May, No};
+use super::send::Up;
 use crate::api::{
     self, err, jerr, parse_hash, parse_mode, DeleteWhat, Own, Reader, Span, X_STATUS,
 };
@@ -105,6 +106,8 @@ pub async fn run(app: Arc<App>) {
     if app.net.nothing_to_do() {
         return;
     }
+    let music = super::shared::Music(Arc::downgrade(&app));
+    app.net.sends.open(Arc::new(music));
     let mut gate = app.gate.state();
     let mut tidied = std::time::Instant::now();
     loop {
@@ -203,7 +206,10 @@ async fn turn(
 ) -> Response {
     let go = async {
         let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
-        let o = body(&b, &["on", "seen", "share", "listen"])?;
+        let keys = [
+            "on", "seen", "share", "slots", "limit", "listen", "search", "asked",
+        ];
+        let o = body(&b, &keys)?;
         let is = |k: &'static str| match o.get(k) {
             None => Ok(None),
             Some(v) => v.as_bool().map(Some).ok_or(no(k)),
@@ -221,17 +227,50 @@ async fn turn(
         if share == Some(true) && !own {
             return Err(No(403, "not-this-computer", None));
         }
+        let num = |k: &'static str, ok: fn(u64) -> bool| match o.get(k) {
+            None => Ok(None),
+            Some(v) => v.as_u64().filter(|n| ok(*n)).map(Some).ok_or(no(k)),
+        };
+        let slots = num("slots", Up::slots_ok)?.map(|n| n as usize);
+        let limit = num("limit", Up::limit_ok)?;
+        let up = slots.is_some() || limit.is_some();
+        if up && !f.can(Can::Share) {
+            return Err(no("share"));
+        }
+        if app.net.is_more(n, slots, limit) && !own {
+            return Err(No(403, "not-this-computer", None));
+        }
         let seen = is("seen")? == Some(true);
         let on = is("on")?;
         if on == Some(true) && f.account == AccountKind::None && !seen {
             return Err(no("seen"));
         }
+        let search = is("search")?;
+        if search == Some(true) && !f.can(Can::Search) {
+            return Err(no("search"));
+        }
+        let asked = is("asked")?;
+        if asked == Some(false) {
+            return Err(no("asked"));
+        }
+        if (asked.is_some() || search.is_some()) && !own {
+            return Err(No(403, "not-this-computer", None));
+        }
         // "off" first: whatever becomes of the rest, it holds
         if on == Some(false) {
             app.net.turn(n, false);
         }
+        if let Some(search) = search {
+            app.net.set_search(n, search);
+        }
+        if asked.is_some() {
+            app.net.was_asked(n);
+        }
         if let Some(share) = share {
             app.net.set_share(n, share).await?;
+        }
+        if up {
+            app.net.set_up(n, slots, limit);
         }
         if on == Some(true) {
             app.net.turn(n, true);
@@ -265,7 +304,13 @@ fn account(b: &[u8], f: &Facts) -> Result<(Account, bool), No> {
     let made = match (kind, has("pass"), o.get("make")) {
         (Kind::Fresh, false, None) if !has("user") => {
             let login = None;
-            return Ok((Account { kind, share, login }, false));
+            let a = Account {
+                kind,
+                share,
+                auto: false,
+                login,
+            };
+            return Ok((a, false));
         }
         (Kind::Fresh, ..) => return Err(no("key")),
         (Kind::Kept, false, Some(Value::Bool(true))) => true,
@@ -281,7 +326,13 @@ fn account(b: &[u8], f: &Facts) -> Result<(Account, bool), No> {
         false => account::login(f, user, text(&o, "pass")?),
     };
     let login = Some(login.map_err(no)?);
-    Ok((Account { kind, share, login }, made))
+    let a = Account {
+        kind,
+        share,
+        auto: false,
+        login,
+    };
+    Ok((a, made))
 }
 
 async fn set_account(
@@ -365,18 +416,38 @@ async fn sign_in(State(app): S, Own(own): Own, Path((_t, id)): Path<(String, Str
 
 // ---- search and browse ----
 
-async fn search(State(app): S, Path((_t, id)): Path<(String, String)>, b: Bytes) -> Response {
-    let go = || {
+async fn search(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
+    let go = async {
         let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
-        let o = body(&b, &["q", "kind", "for"])?;
+        let o = body(&b, &["q", "kind", "for", "first"])?;
         let audio = match text(&o, "kind")? {
             "audio" => true,
             "any" => false,
             _ => return Err(no("kind")),
         };
-        app.net.search(n, asker(&o)?, text(&o, "q")?.into(), audio)
+        let (who, q) = (asker(&o)?, text(&o, "q")?);
+        // The page's word that the owner pressed for this network here. A plugin has to bring typed words.
+        let first = match o.get("first").map(Value::as_str) {
+            None => false,
+            Some(Some("typed")) if audio => true,
+            Some(Some("pressed")) if audio && !o.contains_key("for") => true,
+            _ => return Err(no("first")),
+        };
+        if first {
+            app.net.may_ask(n, q)?;
+            let a = app.clone();
+            app.net
+                .connect_first(n, own, move || own_places(&a))
+                .await?;
+        }
+        app.net.search(n, who, q.into(), audio)
     };
-    match go() {
+    match go.await {
         Ok(sid) => Json(json!({ "search": sid })).into_response(),
         Err(n) => n.into_response(),
     }
@@ -444,9 +515,12 @@ async fn find(State(app): S, Own(own): Own, b: Bytes) -> Response {
 }
 
 async fn looking(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
-    match app.net.slot_of(&id) {
-        Some(n) => Json(app.net.looking(n)).into_response(),
-        None => No(404, "no-driver", None).into_response(),
+    let Some(n) = app.net.slot_of(&id) else {
+        return No(404, "no-driver", None).into_response();
+    };
+    match app.net.may_search(n) {
+        Ok(()) => Json(app.net.looking(n)).into_response(),
+        Err(no) => no.into_response(),
     }
 }
 

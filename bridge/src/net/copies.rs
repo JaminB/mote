@@ -61,12 +61,14 @@ struct Goal {
 }
 
 impl Goal {
-    /// The owner has neither taken it off the list since, nor stopped everything.
-    fn stands(&self, st: &State) -> bool {
-        self.looking.as_ref().is_none_or(|(n, id)| {
-            let all = &st.nets[*n].who.looking;
-            st.seeks.stops == self.stops && all.iter().any(|l| l.id == *id)
-        })
+    /// The owner has neither taken it off the list since, nor stopped everything, and the network it was found on is still searched.
+    fn stands(&self, st: &State, n: usize) -> bool {
+        let searched = st.nets[n].who.search;
+        searched
+            && self.looking.as_ref().is_none_or(|(n, id)| {
+                let all = &st.nets[*n].who.looking;
+                st.seeks.stops == self.stops && all.iter().any(|l| l.id == *id)
+            })
     }
 }
 
@@ -174,10 +176,16 @@ impl Net {
         if self.count() == 0 {
             return Err(No::new(404, "no-driver"));
         }
+        let nets: Vec<usize> = (0..self.count()).filter(|n| self.finds(*n)).collect();
+        // before the song is noted
+        let allowed = |n: &usize| self.may_search(*n).is_ok();
+        if !nets.is_empty() && !nets.iter().any(allowed) {
+            return Err(No::new(409, "no-search"));
+        }
         let want = self.wanted(of.as_ref(), said)?;
         let known = of.and_then(|(h, i)| self.st().items.get(&h)?.remote(i));
         let (mut all, mut no) = (Vec::new(), None);
-        for n in (0..self.count()).filter(|n| self.finds(*n)) {
+        for n in nets.into_iter().filter(allowed) {
             let what = For::Find(Box::new((want.clone(), known.clone())));
             match self.search_for(n, Asker::default(), want.query(), true, what) {
                 Ok(s) => all.push(json!({ "net": self.facts(n).id, "search": s })),
@@ -262,7 +270,7 @@ impl Net {
             if word != "ready" {
                 return Err(No::new(409, word));
             }
-            if matches!(&by, By::Itself(g) if !g.stands(&st)) {
+            if matches!(&by, By::Itself(g) if !g.stands(&st, n)) {
                 return Err(No::new(409, "changed"));
             }
             let State { items, live, .. } = &mut *st;
@@ -320,6 +328,10 @@ impl Net {
             l.tell();
             (l.copy, same)
         };
+        if !same {
+            // others get nothing of the old copy after this
+            self.shut_file(h, i as u32);
+        }
         {
             let gone = same
                 || match std::fs::remove_file(self.part(h, i)) {
@@ -353,6 +365,9 @@ impl Net {
         }
         // the owner may have left it out just before it was bound, and then this place is not marked yet
         let _ = self.left_out_goes_along(h, i, facts.id, &to);
+        // it may go by another name now, or not go out at all
+        self.share.changed();
+        self.recheck(Some(h));
         self.write(h, false);
         self.poke.notify_one();
         Ok(())
@@ -392,7 +407,7 @@ impl Net {
         }
         let ready = |st: &State, n| self.state_word(n, &st.nets[n], open).0 == "ready";
         let nets: Vec<usize> = (0..self.count())
-            .filter(|n| self.finds(*n) && ready(st, *n))
+            .filter(|n| self.finds(*n) && st.nets[*n].who.search && ready(st, *n))
             .collect();
         if nets.is_empty() {
             return;
@@ -638,7 +653,7 @@ impl Net {
             let failed = st.live.get(&key).is_some_and(|l| l.failed.is_some());
             let goes = f.whole() || (!f.held && !failed && f.length <= limit);
             let first = f.mode == Mode::Stream && f.here() == 0;
-            (g.stands(st) && is && goes).then_some(first)
+            (g.stands(st, n) && is && goes).then_some(first)
         };
         let first = goes(&self.st());
         let noted = match self.holding(&h).filter(|_| first == Some(true)) {
@@ -697,6 +712,7 @@ impl Net {
         if !self.finds(n) {
             return Err(No::new(400, "no-search"));
         }
+        self.may_search(n)?;
         if self.places.data.is_none() {
             return Err(No::new(409, "cache-off"));
         }
