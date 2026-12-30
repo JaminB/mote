@@ -83,6 +83,8 @@ fn song(dir: &std::path::Path, h: &str, n: usize, size: usize) -> Its {
     std::fs::write(&at, flac(size, n as u8)).unwrap();
     Its {
         name: format!("path {n}.flac"),
+        called: format!("path {n}.flac"),
+        now: None,
         length: size as u64,
         at: Some(at),
         asked: false,
@@ -375,7 +377,11 @@ async fn each_rule_is_asked_when_the_file_is_opened() {
         ("asked", Box::new(|t| t.files[0].asked = true)),
         ("untold", Box::new(|t| t.files[0].untold = true)),
         ("part", Box::new(|t| t.files[0].at = None)),
-        ("ending", Box::new(|t| t.files[0].name = "a.txt".into())),
+        ("ending", Box::new(|t| t.files[0].called = "a.txt".into())),
+        (
+            "ending of the bytes",
+            Box::new(|t| t.files[0].called = "a.mp3".into()),
+        ),
         ("length", Box::new(|t| t.files[0].length += 1)),
         ("gone", Box::new(|t| t.h = B.into())),
     ];
@@ -828,6 +834,23 @@ async fn two_networks_share_one_list_and_each_has_its_own_line() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The items of the networks alone.
+pub(super) struct Mine(pub(super) std::sync::Weak<Net>);
+
+impl Here for Mine {
+    fn holding(&self, h: &str) -> Option<Holding> {
+        self.0.upgrade()?.holding(h)
+    }
+    fn list(&self, old: Duration) -> BoxFut<'_, Arc<List>> {
+        let net = self.0.upgrade().unwrap();
+        let was = net.share.within(old);
+        Box::pin(async move { was.unwrap_or_else(|| net.share.list(|| net.holdings())) })
+    }
+    fn room(&self, _: usize) -> BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
 /// The file of an item of a network: a move into the keep directory waits, what the owner takes away is cut first.
 #[tokio::test]
 async fn an_item_that_is_sent_stays_until_the_owner_wants_it_gone() {
@@ -835,20 +858,6 @@ async fn an_item_that_is_sent_stays_until_the_owner_wants_it_gone() {
     k.fake.files.lock().unwrap()[0].bytes = flac(BIG, 0);
     let (h, _) = k.fetch(crate::cache::Mode::Warm).await;
     until("whole", || k.file(&h, 0)["complete"] == true).await;
-    struct Mine(std::sync::Weak<Net>);
-    impl Here for Mine {
-        fn holding(&self, h: &str) -> Option<Holding> {
-            self.0.upgrade()?.holding(h)
-        }
-        fn list(&self, old: Duration) -> BoxFut<'_, Arc<List>> {
-            let net = self.0.upgrade().unwrap();
-            let was = net.share.within(old);
-            Box::pin(async move { was.unwrap_or_else(|| net.share.list(|| net.holdings())) })
-        }
-        fn room(&self, _: usize) -> BoxFut<'_, ()> {
-            Box::pin(async {})
-        }
-    }
     k.net.sends.open(Arc::new(Mine(Arc::downgrade(&k.net))));
     let v = json!({ &h: { "kind": "music", "artist": "Example Artist", "files": { "0": "One" } } });
     let v = parse_names(v.as_object().unwrap()).unwrap();

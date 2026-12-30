@@ -73,12 +73,17 @@ fn torrent(app: &App, h: &str, e: &TorrentEntry, look: bool) -> Option<Holding> 
         false => Vec::new(),
     };
     at.resize(e.files.len(), None);
-    let one = |(i, (f, at)): (usize, (&crate::cache::FileEntry, _))| Its {
-        name: f.path.rsplit('/').next().unwrap_or("").into(),
-        length: f.length,
-        at,
-        asked: asked(app, e, &id, i as u32),
-        untold: crate::store::shared::untold(e, i as u32),
+    let one = |(i, (f, at)): (usize, (&crate::cache::FileEntry, _))| {
+        let name = f.path.rsplit('/').next().unwrap_or("");
+        Its {
+            name: name.into(),
+            called: name.into(),
+            now: None,
+            length: f.length,
+            at,
+            asked: asked(app, e, &id, i as u32),
+            untold: crate::store::shared::untold(e, i as u32),
+        }
     };
     Some(Holding {
         h: h.into(),
@@ -223,14 +228,8 @@ async fn set_names(State(app): S, b: Bytes) -> Response {
         let all = super::share::parse_names(&o).map_err(no)?;
         let may = |h: &str| {
             if let Some(t) = app.net.holding(h) {
-                let own = match &t.from {
-                    From::Net(_, source, folder) => {
-                        let files = t.files.iter().map(|f| &f.name[..]);
-                        Called::of([&source[..], folder].into_iter().chain(files))
-                    }
-                    From::Torrent => Called::of([]),
-                };
-                return Some((t, own));
+                let own = app.net.named_there(h);
+                return Some((t, Called::of(own.iter().map(String::as_str))));
             }
             let e = app.store.entry(h)?;
             let t = torrent(&app, h, &e, false).filter(|t| !t.private)?;
@@ -301,7 +300,12 @@ async fn leave(app: Arc<App>, own: bool, h: String, i: Option<String>, b: Bytes)
         if i.is_some_and(|i| i as usize >= t.files.len()) {
             return Err(No(404, "unknown", None));
         }
-        let set = app.net.share.set(&t, i, share);
+        let mut set = app.net.share.set(&t, i, share);
+        // bound to another copy meanwhile: that place too
+        let now = |t: &Holding| t.files.iter().map(|f| f.now.clone()).collect::<Vec<_>>();
+        if let Some(t) = holding(app, &h).filter(|x| now(x) != now(&t)) {
+            set = app.net.share.set(&t, i, share);
+        }
         if set == Err("artist-left") {
             let _ = tell.set(app.net.share.kept_out_by(&t, i));
         }

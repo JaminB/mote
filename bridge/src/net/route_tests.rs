@@ -304,6 +304,10 @@ async fn without_the_token_there_is_nothing() {
         ("POST", "/net/example/account/name"),
         ("POST", "/net/example/account/show"),
         ("POST", "/net/example/signin"),
+        ("POST", "/net/find"),
+        ("GET", "/net/example/looking"),
+        ("POST", "/net/example/looking"),
+        ("DELETE", "/net/example/looking/x"),
     ] {
         let req = Request::builder().method(m).uri(format!("/wrong{p}"));
         assert_eq!(b.send(req, "{}").await.code, 404, "{m} {p}");
@@ -334,6 +338,10 @@ async fn without_a_network_two_routes_answer_and_the_rest_says_so() {
         ("PUT", "/net/example/account"),
         ("POST", "/net/example/account/show"),
         ("POST", "/net/example/signin"),
+        ("POST", "/net/find"),
+        ("GET", "/net/example/looking"),
+        ("POST", "/net/example/looking"),
+        ("DELETE", "/net/example/looking/x"),
     ] {
         let r = b.ask(m, path, "{}").await;
         assert_eq!(r.no(), (404, "no-driver".into()), "{m} {path}");
@@ -475,7 +483,7 @@ async fn what_the_routes_refuse() {
             "/net/items",
             r#"{"folder":"nd_x","count":1,"size":1,"want":{}}"#,
             400,
-            "key",
+            "want",
         ),
     ] {
         let r = b.ask(m, path, body).await;
@@ -1054,6 +1062,159 @@ async fn signed_in() -> Bridge {
     })
     .await;
     b
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_copy_over_the_routes() {
+    let b = Bridge::on().await;
+    let theirs = flac(MB + 777, 99);
+    b.fake
+        .share("example-friend", DIR, "First.flac", theirs.clone());
+    let song = json!({ "artist": "Example Artist", "title": "First", "duration": 10, "q": "full" });
+    let rows = b.rows().await;
+    let first = rows.iter().find(|r| r["name"] == "01 First.flac").unwrap();
+    let make = |want: Value| {
+        json!({ "files": [first["file"]], "count": 1, "size": first["size"], "mode": "stream", "want": want })
+            .to_string()
+    };
+    for bad in [
+        json!([]),
+        json!([song, song]),
+        json!([{ "title": "First" }]),
+        song.clone(),
+    ] {
+        let r = b.own("POST", "/net/items", &make(bad)).await;
+        assert_eq!(r.no(), (400, "want".into()));
+    }
+    // what lets the bridge act by itself is said on this computer
+    let away = b.ask("POST", "/net/items", &make(json!([song]))).await;
+    assert_eq!(away.no(), (403, "not-this-computer".into()));
+    let r = b.own("POST", "/net/items", &make(json!([song]))).await;
+    let v = r.json();
+    let h = v["infoHash"].as_str().unwrap().to_string();
+    let (path, at) = (format!("/t/{h}/0"), format!("/t/{h}/0/copy"));
+    let v = b.get(&at).await.json();
+    assert_eq!(
+        (&v["copy"], &v["want"]["title"]),
+        (&Value::Null, &json!("First"))
+    );
+    // a library document says nothing of a song: no key for it
+    let doc = json!({ "h": h, "nw": {}, "list": [], "select": [0], "want": [song] }).to_string();
+    assert_eq!(b.ask("POST", "/net/items", &doc).await.no().1, "key");
+
+    let r = b.range(&path, "bytes=0-99").await;
+    let tag = r.says("etag").to_string();
+    assert!(tag.starts_with('"') && r.code == 206);
+    let ranged = |tag: String| {
+        let uri = format!("/{}{path}", b.app.token);
+        let req = Request::builder().uri(uri);
+        let req = req.header(header::RANGE, "bytes=100-199");
+        b.send(req.header(header::IF_RANGE, tag), "")
+    };
+    let r = ranged(tag.clone()).await;
+    assert_eq!((r.code, r.body.len()), (206, 100));
+
+    let ask = json!({ "h": h, "i": 0 }).to_string();
+    let away = b.ask("POST", "/net/find", &ask).await;
+    assert_eq!(away.no(), (403, "not-this-computer".into()));
+    let alone = json!({ "want": song }).to_string();
+    assert_eq!(b.ask("POST", "/net/find", &alone).await.code, 200);
+    let v = b.own("POST", "/net/find", &ask).await.json();
+    assert_eq!(v["searches"][0]["net"], "example");
+    let sid = v["searches"][0]["search"].as_str().unwrap().to_string();
+    let mut row = Value::Null;
+    until("done", || {
+        let v = futures(b.app.net.results(&sid, 0, 200, std::time::Duration::ZERO));
+        let all = v["items"].as_array().unwrap();
+        row = all
+            .iter()
+            .find(|r| r["fromName"] == "example-friend")
+            .cloned()
+            .unwrap_or_default();
+        v["done"] == true
+    })
+    .await;
+    assert_eq!(row["fit"], "song");
+    let good = json!({ "file": row["file"] }).to_string();
+    for (at, body, code, word) in [
+        (&*at, "{}", 400, "file"),
+        (&at, r#"{"file":7}"#, 400, "file"),
+        (&at, r#"{"file":"nf_none"}"#, 404, "unknown"),
+        // whose it is, is never taken from outside
+        (
+            &at,
+            r#"{"source":"example-friend","folder":"x","name":"First.flac"}"#,
+            400,
+            "key",
+        ),
+        (&format!("/t/{h}/9/copy"), &good, 404, "no such file"),
+    ] {
+        let r = b.own("PUT", at, body).await;
+        assert_eq!(r.no(), (code, word.into()), "{body}");
+    }
+    let away = b.ask("PUT", &at, &good).await;
+    assert_eq!(away.no(), (403, "not-this-computer".into()));
+    let r = b.own("PUT", &at, &good).await;
+    assert_eq!(
+        (r.code, &r.json()["copy"][1]),
+        (200, &json!("example-friend"))
+    );
+    // who began with the first copy gets the whole of this one, and never a part to put behind those bytes
+    let r = ranged(tag.clone()).await;
+    assert_eq!((r.code, r.body == theirs), (200, true));
+    assert_ne!(r.says("etag"), tag);
+    let v = b.get("/state").await.json();
+    assert!(!v.to_string().contains("example-friend"));
+    let v = crate::store::refresh_downloads(&b.app);
+    assert_eq!((&v["moved"], &v["arrived"]), (&json!([]), &json!([])));
+}
+
+fn futures<T>(f: impl std::future::Future<Output = Result<T, super::layer::No>>) -> T {
+    let on = tokio::runtime::Handle::current();
+    let r = tokio::task::block_in_place(|| on.block_on(f));
+    r.unwrap_or_else(|e| panic!("{}", e.1))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_looked_for_over_the_routes() {
+    let b = Bridge::on().await;
+    let song = json!({ "artist": "Example Artist", "title": "Late Song", "q": "low" });
+    let good = json!({ "want": song }).to_string();
+    let away = b.ask("POST", "/net/example/looking", &good).await;
+    assert_eq!(away.no(), (403, "not-this-computer".into()));
+    let r = b.own("POST", "/net/example/looking", &good).await;
+    assert_eq!(
+        (r.code, &r.json()["want"]["title"]),
+        (200, &json!("Late Song"))
+    );
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let v = b.get("/net/example/looking").await.json();
+    assert_eq!(
+        (&v["max"], v["items"].as_array().unwrap().len()),
+        (&json!(10), 1)
+    );
+    let none = "00".repeat(20);
+    for path in ["/net/find", "/net/example/looking"] {
+        for (body, code, word) in [
+            (json!({}), 400, "want"),
+            (
+                json!({ "want": { "artist": "a", "title": "b" } }),
+                400,
+                "want",
+            ),
+            (json!({ "want": song, "source": "somebody" }), 400, "key"),
+            (json!({ "want": song, "h": "../x", "i": 0 }), 400, "h"),
+            (json!({ "want": song, "h": none }), 400, "i"),
+            (json!({ "want": song, "h": none, "i": 0 }), 404, "unknown"),
+        ] {
+            let r = b.own("POST", path, &body.to_string()).await;
+            assert_eq!(r.no(), (code, word.into()), "{path} {body}");
+        }
+    }
+    let at = format!("/net/example/looking/{id}");
+    assert_eq!(b.ask("DELETE", &at, "").await.code, 403);
+    assert_eq!(b.own("DELETE", &at, "").await.code, 204);
+    assert_eq!(b.own("DELETE", &at, "").await.no(), (404, "unknown".into()));
 }
 
 /// Two songs as a torrent that is whole in the cache. `private`: with the mark of a private one.

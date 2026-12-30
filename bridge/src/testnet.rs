@@ -403,9 +403,8 @@ impl Fake {
         if what == "search" {
             let words = ask["text"].as_str().unwrap_or("").to_lowercase();
             for f in all.iter().filter(|f| {
-                format!("{} {}", f.folder, f.name)
-                    .to_lowercase()
-                    .contains(&words)
+                let at = format!("{} {}", f.folder, f.name).to_lowercase();
+                words.split(' ').all(|w| at.contains(w))
             }) {
                 line(&mut s, Fake::row(f)).await?;
             }

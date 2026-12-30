@@ -2,6 +2,7 @@
 // api.rs: only a page with the token reaches it.
 
 use super::account::{self, Account, Kind};
+use super::again::Want;
 use super::facts::{AccountKind, Can, Facts};
 use super::handles::Asker;
 use super::id::{self, Listed};
@@ -15,11 +16,11 @@ use crate::egress::Never;
 use crate::store::{self, Fail, KeptAction};
 use crate::App;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -32,6 +33,8 @@ pub(super) type S = State<Arc<App>>;
 /// How often the names of what is gone are looked for.
 const TIDY: Duration = Duration::from_secs(60);
 const SMALL: usize = 4096;
+/// A song in words, however they are escaped.
+const WANT_BODY: usize = 16 * 1024;
 const ITEMS_BODY: usize = 128 * 1024;
 const ITEM_FILES: usize = 200;
 const LIST_FILES: usize = 2000;
@@ -51,7 +54,13 @@ pub fn join(to: Router<Arc<App>>, app: &Arc<App>) -> Router<Arc<App>> {
         _ => work(to),
     };
     // an item that a network left is still an item
-    to.layer(from_fn_with_state(app.clone(), of_item))
+    to.route("/{token}/t/{hash}/{idx}/copy", any(no_item))
+        .layer(from_fn_with_state(app.clone(), of_item))
+}
+
+/// A torrent has no other copies.
+async fn no_item() -> Response {
+    err(StatusCode::NOT_FOUND, "unknown")
 }
 
 async fn no_network() -> No {
@@ -73,6 +82,17 @@ fn work(to: Router<Arc<App>>) -> Router<Arc<App>> {
         .route(
             "/{token}/net/search/{sid}",
             get(results).delete(delete_search),
+        )
+        .route(
+            "/{token}/net/{id}/looking",
+            get(looking)
+                .post(look_for)
+                .layer(DefaultBodyLimit::max(WANT_BODY)),
+        )
+        .route("/{token}/net/{id}/looking/{lid}", delete(look_no_more))
+        .route(
+            "/{token}/net/find",
+            post(find).layer(DefaultBodyLimit::max(WANT_BODY)),
         )
         .route("/{token}/net/browse", post(browse).layer(small()))
         .route(
@@ -107,6 +127,8 @@ pub async fn run(app: Arc<App>) {
         app.net.tend_share(tidy.then_some(&here));
         app.net.tick(&Around {
             starved: app.level.borrow().starved,
+            quiet: app.stopped(),
+            limit: app.store.limit(),
             watched: &|h, i| watched(&app, h, i),
             own: &|| own_places(&app),
         });
@@ -406,6 +428,82 @@ async fn delete_search(State(app): S, Path((_t, sid)): Path<(String, String)>) -
     StatusCode::NO_CONTENT
 }
 
+type Wish = (Option<(String, usize)>, Option<Want>);
+
+/// `{ h, i }` for a file, with or without what song it is, or that alone.
+fn wish(b: &[u8]) -> Result<Wish, No> {
+    let o = body(b, &["h", "i", "want"])?;
+    let of = match (o.get("h"), o.get("i")) {
+        (None, None) => None,
+        _ => {
+            let h = Some(text(&o, "h")?).filter(|h| crate::cache::is_hex_hash(h));
+            let i = o.get("i").and_then(Value::as_u64).ok_or(no("i"))?;
+            Some((h.ok_or(no("h"))?.to_string(), i as usize))
+        }
+    };
+    let want = o.get("want").map(|w| Want::parse(w).ok_or(no("want")));
+    Ok((of, want.transpose()?))
+}
+
+/// What lets the bridge ask, or change a file, by itself later is pressed on its own computer.
+fn here(own: bool) -> Result<(), No> {
+    own.then_some(()).ok_or(No(403, "not-this-computer", None))
+}
+
+async fn find(State(app): S, Own(own): Own, b: Bytes) -> Response {
+    let go = wish(&b).and_then(|(of, want)| {
+        // with a file the song is noted
+        here(own || of.is_none())?;
+        app.net.find(of, want)
+    });
+    match go {
+        Ok(v) => Json(v).into_response(),
+        Err(n) => n.into_response(),
+    }
+}
+
+async fn looking(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+    match app.net.slot_of(&id) {
+        Some(n) => Json(app.net.looking(n)).into_response(),
+        None => No(404, "no-driver", None).into_response(),
+    }
+}
+
+async fn look_for(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
+    let go = async {
+        here(own)?;
+        let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
+        let (of, want) = wish(&b)?;
+        app.net.look_for(n, of, want, app.store.limit()).await
+    };
+    match go.await {
+        Ok(v) => Json(v).into_response(),
+        Err(n) => n.into_response(),
+    }
+}
+
+async fn look_no_more(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id, lid)): Path<(String, String, String)>,
+) -> Response {
+    let Some(n) = app.net.slot_of(&id) else {
+        return No(404, "no-driver", None).into_response();
+    };
+    if let Err(n) = here(own) {
+        return n.into_response();
+    }
+    match app.net.look_no_more(n, &lid).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(n) => n.into_response(),
+    }
+}
+
 async fn browse(State(app): S, b: Bytes) -> Response {
     let go = async {
         let o = body(&b, &["at", "network", "after", "for"])?;
@@ -428,10 +526,12 @@ async fn browse(State(app): S, b: Bytes) -> Response {
 
 // ---- items ----
 
-async fn items(State(app): S, b: Bytes) -> Response {
+async fn items(State(app): S, Own(own): Own, b: Bytes) -> Response {
     let go = async {
-        let (ask, mode) = item_ask(&b)?;
-        app.net.make(ask, mode, app.store.limit()).await
+        let (ask, mode, wants) = item_ask(&b)?;
+        here(own || wants.iter().all(Option::is_none))?;
+        let limit = app.store.limit();
+        app.net.make_with(ask, mode, limit, wants).await
     };
     match go.await {
         Ok(v) => Json(v).into_response(),
@@ -439,8 +539,10 @@ async fn items(State(app): S, b: Bytes) -> Response {
     }
 }
 
-fn item_ask(b: &[u8]) -> Result<(Ask, Mode), No> {
-    const OF_HANDLES: &[&str] = &["folder", "files", "mode", "count", "size", "by", "for"];
+fn item_ask(b: &[u8]) -> Result<(Ask, Mode, Vec<Option<Want>>), No> {
+    const OF_HANDLES: &[&str] = &[
+        "folder", "files", "mode", "count", "size", "by", "for", "want",
+    ];
     const OF_DOCUMENT: &[&str] = &["h", "nw", "list", "select", "mode"];
     let doc = serde_json::from_slice::<Value>(b).is_ok_and(|v| v.get("h").is_some());
     let o = body(b, if doc { OF_DOCUMENT } else { OF_HANDLES })?;
@@ -449,7 +551,7 @@ fn item_ask(b: &[u8]) -> Result<(Ask, Mode), No> {
         Some(m) => m.as_str().and_then(Mode::parse).ok_or(no("mode"))?,
     };
     if doc {
-        return Ok((document(&o)?, mode));
+        return Ok((document(&o)?, mode, Vec::new()));
     }
     let folder = o.get("folder").map(|_| text(&o, "folder")).transpose()?;
     let files = match o.get("files") {
@@ -464,6 +566,18 @@ fn item_ask(b: &[u8]) -> Result<(Ask, Mode), No> {
     if folder.is_some() != files.is_empty() {
         return Err(no("files"));
     }
+    let wants = match o.get("want") {
+        None => Vec::new(),
+        Some(v) => {
+            let all = v.as_array().filter(|a| a.len() == files.len());
+            let one = |v: &Value| match v {
+                Value::Null => Some(None),
+                v => Want::parse(v).map(Some),
+            };
+            let all = all.and_then(|a| a.iter().map(one).collect::<Option<Vec<_>>>());
+            all.ok_or(no("want"))?
+        }
+    };
     // a plugin's id: whose wish it is
     if (o.get("by")).is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 64)) {
         return Err(no("by"));
@@ -476,7 +590,7 @@ fn item_ask(b: &[u8]) -> Result<(Ask, Mode), No> {
         count: num("count")? as usize,
         size: num("size")?,
     };
-    Ok((ask, mode))
+    Ok((ask, mode, wants))
 }
 
 fn document(o: &Map<String, Value>) -> Result<Ask, No> {
@@ -566,6 +680,24 @@ async fn of_item(State(app): S, req: Request, next: Next) -> Response {
             let r = net.hold(&h, i, what == ["pause"]);
             done(r.map(|_| store::refresh_downloads(&app)))
         }
+        (Method::PUT, ["copy"], Some(i)) => {
+            let (mut parts, b) = req.into_parts();
+            let own = Own::from_request_parts(&mut parts, &app).await;
+            if let Err(n) = here(own.is_ok_and(|o| o.0)) {
+                return n.into_response();
+            }
+            let req = Request::from_parts(parts, b);
+            let Ok(b) = small(req).await else {
+                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            };
+            let use_it =
+                |o: Map<String, Value>| net.use_copy(&h, i, text(&o, "file")?, app.store.limit());
+            match body(&b, &["file"]).and_then(use_it) {
+                Ok(v) => Json(v).into_response(),
+                Err(n) => n.into_response(),
+            }
+        }
+        (Method::GET, ["copy"], Some(i)) => done(net.copy_of(&h, i)),
         (Method::GET, ["have"], Some(i)) => done(net.have(&h, i)),
         (Method::DELETE, ["kept"], Some(i)) => done(net.delete_kept(&h, i).map(|_| Value::Null)),
         (Method::DELETE, [], None) => {
@@ -629,7 +761,15 @@ pub async fn serve(
     let Some((name, len, whole)) = app.net.file(&h, i) else {
         return err(StatusCode::NOT_FOUND, "no such file");
     };
-    let span = match Span::of(headers, len) {
+    let tag = app.net.tag(&h, i).unwrap_or_default();
+    // it began to read another copy: the whole of this one, not a part to put behind those bytes
+    let other = |v: &HeaderValue| v.as_bytes() != tag.as_bytes();
+    let whole_of = HeaderMap::new();
+    let of = match headers.get(header::IF_RANGE).is_some_and(other) {
+        true => &whole_of,
+        false => headers,
+    };
+    let span = match Span::of(of, len) {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -661,19 +801,27 @@ pub async fn serve(
         }
     }
     let reader = match app.net.read(&h, i, span.start, !peek) {
-        Ok(r) => r.take(span.bytes()),
+        Ok(r) => r,
         Err(No(_, word, _)) => return err(StatusCode::NOT_FOUND, word),
     };
     if let Some(r) = not_now(app.net.answer(&h, i, span.start).await) {
         return r;
     }
+    if reader.is_old(len) || app.net.tag(&h, i).unwrap_or_default() != tag {
+        return waits("changed", "another copy".into(), Some(ASK_AGAIN));
+    }
+    let reader = reader.take(span.bytes());
     let renderer = how == Reader::Renderer;
     let tv = (renderer && !whole).then(|| app.tv_waits.clone());
     let (a, h2) = (app.clone(), h);
     let watched = move || watched(&a, &h2, i);
     let bytes = crate::streams::Waits::new(reader, tv);
     let bytes = crate::streams::Guarded::new(bytes, slot, crate::streams::STALL, watched);
-    api::deliver(&app, bytes, &name, &span, dl, renderer, None)
+    let mut r = api::deliver(&app, bytes, &name, &span, dl, renderer, None);
+    if let Ok(tag) = HeaderValue::from_str(&tag) {
+        r.headers_mut().insert(header::ETAG, tag);
+    }
+    r
 }
 
 // ---- asked by the rest of the bridge ----
@@ -705,6 +853,6 @@ pub fn with_rows(app: &App, mut v: Value) -> Value {
     if let Some(items) = v["items"].as_array_mut() {
         items.extend(rows);
     }
-    v["moved"] = json!([]);
+    (v["moved"], v["arrived"]) = app.net.told();
     v
 }

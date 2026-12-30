@@ -795,6 +795,13 @@ impl Net {
         }
     }
 
+    /// One file is not whole here any more: what goes out of it is cut and closed. The others of its item go on.
+    pub(super) fn shut_file(&self, h: &str, i: u32) {
+        self.share.changed();
+        self.sends
+            .cut(self.ms(), Deny::NotShared, true, |e| e.h == h && e.i == i);
+    }
+
     /// Asks again of every file that somebody waits for or gets, or only of this item's: whoever may not have it any more is cut or
     /// refused before this returns. On a thread that may wait for the disk.
     pub fn recheck(&self, only: Option<&str>) {

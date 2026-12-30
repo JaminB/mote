@@ -60,7 +60,7 @@ impl Kit {
         let top = self.net.browse(Asker::default(), Err(0), None).await;
         let top = top.unwrap();
         let all = top["folders"].as_array().unwrap();
-        assert_eq!((all.len(), &all[0]["files"]), (2, &json!(2)));
+        assert_eq!((all.len() >= 2, &all[0]["files"]), (true, &json!(2)));
         let at = all[0]["folder"].as_str().unwrap();
         let v = self.net.browse(Asker::default(), Ok(at), None).await;
         v.unwrap()
@@ -142,6 +142,57 @@ async fn a_seek_opens_a_second_stream_at_its_place() {
     assert!(rest == k.servers.bytes(FILM)[1..]);
     until("whole", || k.file(&h)["complete"] == true).await;
     assert_eq!(k.servers.reads(), [0, far as u64]);
+}
+
+/// The check value says it is the same film, so what is here stays and whoever watches goes on.
+#[tokio::test]
+async fn another_copy_of_the_same_bytes_goes_on_where_this_one_was() {
+    let k = Kit::new(4 << 20).await;
+    let want = k.servers.bytes(FILM);
+    let other = |name: &str, bytes: Vec<u8>| {
+        k.servers
+            .files
+            .lock()
+            .unwrap()
+            .push(crate::testnet::Shared {
+                source: "more.example.org".into(),
+                folder: "/more/Copies".into(),
+                name: name.into(),
+                bytes,
+            });
+    };
+    let mut wrong = want.clone();
+    wrong[5] ^= 1;
+    other("a.mkv", want.clone());
+    other("b.mkv", wrong.clone());
+    k.servers.most.send_replace(1 << 20);
+    let h = k.film(Mode::Warm).await;
+    let mut r = k.net.read(&h, 0, 0, true).unwrap();
+    let mut first = vec![0; 1 << 20];
+    r.read_exact(&mut first).await.unwrap();
+
+    let top = k.net.browse(Asker::default(), Err(0), None).await.unwrap();
+    let at = top["folders"][2]["folder"].as_str().unwrap().to_string();
+    let v = k.net.browse(Asker::default(), Ok(&at), None).await.unwrap();
+    let row = |i: usize| v["files"][i]["file"].as_str().unwrap().to_string();
+    let c = k.net.use_copy(&h, 0, &row(0), u64::MAX).unwrap();
+    assert_eq!(c["copy"][1], "more.example.org");
+    assert!(k.file(&h)["have"].as_u64().unwrap() >= 1 << 20);
+    k.servers.most.send_replace(usize::MAX);
+    r.read_to_end(&mut first).await.unwrap();
+    assert!(first == want);
+    until("whole", || k.file(&h)["complete"] == true).await;
+    let asked = k.servers.asked.lock().unwrap().clone();
+    let last = asked.iter().rfind(|a| a[0] == "read").unwrap();
+    assert_eq!(last[1], "more.example.org");
+    assert!(last[4].parse::<u64>().unwrap() >= 1 << 20);
+
+    // as long, with another check value: from the start, and the reader ends
+    let mut r = k.net.read(&h, 0, 0, true).unwrap();
+    k.net.use_copy(&h, 0, &row(1), u64::MAX).unwrap();
+    assert!(r.read_u8().await.is_err());
+    until("the other one", || k.file(&h)["complete"] == true).await;
+    assert!(k.bytes(&h, 0).await == wrong);
 }
 
 #[tokio::test]
