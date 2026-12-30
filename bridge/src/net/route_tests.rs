@@ -1134,7 +1134,7 @@ async fn another_copy_over_the_routes() {
     assert_ne!(r.says("etag"), tag);
     let v = b.get("/state").await.json();
     assert!(!v.to_string().contains("example-friend"));
-    let v = b.get("/downloads").await.json();
+    let v = crate::store::refresh_downloads(&b.app);
     assert_eq!((&v["moved"], &v["arrived"]), (&json!([]), &json!([])));
 }
 

@@ -365,9 +365,11 @@ async fn a_file_that_is_looked_for_goes_on_from_there() {
 async fn a_paused_file_is_looked_for_later() {
     let mut k = Kit::on().await;
     k.fake.script(|s| s.until = Some(300_000));
-    let h = k.wanted(Mode::Warm).await;
+    let h = k.wanted(Mode::Stream).await;
+    let r = k.net.read(&h, 0, 0, true).unwrap();
     until("begun", || k.file(&h, 0)["have"] == 300_000).await;
     k.net.hold(&h, Some(0), true).unwrap();
+    drop(r);
     k.net.look_for(0, Some((h.clone(), 0)), None).await.unwrap();
     k.restart().await;
     let had = k.fake.count("search");
