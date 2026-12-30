@@ -1004,8 +1004,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
 
-* **Held to a VPN** (`egress/bound.rs`, `dns.rs`, `gate.rs`): never run with a real VPN, and switched off on each system until it was tried there (`HOLD_WINDOWS`, `HOLD_LINUX`, `HOLD_MACOS`). Run in tests, and on a Linux
-  runner with an adapter where nobody answers, so open TCP connections at a drop were not. What cannot be closed: another program can turn a tied connection
+* **Held to a VPN** (`egress/bound.rs`, `dns.rs`, `gate.rs`): on for Windows only (`HOLD_WINDOWS`); `HOLD_LINUX` and `HOLD_MACOS` stay off until it was tried there with a real VPN. Tried by hand on 2026-12-29 on
+  one Windows 11 computer with one commercial VPN over OpenVPN, its own kill switch off: a drop while a film was loading, going on by itself, a start without the VPN, sleep. The recorded network card showed nothing of the bridge but its fetch of the public tracker list (`tracklist.rs`,
+  which goes the normal way). Never run: loading over WireGuard, any other VPN program, split tunnelling. The rest in tests, and on a Linux
+  runner with an adapter where nobody answers. What cannot be closed: another program can turn a tied connection
   round (split tunnelling by program). That is seen only once the connection, or a plugin's request, has gone out; then the gate stays closed until the VPN was gone and is back,
   the owner goes on or chooses it again, or the bridge starts anew; from the second time in a run on only the owner or a new start opens it. A plugin's request is
   compared only when an answer came, the engine's requests to `http` trackers never. What is a VPN is a guess: PPP, phone cards, and Ethernet or Wi-Fi adapters that
