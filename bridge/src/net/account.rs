@@ -387,6 +387,16 @@ impl Who {
                 return (After::Stop("no-name"), false);
             }
         }
+        // a name that the bridge made and they took lies free after a while without a sign-in: it is somebody else's now, and no
+        // mistake of the owner. Another one is made as for a name that was never taken, and this one stays until that is
+        if e == NetErr::Taken && self.next.is_empty() {
+            if let Some(a) = self.account.clone().filter(|a| a.auto) {
+                self.next.push(Try {
+                    account: Account { login: None, ..a },
+                    made: true,
+                });
+            }
+        }
         let mut why = why;
         if self.current().is_some_and(|a| a.auto) {
             let waiting = self.next.last_mut();
@@ -940,6 +950,58 @@ mod tests {
         let (after, _) = w.refused(NetErr::BadName, NOW);
         assert_eq!(after, After::Stop("no-name"));
         assert!(w.current().is_none());
+    }
+
+    #[test]
+    fn a_made_name_that_lapsed_is_made_anew_and_no_other_is() {
+        let auto = |share| Account {
+            auto: true,
+            share,
+            ..one(Kind::Kept, "example-made")
+        };
+        let mut w = Who::default();
+        w.choose(auto(true), true);
+        assert!(w.accepted());
+        assert_eq!(
+            w.refused(NetErr::Taken, NOW),
+            (After::Again(NOW + 15), true)
+        );
+        assert!(w.auto_waits() && w.login().is_none() && w.shares());
+        // the one before is there until another is taken: a crash here, and all of it begins anew
+        assert_eq!(w.file(true)["account"]["user"], "example-made");
+        assert_eq!(w.file(true)["next"], json!([]));
+        w.put_auto(Some(Login::new("example-made-2", "a-test-word")));
+        assert_eq!(
+            w.refused(NetErr::Taken, NOW),
+            (After::Again(NOW + 120), true)
+        );
+        w.put_auto(Some(Login::new("example-made-3", "a-test-word")));
+        assert!(w.accepted());
+        let v = w.file(true);
+        assert_eq!(
+            (&v["account"]["user"], &v["account"]["share"]),
+            (&json!("example-made-3"), &json!(true))
+        );
+        // three in a row are the end of it
+        for wait in [15, 120] {
+            assert_eq!(w.refused(NetErr::Taken, NOW).0, After::Again(NOW + wait));
+            w.put_auto(Some(Login::new("example-more", "a-test-word")));
+        }
+        assert_eq!(w.refused(NetErr::Taken, NOW).0, After::Stop("no-name"));
+
+        // a ban is no lapsed name, and one that the owner chose is his to mend
+        let mut w = Who::default();
+        w.choose(auto(false), true);
+        w.accepted();
+        assert_eq!(w.refused(NetErr::Refused, NOW).0, After::Stop("denied"));
+        for kind in [Kind::Own, Kind::Kept] {
+            let mut w = Who::default();
+            w.choose(one(kind, "example-name"), kind == Kind::Kept);
+            w.accepted();
+            let (after, _) = w.refused(NetErr::Taken, NOW);
+            assert_eq!(after, After::Stop("wrong-password"));
+            assert_eq!(w.login().unwrap().user(), "example-name");
+        }
     }
 
     #[test]

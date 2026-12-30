@@ -292,6 +292,26 @@ async fn one_that_somebody_has_is_made_anew_three_times_at_most() {
 }
 
 #[tokio::test]
+async fn one_that_was_somebody_elses_after_a_while_is_made_anew() {
+    let mut k = kit().await;
+    first(&k).await.unwrap();
+    is(&k, true, "ready", None);
+    until("written", || file(&k)["account"].is_object()).await;
+    k.fake.script(|s| s.no_hello = Some(("taken", 1)));
+    restart(&mut k);
+    until("sent", || names(&k).len() == 2).await;
+    some().await;
+    is(&k, true, "connecting", None);
+    assert_eq!(names(&k).len(), 2, "not at once");
+    later(&k, 16_000);
+    k.state("ready").await;
+    let all = names(&k);
+    assert!(all.len() == 3 && all[0] == all[1] && all[1] != all[2]);
+    until("written", || file(&k)["account"]["user"] == all[2]).await;
+    assert_eq!(file(&k)["made"].as_array().unwrap().len(), 2, "it counts");
+}
+
+#[tokio::test]
 async fn a_form_they_do_not_take_is_like_a_name_that_somebody_has() {
     let k = kit().await;
     k.fake.script(|s| s.no_hello = Some(("bad-name", 1)));
@@ -350,14 +370,14 @@ async fn after_a_ban_there_is_never_another_name() {
 }
 
 #[tokio::test]
-async fn one_that_was_taken_once_is_never_replaced() {
+async fn one_that_was_taken_once_is_replaced_for_nothing_but_its_password() {
     let mut k = kit().await;
     first(&k).await.unwrap();
     until("written", || file(&k)["first"]["name"] == "done").await;
-    k.fake.script(|s| s.no_hello = Some(("taken", 9)));
+    k.fake.script(|s| s.no_hello = Some(("banned", 9)));
     restart(&mut k);
     k.state("refused").await;
-    is(&k, true, "refused", Some("wrong-password"));
+    is(&k, true, "refused", Some("denied"));
     first(&k).await.unwrap();
     later(&k, 7_200_000);
     some().await;
@@ -365,6 +385,9 @@ async fn one_that_was_taken_once_is_never_replaced() {
     assert!(all.iter().all(|n| *n == all[0]), "{}", all.len());
     // nor made again after it was forgotten
     k.fake.script(|s| s.no_hello = None);
+    restart(&mut k);
+    k.state("ready").await;
+    let all = names(&k);
     k.net.forget_account(0).await.unwrap();
     is(&k, false, "off", None);
     k.net.turn(0, true);

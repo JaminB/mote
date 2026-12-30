@@ -1444,9 +1444,13 @@ impl Net {
                 }
                 Ok(NetErr::Silent) if x.silent >= SILENCES => NetErr::Silent,
                 Ok(e) => {
-                    let wait = [15, 60, 300][(x.tries as usize).min(2)];
+                    // no room can also mean too many of one address, behind a VPN those of strangers: never a quick try
+                    let (why, waits) = match e {
+                        NetErr::Full => ("full", [300, 900, 1800]),
+                        _ => ("server", [15, 60, 300]),
+                    };
+                    let wait = waits[(x.tries as usize).min(2)];
                     x.tries += 1;
-                    let why = if e == NetErr::Full { "full" } else { "server" };
                     (x.signed, x.retry_at) = (Signed::Server(why), Some(me.due(unix() + wait)));
                     return;
                 }
@@ -1670,6 +1674,7 @@ impl Net {
         }
         self.room(&mut st, SEARCHES)?;
         st.nets[n].asked.push_back(now);
+        let itself = matches!(what, For::Bridge(_));
         let sid = format!("ns_{}", random());
         let (net, key) = (Arc::downgrade(self), sid.clone());
         let rows = Rows(Box::new(move |f: Found| match net.upgrade() {
@@ -1678,7 +1683,11 @@ impl Net {
         }));
         let (me, key) = (self.clone(), sid.clone());
         let run = tokio::spawn(async move {
-            let q = Query { text, audio };
+            let q = Query {
+                text,
+                audio,
+                itself,
+            };
             let driver = me.slots[n].driver.clone();
             let collect = me
                 .facts(n)
