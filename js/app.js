@@ -1,7 +1,7 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
 import { parseMagnet, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS, sourceOfMagnet, contentMagnet, contentShort } from './codec.js'
-import { CARD_TEXT, markedHash, searchWords, cardModel, cardView, shareContent, shareWords } from './linkcard.js'
+import { CARD_TEXT, markedHash, searchWords, cardModel, cardView, shareContent, shareWords, whyNoLink } from './linkcard.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
@@ -8278,11 +8278,11 @@ async function openShare (hash, idx, time = 0) {
 function shareFind (hash, idx) {
   const c = shareContent(lib.get(hash), idx)
   const magnet = c && contentMagnet(c)
-  if (!magnet) return toast(NET_TEXT.share)
+  if (!magnet) return toast(whyNoLink(lib.get(hash), idx))
   const url = h('input', { class: 'url', readonly: true, value: magnet, onfocus: ev => ev.target.select() })
   const base = (HOST ? linkBase(location, C.state?.site) : location.href).split('#')[0].replace(/index\.html$/, '')
   const copy = async text => { await navigator.clipboard.writeText(text); toast(CARD_TEXT.copied); close() }
-  const close = modal(h('h3', {}, 'Share'), h('p', { dir: 'auto' }, CARD_TEXT.says + shareWords(c)), url,
+  const close = modal(h('h3', {}, 'Share'), h('p', { dir: 'auto' }, CARD_TEXT.says + shareWords(c) + (c.fromName ? CARD_TEXT.fromName : '')), url,
     h('div', { class: 'foot' }, h('span', {}), h('div', { class: 'ract' },
       h('button', { class: 'btn sec sm', type: 'button', onclick: () => copy(magnet) }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: () => copy(base + '#' + contentShort(c)) }, CARD_TEXT.copyTitle))))
@@ -9426,7 +9426,7 @@ function drawFinds () {
   else { el.tabIndex = -1; el.focus({ preventScroll: true }) }
 }
 // leaving the search ends what is being listened for at the bridge
-addEventListener('hashchange', () => { if (document.getElementById('netfind')?.dataset.card != null) return; const r = pageRoute(); FIND.at(r.view === 'search' ? r.query.q : '') })
+addEventListener('hashchange', () => { const r = pageRoute(); FIND.at(r.view === 'search' ? r.query.q : '') })
 addEventListener('pagehide', () => FIND.stop())
 
 /* ---- networks beside torrents for plugins (plugin-networks.js decides): what the page does for it, in one place ---- */

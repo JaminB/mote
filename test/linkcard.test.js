@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { El } from './fakedom.js'
-import { CARD_TEXT as T, markedHash, searchWords, cardModel, cardView, shareContent, shareWords } from '../js/linkcard.js'
+import { CARD_TEXT as T, markedHash, searchWords, cardModel, cardView, shareContent, shareWords, whyNoLink } from '../js/linkcard.js'
+import { NET_TEXT } from '../js/netitem.js'
 import { contentMagnet, contentShort, sourceOfMagnet, decodeLink, parseMagnet } from '../js/codec.js'
 
 const SONG = { kind: 'music', quality: 4, size: 30, artist: 'Nadia Quell', title: 'Low Tide', ext: 'flac' }
@@ -32,9 +33,11 @@ describe('cardModel', () => {
 
   it('names the thing, the words, and who is told, and offers one press', () => {
     const m = cardModel(content(), full())
-    expect(m).toMatchObject({ title: 'Nadia Quell - Low Tide.flac', what: 'a song · full quality', press: true, both: false, lost: false })
+    expect(m).toMatchObject({ title: 'Nadia Quell - Low Tide.flac', what: 'a song · full quality', press: true, off: false, both: false, lost: false })
     expect(texts(m)).toEqual([T.willLook + 'Nadia Quell Low Tide', T.searches('Example')])
-    expect(cardModel(content(), { ...full(), looked: true }).press).toBe(false)
+    // pressed, the button stays where it was and does nothing
+    expect(cardModel(content(), { ...full(), looked: true })).toMatchObject({ press: true, off: true })
+    expect(cardModel(content({ as: 'both' }), {})).toMatchObject({ press: true, off: true })
     expect(cardModel(content({ several: true, quality: 0 }), full()).what).toBe('an album')
     expect([1, 2, 3].map(quality => cardModel(content({ quality }), full()).what)).toEqual(['a song · low quality', 'a song · good quality', 'a song · high quality'])
     expect(texts(cardModel(content(), { bridge: true, who: who(net(), net('ready', ['music'], 'Shelf')) }))[1]).toContain('Example and Shelf')
@@ -91,8 +94,24 @@ describe('cardView', () => {
     expect(both.textContent).not.toContain(T.not)
     expect(keys(draw(model(content({ name: '', as: 'untitled' }))))).toEqual(['lk:torrent'])
     for (const o of [{}, { bridge: true, who: who(net('signed-out')) }]) expect(keys(draw(model(content(), o)))).toContain('lk:torrent')
-    for (const e of under.all()) e.attrs['data-k'] && e.listeners.click()
+    for (const e of under.all()) e.attrs['data-k'] && e.listeners.click({ detail: 1 })
     expect([on.look.mock.calls.length, on.torrent.mock.calls.length]).toEqual([1, 1])
+  })
+  it('a double press on "look for it" presses it once, and nothing comes under the second click', () => {
+    for (const as of ['card', 'both']) {
+      const look = vi.fn(); const torrent = vi.fn()
+      const at = m => { const el = new El('section'); el.append(cardView(h, m, { ...on, look, torrent })); return el }
+      const before = at(model(content({ as })))
+      const press = (el, k, detail) => el.all().find(e => e.attrs['data-k'] === k).listeners.click({ detail })
+      press(before, 'lk:look', 1)
+      const after = at(model(content({ as }), { bridge: true, who: who(net()), looked: true }))
+      expect(keys(after)).toEqual(keys(before))
+      press(after, 'lk:look', 2)
+      press(after, 'lk:torrent', 2)
+      expect([look.mock.calls.length, torrent.mock.calls.length]).toEqual([1, 0])
+      press(after, 'lk:torrent', 1)
+      expect(torrent).toHaveBeenCalledTimes(1)
+    }
   })
   it('puts a stranger’s words in as text', () => {
     const hostile = '<img src=x onerror=alert(1)>'
@@ -106,7 +125,10 @@ describe('cardView', () => {
 })
 
 describe('shareContent', () => {
-  const file = (p, l, m = {}) => ({ p, l, m: { kind: 'audio', artist: 'Nadia Quell', album: 'Harbour Lights', title: p.replace(/\..*/, ''), ...m } })
+  const file = (p, l, m = {}) => {
+    const all = { kind: 'audio', artist: 'Nadia Quell', album: 'Harbour Lights', title: p.replace(/\..*/, ''), ...m }
+    return { p, l, m: all, x: { artist: all.artist, album: all.album, title: all.title } } // as its tags say
+  }
   const entry = (files, more = {}) => ({ h: 'a'.repeat(40), n: 'Folder', files, nw: { n: 'example', s: 'someone', d: 'Their Folder' }, ...more })
 
   it('is a song by its place, or an album of all the sound, and never says where it was', () => {
@@ -117,9 +139,29 @@ describe('shareContent', () => {
     for (const s of [contentMagnet(c), JSON.stringify(decodeLink(contentShort(c)))]) expect(s).not.toMatch(/someone|Their|example|mote/i)
     expect(shareWords(c)).toBe('Nadia Quell - Harbour Lights')
   })
+  it('takes the brackets off a word read from a name, and says where it came from', () => {
+    const read = (p, m) => ({ p, l: 3, m: { kind: 'audio', ...m } })
+    const one = entry([read('Lamp [kettle77].flac', { artist: 'Nadia Quell (my rips)', title: 'Lamp [v2] {kettle77}' })])
+    expect(shareContent(one)).toMatchObject({ artist: 'Nadia Quell', title: 'Lamp', fromName: true })
+    expect(shareContent(entry([read('x.flac', {}), read('y.flac', {})], { n: 'Harbour Lights 【kettle77】' }))).toMatchObject({ title: 'Harbour Lights', fromName: true })
+    // what the file's tags say, or the owner typed, stays as it is
+    const tagged = entry([file('a.flac', 1, { artist: 'Nadia Quell', title: 'Tide (live)' })])
+    expect(shareContent(tagged)).toMatchObject({ title: 'Tide (live)' })
+    expect(shareContent(tagged).fromName).toBeUndefined()
+    const typed = entry([read('a.flac', { title: 'Tide (live)' })], { ov: { 0: { title: 'Tide (live)' } } })
+    expect(shareContent(typed).title).toBe('Tide (live)')
+  })
+  it('says why there is no link', () => {
+    const of = (kind, more) => entry([{ p: 'x', l: 1, m: { kind } }], more)
+    expect(whyNoLink(of('video'))).toBe(T.noLink.film)
+    expect(whyNoLink(of('audio', { cls: { kind: 'audiobook' } }))).toBe(T.noLink.book)
+    expect(whyNoLink(of('book'), 0)).toBe(T.noLink.book)
+    expect(whyNoLink(of('audio'))).toBe(T.noLink.words)
+    for (const x of [null, {}, of('image')]) expect(whyNoLink(x)).toBe(NET_TEXT.share)
+  })
   it('falls back to the names it has', () => {
     const one = entry([file('dir/Lamp.flac', 3, { artist: undefined, title: '' })])
-    expect(shareContent(one)).toEqual({ kind: 'music', quality: 4, size: 3, artist: '', title: 'Lamp', ext: 'flac' })
+    expect(shareContent(one)).toEqual({ kind: 'music', quality: 4, size: 3, artist: '', title: 'Lamp', ext: 'flac', fromName: true })
     const mixed = entry([file('a.flac', 1, { artist: 'A', album: '' }), file('b.flac', 1, { artist: 'B', album: '' })])
     expect(shareContent(mixed)).toMatchObject({ artist: '', title: 'Folder' })
   })
