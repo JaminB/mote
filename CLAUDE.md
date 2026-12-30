@@ -482,6 +482,10 @@ on a user's computer and is clean there). Never change the program only to get p
 A wrong find holds back the files for the other systems too, by choice. The way past it is a pull request that changes the workflow, with
 the reason in it and the user's own yes; never a job skipped by hand. `release` publishes only the very file that was scanned (SHA-256).
 
+A built bridge is tried: `scripts/bridge-proof.mjs <program>` starts the released file in an empty directory, has it answer on
+loopback, fetch one https page, check a made torrent's pieces and quit, and reads its log. `bridge-release.yml` runs it on every
+file a runner can run (not Android's), and runs the unit tests once more on a release build (`tests-release`).
+
 Bridge size: `bridge/size-budget.txt` holds the most bytes each released file may have, as downloaded. After the
 builds, the `Size budget` job of `bridge-release.yml` runs `node scripts/bridge-size.mjs <dir>` and puts one table in
 the run's summary. A pull request with a file over budget, missing or not listed fails. Raise a number (the
@@ -829,6 +833,7 @@ android/bridge-jni/  the bridge as the library in Mote's Android app: five funct
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/speed-file.mjs  the site's speed-1.bin, always the same bytes: released bridges know its hash (tested; ci.yml, never in an app)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
+scripts/bridge-proof.mjs  a built bridge still works: state, https, piece check, quit (CI, see Commands)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/app-release.mjs   the app's version code and the signed note about its newest version (tested; android-release.yml)
 scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)

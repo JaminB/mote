@@ -12,7 +12,7 @@ on:
   push:
     tags: ['bridge-v*']
   pull_request:
-    paths: ['bridge/**', 'android/bridge-jni/Cargo.toml', '.github/workflows/bridge-release.yml', 'scripts/bridge-size.mjs', 'scripts/bridge-paths.mjs', 'scripts/no-updater.mjs']
+    paths: ['bridge/**', 'android/bridge-jni/Cargo.toml', '.github/workflows/bridge-release.yml', 'scripts/bridge-size.mjs', 'scripts/bridge-paths.mjs', 'scripts/no-updater.mjs', 'scripts/bridge-proof.mjs']
   workflow_dispatch:
 
 permissions:
@@ -90,6 +90,11 @@ jobs:
           & $exe --version
           if ($LASTEXITCODE) { throw 'it does not start' }
 
+      # not only that it starts: the released file itself answers, does TLS, hashes and quits (the script says what)
+      - name: The program works (Windows)
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        run: node ../scripts/bridge-proof.mjs "$GITHUB_WORKSPACE/${{ matrix.out }}"
+
       - name: Build (macOS, Apple silicon + Intel in one file)
         if: matrix.target == 'universal-apple-darwin'
         env:
@@ -103,6 +108,18 @@ jobs:
           # one plain entry and nothing else: the bridge's self-update unpacks exactly that (update.rs)
           tar --format ustar --no-mac-metadata --no-xattrs -czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
 
+      - name: The program works (macOS, both halves)
+        if: matrix.target == 'universal-apple-darwin'
+        run: |
+          node ../scripts/bridge-proof.mjs ./mote-bridge
+          # the Intel half runs here only through Rosetta
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            lipo -thin x86_64 mote-bridge -output mote-bridge-x64
+            node ../scripts/bridge-proof.mjs ./mote-bridge-x64
+          else
+            echo '::warning::no Rosetta on this runner: the Intel half was not run'
+          fi
+
       - name: Build (Linux, static)
         if: endsWith(matrix.target, '-linux-musl')
         run: |
@@ -112,6 +129,10 @@ jobs:
           file mote-bridge
           ./mote-bridge --version
           tar --format=ustar -czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+
+      - name: The program works (Linux)
+        if: endsWith(matrix.target, '-linux-musl')
+        run: node ../scripts/bridge-proof.mjs ./mote-bridge
 
       - name: Build (Android, for Termux)
         if: matrix.target == 'aarch64-linux-android'
@@ -126,6 +147,10 @@ jobs:
           cp target/${{ matrix.target }}/release/mote-bridge .
           file mote-bridge
           tar --format=ustar -czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+
+      - name: The program works (Android)
+        if: matrix.target == 'aarch64-linux-android'
+        run: echo "::notice::Not run. An Android program does not run on this runner; try it in Termux by hand."
 
       # Never only a warning: installed bridges would take a release without its updater, and could never update again.
       - name: The updater is in the program
@@ -146,6 +171,31 @@ jobs:
           path: ${{ matrix.out }}
           if-no-files-found: error
           retention-days: 7
+
+  # The unit tests once more, built as a release is (LTO, size optimised), with the debug assertions kept: a
+  # build without them would install itself and write start-at-login entries while testing (install.rs).
+  tests-release:
+    name: Tests on a release build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: bridge
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bridge
+          key: tests-release
+      - run: cargo test --release --locked
 
   # One table for all five files, also when a build failed. `release` must not wait for this job: the size was
   # settled in the pull request, and a compiler update since then must not hold back an approved tag.
