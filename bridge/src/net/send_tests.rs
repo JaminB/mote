@@ -702,8 +702,16 @@ async fn somebody_who_takes_nothing_is_given_up_and_the_bytes_stay_until_then() 
     o.k.later(100_000);
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(net.sends.going(A));
-    o.k.later(20_001);
-    until("given up", || !net.sends.going(A)).await;
+    // the two minutes are counted from the write that waits, and the socket's own room decides when that one began: at the latest
+    // just now, so six steps reach them
+    for step in 0.. {
+        if !net.sends.going(A) {
+            break;
+        }
+        assert!(step < 6, "not given up");
+        o.k.later(20_001);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
     o.cut(id).await;
     assert_eq!(o.uploads()["today"]["songs"], 0);
 

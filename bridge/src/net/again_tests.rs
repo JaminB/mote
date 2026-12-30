@@ -163,6 +163,11 @@ async fn what_is_no_copy_for_the_owner() {
     k.copy("First.flac");
     let h = k.wanted(Mode::Warm).await;
     k.whole(&h).await;
+    // the file is whole a moment before its job has ended, which the item still tells
+    until("at rest", || {
+        k.net.item_json(&h).unwrap()["state"] == "paused"
+    })
+    .await;
     let before = k.net.item_json(&h);
     let no = |i: usize, row: &str, limit: u64| {
         let e = k.net.use_copy(&h, i, row, limit).unwrap_err();
