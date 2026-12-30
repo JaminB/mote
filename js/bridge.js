@@ -367,7 +367,9 @@ async function post (body, bg = false, query = bg ? '?bg=1' : '', signal = undef
 // .torrent bytes -> resolves once the bridge has parsed them (info-hash is unknown until then)
 // bg: a background read (the peek queue). While a stream plays the bridge answers 503; the torrent then
 // closes quietly with `deferred` set, instead of an error the user would see (unless promoted: peek.js).
-export async function add (source, { bg = false } = {}) {
+// torrent: the owner opened this marked hash as a torrent (codec.js, content links). A bridge that does not know the word ignores it.
+const asked = (bg, torrent) => { const q = [bg && 'bg=1', torrent && 'torrent=1'].filter(Boolean).join('&'); return q && '?' + q }
+export async function add (source, { bg = false, torrent = false } = {}) {
   if (typeof source === 'string') {
     const m = parseMagnet(source)
     if (!m) throw new Error('Not a magnet link')
@@ -376,7 +378,7 @@ export async function add (source, { bg = false } = {}) {
     t._ctl = new AbortController()
     t._job = sharedResolve({
       bg,
-      post: bg => post(source, bg, undefined, t._ctl.signal),
+      post: bg => post(source, bg, asked(bg, torrent), t._ctl.signal),
       fill: info => t.fill(info),
       defer: () => { t.deferred = true; t.destroy() },
       fail: e => t.emit('error', e),
@@ -403,7 +405,7 @@ export function holdItem (info, may = () => false) {
   return t
 }
 // The bridge gets a magnet's file details (again) while the page goes on with the object it has.
-export const details = (source, signal) => post(source, false, undefined, signal)
+export const details = (source, signal, torrent = false) => post(source, false, asked(false, torrent), signal)
 export const find = hash => torrents.get(hash) || null
 // Does the events stream still update this object? (Not once it was let go of or replaced.)
 export const tracks = t => !!t && torrents.get(t.infoHash) === t
