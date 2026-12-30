@@ -2125,13 +2125,18 @@ mod tests {
         k.leads(Knock::Reply(2));
         *k.s.knock_takes.lock().unwrap() = Duration::from_secs(9);
         k.during(async {
+            after(30).await;
+            assert_eq!(k.n(), 5, "the first round, to its end");
+            k.busy.store(false, Ordering::SeqCst);
+            after(400).await;
             for _ in 0..12 {
                 k.busy.store(true, Ordering::SeqCst);
-                after(5).await;
+                after(6).await;
                 k.busy.store(false, Ordering::SeqCst);
-                after(5).await;
+                after(6).await;
             }
-            assert!((2..=8).contains(&k.n()), "{} in two minutes", k.n());
+            let more = k.n() - 5;
+            assert!((2..=10).contains(&more), "{more} in 144 seconds");
         })
         .await;
     }
