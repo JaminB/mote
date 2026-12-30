@@ -150,6 +150,7 @@ function peersStep (s) {
   if (done) return { id: 'peers', label: LABEL.peers, done, detail: fed ? peersText(s.peers, s.mote) : 'receiving data' }
   // only in-page: the bridge is on loopback and may have the file on disk, so it is never held back
   if (s.offline && s.mode !== 'bridge') return { id: 'peers', label: LABEL.peers, done, warn: true, detail: WARN.offline }
+  if (s.unreached) return { id: 'peers', label: LABEL.peers, done, warn: true, detail: s.unreached }
   if (s.waited >= noPeersAfter(s.mode)) {
     const webrtc = s.mode !== 'bridge'
     return { id: 'peers', label: LABEL.peers, done, warn: true, detail: webrtc ? WARN.peersWebrtc : WARN.peersBridge, hint: webrtc ? 'bridge' : null }
@@ -202,6 +203,7 @@ function bufferStep (s, target, label) {
   const base = { id: 'buffer', label, done }
   if (done) return { ...base, detail: m.ahead >= m.left - 0.25 ? 'to the end' : m.ahead > 0 ? `${secs(m.ahead)} s ahead` : 'ready' }
   const disk = !!s.local || s.source === 'disk'
+  if (s.unreached && !disk && s.source === 'waiting' && s.peers === 0 && s.mote == null) return { ...base, warn: true, detail: s.unreached }
   // bytes read from disk do not show up as received, so "no data for a while" would be false there
   if (s.idle >= STALL_AFTER && !disk) return { ...base, warn: true, detail: WARN.stall }
   // the bridge's read has sat on one missing piece while the rest of the file still arrives (a slow peer holds it)
@@ -270,6 +272,8 @@ function fixStep (fix, label) {
  *   offline   the browser reports no network (navigator.onLine false); ignored through the bridge
  *   closed    null, or why the bridge lets no torrent out ({ word, text }, gate.js closedNow): said in the place of any
  *             word about peers or data, since those are not what is missing
+ *   unreached '' or a sentence (gate.js unreached): the proxy leads to none of Mote's own trackers. Said only while
+ *             there are no peers, since a torrent's own trackers may still find some
  * }
  */
 export function pipeline (s) {
@@ -396,6 +400,7 @@ export function dockState (s = {}) {
     if (f.local) return out('connect', DOCK.connect, f.local === 'kept' ? LABEL.kept : LABEL.cache)
     const fed = f.peers > 0 || f.mote != null
     if (f.offline && f.mode !== 'bridge' && !fed) return out('connect', DOCK.peers, WARN.offline, true)
+    if (!fed && f.unreached) return out('connect', DOCK.peers, f.unreached, true)
     if (!fed && f.waited >= noPeersAfter(f.mode)) return out('connect', DOCK.peers, f.mode === 'bridge' ? WARN.peersBridge : WARN.peersWebrtc, true)
     if (fed && f.waited >= SLOW_META_AFTER) return out('connect', DOCK.meta, WARN.meta, true)
     return out('connect', fed ? DOCK.meta : f.waited < 1 ? DOCK.connect : DOCK.peers, fed ? peersText(f.peers, f.mote) : '')
@@ -405,6 +410,7 @@ export function dockState (s = {}) {
   if (f.ready && !f.waiting && !f.seeking) return out('play', '')
   if (shut) return out('buffer', f.closed.word, f.closed.text, true)
   const disk = !!f.local || f.source === 'disk'
+  if (f.unreached && !disk && f.source === 'waiting' && f.peers === 0 && f.mote == null) return out('buffer', f.seeking ? DOCK.seek : DOCK.buffer, f.unreached, true)
   if (f.idle >= STALL_AFTER && !disk) return out('buffer', f.seeking ? DOCK.seek : DOCK.buffer, WARN.stall, true)
   return out('buffer', f.seeking ? DOCK.seek : DOCK.buffer, via(f))
 }

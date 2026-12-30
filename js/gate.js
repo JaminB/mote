@@ -153,6 +153,11 @@ function readHold (v) {
   if (!isObj(v) || typeof v.kind !== 'string') return null
   return { kind: v.kind, name: nameOf(v.name), there: v.there === true, v6: v.v6 !== false }
 }
+// where the proxy leads, as the bridge found it out: to none of Mote's own trackers, though to a site ('web'), or to neither
+const REACH = new Map([['web', 'Mote’s own trackers can’t be reached through this proxy, so fewer torrents start.'], ['nothing', 'This proxy connected Mote to nothing it tried, neither a site nor a tracker.']])
+const reachWords = p => REACH.get(p?.reach) || ''
+/** What to say while a torrent has no peers and its proxy leads to no tracker of Mote's; '' when that is not so, or not known. */
+export const unreached = g => g && !g.silent && g.way === 'proxy' ? reachWords(g.proxy) : ''
 function readProxy (v) {
   if (!isObj(v) || !nameOf(v.host) || !portOk(v.port)) return null
   return {
@@ -163,7 +168,8 @@ function readProxy (v) {
     maybeLogin: v.maybeLogin === true,
     by: v.by === 'owner' || (typeof v.by === 'string' && v.by.startsWith('plugin:') && PLUGIN_ID.test(v.by.slice(7))) ? v.by : null,
     check: ['pass', 'unknown'].includes(v.check) ? v.check : 'never',
-    checkedAgo: count(v.checkedAgo)
+    checkedAgo: count(v.checkedAgo),
+    ...(REACH.has(v.reach) && { reach: v.reach }) // only what has to be said: 'web' or 'nothing'
   }
 }
 /** info: an answer of GET /bridge (or /gate). -> its gate, checked, or null: this bridge has none, or none this page understands. */
@@ -221,7 +227,7 @@ export const GATE_TEXT = {
   proxyHead: 'Send torrents through a SOCKS5 proxy',
   proxyUse: 'use it',
   proxyTest: 'only test it',
-  proxyHow: 'Mote tries it out first and uses it only if it answers, takes the login and is not caught opening https connections. For that the bridge connects to mote.watch and one.one.one.one through it.',
+  proxyHow: 'Mote tries it out first and uses it only if it answers, takes the login and is not caught opening https connections. For that the bridge connects to mote.watch, one.one.one.one and Mote’s own trackers through it.',
   proxyLogin: 'The bridge keeps the login and never gives it back. This page forgets the password as soon as it is sent.',
   proxyForget: 'The bridge then no longer keeps the login either.',
   proxyAuth: 'The proxy in use has a login. Type it again if it is still needed.',
@@ -363,7 +369,7 @@ export function markOf (g) {
   if (g.why === 'stopped' && g.saved === false) return { word: 'stopped', stopped: true, text: GATE_TEXT.stoppedOnce, acts: acts(closedActs(g)) }
   if (g.why === 'choose') return { word: 'not chosen', stopped: false, text: whyWords(g), acts: acts(closedActs(g)) }
   if (g.way === 'closed') return { word: g.why === 'starting' ? 'checking' : 'stopped', stopped: g.why !== 'starting', text: whyWords(g), acts: acts(closedActs(g)) }
-  if (g.way === 'proxy') return { word: 'proxy', stopped: false, text: `Torrents and plugin requests go through the proxy${g.proxy ? ' at ' + g.proxy.host : ''}. ${checkWords(g.proxy || { check: 'never', checkedAgo: null })}`, acts: [] }
+  if (g.way === 'proxy') return { word: 'proxy', stopped: false, text: `Torrents and plugin requests go through the proxy${g.proxy ? ' at ' + g.proxy.host : ''}. ${checkWords(g.proxy || { check: 'never', checkedAgo: null })}${unreached(g) && ' ' + unreached(g)}`, acts: acts(unreached(g) && g.can.proxy ? [act('proxy', GATE_TEXT.other), act('off', GATE_TEXT.off)] : []) }
   if (g.way === 'vpn') return { word: 'VPN', stopped: false, text: `Torrents connect only through ${vpnName(g)}. Mote cannot check what the VPN does with them.${heldWords(g) && ' ' + heldWords(g)}${g.noNames ? ' ' + noNames(vpnName(g)) : ''}${g.hold && !g.hold.v6 ? ' ' + GATE_TEXT.noV6 : ''}`, acts: [] }
   return g.likely ? { word: 'VPN, probably', stopped: false, text: 'This computer seems to send through a VPN. Mote does not hold to it.', acts: acts(g.can.vpn ? [act('vpn', GATE_TEXT.holdTo)] : []) } : null
 }
@@ -420,7 +426,7 @@ export function gateModel (g) {
   if (g.can.proxy) {
     const trying = g.trying && (g.calledOff ? GATE_TEXT.calledOff : GATE_TEXT.proxyStill)
     const via = viaProxy(g); const now = g.why?.startsWith('proxy-') || ['starting', 'other'].includes(g.why) ? whyWords(g) : g.proxy ? checkWords(g.proxy) : ''
-    row('proxy', GATE_TEXT.proxy, via ? [trying, g.proxy ? `${g.proxy.host}, port ${g.proxy.port}.` : 'A proxy is in use.', now, offWords(g), g.proxy?.auth && GATE_TEXT.proxyForget] : toVpn ? GATE_TEXT.proxyHold : [trying, GATE_TEXT.proxyNone],
+    row('proxy', GATE_TEXT.proxy, via ? [trying, g.proxy ? `${g.proxy.host}, port ${g.proxy.port}.` : 'A proxy is in use.', now, reachWords(g.proxy), offWords(g), g.proxy?.auth && GATE_TEXT.proxyForget] : toVpn ? GATE_TEXT.proxyHold : [trying, GATE_TEXT.proxyNone],
       { acts: via ? [mayCheck(g) && act('check', GATE_TEXT.check), !g.trying && act('proxy', GATE_TEXT.other), act('off', GATE_TEXT.off)] : toVpn ? [] : [g.trying ? !g.calledOff && act('off', GATE_TEXT.callOff) : act('proxy', GATE_TEXT.proxySet)] })
   }
   if (g.can.stop) row('stop', GATE_TEXT.stop, stopWords(g), { acts: g.stop ? [act('go', GATE_TEXT.go)] : [g.saved === false && g.way !== 'closed' && act('saveGo', GATE_TEXT.saveAgain), act('stop', GATE_TEXT.stop)] })
@@ -448,7 +454,8 @@ export function triedWords (t) {
   if (t.login !== 'ok') return no(NO_LOGIN.get(t.login))
   if (t.check === 'failed') return no('Https connections through this proxy did not reach the real sites. The proxy, or a network or program on the way, opens them.')
   if (t.check === 'one-failed') return no('The check of this proxy failed at one site.')
-  return ['pass', 'unknown'].includes(t.check) ? { ok: true, text: t.check === 'pass' ? GATE_TEXT.proxyFine : GATE_TEXT.proxyUnchecked } : no()
+  if (!['pass', 'unknown'].includes(t.check)) return no()
+  return { ok: true, text: [t.check === 'pass' ? GATE_TEXT.proxyFine : GATE_TEXT.proxyUnchecked, reachWords(t)].filter(Boolean).join(' ') }
 }
 export const codeWords = code => CODES.has(code) ? GATE_TEXT[CODES.get(code)] : 'The bridge gave no answer about the proxy.'
 /**
@@ -518,6 +525,8 @@ export function askBody (kind, { id, host, port, user = '', pass = '', by = 'own
   return bytes(JSON.stringify(body)) > MAX_BODY ? { error: 'The name or password is too long, or holds a character that cannot be sent.' } : { body }
 }
 
+/** What is said beside it of a proxy that is used from now on, when it leads to no tracker; ''. */
+export const doneBut = (kind, g) => kind === 'proxy' ? reachWords(g?.proxy) : ''
 /** What is said when a change came about. g: the gate from then on. */
 export const gateDone = (kind, g) => kind === 'stop' ? GATE_TEXT.nowStopped : kind === 'check' || (kind === 'proxy' && g?.why === 'proxy-tampered') ? GATE_TEXT.checking : kind === 'go' && g?.saved === false && g.way !== 'closed' ? GATE_TEXT.goOnce : whyWords(g) || (g?.way === 'vpn' ? `${GATE_TEXT.nowHeld} ${vpnName(g)}.` : kind === 'off' ? GATE_TEXT.holdOff : GATE_TEXT.nowOn)
 

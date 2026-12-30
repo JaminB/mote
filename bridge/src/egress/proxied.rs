@@ -2,6 +2,7 @@
 // decides what `way::decide` is told (`ProxyNow`). First the decisions, pure, with the times given to them; then what
 // asks the proxy. Nothing here ever goes around the proxy, and nobody else than the proxy looks the check's sites up.
 
+use super::reach::{self, Asked, Knock, Reach, Sites};
 use super::record::{addr_allowed, Hold, Host, Loaded, Login, Proxy};
 use super::rules::{PROXY_GREET_EVERY, PROXY_MISSES, TAMPER_EVERY, TAMPER_START_WAIT};
 use super::socks::{self, SocksErr};
@@ -101,6 +102,8 @@ pub struct Watch {
     again: Option<[bool; 2]>,
     passed: Option<u64>,
     unknown: u32,
+    /// What the last check of each site said.
+    sites: Sites,
     /// So many rounds of checks have ended, whatever they found.
     ended: u64,
     /// Somebody else caught it while it was down: both sites are due once it is back.
@@ -127,6 +130,7 @@ impl Watch {
             again: None,
             passed: None,
             unknown: 0,
+            sites: [None; 2],
             ended: 0,
             doubted: false,
         }
@@ -262,6 +266,7 @@ impl Watch {
     pub fn checked(&mut self, now: u64, target: usize, o: Outcome, draw: u64) {
         self.due.retain(|t| *t != target);
         self.turn = 1 - target;
+        self.sites[target] = Some(o);
         let (from, to) = (ms(TAMPER_EVERY.0), ms(TAMPER_EVERY.1));
         self.check_at = now + from + draw % (to - from + 1);
         match o {
@@ -339,6 +344,7 @@ impl Watch {
         self.begun = false;
         // what was found of the old one says nothing about it
         (self.passed, self.unknown) = (None, 0);
+        self.sites = [None; 2];
     }
 
     fn open(&mut self) {
@@ -405,6 +411,27 @@ pub trait World {
                 socks::connect(s, login.map(as_sent), t.to()).await
             };
             tamper::check(through, t).await
+        }
+    }
+
+    /// One CONNECT to `to` through the proxy at `at`, and no more.
+    fn knock(
+        &self,
+        at: SocketAddr,
+        login: Option<&Login>,
+        to: socks::To<'_>,
+    ) -> impl Future<Output = Knock> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            let greeted =
+                async { socks::greeted(reach(self, at).await?, login.map(as_sent)).await };
+            match greeted.await {
+                // whatever it was, it was not about `to`
+                Err(_) => Knock::NotAsked,
+                Ok(s) => Knock::of(socks::onward(s, to).await.map(drop)),
+            }
         }
     }
 }
@@ -499,6 +526,8 @@ pub struct Told {
     pub perhaps_the_login: bool,
     /// Rises when a round of checks has ended: a page that asked for one waits for it, also when nothing else changes.
     pub checks: u64,
+    /// What the last check of each site said.
+    pub sites: Sites,
 }
 
 impl Told {
@@ -509,6 +538,7 @@ impl Told {
         cannot_be_checked: false,
         perhaps_the_login: false,
         checks: 0,
+        sites: [None; 2],
     };
 
     /// For the page: how it stands, what the checks said, and whether it may be the login that it does not take.
@@ -578,6 +608,7 @@ pub async fn run<W: World + Sync>(
     let mut was: Option<SocketAddr> = None;
     let mut first = ties.first.filter(|_| ties.same);
     let login = p.login.as_ref();
+    let mut said: Sites = [None; 2];
     loop {
         let Some(now) = w.now() else {
             // no clock: nothing can be said to be fresh
@@ -634,6 +665,11 @@ pub async fn run<W: World + Sync>(
                         }
                     }
                 };
+                if said[t].replace(o) != Some(o) {
+                    let (site, how) = (TARGETS[t].host, reach::check_says(o));
+                    let l = format!("Torrent traffic: the check of the proxy at {site}: {how}");
+                    crate::log::line(crate::log::Level::Info, &l);
+                }
                 watch.checked(w.now().unwrap_or(now), t, o, rand::random());
             }
             // caught in an earlier run, and now to be checked again: it has no address yet
@@ -696,6 +732,7 @@ fn tell(to: &watch::Sender<Told>, w: &Watch, at: Option<SocketAddr>) {
         cannot_be_checked: w.cannot_be_checked(),
         perhaps_the_login: w.perhaps_the_login(),
         checks: w.ended,
+        sites: w.sites,
     };
     to.send_if_modified(|t| std::mem::replace(t, new) != new);
 }
@@ -771,6 +808,7 @@ async fn keep_by<W: World + Sync>(
         };
         let (running, r) = watch::channel(true);
         let (told, mut heard) = watch::channel(Told::NOTHING);
+        let (runs, open) = (r.clone(), heard.clone());
         let ties = Ties {
             first: gate.engine().opts.proxy.as_ref().map(|p| p.addr),
             same: one.at_start(),
@@ -799,6 +837,8 @@ async fn keep_by<W: World + Sync>(
             }
             std::future::pending().await
         };
+        let login = one.proxy.login.as_ref();
+        let leads = reach::keep(w, login, open, runs, |asked| gate.reached(&one, asked));
         tokio::select! {
             r = record.changed() => if r.is_err() {
                 return;
@@ -806,6 +846,7 @@ async fn keep_by<W: World + Sync>(
             () = run(w, &one.proxy, &own_ports, ties) => {}
             () = asks => {}
             () = tells => {}
+            () = leads => {}
         }
     }
 }
@@ -815,8 +856,9 @@ async fn keep_by<W: World + Sync>(
 /// The whole of a try: the lookup, the greeting and the checks.
 const TRY_WAIT: Duration = Duration::from_secs(45);
 
-/// Each a word of a fixed set. Nothing the other side sent is in it, nor what the system said.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Each a word of a fixed set, or a number of the proxy's. Nothing else the other side sent is in it, nor what the system
+/// said.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tried {
     /// `yes`, `no`, `not-socks5`, `no-name`, `not-allowed`.
     pub answers: &'static str,
@@ -826,6 +868,8 @@ pub struct Tried {
     pub check: &'static str,
     /// Where it answered and took the login.
     pub at: Option<SocketAddr>,
+    pub sites: Sites,
+    pub trackers: Asked,
 }
 
 impl Tried {
@@ -836,6 +880,15 @@ impl Tried {
 
     pub fn caught(&self) -> bool {
         matches!(self.check, "one-failed" | "failed")
+    }
+
+    pub fn reach(&self) -> Reach {
+        reach::reach(&self.sites, &self.trackers)
+    }
+
+    /// Each answer of the proxy, for the page (`reach::to_json`).
+    pub fn asked(&self) -> serde_json::Value {
+        reach::to_json(&self.sites, &self.trackers)
     }
 
     /// The same in a sentence. Of a proxy that passed no more can be said than this: one that knows the check can let
@@ -851,6 +904,8 @@ impl Tried {
             (_, "maybe", _) => "The proxy closed the connection. It may not take this login.",
             (.., "failed") => "Secure connections through this proxy did not reach the real sites. The proxy, or a network or program on the way, opens them.",
             (.., "one-failed") => "The check of this proxy failed at one site.",
+            (.., "pass") if self.reach() == Reach::Web => "The proxy answers, and was not caught tampering. Mote's own trackers can't be reached through it.",
+            (.., "unknown") if self.reach() == Reach::Nothing => "The proxy answers, but connected to nothing that Mote tried.",
             (.., "pass") => "The proxy answers, and was not caught tampering.",
             _ => "The proxy answers, but could not be checked.",
         }
@@ -862,6 +917,8 @@ pub async fn try_out<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16]) -> Tr
         login: "unknown",
         check: "unknown",
         at: None,
+        sites: [None; 2],
+        trackers: vec![],
     };
     let _ = timeout(TRY_WAIT, try_into(w, p, own_ports, &mut got)).await;
     got
@@ -891,13 +948,18 @@ async fn try_into<W: World + Sync>(w: &W, p: &Proxy, own_ports: &[u16], got: &mu
     }
     got.at = Some(at);
     // both are always asked: a proxy can leave one of them alone. What the first said is kept if the time runs out
-    for t in TARGETS {
-        got.check = match (w.check(at, login, t).await, got.check) {
+    for (n, t) in TARGETS.iter().enumerate() {
+        let o = w.check(at, login, t).await;
+        got.sites[n] = Some(o);
+        got.check = match (o, got.check) {
             (Outcome::Failed(_), "one-failed") => "failed",
             (Outcome::Failed(_), _) => "one-failed",
             (Outcome::Pass, "unknown") => "pass",
             (_, before) => before,
         };
+    }
+    if !got.caught() {
+        got.trackers = reach::ask(w, at, login).await;
     }
 }
 
@@ -1235,6 +1297,9 @@ mod tests {
         dialled: Mutex<Vec<SocketAddr>>,
         looked_up: AtomicUsize,
         checked: Mutex<Vec<(usize, SocketAddr)>>,
+        /// To every tracker, and how often it was asked for one.
+        leads: Mutex<Knock>,
+        knocked: AtomicUsize,
         notes: Notes,
     }
 
@@ -1249,6 +1314,8 @@ mod tests {
                 dialled: Mutex::default(),
                 looked_up: AtomicUsize::new(0),
                 checked: Mutex::default(),
+                leads: Mutex::new(Knock::Open),
+                knocked: AtomicUsize::new(0),
                 notes: Notes::default(),
             })
         }
@@ -1290,6 +1357,11 @@ mod tests {
             let takes = *self.check_takes.lock().unwrap();
             tokio::time::sleep(takes).await;
             self.says.lock().unwrap()[n]
+        }
+
+        async fn knock(&self, _: SocketAddr, _: Option<&Login>, _: socks::To<'_>) -> Knock {
+            self.knocked.fetch_add(1, Ordering::SeqCst);
+            *self.leads.lock().unwrap()
         }
     }
 
@@ -1894,6 +1966,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// What the page is told, from the watch to the state: asked until one is reached, and again after the proxy was gone.
+    #[tokio::test(start_paused = true)]
+    async fn the_gate_says_where_the_proxy_leads() {
+        use super::super::record::Record;
+        let s = Stage::new();
+        *s.leads.lock().unwrap() = Knock::Reply(2);
+        let hold = Hold::Proxy(proxy("10.1.0.1"));
+        let gate = Gate::pinned(
+            Loaded::Set(Record {
+                stop: false,
+                hold,
+                ask: false,
+            }),
+            at(1),
+        );
+        let busy = std::sync::atomic::AtomicBool::new(true);
+        let all = keep_by(&s, &gate, Vec::new, || busy.load(Ordering::SeqCst));
+        let after = |secs| tokio::time::sleep(Duration::from_secs(secs));
+        let n = || s.knocked.load(Ordering::SeqCst);
+        let word = || gate.full(true)["proxy"]["reach"].clone();
+        let test = async {
+            assert_eq!(word(), "unknown");
+            after(1).await;
+            let v = gate.full(true);
+            assert_eq!((&v["way"], word()), (&"proxy".into(), "web".into()));
+            let asked = v["proxy"]["asked"].as_array().unwrap();
+            assert_eq!((asked.len(), &asked[0]["got"]), (7, &"open".into()));
+            assert_eq!(asked[2]["got"], "reply-2");
+            assert_eq!(n(), 5);
+            // nothing runs: nobody is asked
+            busy.store(false, Ordering::SeqCst);
+            after(120).await;
+            after(7200).await;
+            assert_eq!(n(), 5);
+            busy.store(true, Ordering::SeqCst);
+            *s.leads.lock().unwrap() = Knock::Open;
+            after(6).await;
+            assert_eq!((n(), word()), (6, "trackers".into()));
+            after(7200).await;
+            assert_eq!(n(), 6, "one that was reached is not asked again");
+            s.manners(None);
+            after(100).await;
+            s.manners(Some(Manners::default()));
+            after(301).await;
+            assert_eq!(n(), 7, "it was gone");
+        };
+        tokio::select! {
+            () = all => panic!("it ended"),
+            () = test => {}
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_try_says_that_the_trackers_are_not_reached_and_the_proxy_may_be_used() {
+        for (leads, sites, reach) in [
+            (Knock::Reply(2), PASS, Reach::Web),
+            (
+                Knock::Closed,
+                Outcome::Unknown(Dull::Closed),
+                Reach::Nothing,
+            ),
+            (Knock::Open, PASS, Reach::Trackers),
+        ] {
+            let s = Stage::new();
+            s.says(sites, sites);
+            *s.leads.lock().unwrap() = leads;
+            let t = try_out(&s, &proxy("10.1.0.1"), &[]).await;
+            assert_eq!((t.reach(), t.may_be_stored()), (reach, true));
+        }
+        // one that was caught is asked for nothing more
+        let s = Stage::new();
+        s.says(FAIL, FAIL);
+        try_out(&s, &proxy("10.1.0.1"), &[]).await;
+        assert_eq!(s.knocked.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn each_answer_has_its_sentence() {
         let t = |answers, login, check| Tried {
@@ -1901,6 +2049,8 @@ mod tests {
             login,
             check,
             at: None,
+            sites: [None; 2],
+            trackers: vec![],
         };
         let mut all = std::collections::HashSet::new();
         for t in [
@@ -1915,6 +2065,16 @@ mod tests {
             t("yes", "ok", "one-failed"),
             t("yes", "ok", "pass"),
             t("yes", "ok", "unknown"),
+            Tried {
+                sites: [Some(PASS); 2],
+                trackers: vec![("a.example:1".into(), Knock::Reply(2))],
+                ..t("yes", "ok", "pass")
+            },
+            Tried {
+                sites: [Some(Outcome::Unknown(Dull::Closed)); 2],
+                trackers: vec![("a.example:1".into(), Knock::Closed)],
+                ..t("yes", "ok", "unknown")
+            },
         ] {
             assert!(all.insert(t.says()), "{t:?}");
         }

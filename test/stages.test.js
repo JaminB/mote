@@ -793,5 +793,15 @@ describe('while the bridge lets no torrent out', () => {
     for (const more of [{}, { metadata: true }, { metadata: true, peers: 4 }]) expect(torrentLine({ ...all, torrent: true, ...more })).toEqual({ tone: 'off', text: 'stopped', notice: { text: closed.text, hint: null } })
     expect(torrentLine({ ...all, torrent: true, held: true }).text).toBe(LABEL.held); expect(torrentLine({ ...all, torrent: true, metadata: true, state: 'paused' }).text).toBe(LABEL.idle)
   })
+  it('a proxy that leads to no tracker is named while there are no peers, and only then', () => {
+    const no = { mode: 'bridge', closed: null, unreached: 'No tracker through this proxy.' }; const media = { loaded: true, ready: false, ahead: 0, left: 90 }
+    const waits = { ...no, metadata: true, received: 1, source: 'waiting', media }
+    for (const s of [no, { ...no, waited: 500 }, waits, { ...waits, seek: { at: 60 } }]) expect(pipeline(s), JSON.stringify(s)).toMatchObject({ detail: no.unreached, announce: expect.stringContaining('. ' + no.unreached) })
+    for (const more of [{ opening: true }, { opening: true, waited: 500 }, { loaded: true, paused: false, waiting: true, source: 'waiting' }]) expect(dockState({ ...no, ...more })).toMatchObject({ detail: no.unreached, warn: true })
+    for (const more of [{ peers: 1 }, { mote: 'Desk' }, { source: 'disk' }, { local: 'cache' }]) {
+      expect(JSON.stringify(pipeline({ ...waits, ...more }))).not.toContain(no.unreached)
+      expect(dockState({ ...no, loaded: true, paused: false, waiting: true, source: 'waiting', ...more }).detail).not.toBe(no.unreached)
+    }
+  })
   it('nothing changes without it', () => { for (const x of [undefined, null]) expect(pipeline({ mode: 'bridge', waited: 500, closed: x })).toEqual(pipeline({ mode: 'bridge', waited: 500 })) })
 })
