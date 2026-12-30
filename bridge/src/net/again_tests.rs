@@ -183,6 +183,33 @@ async fn the_same_copy_taken_again_keeps_the_one_retry_after_our_cut() {
     }
 }
 
+/// Another copy that could not be taken leaves the file where it was, and the ask that the choice cut still counts.
+#[tokio::test]
+async fn a_change_of_copy_that_fails_keeps_the_one_retry_at_the_old_source() {
+    let k = Kit::on().await;
+    k.copy("First.flac");
+    k.fake.script(|s| s.queued = Some(3));
+    let h = k.wanted(Mode::Warm).await;
+    until("in line", || k.row(&h)["status"] == "queued").await;
+    let row = k.found(&h, OTHER).await;
+    // the old bytes cannot be removed
+    let part = k.dir.join("cache").join(&h).join("0.part");
+    let _ = std::fs::remove_file(&part);
+    std::fs::create_dir(&part).unwrap();
+    assert_eq!(k.use_it(&h, &row).unwrap_err().1, "disk");
+    std::fs::remove_dir(&part).unwrap();
+    k.fake
+        .script(|s| (s.queued, s.no) = (None, Some("refused")));
+    k.later(61_000);
+    until("waits", || {
+        k.fake.count("get") == 2 && k.row(&h)["status"] == "waiting"
+    })
+    .await;
+    k.later(61_000);
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    assert_eq!(k.fake.count("get"), 3);
+}
+
 #[tokio::test]
 async fn what_is_no_copy_for_the_owner() {
     let k = Kit::on().await;
@@ -829,6 +856,14 @@ async fn a_record_keeps_the_copy_and_none_that_was_tampered_with() {
         assert!(
             Item::parse(v.to_string().as_bytes()).is_none(),
             "{k}: {bad}"
+        );
+    }
+    for bad in [json!("true"), Value::Null] {
+        let mut v = good.clone();
+        v["files"][0]["cut"] = bad.clone();
+        assert!(
+            Item::parse(v.to_string().as_bytes()).is_none(),
+            "cut: {bad}"
         );
     }
     let mut v = good;
