@@ -7,6 +7,7 @@ use super::people::{put, Ask};
 use super::session::{is_name, Key, Session, Word};
 use super::wire::{folders, message, remote, text, unpack, In};
 use crate::net::driver::*;
+use crate::net::rules::RAW_BYTES;
 use crate::net::Remote;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +20,7 @@ const NO_COMES: Duration = Duration::from_secs(10);
 /// Between two questions for the place in a line.
 const PLACE: Duration = Duration::from_secs(300);
 /// From our yes to the link with the file.
-const FILE_COMES: Duration = Duration::from_secs(60);
+const FILE_COMES: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 60 });
 const LIST: Duration = Duration::from_secs(300);
 const FOLDER: usize = 16 << 20;
 /// Somebody's whole list once it is unpacked.
@@ -142,11 +143,17 @@ impl Session {
                         self.answer_turn(&p, token, false);
                         return Err(NetErr::Changed);
                     }
-                    self.st()
-                        .comes
-                        .insert((f.source.clone(), token), key.1.clone());
+                    {
+                        // one number for a file, the last they said
+                        let comes = &mut self.st().comes;
+                        comes.retain(|k, path| k.0 != key.0 || *path != key.1);
+                        comes.insert((key.0.clone(), token), key.1.clone());
+                    }
                     self.answer_turn(&p, token, true);
-                    (turn, next) = (true, Instant::now() + FILE_COMES);
+                    // saying it again gives them no more time
+                    if !turn {
+                        (turn, next) = (true, Instant::now() + FILE_COMES);
+                    }
                 }
                 Some(Word::Link(l)) => break l,
             }
@@ -238,6 +245,9 @@ impl Session {
                 return !below || self.push_folder(who, at, Some(n), out);
             }
             files.into_iter().all(|r| {
+                if r.path.len() > RAW_BYTES {
+                    return true;
+                }
                 let name = super::wire::cut(r.path).map_or(r.path, |p| p.1);
                 let file = Found {
                     file: remote(who, at, name, &r),
@@ -252,6 +262,10 @@ impl Session {
     }
 
     fn push_folder(&self, who: &str, at: &[u8], n: Option<u32>, out: &Rows<Entry>) -> bool {
+        // no name is that long, and it would be written out and kept here
+        if at.len() > RAW_BYTES {
+            return true;
+        }
         self.note_folder(who, at);
         more(out.push(Entry::Folder {
             source: who.into(),
@@ -260,7 +274,8 @@ impl Session {
         }))
     }
 
-    /// The bytes behind a folder's name, when it was no UTF-8: they know it by those only.
+    /// The bytes behind a folder's name, when it was no UTF-8: they know it by those only. Nobody comes here with more than `RAW_BYTES`,
+    /// so `OLD` of them are about 1 MiB.
     fn note_folder(&self, who: &str, at: &[u8]) {
         let (name, whole) = text(at);
         if !whole {

@@ -2,17 +2,19 @@
 // place in it only while something is shared, and has nobody below, since nobody can connect to it.
 
 use super::people::SOON;
-use super::session::Session;
+use super::session::{is_name, Session};
 use super::wire::{message, read, In};
 use crate::net::driver::*;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 
 /// Searches come all the time: one that is still so long is no way to them any more.
 const STILL: Duration = Duration::from_secs(180);
+/// Between two words to the server about where we stand below the same parent, which can change its own place as often as it likes.
+const STANDS: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 10_000 });
 /// No tree is that high.
 const HIGHEST: i32 = 1_000;
 
@@ -60,7 +62,8 @@ impl Parent {
                     self.root = Some(self.name.clone());
                 }
             }
-            5 => self.root = Some(i.name()?),
+            // it goes on to the server, so it has to be a name there
+            5 => self.root = Some(i.name().filter(|r| is_name(r))?),
             _ => {}
         }
         Some(false)
@@ -106,14 +109,15 @@ impl Session {
             self.send(message(71, |o| {
                 o.flag(false);
             }));
-            let mut told = None;
+            let (mut told, mut next) = (None, Instant::now());
             loop {
                 let place = parent.place().map(|(n, r)| (n, r.to_string()));
-                if place != told {
+                // what changed too soon is told with a later message: they come all the time
+                if place != told && Instant::now() >= next {
                     if let Some((level, root)) = &place {
                         self.stands(*level, root);
                     }
-                    told = place;
+                    (told, next) = (place, Instant::now() + STANDS);
                 }
                 tokio::select! {
                     r = parent.next(Some(self)) => if r.is_err() {

@@ -234,8 +234,6 @@ async fn a_search_and_those_who_answer() {
     let mut c = one.answers(6).await;
     let old: &[u8] = b"Caf\xe9\\x.mp3";
     let all = [(SONG.as_bytes(), 5), (old, 6)];
-    // of another search: nothing
-    c.write(&found("one", token.wrapping_add(9), &all)).await;
     c.write(&found("one", token, &all)).await;
     let a = soon("a row", rows.recv()).await.unwrap();
     assert_eq!(
@@ -250,11 +248,13 @@ async fn a_search_and_those_who_answer() {
     // the link is given back soon
     c.is_closed().await;
 
-    // in the name of another
-    w.server.call(&one, "P", 7, false);
-    let mut c = one.answers(7).await;
-    c.write(&found("two", token, &all)).await;
-    c.is_closed().await;
+    // in the name of another, and of another search
+    for (n, who, of) in [(7, "two", token), (9, "one", token.wrapping_add(9))] {
+        w.server.call(&one, "P", n, false);
+        let mut c = one.answers(n).await;
+        c.write(&found(who, of, &all)).await;
+        c.is_closed().await;
+    }
     assert!(rows.try_recv().is_err());
 
     run.abort();
@@ -330,6 +330,110 @@ async fn what_strangers_send_ends_their_link_and_nothing_else() {
     c.write(&found("one", token, &[(SONG.as_bytes(), 5)])).await;
     assert!(soon("a row", rows.recv()).await.is_some());
     assert_eq!(w.server.logins.lock().unwrap().len(), 1);
+    run.abort();
+}
+
+/// Each has to be unpacked before it says what it answers, so they are counted.
+#[tokio::test]
+async fn answers_to_searches_are_counted_on_each_link() {
+    let w = World::on().await;
+    let mut one = w.person("one").await;
+    let (run, mut rows) = search(&w, false);
+    let token = In(&w.server.hears(26, 1).await).num().unwrap();
+    let song = [(SONG.as_bytes(), 5)];
+    // the same twice
+    w.server.call(&one, "P", 1, false);
+    let mut c = one.answers(1).await;
+    c.write(&found("one", token, &song)).await;
+    c.write(&found("one", token, &song)).await;
+    c.is_closed().await;
+    assert!(soon("a row", rows.recv()).await.is_some());
+    assert!(rows.try_recv().is_err());
+    // answers that come too late are borne while the owner waits for something there
+    w.server.call(&one, "P", 2, false);
+    let mut c = one.answers(2).await;
+    let p = met(&w, "one").await;
+    let _busy = p.busy();
+    for n in 1..16 {
+        let late = token.wrapping_add(100 + n);
+        c.write(&found("one", late, &song)).await;
+    }
+    c.write(&found("one", token, &song)).await;
+    assert!(soon("a row", rows.recv()).await.is_some());
+    c.write(&found("one", token.wrapping_add(200), &song)).await;
+    c.is_closed().await;
+    run.abort();
+}
+
+/// The link to somebody, once it is there.
+async fn met(w: &World, who: &str) -> Arc<people::Person> {
+    let s = w.driver.session().unwrap();
+    let there = || {
+        let p = s.st().people.get(who).cloned();
+        p.filter(|p| !p.is_over())
+    };
+    until("a link", || there().is_some()).await;
+    there().unwrap()
+}
+
+#[tokio::test]
+async fn strangers_who_fill_every_place_hold_up_no_file_of_the_owners() {
+    let w = World::on().await;
+    let mut one = w.person("one").await;
+    let s = w.driver.session().unwrap();
+    while s.quick(std::future::pending()) {}
+    let (run, _) = fetch(&w, song(500), 0);
+    let mut c = one.called("P").await;
+    c.wants(43).await;
+    c.write(&turn(1, SONG, 500)).await;
+    assert!(yes(&c.wants(41).await).1);
+    w.server.call(&one, "F", 2, false);
+    let mut f = one.answers(2).await;
+    f.s.write_u32_le(1).await.unwrap();
+    f.s.read_u64_le().await.unwrap();
+    f.write(&[1; 500]).await;
+    assert_eq!(run.await.unwrap().unwrap().1.len(), 500);
+    // somebody in whose line the owner waits calls too
+    let (run, _) = fetch(&w, song(500), 0);
+    c.wants(43).await;
+    drop(c);
+    until("gone", || !s.st().people.contains_key("one")).await;
+    w.server.call(&one, "P", 3, false);
+    one.answers(3).await;
+    run.abort();
+}
+
+#[tokio::test]
+async fn who_calls_too_often_or_does_not_read_is_left() {
+    let w = World::on().await;
+    let mut one = w.person("one").await;
+    let (run, _rows) = search(&w, false);
+    w.server.hears(26, 1).await;
+    // two links to one person are all there are, two calls wait for them, and there is no more
+    let mut links = Vec::new();
+    for n in [1, 2] {
+        w.server.call(&one, "P", n, false);
+        links.push(one.answers(n).await);
+        met(&w, "one").await;
+        some().await;
+    }
+    for n in [3, 4, 5] {
+        w.server.call(&one, "P", n, false);
+    }
+    assert_eq!(In(&w.server.hears(1001, 1).await).num(), Some(5));
+    // many wishes at once are answered one after the other
+    let mut c = links.pop().unwrap();
+    let all: Vec<u8> = (0..60).flat_map(|_| asks(43, SONG)).collect();
+    c.write(&all).await;
+    for _ in 0..60 {
+        c.wants(50).await;
+    }
+    let p = met(&w, "one").await;
+    some().await;
+    let unsent: Vec<_> = (0..8).map(|_| p.room().unwrap()).collect();
+    assert!(unsent.len() == 8 && !p.is_over());
+    assert!(p.room().is_none());
+    c.is_closed().await;
     run.abort();
 }
 
@@ -475,6 +579,30 @@ async fn another_size_is_another_file_and_an_unasked_one_is_not_taken() {
     w.server.call(&one, "F", 9, false);
     w.server.hears(1001, 1).await;
     assert!(one.nobody_called());
+}
+
+/// Their word that it is our turn counts once, however often they say it.
+#[tokio::test]
+async fn a_turn_that_is_said_again_and_again_ends_all_the_same() {
+    let w = World::on().await;
+    let mut one = w.person("one").await;
+    let (run, _) = fetch(&w, song(500), 0);
+    let mut c = one.called("P").await;
+    c.wants(43).await;
+    let s = w.driver.session().unwrap();
+    let ends = async {
+        for n in 1.. {
+            c.try_write(&turn(n, SONG, 500)).await;
+            if run.is_finished() {
+                return;
+            }
+            assert!(s.st().comes.len() <= 1);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    soon("an end", ends).await;
+    assert_eq!(run.await.unwrap().err(), Some(NetErr::Timeout));
+    assert!(s.st().comes.is_empty());
 }
 
 /// The wish stands in a long line; the link for questions is given back meanwhile, and they call when it is time.
@@ -678,6 +806,40 @@ async fn somebodys_list_and_one_folder_of_it() {
     c.wants(36).await;
     drop(c);
     assert_eq!(run.await.unwrap(), Err(NetErr::Protocol));
+}
+
+#[tokio::test]
+async fn a_name_without_an_end_is_passed_over() {
+    let w = World::on().await;
+    let mut one = w.person("one").await;
+    let long = vec![0xe9; 1025];
+    let (run, mut rows) = browse(&w, Place::Source("one".into()));
+    let mut c = one.called("P").await;
+    c.wants(4).await;
+    c.write(&packed(5, |o| {
+        o.num(2).text(&long).num(1).file("1.flac", 5);
+        o.text(b"Caf\xe9").num(1).file("2.flac", 6);
+    }))
+    .await;
+    assert_eq!(run.await.unwrap(), Ok(()));
+    assert_eq!(entry(rows.recv().await.unwrap()), ("Café".into(), 1));
+    assert!(rows.recv().await.is_none());
+    let s = w.driver.session().unwrap();
+    assert_eq!(s.st().old.len(), 1);
+    let folder = Place::Folder {
+        source: "one".into(),
+        folder: "A".into(),
+    };
+    let (run, mut rows) = browse(&w, folder);
+    let token = In(&c.wants(36).await).num().unwrap();
+    c.write(&packed(37, |o| {
+        o.num(token).text("A").num(1).text("A").num(2);
+        o.file(&"n".repeat(1025), 5).file("2.flac", 6);
+    }))
+    .await;
+    assert_eq!(run.await.unwrap(), Ok(()));
+    assert_eq!(entry(rows.recv().await.unwrap()), ("A|2.flac".into(), 6));
+    assert!(rows.recv().await.is_none());
 }
 
 fn asks_for(who: &str, token: u32, words: &str) -> Vec<u8> {
@@ -891,22 +1053,76 @@ async fn who_has_privileges_goes_first() {
     assert_eq!(place(c).await, 3);
 }
 
+/// Who has a place in the tree, by the server's word.
+fn offer(all: &[&standin_tests::Person]) -> Vec<u8> {
+    message(102, |o| {
+        o.num(all.len() as u32);
+        for p in all {
+            let std::net::IpAddr::V4(ip) = p.at.ip() else {
+                unreachable!()
+            };
+            o.text(&p.name).num(ip.into()).num(p.at.port().into());
+        }
+    })
+}
+
+fn level(n: u32) -> Vec<u8> {
+    branch(4, |o| {
+        o.num(n);
+    })
+}
+
+fn root(name: &str) -> Vec<u8> {
+    branch(5, |o| {
+        o.text(name);
+    })
+}
+
+fn searches(token: u32, words: &str) -> Vec<u8> {
+    branch(3, |o| {
+        o.num(49).text("one").num(token).text(words);
+    })
+}
+
+/// What a parent says of its place goes on to the server: as a name, and not each time.
+#[tokio::test]
+async fn a_parent_cannot_make_us_flood_the_server() {
+    let w = World::on().await;
+    let mut up = w.person("up").await;
+    w.shares(&[5_000]).await;
+    w.server.hears(71, 1).await;
+    w.server.send(offer(&[&up]));
+    let mut d = up.called("D").await;
+    d.write(&level(1)).await;
+    d.write(&root("root")).await;
+    d.write(&searches(1, "nothing here")).await;
+    let last = |n: u8| w.server.told(126).last().unwrap()[..] == [n, 0, 0, 0];
+    until("told where", || last(2)).await;
+    let n = w.server.told(126).len();
+    let from = std::time::Instant::now();
+    for i in 0..200 {
+        d.write(&level(1 + i % 2)).await;
+    }
+    d.write(&level(7)).await;
+    some().await;
+    let most = n + 1 + from.elapsed().as_millis() as usize / 500;
+    let told = w.server.told(126).len();
+    assert!(told <= most, "{told} {most}");
+    // the last counts
+    some().await;
+    d.write(&searches(2, "nothing here")).await;
+    until("told where", || last(8)).await;
+    d.write(&root(&"r".repeat(4_000))).await;
+    d.is_closed().await;
+    assert_eq!(w.server.hears(71, 3).await, [1]);
+    assert!(w.server.told(127).iter().all(|b| b.len() < 40));
+}
+
 #[tokio::test]
 async fn the_tree_brings_searches_while_something_is_shared() {
     let w = World::on().await;
     let (mut one, mut up) = (w.person("one").await, w.person("up").await);
     let gone = w.person("gone").await;
-    let offer = |all: &[&standin_tests::Person]| {
-        message(102, |o| {
-            o.num(all.len() as u32);
-            for p in all {
-                let std::net::IpAddr::V4(ip) = p.at.ip() else {
-                    unreachable!()
-                };
-                o.text(&p.name).num(ip.into()).num(p.at.port().into());
-            }
-        })
-    };
     w.server.send(offer(&[&up]));
     some().await;
     assert!(up.nobody_called(), "nothing is shared");
@@ -915,21 +1131,8 @@ async fn the_tree_brings_searches_while_something_is_shared() {
     w.driver.near.lock().unwrap().remove(&gone.at);
     w.server.send(offer(&[&gone, &up]));
     let mut d = up.called("D").await;
-    let level = |n: u32| {
-        branch(4, |o| {
-            o.num(n);
-        })
-    };
-    let searches = |token: u32, words: &str| {
-        branch(3, |o| {
-            o.num(49).text("one").num(token).text(words);
-        })
-    };
     d.write(&level(2)).await;
-    d.write(&branch(5, |o| {
-        o.text("root");
-    }))
-    .await;
+    d.write(&root("root")).await;
     some().await;
     assert_eq!(w.server.told(71).len(), 1, "not before a search came");
     d.write(&searches(1, "example first")).await;

@@ -735,7 +735,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 knows of a torrent's files), registry.rs (one line each); drivers/ one
                 directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
                 the first real network's driver, behind a feature of its own that no released build turns on: mod.rs (its facts, its links), wire.rs (how messages are written, bounded reading,
-                unpacking with a limit, names in old letters), md5.rs, session.rs (the sign-in and all the server tells), people.rs (links to people, each dialled from here), fetch.rs (files
+                unpacking with a limit, names in old letters), md5.rs, session.rs (the sign-in and all the server tells), people.rs (links to people, each dialled from here, and how much one of them may have done at once), fetch.rs (files
                 and lists of others), give.rs (answers, lists and files for others, from the `Shelf`), tree.rs (the tree that passes searches down); standin_tests.rs is its server and its
                 people on 127.0.0.1. Its tests never dial another address
                 testnet.rs the scripted servers behind `example` and `shelf`, in tests and with the feature `test-drivers` only; testnet_bridge.rs a whole bridge

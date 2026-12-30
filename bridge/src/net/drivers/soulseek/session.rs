@@ -36,6 +36,8 @@ const FIRSTS: usize = 100_000;
 /// What runs at once for what others send, and those who wait here for a file.
 const QUICK: usize = 256;
 const GIVES: usize = 128;
+/// The same for what brings the owner's own files, so that no stranger can hold it up.
+const OWNS: usize = 32;
 
 /// When the bridge may search by itself: only once the server said how often. It outlives a sign-in: signing in again is no way around it.
 #[derive(Default)]
@@ -98,6 +100,8 @@ pub struct State {
     /// Who waits here for what; a message asks for the place.
     pub line: HashMap<Key, (u32, mpsc::Sender<()>)>,
     pub first: HashSet<String>,
+    /// How many calls of each are being answered.
+    pub calls: HashMap<String, usize>,
     /// Words that no answer may have in it.
     pub never: Vec<String>,
     /// The bytes of folders whose name was no UTF-8.
@@ -114,6 +118,7 @@ pub struct Session {
     run: mpsc::UnboundedSender<Job>,
     quick: Arc<Semaphore>,
     gives: Arc<Semaphore>,
+    owns: Arc<Semaphore>,
     st: Mutex<State>,
     looks: Arc<Mutex<Looks>>,
     tokens: AtomicU32,
@@ -221,6 +226,7 @@ impl Soulseek {
             run,
             quick: Arc::new(Semaphore::new(QUICK)),
             gives: Arc::new(Semaphore::new(GIVES)),
+            owns: Arc::new(Semaphore::new(OWNS)),
             st: Mutex::default(),
             looks: self.looks.clone(),
             tokens: AtomicU32::new(rand::random()),
@@ -310,6 +316,9 @@ impl Session {
     }
     pub fn long(&self, f: impl Future<Output = ()> + Send + 'static) -> bool {
         self.within(&self.gives, f)
+    }
+    pub fn owns(&self, f: impl Future<Output = ()> + Send + 'static) -> bool {
+        self.within(&self.owns, f)
     }
     fn within(&self, of: &Arc<Semaphore>, f: impl Future<Output = ()> + Send + 'static) -> bool {
         let Ok(place) = of.clone().try_acquire_owned() else {

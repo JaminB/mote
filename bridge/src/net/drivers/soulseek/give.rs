@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
 use tokio::time::{timeout, Instant};
 
 /// Until they took all of a file and closed the link, which is theirs to do.
@@ -169,6 +169,7 @@ impl Session {
             return Ok(());
         }
         let p = self.person(who, false).await?;
+        let _room = p.room().ok_or(NetErr::Limit)?;
         p.send_by(async {
             let mut all = names.now().await;
             // nor is a name with such a word in it told when somebody finds it by others
@@ -200,8 +201,10 @@ impl Session {
         let Some(shelf) = self.open_shelf() else {
             return;
         };
+        let Some(room) = p.room() else { return };
         let (me, p) = (self.clone(), p.clone());
         self.quick(async move {
+            let _room = room;
             let folder = one.as_ref().map(|o| &o.1[..]);
             // he asked too often: silence, which costs less than an answer
             let Ok(names) = shelf.list(&me.taker(&p), folder).await else {
@@ -236,6 +239,7 @@ impl Session {
             return self.say_soon(p, no(Deny::NotShared));
         };
         let full = no(Deny::Full);
+        let Some(room) = p.room() else { return };
         let (asks, places) = mpsc::channel(1);
         {
             // the line of the layer has its own, smaller limits
@@ -245,7 +249,7 @@ impl Session {
         let mine = key.clone();
         let took = self.long(async move {
             let waits = Waits(&me, &mine, n);
-            me.give(&shelf, him, &waits, places, old).await;
+            me.give(&shelf, (him, room), &waits, places, old).await;
         });
         if !took {
             self.st().line.remove(&key);
@@ -254,16 +258,19 @@ impl Session {
     }
 
     fn say_soon(&self, p: &Arc<Person>, b: Vec<u8>) {
+        let Some(room) = p.room() else { return };
         let p = p.clone();
         self.quick(async move {
             let _ = p.send(b).await;
+            drop(room);
         });
     }
 
     async fn give(
         self: &Arc<Self>,
         shelf: &Shelf,
-        p: Arc<Person>,
+        // whom to answer, and the room for that
+        (p, room): (Arc<Person>, OwnedSemaphorePermit),
         waits: &Waits<'_>,
         mut places: mpsc::Receiver<()>,
         old: Option<u32>,
@@ -284,7 +291,7 @@ impl Session {
             });
             let _ = p.send(queued).await;
         }
-        drop(p);
+        drop((p, room));
         let turn = loop {
             tokio::select! {
                 r = ticket.turn() => break r,

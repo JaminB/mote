@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::sync::{oneshot, watch, Mutex};
+use tokio::sync::{oneshot, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{timeout, Instant};
 
 /// A link on which nothing happens is given back, sooner when it was only for an answer to a search: there are few places.
@@ -18,6 +18,12 @@ const IDLE: u64 = 10_000;
 const IDLE_FOUND: u64 = 1_000;
 /// While an answer is waited for on it.
 const IDLE_BUSY: u64 = 120_000;
+/// A link on which nobody waits for anything ends after this, whatever comes on it: whoever still wants something calls again.
+const OLDEST: Duration = Duration::from_secs(180);
+/// Answers to somebody that wait to go out, his calls that are being answered, and his answers to searches on one link.
+const UNSENT: usize = 8;
+const CALLS: usize = 2;
+const ANSWERS: usize = 16;
 /// The first words on a link.
 pub const SOON: Duration = Duration::from_secs(30);
 const WRITE: Duration = Duration::from_secs(120);
@@ -45,6 +51,9 @@ pub struct Person {
     last: AtomicU64,
     idle: AtomicU64,
     busy: AtomicUsize,
+    unsent: Arc<Semaphore>,
+    /// The searches he answered on this link, by the number he said.
+    answered: std::sync::Mutex<Vec<u32>>,
 }
 
 /// Something is waited for on this link.
@@ -54,6 +63,31 @@ impl Drop for Busy<'_> {
     fn drop(&mut self) {
         self.0.busy.fetch_sub(1, Relaxed);
         self.0.beat();
+    }
+}
+
+/// A call that is being answered.
+struct Call(Arc<Session>, String);
+
+impl Call {
+    /// `None`: there are enough of his.
+    fn new(s: &Arc<Session>, who: &str) -> Option<Call> {
+        let mut st = s.st();
+        let n = st.calls.get(who).copied().unwrap_or(0);
+        (n < CALLS).then(|| {
+            st.calls.insert(who.into(), n + 1);
+            Call(s.clone(), who.into())
+        })
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        let calls = &mut self.0.st().calls;
+        match calls.get_mut(&self.1) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => drop(calls.remove(&self.1)),
+        }
     }
 }
 
@@ -69,6 +103,21 @@ impl Drop for Torn<'_> {
 }
 
 impl Person {
+    fn new(who: &str, ip: IpAddr, out: Option<WriteHalf<Link>>) -> Person {
+        Person {
+            name: who.into(),
+            ip,
+            out: Mutex::new(out),
+            over: watch::Sender::new(false),
+            since: Instant::now(),
+            last: AtomicU64::new(0),
+            idle: AtomicU64::new(IDLE),
+            busy: AtomicUsize::new(0),
+            unsent: Arc::new(Semaphore::new(UNSENT)),
+            answered: Default::default(),
+        }
+    }
+
     fn beat(&self) {
         let now = self.since.elapsed().as_millis() as u64;
         self.last.store(now, Relaxed);
@@ -94,12 +143,22 @@ impl Person {
         Busy(self)
     }
 
+    /// For one more answer to him, until it went out. `None`: he does not read the ones before, and the link ends.
+    pub fn room(&self) -> Option<OwnedSemaphorePermit> {
+        let room = self.unsent.clone().try_acquire_owned().ok();
+        if room.is_none() {
+            self.close();
+        }
+        room
+    }
+
     async fn nothing_happens(&self) {
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             let quiet =
                 (self.since.elapsed().as_millis() as u64).saturating_sub(self.last.load(Relaxed));
             let most = match self.busy.load(Relaxed) {
+                0 if self.since.elapsed() >= OLDEST => return,
                 0 => self.idle.load(Relaxed),
                 _ => IDLE_BUSY,
             };
@@ -196,16 +255,7 @@ impl Session {
 
     fn meet(self: &Arc<Self>, who: &str, ip: IpAddr, link: Link) -> Result<Arc<Person>, NetErr> {
         let (hears, out) = tokio::io::split(link);
-        let p = Arc::new(Person {
-            name: who.into(),
-            ip,
-            out: Mutex::new(Some(out)),
-            over: watch::Sender::new(false),
-            since: Instant::now(),
-            last: AtomicU64::new(0),
-            idle: AtomicU64::new(IDLE),
-            busy: AtomicUsize::new(0),
-        });
+        let p = Arc::new(Person::new(who, ip, Some(out)));
         {
             let mut st = self.st();
             if st.over {
@@ -225,24 +275,28 @@ impl Session {
                 o.num(token).text(who);
             })
         };
-        let (file, ours) = {
+        let (file, ours, waits) = {
             let st = self.st();
             let of = |k: &String| *k == who;
             let comes = st.comes.keys().any(|k| of(&k.0));
-            let ours = !st.searches.is_empty()
-                || st.wants.keys().any(|k| of(&k.0))
-                || st.lists.contains_key(&who);
+            // whom the owner wants something of, and not only somebody who may have found something
+            let waits = st.wants.keys().any(|k| of(&k.0)) || st.lists.contains_key(&who);
+            let ours = waits || !st.searches.is_empty();
             match what {
-                "F" if comes => (true, true),
-                "P" if ours => (false, true),
-                "P" if *self.sharing.borrow() => (false, false),
+                "F" if comes => (true, true, true),
+                "P" if ours => (false, true, waits),
+                "P" if *self.sharing.borrow() => (false, false, false),
                 // a file nobody waits for, a child in the tree, or nothing we know
                 _ => return self.send(cannot(&who)),
             }
         };
         let no = cannot(&who);
+        let Some(call) = Call::new(self, &who) else {
+            return self.send(no);
+        };
         let (no, busy) = (no.clone(), no);
-        let went = self.quick(async move {
+        let go = async move {
+            let _call = call;
             let go = async {
                 let mut link = me.dial(&who, at, ours).await?;
                 let hello = short(0, |o| {
@@ -261,7 +315,11 @@ impl Session {
                     let _ = me.meet(&who, at.ip(), link);
                 }
             }
-        });
+        };
+        let went = match waits {
+            true => self.owns(go),
+            false => self.quick(go),
+        };
         if !went {
             self.send(busy);
         }
@@ -288,6 +346,8 @@ impl Session {
             while let Some((code, b)) = read(&mut r, true, most, || p.beat()).await? {
                 if let Some(b) = b {
                     p.beat();
+                    // many wishes at once are no fault: the next is read when an answer before it is out
+                    let _ = p.unsent.acquire().await;
                     self.heard(&p, code, b).ok_or(NetErr::Protocol)?;
                 }
             }
@@ -342,21 +402,34 @@ impl Session {
                 }
             }
             9 => {
+                // the number stands inside, so whatever it is it costs the unpacking
+                if p.answered.lock().unwrap().len() >= ANSWERS {
+                    return None;
+                }
                 let b = unpack(&b, FOUND)?;
                 let (says, token, rows) = answer(&b, &p.name, KEEP)?;
                 // whoever answers in another's name is nobody
                 if says != p.name {
                     return None;
                 }
+                {
+                    let mut all = p.answered.lock().unwrap();
+                    if all.contains(&token) {
+                        return None;
+                    }
+                    all.push(token);
+                }
                 p.idle.store(IDLE_FOUND, Relaxed);
                 let open = self.st().searches.get(&token).cloned();
-                if let Some(open) = open {
-                    for r in rows {
-                        self.note_old(&r.file);
-                        if matches!(open.rows.push(r), Push::Full | Push::Closed) {
-                            open.full.send_replace(true);
-                            break;
-                        }
+                let Some(open) = open else {
+                    // too late for one that ended is no reason to cut what the owner waits for on this link
+                    return (p.busy.load(Relaxed) > 0).then_some(());
+                };
+                for r in rows {
+                    self.note_old(&r.file);
+                    if matches!(open.rows.push(r), Push::Full | Push::Closed) {
+                        open.full.send_replace(true);
+                        break;
                     }
                 }
             }
@@ -415,8 +488,10 @@ impl Session {
 
     /// Yes or no to a transfer that they offer.
     pub fn answer_turn(&self, p: &Arc<Person>, token: u32, yes: bool) {
+        let Some(room) = p.room() else { return };
         let p = p.clone();
-        self.quick(async move {
+        let says = async move {
+            let _room = room;
             let b = message(41, |o| {
                 o.num(token).flag(yes);
                 if !yes {
@@ -424,6 +499,41 @@ impl Session {
                 }
             });
             let _ = p.send(b).await;
-        });
+        };
+        match yes {
+            true => self.owns(says),
+            false => self.quick(says),
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether the link ends within `most`, while a small word comes on it each second.
+    async fn ends(p: &Person, most: Duration) -> bool {
+        let chats = async {
+            loop {
+                p.beat();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        tokio::select! {
+            _ = p.nothing_happens() => true,
+            _ = chats => unreachable!(),
+            _ = tokio::time::sleep(most) => false,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn small_talk_keeps_no_link() {
+        let p = Person::new("one", [8, 8, 4, 4].into(), None);
+        assert!(!ends(&p, OLDEST - SOON).await);
+        // not while something is waited for on it
+        let busy = p.busy();
+        assert!(!ends(&p, OLDEST).await);
+        drop(busy);
+        assert!(ends(&p, Duration::from_secs(1)).await);
     }
 }
