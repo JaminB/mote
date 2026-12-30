@@ -52,6 +52,7 @@ fn load_by(data: &Path, f: &Facts, marked: std::io::Result<()>) -> Loaded {
     }
     let Loaded { mut who, up, .. } = read(data, f);
     who.forget();
+    let up = up.without_numbers();
     let gone = forget(data, f.id, &with(who.file(false), &up));
     let note = "networks: a login that was forgotten is still in its file; it is not used";
     Loaded {

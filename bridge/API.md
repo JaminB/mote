@@ -1401,7 +1401,7 @@ A name that Windows keeps for a device gets a `-`: `CON-`. Names of what is gone
 - A search is answered with at most 100 songs, 5 times a second, and not under 3 characters.
 - A file that somebody fetches is not evicted, and a move to the keep directory waits for it; so does the cache's own cleaning. Only when the cache is over its limit, nothing else can go and its disk has under 2 GiB free, it is cut and goes.
 - It is cut, and whoever waits is refused, before the route answers: when a file, an item or an artist is left out, an item is no music any more, a tracker off the public list becomes known, the owner deletes the file or moves it back into the cache, `share` or the network is turned off. When the gate closes, at once.
-- `uploads` in a network's state is `{ "now", "waiting", "slots", "limit" }`, numbers. `today` and `week` count whole songs and people, by the day in UTC, a week from Monday; only these numbers are stored, so after a restart a person counts again. `as` is the name others see.
+- `uploads` in a network's state is `{ "now", "waiting", "slots", "limit" }`, numbers. `today` and `week` count whole songs and people, by the day in UTC, a week from Monday; only these numbers are stored, so after a restart a person counts again. To forget the login takes them away too. `as` is the name others see.
 
 Known limits. A pasted magnet with a tracker counts as complete, and one with `x.mote=all` and none as having none, whoever wrote it: one copied out of a Mote before 0.11 may lack a tracker without saying so. And when `net-names.json` was damaged, an artist who was left out is only known by the name it had then: under a corrected name their songs are shared again.
 

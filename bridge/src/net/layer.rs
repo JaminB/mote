@@ -965,13 +965,18 @@ impl Net {
                 return true;
             };
             let _one = me.one[n].settings.lock().unwrap();
-            // of a file that could not be read only the times are wanted, and it goes in any case
+            // of a file that could not be read only the times and the settings are wanted, and it goes in any case
             let unread = std::mem::take(&mut me.st().nets[n].unread);
-            let mut was = match unread {
-                true => super::settings::read(d, me.facts(n)).who,
-                false => Who::default(),
+            let (mut was, up) = match unread {
+                true => {
+                    let was = super::settings::read(d, me.facts(n));
+                    (was.who, was.up)
+                }
+                false => Default::default(),
             };
             was.forget();
+            me.sends.join(n, up);
+            me.sends.forget(n);
             let what = {
                 let mut st = me.st();
                 let who = &mut st.nets[n].who;

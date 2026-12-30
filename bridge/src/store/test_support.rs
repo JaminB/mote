@@ -27,6 +27,12 @@ pub(super) fn entry(files: Vec<FileEntry>) -> TorrentEntry {
     }
 }
 
+/// Would the cache leave this torrent alone, whatever its limit?
+#[cfg(feature = "networks")]
+pub(crate) fn test_pinned(app: &App, hx: &str) -> bool {
+    cache_rows(app).iter().any(|r| r.hx == hx && r.pinned)
+}
+
 /// A real librqbit session for the tests below: no DHT, no discovery, its list and resume files
 /// in `<d>/.session`, as the bridge keeps them. `init`: how many torrents may check at once
 /// (librqbit's default is 3; 0 keeps every one checking).

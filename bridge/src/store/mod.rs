@@ -1559,7 +1559,11 @@ pub(super) fn not_sent<'a>(app: &'a App, hx: &str) -> crate::net::send::Shut<'a>
     app.net.shut(hx)
 }
 #[cfg(not(feature = "networks"))]
-pub(super) fn not_sent(_: &App, _: &str) {}
+pub(super) struct Nobody;
+#[cfg(not(feature = "networks"))]
+pub(super) fn not_sent(_: &App, _: &str) -> Nobody {
+    Nobody
+}
 
 /// It is known now that a file may not be shared, before whoever said so is answered.
 #[cfg(feature = "networks")]
@@ -2131,7 +2135,7 @@ pub async fn tick(app: &App) {
 }
 
 /// One loaded torrent, as the cache's order sees it.
-pub(crate) struct Row {
+pub(super) struct Row {
     pub id: Id20,
     pub hx: String,
     pub bytes: u64,
@@ -2144,7 +2148,7 @@ pub(crate) struct Row {
 }
 
 /// Every loaded torrent, and every item of a network. What a request made warm pins nothing (`cache::unasked`).
-pub(crate) fn cache_rows(app: &App) -> Vec<Row> {
+pub(super) fn cache_rows(app: &App) -> Vec<Row> {
     let alive = page_alive(app);
     let asked = asked::now_asked(app);
     let all: Vec<Handle> = app
@@ -3288,7 +3292,7 @@ mod tests {
                 ),
                 (
                     "pubasyncfntick(",
-                    "ifapp.store.saves.begun(id){continue;}drop_from_session(app,id).await;",
+                    "ifapp.store.saves.begun(id){continue;}let_shut=not_sent(app,&hex(id));drop_from_session(app,id).await;",
                 ),
                 (
                     "pub(super)fncache_rows(",

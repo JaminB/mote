@@ -147,6 +147,15 @@ impl Up {
         one().unwrap_or_default()
     }
 
+    /// Without what went out: only what the owner set.
+    pub fn without_numbers(self) -> Up {
+        Up {
+            slots: self.slots,
+            limit: self.limit,
+            ..Up::default()
+        }
+    }
+
     /// Another day may have begun. -> did one, and did a week?
     fn roll(&mut self, unix: u64) -> (bool, bool) {
         let (day, week) = (unix / 86_400, |d: u64| (d + 3) / 7);
@@ -418,6 +427,14 @@ impl Sends {
         if *up == Up::default() {
             *up = was;
         }
+    }
+
+    /// With the login the numbers go too.
+    pub fn forget(&self, n: usize) {
+        let of = &mut self.line().of[n];
+        of.up = of.up.without_numbers();
+        of.seen = Default::default();
+        of.unsaved = None;
     }
 
     /// `ok`: the numbers are in the file now.

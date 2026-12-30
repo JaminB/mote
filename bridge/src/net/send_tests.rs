@@ -672,6 +672,13 @@ async fn how_much_went_out_is_kept_as_numbers_and_never_who() {
     assert_eq!(v["week"], json!({ "songs": 4, "people": 2 }));
     let up = again.json()["networks"][0]["uploads"].clone();
     assert_eq!((&up["slots"], &up["limit"]), (&json!(4), &json!(1 << 20)));
+    // with the login the numbers go, and the owner's settings stay
+    again.forget_account(0).await.unwrap();
+    let v = again.uploads(0);
+    assert_eq!(v["week"], json!({ "songs": 0, "people": 0 }));
+    let third = super::tests::bridge(&o.k.fake, &o.k.gate, &o.k.dir, true);
+    assert_eq!(third.uploads(0)["week"], v["week"]);
+    assert_eq!(third.json()["networks"][0]["uploads"]["slots"], 4);
 }
 
 #[test]

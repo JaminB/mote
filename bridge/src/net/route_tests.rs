@@ -1561,10 +1561,7 @@ async fn others_fetch_a_torrents_song_and_learn_nothing_else_of_it() {
         until("on its way", || f.given(id).bytes.len() == 100_000).await;
         id
     };
-    let pinned = || {
-        let rows = crate::store::cache_rows(&b.app);
-        rows.iter().find(|r| r.hx == h).unwrap().pinned
-    };
+    let pinned = || crate::store::test_support::test_pinned(&b.app, &h);
     let cut = async |id: u64| {
         f.takes.send_replace(usize::MAX);
         tokio::time::sleep(Duration::from_millis(300)).await;
