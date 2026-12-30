@@ -152,3 +152,26 @@ describe('panelModel', () => {
     expect(panelModel(s).groups[0].name).toBe(H2.slice(0, 12))
   })
 })
+
+describe('files from a network', () => {
+  const net = (o = {}) => item({ net: 'example', files: [file({ path: 'A/01 Song.flac', why: 'warm', down: 0, eta: null, ...o })] })
+  const text = (o, extra) => panelModel(checkSnapshot(snap({ items: [net(o)] })), extra).groups[0].files[0].text
+  it('are taken with their own states, which a torrent has not', () => {
+    expect(checkSnapshot(snap({ items: [net({ status: 'queued', place: 7 })] })).items[0]).toMatchObject({ net: 'example', files: [{ place: 7 }] })
+    expect(checkSnapshot(snap({ items: [item({ files: [file({ status: 'queued' })] })] }))).toBeNull()
+    expect(checkSnapshot(snap({ items: [net({ status: 'failed', why: 'offline', place: -1 })] })).items[0].files[0].place).toBeNull()
+  })
+  it.each([
+    [{ status: 'queued', place: 1 }, 'in line, 1st'], [{ status: 'queued', place: 12 }, 'in line, 12th'], [{ status: 'queued' }, 'in line'],
+    [{ status: 'asking' }, 'asking…'], [{ status: 'paused' }, 'paused'], [{ status: 'waiting' }, /^waiting · 41%/], [{ status: 'stopped' }, /^stopped · 41%/],
+    [{ status: 'fetching' }, /^arriving · 41% · [^·]+$/], [{ status: 'fetching', down: 1200000, eta: 63 }, /^arriving · .*\/s · /],
+    [{ status: 'failed', why: 'offline' }, 'Whoever has it is not there now. Mote tries again later.'], [{ status: 'failed', why: 'gone' }, 'It is not there any more.'],
+    [{ status: 'failed', why: 'something new' }, 'It could not be fetched. Mote tries again later.'], [{ status: 'failed', why: 'toString' }, 'It could not be fetched. Mote tries again later.']
+  ])('%o', (o, want) => expect(text(o)).toEqual(want instanceof RegExp ? expect.stringMatching(want) : want))
+  it('name the network only when told to, and say that all is stopped', () => {
+    const m = panelModel(checkSnapshot(snap({ items: [net()] })), { netName: () => 'Example' })
+    expect(m.groups[0].line).toBe('from networks · Example')
+    expect(panelModel(checkSnapshot(snap({ items: [net()] }))).groups[0].line).toBe('from networks')
+    expect(text({ status: 'fetching' }, { closed: { word: 'proxy gone' } })).toContain('proxy gone')
+  })
+})

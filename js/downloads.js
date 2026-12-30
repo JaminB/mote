@@ -3,6 +3,7 @@
 // stream as `_dl`; this checks it and turns it into rows. Pure: no DOM, so it is unit-tested.
 import { fmtSpeed } from './format.js'
 import { peersOf, peersText } from './stages.js'
+import { NET_ID } from './netitem.js'
 
 export const SNAPSHOT_LIMITS = { files: 50, name: 1000, path: 4096 }
 /** Torrents the panel draws. The rest are counted; pausing and "stop all" still know them. */
@@ -10,16 +11,34 @@ export const MAX_GROUPS = 1000
 const STATES = new Set(['live', 'paused', 'checking', 'resolving', 'error'])
 const WHYS = new Set(['watching', 'keep', 'warm', 'peek'])
 const STATUSES = new Set(['fetching', 'paused', 'waiting'])
+// a file from a network (an item with `net`) has these too, and `place` in a line, and may say why it failed
+const NET_STATUSES = new Set([...STATUSES, 'queued', 'asking', 'stopped', 'failed'])
+export const NET_WHYS = {
+  offline: 'whoever has it is not there now',
+  refused: 'it is not given to you now',
+  full: 'their line is full',
+  gone: 'it is not there any more',
+  unreachable: 'whoever has it cannot be reached',
+  changed: 'it was not what the list said',
+  slow: 'no answer for a while',
+  cut: 'the connection was cut',
+  limit: 'too much was asked of them for now',
+  disk: 'no room on this disk'
+}
+// after these Mote does not ask again by itself
+const NET_ENDED = new Set(['refused', 'gone', 'changed', 'disk'])
 const HASH = /^[0-9a-f]{40}$/
 
 const num = v => typeof v === 'number' && isFinite(v) && v >= 0
 const str = (v, max) => typeof v === 'string' && v.length <= max
 
-function checkFile (f) {
+function checkFile (f, net) {
   if (!f || typeof f !== 'object') return null
   if (!Number.isInteger(f.index) || f.index < 0 || !str(f.path, SNAPSHOT_LIMITS.path) || !num(f.length) || !num(f.have)) return null
-  if (!WHYS.has(f.why) || !STATUSES.has(f.status) || !num(f.down) || !(f.eta == null || num(f.eta))) return null
-  return { index: f.index, path: f.path, length: f.length, have: Math.min(f.have, f.length), why: f.why, mode: String(f.mode || ''), status: f.status, down: f.down, eta: f.eta ?? null }
+  // a failed file of a network says why in `why`
+  const known = WHYS.has(f.why) || (net && f.status === 'failed' && typeof f.why === 'string')
+  if (!known || !(net ? NET_STATUSES : STATUSES).has(f.status) || !num(f.down) || !(f.eta == null || num(f.eta))) return null
+  return { index: f.index, path: f.path, length: f.length, have: Math.min(f.have, f.length), why: f.why, mode: String(f.mode || ''), status: f.status, down: f.down, eta: f.eta ?? null, ...(net && { place: Number.isSafeInteger(f.place) && f.place >= 0 ? f.place : null }) }
 }
 
 function checkItem (it) {
@@ -29,11 +48,12 @@ function checkItem (it) {
     return { infoHash: it.infoHash, name: it.name, state: 'resolving', since: it.since, background: it.background === true, files: [] }
   }
   if (!Array.isArray(it.files) || it.files.length > SNAPSHOT_LIMITS.files) return null
-  const files = it.files.map(checkFile)
+  const net = typeof it.net === 'string' && NET_ID.test(it.net) ? it.net : null
+  const files = it.files.map(f => checkFile(f, net))
   if (files.some(f => !f)) return null
   for (const k of ['peers', 'down', 'up', 'have', 'length', 'more']) if (!num(it[k])) return null
   if (!(it.eta == null || num(it.eta))) return null
-  return { infoHash: it.infoHash, name: it.name, state: it.state, peers: it.peers, down: it.down, up: it.up, have: it.have, length: it.length, eta: it.eta ?? null, more: it.more, files }
+  return { infoHash: it.infoHash, name: it.name, state: it.state, peers: it.peers, down: it.down, up: it.up, have: it.have, length: it.length, eta: it.eta ?? null, more: it.more, files, ...(net && { net }) }
 }
 
 /**
@@ -105,7 +125,25 @@ export function actionOf (key) {
 
 const nameOf = p => p.split('/').pop() || p
 
-function groupOf (it, title, motes, stopped, asked) {
+const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th')
+
+// "arriving", "in line" or the reason, for a file from a network
+function netFileText (f, stopped) {
+  const got = `${pct(f.have, f.length)}% · ${ofBytes(f.have, f.length)}`
+  if (f.status === 'paused') return 'paused'
+  if (stopped || f.status === 'stopped') return `stopped · ${got}${stopped ? ' · ' + stopped : ''}`
+  if (f.status === 'failed') {
+    const why = Object.hasOwn(NET_WHYS, f.why) ? NET_WHYS[f.why] : 'it could not be fetched'
+    return `${why[0].toUpperCase()}${why.slice(1)}.${NET_ENDED.has(f.why) ? '' : ' Mote tries again later.'}`
+  }
+  if (f.status === 'queued') return f.place == null ? 'in line' : `in line, ${ordinal(f.place)}`
+  if (f.status === 'asking') return 'asking…'
+  if (f.status === 'waiting') return `waiting · ${got}`
+  const e = f.down > 0 ? etaWords(f.eta) : ''
+  return ['arriving', got, f.down > 0 ? fmtSpeed(f.down) : '', e].filter(Boolean).join(' · ')
+}
+
+function groupOf (it, title, motes, stopped, asked, netName) {
   const name = it.name || title?.(it.infoHash) || it.infoHash.slice(0, 12)
   if (it.state === 'resolving') {
     return { key: 't:' + it.infoHash, hash: it.infoHash, name, line: `${asked ? asked + ' · ' : ''}${whyWord('metadata')} · ${stopped || it.since + ' s'}`, action: null, label: '', more: '', files: [] }
@@ -116,8 +154,8 @@ function groupOf (it, title, motes, stopped, asked) {
       key: `f:${it.infoHash}:${f.index}`,
       idx: f.index,
       name: nameOf(f.path),
-      why: whyWord(f.why),
-      text: fileText(f, stopped),
+      why: it.net ? '' : whyWord(f.why), // a network's file says where it stands instead
+      text: it.net ? netFileText(f, stopped) : fileText(f, stopped),
       fraction: f.length ? f.have / f.length : 1,
       action: op && actionKey(op, it.infoHash, f.index),
       label: op || ''
@@ -128,7 +166,7 @@ function groupOf (it, title, motes, stopped, asked) {
   // the peers as everywhere else on the page: your other Mote is not a stranger (stages.js peersOf)
   const m = motes?.(it.infoHash) || null
   const p = peersOf(it.peers, m?.fromMotes, m?.giving)
-  const line = [fmtSpeed(it.down) + ' down', fmtSpeed(it.up) + ' up', peersText(p.peers, p.mote ? (m.name || '') : null)]
+  const line = it.net ? [['from networks', netName?.(it.net)].filter(Boolean).join(' · ')] : [fmtSpeed(it.down) + ' down', fmtSpeed(it.up) + ' up', peersText(p.peers, p.mote ? (m.name || '') : null)]
   if (it.state !== 'live') line.push(it.state)
   if (stopped) line.splice(0, line.length, stopped) // nothing goes in or out, and that is not for want of peers
   if (asked) line.unshift(asked)
@@ -150,11 +188,11 @@ function groupOf (it, title, motes, stopped, asked) {
  * (stages.js moteWatch), name (remotes.js lenderName) } or null: one of your other Motes is not counted
  * as a peer, and is named while it gives pieces. closed: why the bridge lets no torrent out at all ({ word, text, own: the owner
  * stopped it }, gate.js closedNow) or null: pause and resume of a file stay, and none of them lifts it.
- * asked(hash): whom it is fetched for (wants.js forWhom), or ''.
+ * asked(hash): whom it is fetched for (wants.js forWhom), or ''. netName(id): a network's name, said only while there are several.
  */
-export function panelModel (snap, { title, motes, closed = null, asked } = {}) {
+export function panelModel (snap, { title, motes, closed = null, asked, netName } = {}) {
   if (!snap) return null
-  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title, motes, closed?.word, asked?.(it.infoHash)))
+  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title, motes, closed?.word, asked?.(it.infoHash), netName))
   const fetching = snap.items.some(it => it.state === 'resolving' || it.files.some(f => f.status !== 'paused' && f.why !== 'peek'))
   const rest = snap.items.length - groups.length
   return {
