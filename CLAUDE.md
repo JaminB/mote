@@ -488,7 +488,7 @@ sw.js           the one service worker: importScripts WebTorrent's sw.min.js (st
 js/swpolicy.js  the worker's decisions: which requests it handles, cache or network, what to store (tested;
                 a classic script and an ES module at once, see its header)
 js/pwa.js       installed app: install offer, update notice, launch entries (tested)
-js/codec.js     magnet parsing + share-link codec            (tested)
+js/codec.js     magnet parsing + share-link codec, and the content link: a magnet whose hash carries a mark (test/mark-vectors.json), what a magnet coming in is (tested)
 js/infer.js     media metadata from file paths                (tested)
 js/books.js     audiobooks: which audio is a book, author/series from names, one timeline over all
                 its files, chapters, progress, why a book may be filed wrongly (UNSURE) (tested)

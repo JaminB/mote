@@ -1,0 +1,152 @@
+{
+  "about": "The mark of a content link (js/codec.js, and the bridge). made: marked(bytes) is says, and make gives bytes. refused: marked(bytes) is null.",
+  "key": "9a63e10979ce8d8adfe999de4911d512daec6268aecfbaeb6dd6946d368d0076",
+  "made": [
+    {
+      "name": "a song with its sum",
+      "make": {
+        "kind": "music",
+        "several": false,
+        "quality": 3,
+        "sum": "b3c5ec9d831450e1373d84cd4959538920ffc7a4ba98495b5cd859436dd27563",
+        "words": "Nadia Quell - Low Tide.flac",
+        "size": 31234567
+      },
+      "bytes": "b3c5ec9d831450e1373d84cd495953992bb3b332",
+      "says": {
+        "kind": "music",
+        "several": false,
+        "sum": "b3c5ec9d831450e1373d84cd495953",
+        "quality": 3
+      }
+    },
+    {
+      "name": "an album with its set value",
+      "make": {
+        "kind": "music",
+        "several": true,
+        "quality": 4,
+        "sum": "26d834da5185e5941060bc0c8cc3cacabae4621ee65ad0f750a60b495993317b",
+        "words": "Nadia Quell - Harbour Lights",
+        "size": 412345678
+      },
+      "bytes": "26d834da5185e5941060bc0c8cc3ca077f1d3000",
+      "says": {
+        "kind": "music",
+        "several": true,
+        "sum": "26d834da5185e5941060bc0c8cc3ca",
+        "quality": 4
+      }
+    },
+    {
+      "name": "a film not whole yet",
+      "make": {
+        "kind": "film",
+        "several": false,
+        "quality": 2,
+        "sum": null,
+        "words": "The Paper Lantern.mkv",
+        "size": 2147483648
+      },
+      "bytes": "66ae19c63f871f972968816178c5454295c26834",
+      "says": {
+        "kind": "film",
+        "several": false,
+        "sum": null,
+        "quality": 2
+      }
+    },
+    {
+      "name": "a book, quality not stated",
+      "make": {
+        "kind": "book",
+        "several": false,
+        "quality": 0,
+        "sum": "b3c5ec9d831450e1373d84cd4959538920ffc7a4ba98495b5cd859436dd27563",
+        "words": "Ilse Varga - The Orchard.epub",
+        "size": 812345
+      },
+      "bytes": "b3c5ec9d831450e1373d84cd495953abb400dbcc",
+      "says": {
+        "kind": "book",
+        "several": false,
+        "sum": "b3c5ec9d831450e1373d84cd495953",
+        "quality": 0
+      }
+    },
+    {
+      "name": "words beyond ASCII, no size",
+      "make": {
+        "kind": "music",
+        "several": false,
+        "quality": 1,
+        "sum": null,
+        "words": "Zoë Ærø - 波.mp3",
+        "size": 0
+      },
+      "bytes": "5c8dd0c2180627d7c134710984ede923b76efd69",
+      "says": {
+        "kind": "music",
+        "several": false,
+        "sum": null,
+        "quality": 1
+      }
+    },
+    {
+      "name": "several books, not whole",
+      "make": {
+        "kind": "book",
+        "several": true,
+        "quality": 0,
+        "sum": null,
+        "words": "Ilse Varga - Orchard Tales",
+        "size": 9000
+      },
+      "bytes": "31ac310cc3e95d0b31b366d9e60a8ccd992ff2de",
+      "says": {
+        "kind": "book",
+        "several": true,
+        "sum": null,
+        "quality": 0
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "kind 0",
+      "bytes": "b3c5ec9d831450e1373d84cd495953a8bc75e6e3"
+    },
+    {
+      "name": "quality 5",
+      "bytes": "b3c5ec9d831450e1373d84cd495953f92b8ece2a"
+    },
+    {
+      "name": "quality 6",
+      "bytes": "b3c5ec9d831450e1373d84cd495953c98601b0ce"
+    },
+    {
+      "name": "quality 7",
+      "bytes": "b3c5ec9d831450e1373d84cd495953d989c5bbe5"
+    },
+    {
+      "name": "bit 7 set",
+      "bytes": "b3c5ec9d831450e1373d84cd495953293bd47f1e"
+    },
+    {
+      "name": "one bit of the sum",
+      "bytes": "bbc5ec9d831450e1373d84cd495953992bb3b332"
+    },
+    {
+      "name": "one bit of the masked byte",
+      "bytes": "b3c5ec9d831450e1373d84cd495953982bb3b332"
+    },
+    {
+      "name": "one bit of the tag",
+      "bytes": "b3c5ec9d831450e1373d84cd495953992bb3b3b2"
+    },
+    {
+      "name": "an info-hash of a torrent",
+      "bytes": "08ada5a7a6183aae1e09d831df6748d566095a10"
+    }
+  ]
+}
