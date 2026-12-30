@@ -650,7 +650,10 @@ async fn a_file_that_could_not_be_read_is_read_before_anything_is_written() {
     k.net.turn(0, true);
     k.state("ready").await;
     assert_eq!(hellos(&k), [("example-name".into(), PASS.into())]);
-    assert_eq!((file(&k), &now(&k)["share"]["saved"]), (was, &json!(true)));
+    let mut then = was.clone();
+    // the kit says that it is searched
+    then["search"] = json!(true);
+    assert_eq!((file(&k), &now(&k)["share"]["saved"]), (then, &json!(true)));
     assert_eq!(k.net.show_password(0).as_deref(), Ok(PASS));
 
     // forgotten while it cannot be read: that is wanted, so it goes
