@@ -558,7 +558,7 @@ js/netpicture.js  the picture of that search: who answered, around this Mote, fe
                 round one while a song loads. Numbers in, positions out, draw() on a 2d context; its words (tested)
 js/netpicture-view.js  the band's elements, pointing by pointer, keyboard and remote; app.js draws frames only while something moves (tested)
 js/netwait.js   a network's song whose bytes are not here: in line, asked, refused, gone, stopped, in words; the player never takes that
-                for a format it cannot play (tested)
+                for a format it cannot play; which song goes on while one in turn waits (`holdOver`) (tested)
 js/netsearch-view.js  draws it: the "from networks" section of the search and the page of an album or song, names as text (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,
                 net rows; over given functions, so tested with `test/network-bridge.js`, a scripted stand-in of the bridge's layer (tested)

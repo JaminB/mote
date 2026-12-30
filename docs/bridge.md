@@ -157,9 +157,9 @@ While a song from a person loads, a small round picture of the same takes the pl
 
 ### When a song has to wait
 
-A person may let you wait in a line. The player then says where you stand, such as **In line at** the person's name, and plays by itself as soon as the song begins to arrive. When it cannot be had, one sentence says why: the person is not there, refused it or does not have it any more, the network is off or you are not signed in, or networks are stopped. **try again** is there where it can help.
+A person may let you wait in a line. The player then says **in line**, with your place and the person's name, and plays by itself as soon as the song begins to arrive. When it cannot be had, one sentence says why: the person is not there, refused it or does not have it any more, the network is off or you are not signed in, or networks are stopped. **try again** is there where it can help.
 
-In a queue, a song that waits holds the queue: press next to skip it.
+In an album, a queue or a playlist, a song whose turn comes and has to wait does not hold up the rest: when a later one can start, that one plays, and the waiting one plays once, as soon as the song then running ends and it is here. The list keeps its order. A song you press yourself is waited for. One that cannot be had is passed over, with its sentence.
 
 ### On without a sign-in
 

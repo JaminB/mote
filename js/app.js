@@ -51,7 +51,7 @@ import { createNetSearch, FIND_TEXT } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
 import { newNet, geometry, resize as resizeNet, begin as beginNet, answer as answerNet, fetched as fetchedNet, outRead, setState as setNet, moving as netMoving, draw as drawNet, fetchesOf, checkUploads, uploadsDue, loaderWords, FRAME_MS as NET_FRAME_MS } from './netpicture.js'
 import { netBand, fillAround } from './netpicture-view.js'
-import { netWait, PROBE_MS } from './netwait.js'
+import { netWait, holdOver, PROBE_MS } from './netwait.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
@@ -5456,11 +5456,10 @@ function netGo (p) {
     audio.playbackRate = p.speed || audio.playbackRate
     if (!p.hold) audio.play().catch(() => {})
   }
-  if (PEERS.open?.auto) shutPeers()
 }
 async function netTick () {
   const p = S.play
-  if (!p?.wait) return
+  if (!p?.wait || S.opening) return
   if (songWhole(p.hash, p.idx)) return netGo(p)
   if (SONGW.busy || Date.now() < SONGW.at) return
   SONGW.busy = true
@@ -5470,9 +5469,71 @@ async function netTick () {
   if (S.play !== p || !p.wait) return
   Object.assign(SONGW, { probe: r, key: key(p.hash, p.idx), at: Date.now() + Math.max(PROBE_MS, (r?.retry || 0) * 1000) })
   if (r?.ok) netGo(p)
+  else if (r) passOn(p)
   drawState()
 }
 setInterval(netTick, 500)
+/* A song whose turn came by itself, or by next, does not hold up the others: netwait.js holdOver decides. S.owed: the
+   songs passed over that still wait, each played once, as soon as the one then running ends and it is ready; S.dead:
+   those that are not to be had, so that a list that repeats comes to an end; S.turn: why the song asked for now was
+   chosen. A press begins all of it anew. */
+S.owed = []; S.dead = new Set(); S.turn = null
+function howItStands (s) {
+  if (!netSong(s.h) || songWhole(s.h, s.i)) return S.dead.has(key(s.h, s.i)) ? 'dead' : 'ready'
+  const row = dlRow(s.h, s.i)
+  const w = netWait({ row })
+  if (S.dead.has(key(s.h, s.i)) || (w?.kind === 'failed' && !w.retry)) return 'dead'
+  return row?.status === 'fetching' && row.have > 0 ? 'ready' : 'wait'
+}
+// the songs that would follow, each with the order and queue as they would be then
+function followers (now) {
+  const out = []; const seen = new Set([key(now.h, now.i), ...S.owed.map(s => key(s.h, s.i))])
+  const { songs } = standsAt(now.order, true)
+  const has = reachIn(now.order, true)
+  let order = now.order; let queue = S.queue
+  for (let n = songs.length + queue.length; n > 0; n--) {
+    const to = PO.next(songs, order, modes(), has, queue)
+    if (!to?.song || seen.has(key(to.song.h, to.song.i))) break
+    seen.add(key(to.song.h, to.song.i))
+    out.push(to)
+    order = to.order; queue = to.queue
+  }
+  return out
+}
+const songName = s => lib.get(s.h)?.files?.[s.i]?.m?.title || 'The song'
+function passOn (p) {
+  if (!p.turn || p.at != null || p.hold) return
+  const wait = songWait(p.hash, p.idx)
+  if (!wait) return
+  const dead = (wait.kind === 'failed' && !wait.retry) || wait.kind === 'gone'
+  if (!dead && !['line', 'asking', 'signin', 'failed'].includes(wait.kind)) return
+  if (dead) S.dead.add(key(p.hash, p.idx))
+  const now = songNow()
+  if (!now) return
+  const later = followers(now)
+  const way = holdOver(dead ? 'dead' : 'wait', later.map(t => howItStands(t.song)))
+  if (!way) return
+  const to = later[way.go]
+  const why = p.turn
+  p.turn = null // once: the next one is still opening
+  if (dead) toast(`${songName(now)}: ${wait.detail}`)
+  else toast(`${songName(now)} is in line and plays when it is here.`)
+  S.owed.push(...(dead ? [] : [now.order.now]), ...way.owe.map(n => later[n].song))
+  S.owed = S.owed.filter(s => !sameSong(s, to.song))
+  S.queue = to.queue
+  S.turn = { key: key(to.song.h, to.song.i), why }
+  S.start.set(key(to.song.h, to.song.i), 0)
+  // what was passed over was not played: previous goes to what was
+  openFile(to.song.h, to.song.i, { ...to.order, back: now.order.back })
+}
+/** The song that was passed over and is due now, as a step of the order; with none ready and nothing else to follow, the first of them. */
+function owedStep (now, to) {
+  S.owed = S.owed.filter(s => howItStands(s) !== 'dead')
+  const due = S.owed.find(s => howItStands(s) === 'ready') || (to?.song ? null : S.owed[0])
+  if (!due) return to
+  return { song: due, fresh: true, gone: 0, queue: S.queue, order: { ...now.order, now: due, back: [...now.order.back, now.order.now] } }
+}
+
 /** The element failed on a song that is not whole: the bridge's answer says whether it is the file's fault. */
 async function netFailed (p) {
   if (p.asked) return
@@ -5795,19 +5856,15 @@ function dockPeers () {
   const v = DS.peersIcon(f, Date.now())
   drawPeersBtn(DS.peers, { shown: v.shown || !!S.play?.wait, coming: v.coming && theater.hidden }, f.whole, PEERS.open?.btn === DS.peers)
 }
-// auto: opened by itself while a song of a network is waited for; it goes when the song comes, and Back is not for it
-function togglePeers (btn, film, auto = false) {
-  if (PEERS.open) {
-    if (PEERS.open.auto && S.play) S.play.quiet = true // closed by hand: not opened again for this song
-    return shutPeers()
-  }
-  const p = PEERS.open = { btn, film, auto, key: '', src: null, swarm: null, side: 0, head: h('p', { class: 'ph' }), detail: h('p', { class: 'pd' }) }
+function togglePeers (btn, film) {
+  if (PEERS.open) return shutPeers()
+  const p = PEERS.open = { btn, film, key: '', src: null, swarm: null, side: 0, head: h('p', { class: 'ph' }), detail: h('p', { class: 'pd' }) }
   p.again = h('button', { class: 'link', type: 'button', hidden: true, onclick: tryAgain }, 'try again')
   p.el = h('div', { class: 'peersp', id: 'peers-panel', role: 'group', 'aria-label': 'Peers' }, p.head, p.detail, p.again)
   document.body.append(p.el)
   btn.setAttribute('aria-expanded', 'true'); btn.setAttribute('aria-controls', 'peers-panel')
   // where the page under it cannot be used beside it, Back closes the panel, not what lies under it
-  if (!auto && (film || dock.classList.contains('full') || innerWidth <= 640)) LAYERS.open(shutPeers)
+  if (film || dock.classList.contains('full') || innerWidth <= 640) LAYERS.open(shutPeers)
   p.timer = setInterval(tickPeers, 250)
   tickPeers()
   restSoon()
@@ -7018,7 +7075,6 @@ function drawState () {
   const facts = dockFacts()
   const r = dockState(facts)
   DS.again.hidden = !facts.net?.retry
-  if (NETWORKS_OFFERED && S.play?.wait && !S.play.quiet && !PEERS.open && !S.opening && !DS.peers.hidden && theater.hidden) togglePeers(DS.peers, false, true)
   if (r.busy && !DS.busy) DS.recvAt = Date.now() // a stall is counted from when the wait began
   const turned = r.busy !== DS.busy
   DS.busy = r.busy
@@ -7449,6 +7505,10 @@ async function playAudio (t, idx, opening = null) {
   const sk = key(hash, idx)
   const hold = S.hold.delete(sk) || !!opening?.held || ask <= restedAt
   S.play.hold = hold
+  const turn = S.turn?.key === sk ? S.turn.why : null
+  S.turn = null
+  if (!turn) { S.owed = []; S.dead.clear() } // the owner's own press: nothing of the list before is owed
+  S.play.turn = turn === 'end' || turn === 'next' ? turn : null // else it was chosen, and is waited for
   // a format no browser decodes is converted at once, rather than after a failed first attempt
   const convert = convertFirst(f.path, type => audio.canPlayType(type))
   const wait = !taken && netSong(hash) && !songWhole(hash, idx)
@@ -7859,7 +7919,12 @@ const inReach = ({ h: hh, i, q }, revive = true, alone = false) => {
 const reachIn = (order, alone) => order.ctx.startsWith(LIST_CTX) ? s => inReach({ ...s, q: true }, !!s.q, alone) : s => inReach(s, true, alone)
 // the songs of an order, without the files nobody chose when it goes on alone
 const standsAt = (at, alone) => { const s = songsFor(at); return alone ? { ...s, songs: PO.byItself(s.songs, s.order, x => chosenNet(x.h, x.i)) } : s }
-const songStep = (why, now, alone = why === 'end') => PO.step(why, {
+function songStep (why, now, alone = why === 'end') {
+  const to = plainStep(why, now, alone)
+  if (!S.owed.length || why === 'previous' || to?.again || (why === 'end' && now.loading)) return to
+  return owedStep(now, to)
+}
+const plainStep = (why, now, alone) => PO.step(why, {
   ...standsAt(now.order, alone),
   queue: S.queue,
   modes: modes(),
@@ -7891,7 +7956,7 @@ function readyNext () {
   if (!to) return decks.drop()
   const t = S.live.get(to.h)
   const f = t?.ready && t.files[to.i]
-  if (f && !convertFirst(f.path, type => audio.canPlayType(type))) decks.load(to, f.streamURL, duration => startAt({ start: to.fresh ? 0 : null, saved: lib.get(to.h)?.pos?.[to.i]?.[0], duration })); else decks.drop()
+  if (f && !(netSong(to.h) && !songWhole(to.h, to.i)) && !convertFirst(f.path, type => audio.canPlayType(type))) decks.load(to, f.streamURL, duration => startAt({ start: to.fresh ? 0 : null, saved: lib.get(to.h)?.pos?.[to.i]?.[0], duration })); else decks.drop()
   if (ahead(S.play, to, t)) openEarly(to.h) // its torrent is not open yet: what the end of this song would do
 }
 // One that fails is let go of without a word: at the song's turn it is opened anew, and that says what is wrong.
@@ -7948,6 +8013,8 @@ function stepSong (why, now, alone) {
   if (to.again && S.kept) { setOrder(to.order); S.kept.from = 0; if (to.play) playKept(); else renderDock(); return } // nothing in the element to start again
   if (to.again) { setOrder(to.order); drawModes(); markNowPlaying(); audio.currentTime = 0; if (to.play) playElement(); return }
   if (to.fresh) S.start.set(key(to.song.h, to.song.i), 0)
+  S.owed = S.owed.filter(s => !sameSong(s, to.song)) // once
+  S.turn = { key: key(to.song.h, to.song.i), why: why === 'previous' ? 'back' : why }
   if (why !== 'end' && !alone) started(to.song.h, to.song.i)
   openFile(to.song.h, to.song.i, to.order)
 }

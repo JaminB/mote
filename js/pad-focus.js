@@ -37,6 +37,7 @@ export const PAD_TARGETS = [
   '#dock.full .ctl > .tp',
   '#dock.full .chap',
   '#dock.full .peersb', '#theater header .peersb', // the peers' icon
+  '#dock .dagain', // try again, on the player's line of a network's song
   '#dock.pv .pvvis > button', '#dock.pv > .pvhead > .ib', '#dock.pv > .pvmore > .ib', // the playing view: its pictures, queue, leave, the song's menu
   '[data-pv] .btn', '[data-pv] .ptab', '[data-pv] .back', // a plugin's own view: its buttons, tabs, back,
   '.btn[data-pv]', // and a view that is one button

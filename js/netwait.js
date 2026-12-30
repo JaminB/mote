@@ -25,8 +25,8 @@ export function whoWords (name) {
 }
 
 const nth = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th')
-/** place: how many are before; 0 is next; null: the bridge did not say. */
-export const lineWords = (place, who) => place === 0 ? `Next in line at ${who}.` : place > 0 ? `In line at ${who}, ${nth(place)}.` : `In line at ${who}.`
+/** What stands after "in line". place: how many are before; 0 is next; null: the bridge did not say. */
+export const lineDetail = (place, who) => place === 0 ? `next at ${who}` : place > 0 ? `${nth(place)} at ${who}` : `at ${who}`
 
 const placeIn = text => { const m = /place (\d{1,6})/.exec(String(text ?? '')); return m ? Number(m[1]) : null }
 const out = (kind, label, detail, { retry = false, wait = false } = {}) => ({ kind, label, detail, retry, wait, warn: !wait })
@@ -44,7 +44,7 @@ export function netWait ({ whole = false, row = null, probe = null, person = '',
   const who = whoWords(person)
   const word = probe && !probe.ok ? probe.word : null
   const status = row?.status
-  if (closed || word === 'stopped' || status === 'stopped') return out('stopped', 'stopped', 'Networks are stopped. Nothing is asked and nothing is sent.', { wait: true })
+  if (closed || word === 'stopped' || status === 'stopped') return out('stopped', 'stopped', 'Nothing is asked and nothing is sent.', { wait: true })
   if (word === 'off') return out('off', 'cannot play', `${net} is off.`)
   if (word === 'signed-out' || word === 'refused') return out('off', 'cannot play', `You are not signed in to ${net}.`)
   if (word === 'no-driver') return out('off', 'cannot play', `This bridge does not know ${net}.`)
@@ -53,17 +53,30 @@ export function netWait ({ whole = false, row = null, probe = null, person = '',
     const [say, retry] = Object.hasOwn(FAILED, row.why) ? FAILED[row.why] : [() => 'It could not be fetched.', true]
     return out('failed', 'cannot play', say(who), { retry })
   }
-  if (status === 'paused') return out('paused', 'paused', 'Paused under fetching now.', { retry: true })
+  if (status === 'paused') return out('paused', 'paused', 'Held under fetching now.', { retry: true })
   if (probe?.status === 404) return out('gone', 'cannot play', 'The bridge no longer has this file.')
   if (probe?.status === 409) return out('paused', 'paused', 'The bridge is not fetching this file.', { retry: true })
   // it sends: only a long silence is worth a word
   if (idle != null) {
-    if (status === 'queued') return out('line', 'in line', lineWords(row.place, who), { wait: true })
+    if (status === 'queued') return out('line', 'in line', lineDetail(row.place, who), { wait: true })
     if (idle >= WAIT_STALL) return { ...out('slow', 'buffering', `No bytes from ${who} for a while.`, { retry: true, wait: true }), warn: true }
     return null
   }
   if (probe?.ok) return null
-  if (status === 'queued' || word === 'queued') return out('line', 'in line', lineWords(row?.place ?? placeIn(probe?.text), who), { wait: true })
-  if (word === 'connecting') return out('signin', 'asking', `Signing in to ${net}.`, { wait: true })
-  return out('asking', 'asking', `Asking ${who}.`, { wait: true })
+  if (status === 'queued' || word === 'queued') return out('line', 'in line', lineDetail(row?.place ?? placeIn(probe?.text), who), { wait: true })
+  if (word === 'connecting') return out('signin', 'signing in', `to ${net}`, { wait: true })
+  return out('asking', 'asking', who, { wait: true })
+}
+
+/**
+ * The song whose turn it is does not start: which of the list goes on in its place? now: 'wait' (in line, asked, not
+ * begun) or 'dead' (not to be had); later: the songs that would follow it, in order, each 'ready' (whole here, or its
+ * bytes are coming), 'wait' or 'dead'. -> { go: index into later, owe: those passed over that still wait } | null: none
+ * goes on in its place (a waiting one is waited for, after a dead one playback ends).
+ */
+export function holdOver (now, later) {
+  let go = later.indexOf('ready')
+  if (go < 0 && now === 'dead') go = later.indexOf('wait')
+  if (go < 0) return null
+  return { go, owe: later.slice(0, go).flatMap((s, i) => s === 'wait' ? [i] : []) }
 }
