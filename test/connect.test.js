@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import {
   TEXT, RETURN_MS, answer, canBoth, comesBack, connectLink, givesOf, halfFor, isPin, askNow, returning, untouched, linkOf, moteAsk, motesHere, openPlan,
@@ -239,5 +240,12 @@ describe('the answer', () => {
     expect(givesOf({ stream: false, used: 5 })).toBe('list')
     expect(givesOf({ stream: true, used: 5 }, 'mine')).toBe('plays')
     expect([givesOf({ stream: true, used: 0 }, 'mine'), givesOf({ stream: true, used: 0 })]).toEqual(['mine', 'quiet'])
+  })
+})
+
+describe('the dialog with the code', () => {
+  it('no rule for rows of choices reaches its text', () => {
+    const css = readFileSync('style.css', 'utf8')
+    for (const line of css.split('\n')) expect(line).not.toMatch(/^\.how\b/)
   })
 })
