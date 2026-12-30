@@ -1037,8 +1037,9 @@ fn a_file_may_have_an_album_and_an_artist_of_its_own() {
 fn an_artist_who_is_not_for_others_is_in_no_byte_they_get_and_still_left_out_by_name() {
     let dir = folder();
     let s = load(&dir);
-    let six = ["1.flac", "2.flac", "3.flac", "4.flac", "5.flac", "6.flac"];
-    let all = [torrent(&dir, A, &six), torrent(&dir, B, &["1.flac"])];
+    let eight = ["1", "2", "3", "4", "5", "6", "7", "8"].map(|n| format!("{n}.flac"));
+    let eight = eight.each_ref().map(String::as_str);
+    let all = [torrent(&dir, A, &eight), torrent(&dir, B, &["1.flac"])];
     let item = json!({
         "kind": "music", "artist": "Secret Name", "artistShown": false, "album": "Live with SECRET  name, 2001", "year": 2001,
         "files": {
@@ -1047,7 +1048,9 @@ fn an_artist_who_is_not_for_others_is_in_no_byte_they_get_and_still_left_out_by_
             "2": { "title": "Three", "album": "Good Album", "artist": "secret  NAME" },
             "3": { "title": "Four", "album": "Good Album", "artist": "Guest" },
             "4": { "title": "Five", "album": "Secret Names", "artist": "Other Secret", "artistShown": false },
-            "5": { "title": "Six", "album": "Good Album" }
+            "5": { "title": "Six", "album": "Good Album" },
+            "6": { "title": "Seven of Secret Name", "artist": "Guest" },
+            "7": { "title": "Eight", "album": "Good Album", "artist": "Secret Name feat. Guest" }
         }
     });
     let v = json!({ A: item, B: album("Shown Artist", json!({ "0": { "title": "One", "artistShown": false } })) });
@@ -1073,6 +1076,8 @@ fn an_artist_who_is_not_for_others_is_in_no_byte_they_get_and_still_left_out_by_
             "Music\\Guest\\Good Album (2001)\\Four.flac",
             "Music\\Unknown Artist\\Secret Names (2001)\\Five.flac",
             "Music\\Unknown Artist\\Good Album (2001)\\Six.flac",
+            "Music\\Guest\\Unknown Album (2001)\\Track 7.flac",
+            "Music\\Unknown Artist\\Good Album (2001)\\Eight.flac",
             "Music\\Unknown Artist\\Example Album (2001)\\One.flac",
         ]
     );
@@ -1088,12 +1093,14 @@ fn an_artist_who_is_not_for_others_is_in_no_byte_they_get_and_still_left_out_by_
         "Guest",
         "Other Secret",
         "Secret Name",
+        "Guest",
+        "Secret Name feat. Guest",
         "Shown Artist",
     ];
     assert_eq!(of("artist"), whose);
     assert_eq!(
         of("artistShown"),
-        [false, false, false, true, false, false, false]
+        [false, false, false, true, false, false, true, false, false]
     );
     // over a restart too
     assert_eq!(given(&load(&dir)), rows);
@@ -1101,10 +1108,10 @@ fn an_artist_who_is_not_for_others_is_in_no_byte_they_get_and_still_left_out_by_
     // left out by a name that nobody else sees, and it stays so when the page corrects it
     s.set_artist("SECRET name", false).unwrap();
     let l = s.list(all.to_vec());
-    assert_eq!(l.left_by("Secret Name"), 6);
+    assert_eq!(l.left_by("Secret Name"), 8);
     assert_eq!(
         states(&s, &all)[..],
-        ["left", "left", "left", "left", "left", "left", "shared"]
+        ["left", "left", "left", "left", "left", "left", "left", "left", "shared"]
     );
     let mut better = v.clone();
     better[A]["artist"] = json!("Right Name");
@@ -1112,18 +1119,18 @@ fn an_artist_who_is_not_for_others_is_in_no_byte_they_get_and_still_left_out_by_
     better[A]["files"]["2"]["artist"] = Value::Null;
     name(&s, better).unwrap();
     s.set_artist("Secret Name", true).unwrap();
-    assert_eq!(states(&s, &all)[..6], ["left"; 6]);
+    assert_eq!(states(&s, &all)[..8], ["left"; 8]);
 
     // to show or hide a name brings nothing back and leaves nothing out
     s.set_artist("Shown Artist", false).unwrap();
     let mut other = v.clone();
     other[B]["files"]["0"] = json!("One");
     name(&s, other).unwrap();
-    assert_eq!(states(&s, &all)[6], "left");
+    assert_eq!(states(&s, &all)[8], "left");
     s.set_artist("Shown Artist", true).unwrap();
-    assert_eq!(states(&s, &all)[6], "shared");
+    assert_eq!(states(&s, &all)[8], "shared");
     assert_eq!(
-        names(&s, &all)[6],
+        names(&s, &all)[8],
         "Music\\Shown Artist\\Example Album (2001)\\One.flac"
     );
     let _ = std::fs::remove_dir_all(&dir);
