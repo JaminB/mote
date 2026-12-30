@@ -442,7 +442,7 @@ impl World for Here {
     }
 }
 
-fn as_sent(l: &Login) -> socks::Login<'_> {
+pub(super) fn as_sent(l: &Login) -> socks::Login<'_> {
     socks::Login {
         name: l.user(),
         password: l.pass(),

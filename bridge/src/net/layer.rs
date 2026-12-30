@@ -190,6 +190,8 @@ struct State {
     lists: HashMap<String, (Arc<List>, usize, u64)>,
     items: BTreeMap<String, Item>,
     live: HashMap<(String, usize), Live>,
+    /// The number of the way at the last look.
+    way: u64,
 }
 
 #[derive(Default)]
@@ -565,7 +567,11 @@ impl Net {
         let nets: Vec<Value> = (0..self.count())
             .map(|n| {
                 let x = &st.nets[n];
-                let (state, why) = self.state_word(n, x, open);
+                let (state, why) = match self.state_word(n, x, open) {
+                    // the gate is open and still not for a network
+                    ("stopped", _) if via == "proxy" => ("stopped", Some("plugin-proxy")),
+                    s => s,
+                };
                 let of = x.who.denied().filter(|_| state == "refused");
                 json!({
                     "id": self.facts(n).id, "on": x.on, "state": state, "why": why, "whyUser": of, "since": x.since,
@@ -1159,8 +1165,10 @@ impl Net {
 
     /// Everything that begins or ends by itself: sign-ins, transfers, keep moves. Called each second and when poked.
     pub fn tick(self: &Arc<Self>, around: &Around) {
+        let way = self.gate.now().n;
         let (open, _) = self.gate.streams(Purpose::Net);
         let mut st = self.st();
+        let other = std::mem::replace(&mut st.way, way) != way;
         // under the lock: nothing in there is younger than this
         let (now, past, t) = (self.ms(), self.past(), unix());
         for n in 0..self.count() {
@@ -1170,15 +1178,23 @@ impl Net {
                 tokio::task::spawn_blocking(move || me.save_settings(n));
             }
             let x = &st.nets[n];
-            let (word, _) = self.state_word(n, x, open);
+            // no sign-in outlives its way, also when the next one is there already. One that waits for its next try tries now
+            let left = match &x.gate {
+                Some(g) => g.is_before(way),
+                None => other,
+            };
             // one that was refused is not tried again because the gate opens
             let refused = matches!(x.signed, Signed::Refused(_)) && x.run.is_none();
-            if !open && !refused && (x.run.is_some() || x.signed != Signed::Out) {
+            if (!open || left) && !refused && (x.run.is_some() || x.signed != Signed::Out) {
                 self.end(&mut st, n);
                 let x = &mut st.nets[n];
                 (x.tries, x.retry_at, x.since) = (0, None, t);
-                continue;
+                if !open {
+                    continue;
+                }
             }
+            let x = &st.nets[n];
+            let (word, _) = self.state_word(n, x, open);
             // of what was refused only this ends by itself
             let names = x.signed == Signed::Refused("too-many-names");
             let due = x.retry_at.is_none_or(|r| r.past <= past) && x.run.is_none() && !x.hold;

@@ -233,11 +233,13 @@ const ONE_PERSON: usize = 2;
 const NEW_A_SECOND: usize = 8;
 const WAIT: Duration = Duration::from_secs(30);
 
-/// The gate as one network may use it, for one sign-in: when that ends nothing goes out by it any more, and every link it made is
-/// cut. A driver gets nothing else to open a socket with.
+/// The gate as one network may use it, for one sign-in and the way that held as it began: when either ends nothing goes out by it any
+/// more, and every link it made is cut. A driver gets nothing else to open a socket with.
 #[derive(Clone)]
 pub struct NetGate {
     gate: Gate,
+    /// The number of that way.
+    n: u64,
     never: Arc<Mutex<Never>>,
     people: Arc<Semaphore>,
     each: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
@@ -249,6 +251,7 @@ pub struct NetGate {
 impl NetGate {
     pub(super) fn new(gate: Gate, never: Never) -> NetGate {
         NetGate {
+            n: gate.now().n,
             gate,
             never: Arc::new(Mutex::new(never)),
             people: Arc::new(Semaphore::new(PEOPLE)),
@@ -274,6 +277,11 @@ impl NetGate {
 
     pub(super) fn is_over(&self) -> bool {
         *self.over.borrow()
+    }
+
+    /// Was it made under a way before this one?
+    pub(super) fn is_before(&self, n: u64) -> bool {
+        self.n < n
     }
 
     /// `f`, unless the sign-in ends first.
@@ -315,12 +323,12 @@ impl NetGate {
 
     async fn dial(&self, to: &Dest) -> Result<Stream, NetErr> {
         let never = self.never.lock().unwrap().clone();
-        let dial = self.gate.connect(to, Purpose::Net, &never);
+        let dial = (self.gate).connect_under(Some(self.n), to, Purpose::Net, &never);
         let r = self.within(dial).await?;
         r.map_err(|e| match e {
-            NoStream::Gate(GateErr::Io(_)) | NoStream::Io(_) | NoStream::Refused => {
-                NetErr::Unreachable
-            }
+            NoStream::Gate(GateErr::Io(_) | GateErr::NoV6)
+            | NoStream::Io(_)
+            | NoStream::Refused => NetErr::Unreachable,
             NoStream::Gate(_) => NetErr::Closed,
             NoStream::Timeout => NetErr::Timeout,
         })
@@ -453,6 +461,26 @@ mod tests {
         drop(a);
         let third = tokio::time::timeout(soon, g.source("one", &to)).await;
         assert!(third.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn it_ends_with_the_way_it_was_made_under() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = Dest::Here(l.local_addr().unwrap());
+        let gate = Gate::direct(&Settings::default());
+        let g = NetGate::new(gate.clone(), Never::default());
+        g.server(&to).await.unwrap();
+        l.accept().await.unwrap();
+        gate.stop(true);
+        gate.stop(false);
+        assert!(g.is_before(gate.now().n));
+        // open again, and still not for this one
+        assert_eq!(g.server(&to).await.map(drop), Err(NetErr::Closed));
+        assert_eq!(g.source("one", &to).await.map(drop), Err(NetErr::Closed));
+        let more = tokio::time::timeout(Duration::from_millis(200), l.accept()).await;
+        assert!(more.is_err());
+        let next = NetGate::new(gate.clone(), Never::default());
+        assert!(!next.is_before(gate.now().n) && next.server(&to).await.is_ok());
     }
 
     #[tokio::test]

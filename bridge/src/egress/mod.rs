@@ -42,6 +42,8 @@ pub use http::{own_client, tls, NoDns};
 pub use names::places;
 pub use proxied::{keep, pin_of, url, Tried};
 pub use record::ask_first;
+#[cfg(all(test, feature = "networks"))]
+pub use record::By;
 #[cfg(test)]
 pub(crate) use socks::testkit;
 #[cfg_attr(not(feature = "networks"), allow(unused_imports))]
@@ -49,4 +51,6 @@ pub use stream::{Dest, Never, NoStream, Stream};
 pub use watch::AdapterId;
 #[cfg(test)]
 pub use watch::Kind;
+#[cfg(all(test, feature = "networks"))]
+pub use way::ProxyNow;
 pub use way::{Pass, Purpose};

@@ -71,7 +71,7 @@ describe('a row', () => {
     }
     expect(row(net({ state: 'stopped' }), { gate: gate({ why: 'choose' }) }).acts[0]).toEqual({ id: 'choose', label: GATE_TEXT.chooseHow })
     expect(ids(row(net({ state: 'stopped' }), { gate: gate({ why: 'choose', editable: false }) }))[0]).toBe('gate')
-    expect(stoppedWords({ way: 'proxy' })).toBe(T.noProxy); expect(stoppedWords({ way: 'vpn' })).toBe(T.noVpn); expect(stoppedWords(null)).toBe(T.nothingSent)
+    expect(stoppedWords({ way: 'proxy' })).toBe(T.foundProxy); for (const way of ['vpn', 'direct']) expect(stoppedWords({ way })).toBe(T.nothingSent); expect(stoppedWords(null)).toBe(T.nothingSent)
     expect(ids(row(net({ state: 'stopped' }), { gate: null }))).toEqual(['off', 'account'])
   })
   it('refused: each reason has its words, and a way on', () => {

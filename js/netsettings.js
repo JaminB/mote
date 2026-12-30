@@ -65,8 +65,7 @@ export const NETSET_TEXT = {
   noAccount: 'It needs no account.',
   noWay: 'This page cannot sign in there yet: it needs a newer one.',
   nothingSent: 'Nothing is sent right now.',
-  noProxy: 'Mote sends nothing there while a proxy is set: networks cannot go through one yet.',
-  noVpn: 'Mote sends nothing there while it holds to a VPN: networks cannot do that yet.',
+  foundProxy: 'Your proxy was found by a plugin. Networks go only through a proxy you set yourself, or without one.',
   notSavedOn: 'The bridge could not save this. After a restart it may be as it was before.',
   notSavedOff: 'The bridge could not save this and keeps trying. If it ends before that, this network is on again at its next start.',
   leftNotSaved: 'The bridge could not save what you left out of sharing and keeps trying. If it ends before that, it may be shared again.',
@@ -143,7 +142,7 @@ const act = (id, label) => ({ id, label })
 /** Why nothing goes out while a network is `stopped`. gate: as this page shows it (gate.js), or null. */
 export function stoppedWords (gate) {
   if (gate?.way === 'closed') return whyWords(gate)
-  return gate?.way === 'proxy' ? T.noProxy : gate?.way === 'vpn' ? T.noVpn : T.nothingSent
+  return gate?.way === 'proxy' ? T.foundProxy : T.nothingSent // through any other proxy, and a VPN, networks go
 }
 const CHARS = { ascii: 'plain letters, digits, spaces and signs, without accents', word: 'letters without accents, digits, and . _ -', any: 'characters' }
 const formWords = f => f?.nameForm ? `A name there has ${f.nameForm.min} to ${f.nameForm.max} ${CHARS[f.nameForm.chars]}.` : 'That is no name the network takes.'

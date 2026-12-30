@@ -35,6 +35,8 @@ mod tests;
 mod trouble_tests;
 #[cfg(test)]
 mod unordered_tests;
+#[cfg(test)]
+mod way_tests;
 
 pub use layer::Net;
 pub use registry::slots;

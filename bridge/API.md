@@ -1307,8 +1307,13 @@ else. **No released bridge has a driver yet**: `networks` in `GET /bridge` is `[
 every other route under `/net/` answers `404` `no-driver`. What a bridge with a network left in the cache is still shown, read, kept, counted and deleted by the routes of `/t/{h}`.
 
 Everything goes out through [the gate](#the-gate) and by no other way. While it is closed nothing is opened, streams that were open end at
-once, and the gate's change wakes a network, never a timer. A network cannot go through a proxy yet, nor be tied to a VPN: with either set it stays `stopped`.
-Nobody can connect to the bridge from a network (`listen`). What of the music here would be shared is worked out and listed (**Sharing**, below), and nothing of it is sent yet.
+once, and the gate's change wakes a network, never a timer. A sign-in belongs to the way that held when it began: any other way, also from one open one
+to the next, cuts all its connections and signs in anew.
+Under a VPN hold every connection to a network is tied to that VPN, over IPv4 only, and names are asked through it. Through a proxy that the owner set, each is a `CONNECT` there:
+names of the driver and names the owner typed go to the proxy as they are, addresses that a server or a person named as numbers, and a name that one of them named is refused, since
+nobody here can check where it leads. Whoever runs the proxy can read what the network does not encrypt, a login too. With either, a server at home is not reached.
+A proxy that a plugin suggested carries no network: it is `stopped`, with `why` `plugin-proxy`.
+Nobody can connect to the bridge from a network (`listen`), under a VPN hold neither: two people who both cannot be reached cannot fetch from each other. What of the music here would be shared is worked out and listed (**Sharing**, below), and nothing of it is sent yet.
 
 An error is `{ "error": word }` with a fixed word, never text or a name from the other side. `400` names what is wrong (`key`: a key the route does not know).
 
@@ -1328,7 +1333,7 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `POST /{token}/net/browse` | `{ "at": "nd_…" or "np_…" }` or `{ "network": id }`, with `after` (the `next` of the page before) and `for` → a folder's list, 500 files a page. `400` `no-top`, `404`, `502` `unreachable`, `504` `no-answer` after 30 s. One list at a time for a network: the next waits, `503` `busy` after 30 s |
 | `POST /{token}/net/items` | makes an item and begins to fetch: below |
 
-State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null`, `via` (`direct`, `vpn`, `proxy`, `closed`) and
+State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (`why`: `gate`, it is closed; `plugin-proxy`, above) or `refused`, with `why` as a fixed word or `null`, `via` (`direct`, `vpn`, `proxy`, `closed`) and
 `account` (`null`, or `kind`, `user` and `accepted`: did the network take it yet), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
 `null`. `whyUser` is the name that was refused or got no answer, or `null`: after a new login was refused, `account` is the one before it again.
 `share.saved` is `false` while the settings (the login, on or off, and whether it shares) could not be read or written, and `share.leftSaved` while the list of what was left out could not. "Off" that could not be saved is
@@ -1344,7 +1349,7 @@ tried again every 10 s, also for `share`; a bridge that ends before that signs i
 | `kept` | `user`, and `pass` or `"make": true` | one name for good; with `make` the bridge makes the password. Only where the first sign-in makes the account |
 | `fresh` | nothing | a new name and password at each start of the bridge, in the memory only. Only where the driver's facts say `newEachStart` |
 
-`400` `kind`, `share`, `user` (not of the form the network takes), `pass` (empty, over 128 bytes, or with a control character), `make`, `key`. `409` `stopped` while the gate is closed or everything goes through a VPN or a proxy,
+`400` `kind`, `share`, `user` (not of the form the network takes), `pass` (empty, over 128 bytes, or with a control character), `make`, `key`. `409` `stopped` while the gate is closed or everything goes through a proxy that a plugin suggested,
 also when that comes between the request and the first use of the login: then nothing was sent, and the bridge holds nothing of it. `500` `not-saved`: a password that the bridge makes is
 written down before it is sent, and when that fails it is not used. The same word for any login while the file with the one before cannot be read: nothing is written over what was not read. The same word when the gate closed in between and that password could not be taken out of the file again. `429` with `Retry-After` after 5 sign-ins in 10 minutes or 20 in a day.
 `409` `too-many-waiting` for one more made password while 8 wait for an answer (below). The ways out: `signin` until one is answered, `make` again for a name that waits, any other login that is taken, or forgetting them all.

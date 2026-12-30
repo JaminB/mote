@@ -172,7 +172,10 @@ Your browser tells the bridge what of your library is music and how it is called
 - While a sign-in waits for its answer, **cancel** ends it. The network may have got the login before that. An account you were signed in with is signed out too; it is kept, and the next sign-in offers it first.
 - When a sign-in is refused, the row says why. The account you used before is kept until the network takes the new one.
 - When a network does not answer, Mote tries again by itself, and the row says when. **try again** does it at once.
-- While [all torrent traffic is stopped](#stopping-all-torrent-traffic), or your VPN or proxy is not there, networks are stopped too, and the row says why. A network cannot go through a proxy or be held to a VPN yet: with either one set, it stays stopped.
+- While [all torrent traffic is stopped](#stopping-all-torrent-traffic), or your VPN or proxy is not there, networks are stopped too, and the row says why. They sign in again by themselves when it is back.
+- With **only use torrents through my VPN** on, or with a proxy you set, networks go only that way too. Whoever runs the proxy can read what a network does not encrypt, which can be your password. A proxy that a plugin found is not used for networks: they stay stopped while it is set.
+- With a VPN or a proxy, a network's server in your own home cannot be reached. Nobody can connect to Mote from a network, with or without a VPN: from people whose own program cannot be reached either, you cannot fetch.
+- This has been run only in tests so far, never with a real VPN, proxy or network.
 - When the bridge could not save a change, the row says so, and what may happen after a restart.
 
 You can sign in, see a password and forget an account only on the computer the bridge runs on. Other devices see how the network stands without the name, and can turn it off or stop sharing.
