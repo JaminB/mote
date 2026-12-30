@@ -5521,9 +5521,14 @@ mod tests {
             })
             .await
         };
-        // polled once, then dropped: the page is gone before the other bridge answered
-        let page = tokio::time::timeout(Duration::ZERO, on_its_own(run, rx)).await;
-        assert!(page.is_err());
+        // Polled once, then dropped: the page is gone before the other bridge answered. Not by a timeout of no length,
+        // which a fast build wins: the ask was over before its timer fired.
+        let mut page = Box::pin(on_its_own(run, rx));
+        let waits = std::future::poll_fn(|c| {
+            std::task::Poll::Ready(std::future::Future::poll(page.as_mut(), c).is_pending())
+        });
+        assert!(waits.await);
+        drop(page);
         assert_eq!(g.lock().unwrap().out[0].state, "wait");
         allow(&n).await;
         let o = ended(&g).await;

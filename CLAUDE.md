@@ -484,7 +484,8 @@ the reason in it and the user's own yes; never a job skipped by hand. `release` 
 
 A built bridge is tried: `scripts/bridge-proof.mjs <program>` starts the released file in an empty directory, has it answer on
 loopback, fetch one https page, check a made torrent's pieces and quit, and reads its log. `bridge-release.yml` runs it on every
-file a runner can run (not Android's), and runs the unit tests once more on a release build (`tests-release`).
+file a runner can run (not Android's), and on a tag or a run by hand runs the unit tests once more on a release build
+(`tests-release`, which publishing does not wait for).
 
 Bridge size: `bridge/size-budget.txt` holds the most bytes each released file may have, as downloaded. After the
 builds, the `Size budget` job of `bridge-release.yml` runs `node scripts/bridge-size.mjs <dir>` and puts one table in

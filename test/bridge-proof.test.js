@@ -64,6 +64,10 @@ describe('bridge-release.yml', () => {
     expect(at.map(m => m[1])).toEqual(['"$GITHUB_WORKSPACE/${{', './mote-bridge', './mote-bridge-x64', './mote-bridge'])
     for (const m of at) expect(m.index).toBeLessThan(yml.indexOf('actions/upload-artifact'))
   })
+  it('tests a release build on tags and runs by hand only, which takes too long for every pull request', () => {
+    const job = yml.slice(yml.indexOf('\n  tests-release:'))
+    expect(/^ {4}if: (.*)$/m.exec(job)[1]).toBe("startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'")
+  })
   it('runs it when the script changes', () => {
     expect(yml).toContain("'scripts/bridge-proof.mjs'")
   })
