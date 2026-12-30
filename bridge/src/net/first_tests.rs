@@ -463,7 +463,7 @@ async fn the_first_song_is_told_once() {
     k.net.set_share(0, true).await.unwrap();
     assert_eq!(now(&k)["first"], false);
     k.net.set_share(0, false).await.unwrap();
-    k.net.told(0);
+    k.net.was_asked(0);
     assert_eq!(now(&k)["first"], false);
     until("written", || file(&k)["first"]["asked"] == "yes").await;
     restart(&mut k);
@@ -495,4 +495,28 @@ async fn any_other_network_is_as_before() {
     assert!(names(&k).is_empty());
     let shelf = super::drivers::shelf::Shelf::new(k.fake.addr);
     assert!(!super::driver::Driver::facts(&*shelf).makes_name);
+}
+
+#[tokio::test]
+async fn what_the_bridge_looks_for_by_itself_makes_no_name() {
+    let mut k = kit().await;
+    let song =
+        json!({ "artist": "Example Artist", "title": "Late Song", "duration": 10, "q": "full" });
+    let song = super::again::Want::parse(&song);
+    let _ = k.net.look_for(0, None, song, u64::MAX).await;
+    for _ in 0..3 {
+        later(&k, 3_700_000);
+        some().await;
+    }
+    is(&k, false, "off", Some("first-search"));
+    restart(&mut k);
+    later(&k, 3_700_000);
+    some().await;
+    is(&k, false, "off", Some("first-search"));
+    assert!(names(&k).is_empty());
+    // forgetting the login leaves what is looked for
+    let n = |k: &Kit| k.net.looking(0)["items"].as_array().unwrap().len();
+    let was = n(&k);
+    k.net.forget_account(0).await.unwrap();
+    assert_eq!(n(&k), was);
 }

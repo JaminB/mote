@@ -1,6 +1,7 @@
 // Whose name a network knows this bridge by: what the owner chose, what was made up for him, and how often. Pure: `layer.rs` signs in
 // with it and `settings.rs` writes it down. Which of the three kinds it is no driver learns, and no plugin.
 
+use super::again::{Looking, LOOKING};
 use super::driver::{Login, NetErr};
 use super::facts::{AccountKind, Facts, NameForm};
 use super::rules::source_ok;
@@ -210,6 +211,8 @@ pub struct Who {
     /// The name that was refused last, when nothing follows by itself.
     denied: Option<String>,
     pub first: First,
+    /// What is searched for there again and again. It is no part of the login, and stays when that is forgotten.
+    pub looking: Vec<Looking>,
 }
 
 impl Who {
@@ -292,6 +295,9 @@ impl Who {
         self.made.sort_unstable();
         let old = self.made.len().saturating_sub(DAY.0);
         self.made.drain(..old);
+        let new = std::mem::replace(&mut self.looking, was.looking);
+        self.looking.extend(new);
+        self.looking.truncate(LOOKING);
     }
 
     /// The name that `why` speaks of.
@@ -299,9 +305,11 @@ impl Who {
         self.denied.as_deref()
     }
 
-    /// All but the times, which hold the limit, and what became of the name that the bridge made by itself: it makes no second one.
+    /// All but the times, which hold the limit, what is looked for, and what became of the name that the bridge made by itself: it makes
+    /// no second one.
     pub fn forget(&mut self) {
         let made = std::mem::take(&mut self.made);
+        let looking = std::mem::take(&mut self.looking);
         let mut first = self.first;
         first.waits = false;
         let mut all = self.next.iter().map(|t| &t.account).chain(&self.account);
@@ -311,6 +319,7 @@ impl Who {
         *self = Who {
             made,
             first,
+            looking,
             ..Who::default()
         };
     }
@@ -482,6 +491,9 @@ impl Who {
         if self.first != First::default() {
             v["first"] = self.first.file();
         }
+        if !self.looking.is_empty() {
+            v["looking"] = self.looking.iter().map(Looking::to_json).collect();
+        }
         v
     }
 
@@ -491,7 +503,8 @@ impl Who {
             None => First::default(),
             Some(v) => First::parse(v)?,
         };
-        let keys = 5 + usize::from(v.get("first").is_some());
+        let looking = v.get("looking");
+        let keys = 5 + usize::from(v.get("first").is_some()) + usize::from(looking.is_some());
         let o = v.as_object().filter(|o| o.len() == keys)?;
         if o.get("v") != Some(&json!(1)) {
             return None;
@@ -512,8 +525,15 @@ impl Who {
         let next: Option<Vec<Try>> = next.iter().map(one).collect();
         let made = o.get("made")?.as_array().filter(|m| m.len() <= DAY.0)?;
         let made: Option<Vec<u64>> = made.iter().map(Value::as_u64).collect();
+        let looking: Option<Vec<Looking>> = match looking {
+            None => Some(Vec::new()),
+            Some(l) => (l.as_array().filter(|l| l.len() <= LOOKING)?.iter())
+                .map(Looking::parse)
+                .collect(),
+        };
         let who = Who {
             account,
+            looking: looking?,
             next: next?,
             made: made?,
             first,

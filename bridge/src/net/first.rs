@@ -147,7 +147,7 @@ impl Net {
     }
 
     /// The owner has seen that people share there.
-    pub fn told(self: &Arc<Self>, n: usize) {
+    pub fn was_asked(self: &Arc<Self>, n: usize) {
         let new = {
             let told = &mut self.st().nets[n].who.first.told;
             std::mem::replace(told, Told::Yes) != Told::Yes
