@@ -438,11 +438,11 @@ describe('plugin-manifest: values of the wrong type never throw', () => {
 describe('plugin-manifest: networks', () => {
   const one = (over = {}) => ({ id: 'example', name: 'Example', about: 'People who share music.', use: ['search'], ...over })
   const net = (networks, over = {}) => validateManifest(base({ api: 10, permissions: ['networks'], networks, ...over }), { level: 10 })
-  it('this page does not offer them yet, whatever level it has: such a plugin needs a newer Mote, and is told nothing else', () => {
+  it('this page offers them; one that does not says such a plugin needs a newer Mote, and tells it nothing else', () => {
     const m = base({ api: 10, permissions: ['networks'], networks: [one()] })
-    expect(NETWORKS_OFFERED).toBe(false)
-    for (const x of [m, { ...m, networks: undefined }, { ...m, permissions: [] }, { ...m, networks: 'x' }, { ...m, api: 11 }]) expect(validateManifest(x)).toEqual({ manifest: null, errors: [NO_NETWORKS] })
-    expect(validateManifest(m, { networks: true }).errors).toEqual([])
+    expect(NETWORKS_OFFERED).toBe(true)
+    for (const x of [m, { ...m, networks: undefined }, { ...m, permissions: [] }, { ...m, networks: 'x' }, { ...m, api: 11 }]) expect(validateManifest(x, { networks: false })).toEqual({ manifest: null, errors: [NO_NETWORKS] })
+    expect(validateManifest(m).errors).toEqual([])
     expect(validateManifest(base({ api: 10 })).errors).toEqual([]) // the level alone asks for nothing
     expect(validateManifest(m, { level: 10 }).errors).toEqual([])
     expect(validateManifest({ ...m, api: 9 }, { networks: true }).errors).toEqual(['networks need "api": 10'])

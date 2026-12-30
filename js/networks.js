@@ -1,7 +1,8 @@
 // Networks beside torrents, the page's side. Mote knows none by name: a plugin brings a network's id, a name and one sentence,
 // and the bridge states the facts about it (GET /net/drivers). Every sentence about risk is made here from those
 // facts, so a plugin can neither leave one out nor soften it. Pure; app.js draws it and asks the bridge.
-import { NET_ID } from './netitem.js'
+import { NET_ID, networksOf } from './netitem.js'
+import { parseVersion, compareVersions } from './plugin-manifest.js'
 import { plainText, USES } from './plugin-manifest.js'
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -70,6 +71,12 @@ export function factsOf (v) {
   if (v.shares.some(k => !v.kinds.includes(k)) || v.can.includes('share') !== v.shares.length > 0) return null
   return { ...Object.fromEntries(Object.keys(FACTS).map(k => [k, v[k]])), name: v.name.trim(), ...(v.makesName && { makesName: true }), ...(v.link !== undefined && { link: v.link && { scheme: v.link.scheme, says: v.link.says } }), ...(hasMore(v, FACTS) && { more: true }) }
 }
+// The first released bridge that speaks a network. To an older one the page says this and shows nothing else of networks.
+export const NETS_SINCE = '0.11.1'
+export const NETS_OLD = `needs bridge ${NETS_SINCE} or newer`
+/** info: the bridge's answer about itself, null from one that has none. One that names a network speaks it, whatever its version. */
+export const tooOldForNets = info => !networksOf(info)?.length && !(parseVersion(info?.version) && compareVersions(info.version, NETS_SINCE) >= 0)
+
 /** The answer of GET /net/drivers, { drivers: [record] } -> the usable records, each id once. */
 export function driversOf (answer) {
   const all = Array.isArray(answer?.drivers) ? answer.drivers.slice(0, FACT_LIMITS.drivers).map(factsOf).filter(Boolean) : []
@@ -191,7 +198,7 @@ function pointsOf (f, state, unsure) {
   ].filter(Boolean).map(([id, text]) => ({ id, text }))
 }
 /**
- * A block for each network of a manifest. bridge: 'none', 'silent' (it did not answer) or 'ok'; drivers: driversOf() its
+ * A block for each network of a manifest. bridge: 'none', 'silent' (it did not answer), 'old' (netitem.js tooOldForNets) or 'ok'; drivers: driversOf() its
  * answer; speaks: the ids /bridge names; states: statesOf() what is on there now, null when it did not say; diff: grantDiff().networks of an update, or null for a new install.
  * -> [{ id, title, about, added, changed, uses: [{ text, added }], now: sentence | null, facts: [sentence], end: sentence | null,
  *   may: the uses in one line, mayNew, points: [{ id, text }], address: others see it, made: Mote makes the name there }]
@@ -219,7 +226,8 @@ export function networkBlocks (manifest, { bridge = 'none', drivers = [], speaks
       address: !!f && others('address')(f),
       made: !!f && f.makesName === true && states !== null && !state?.account,
       facts: f ? sentencesAt('install', f) : [],
-      end: f ? null : NETWORK_TEXT[bridge === 'ok' ? speaks.includes(n.id) ? 'unread' : 'noDriver' : bridge === 'silent' ? 'silent' : 'noBridge'](name)
+      ...(bridge === 'old' && { old: true }),
+      end: f ? null : bridge === 'old' ? `${name} ${NETS_OLD}.` : NETWORK_TEXT[bridge === 'ok' ? speaks.includes(n.id) ? 'unread' : 'noDriver' : bridge === 'silent' ? 'silent' : 'noBridge'](name)
     }
   })
 }

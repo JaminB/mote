@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 11, but for `networks` (below, level 10), which is not offered yet; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 11; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -127,9 +127,9 @@ Unknown fields are refused, so a typo never passes silently.
 | `files` | every file of the package except `plugin.json` |
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
-| `networks` | which networks beside torrents the plugin brings or uses, at most 4 ([Networks](#networks)). Needs the `networks` permission and `"api": 10`: not offered yet |
+| `networks` | which networks beside torrents the plugin brings or uses, at most 4 ([Networks](#networks)). Needs the `networks` permission and `"api": 10` |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 11: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages, level 7 `show` of SOURCES.md, level 8 `visuals`, level 9 more than 4 of them, level 10 `networks`, not offered yet, level 11 `proxy`). An older page refuses a plugin that asks for more |
+| `api` | optional: the lowest API level it needs (this page is level 11: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages, level 7 `show` of SOURCES.md, level 8 `visuals`, level 9 more than 4 of them, level 10 `networks`, level 11 `proxy`). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -153,7 +153,7 @@ The install dialog shows each requested permission in these words.
 | `trackers` | Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download. Needs `hosts` |
 | `media` | Sort library items into a new kind, which then moves out of its usual section. |
 | `visuals` | Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play. Needs `"api": 8` |
-| `networks` | Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are. Needs `"api": 10`: not offered yet |
+| `networks` | Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are. Needs `"api": 10` |
 | `proxy` | Have your bridge try free proxies at addresses it names, which shows them your address and can tell them what the plugin knows, and suggest one. None is used before you agree. Needs `ui` and `"api": 11` ([Proxies](#proxies)) |
 
 Parsing HTML and XML (`mote.parse`) needs no permission.
@@ -170,8 +170,8 @@ installed one. Nothing is ever installed or updated automatically.
 ## Networks
 
 A **network** is a way to get files that is not a torrent. The bridge has to speak it: a plugin names networks, it cannot
-bring the code for one. **`networks` belongs to API level 10 and is not offered yet,** though this page's level is higher: the released bridge speaks one
-(the Android app's bridge too), but a plugin that names a network is still refused as needing a newer Mote (`NETWORKS_OFFERED` in `js/plugin-manifest.js`). The page has the calls, and they are tested against a stand-in for the bridge only.
+bring the code for one. `networks` belongs to API level 10 and needs bridge 0.11.1 or newer (the Android app's bridge is one). Beside an older
+bridge such a plugin installs, its calls are refused with `unavailable`, and Mote says on its row that the bridge is too old.
 
 ```json
 "api": 10,
@@ -354,7 +354,7 @@ The host API, on the global `mote` (every call returns a promise):
 | `health.check([hash or magnet, …])` -> `[{ h, score, band, seeders, leechers, age }]` | `health`; no press needed (below) |
 | `storage.get/set/delete/keys/usage` | `storage` |
 | `ui.toast(text)`, `ui.refresh()`, `ui.navigate(path)` | `ui` |
-| `networks.list`, `search`, `results`, `close`, `browse`, `fetch`, `transfers`, `cancel` | `networks`; level 10, not offered yet ([The calls](#the-calls)) |
+| `networks.list`, `search`, `results`, `close`, `browse`, `fetch`, `transfers`, `cancel` | `networks`; level 10 ([The calls](#the-calls)) |
 | `proxy.test(step, list)`, `proxy.propose({ host, port })` | `proxy`; level 11 ([Proxies](#proxies)) |
 | `settings.get()` | none |
 | `on(name, fn)`: `library`, `player`, `route`, `settings`, `networks` | the read permission of that area |

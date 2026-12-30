@@ -146,7 +146,7 @@ export function createNetSearch (deps) {
     const f = await deps.facts()
     if (mine !== turn) return
     asking = false
-    if (f.bridge !== 'ok') {
+    if (f.bridge !== 'ok' && f.bridge !== 'old') {
       silent = now()
       deps.changed()
       return
@@ -156,10 +156,13 @@ export function createNetSearch (deps) {
     deps.changed()
     attempt()
   }
+  // asked of an older bridge there is nothing to show (netitem.js tooOldForNets): until it names a network, being another by then
+  const older = () => known && !known.drivers.length && !known.states.length
   /** `_net` of the bridge's stream, as networks.js statesOf reads it. */
   function states (list) {
     if (!list) return
     if (!known) { if (silent != null) { silent = null; learn() } return }
+    if (older() && list.length) { known = null; learn(); return }
     const was = JSON.stringify(known.states)
     known.states = list
     if (JSON.stringify(list) !== was) deps.changed()

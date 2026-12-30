@@ -1,7 +1,7 @@
 // A network's own link on the page: its card, what a press on it does, and the words of every refusal. The bridge alone reads a
 // link (bridge/API.md, "A network's own link"); this asks it and says what it said, and nothing goes to a network before a
 // press. Pure; netlink-view.js draws it. Every name in an answer is a stranger's text. Names no network.
-import { quoted, sentencesAt } from './networks.js'
+import { quoted, sentencesAt, tooOldForNets, NETS_OLD } from './networks.js'
 import { networksOf } from './netitem.js'
 import { kindOf } from './infer.js'
 import { fmtBytes, plural } from './format.js'
@@ -11,7 +11,8 @@ const MOST = 200
 export const LINK_TEXT = {
   title: 'link',
   noBridge: 'This needs the bridge.',
-  oldBridge: 'Update the bridge to open this link.',
+  oldBridge: `Opening this link ${NETS_OLD}.`,
+  update: 'update the bridge',
   cannot: 'This bridge cannot open links like this.',
   silent: 'The bridge is not answering.',
   kind: 'Mote cannot open this kind of link yet.',
@@ -120,9 +121,9 @@ export function createNetCard (deps) {
     if (!deps.connected()) return stop(T.noBridge, { bridge: true })
     let r
     try {
-      const speaks = networksOf(await deps.info())
-      if (!speaks) return stop(T.oldBridge)
-      if (!speaks.length) return stop(T.cannot)
+      const info = await deps.info()
+      if (tooOldForNets(info)) return stop(T.oldBridge, { update: true })
+      if (!networksOf(info)?.length) return stop(T.cannot)
       r = await deps.read(S?.link)
     } catch (err) { const said = linkRefusal(err); return stop(said.text, { retry: said.retry }) }
     const f = await deps.facts()
@@ -279,6 +280,7 @@ export function createNetCard (deps) {
     act('cancel', problem && !problem.retry && !list ? T.close : T.cancel)
     if (!info) {
       if (problem?.retry) act('again', T.again, true)
+      if (problem?.update) act('update', T.update, true)
       return m
     }
     if (!facts) { if (problem?.retry) act('again', T.again, true); return m }

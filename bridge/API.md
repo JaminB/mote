@@ -1303,7 +1303,7 @@ directory.
 
 Added in 0.11. A network is a place other than BitTorrent that files come from: persons who hold lists, or a server. The bridge has
 one part that does all the work (`bridge/src/net/`) and one driver for each network, which knows how that network talks and nothing
-else. Released bridges have one driver, `soulseek` ([Soulseek](https://www.slsknet.org/)). A bridge built without a driver has none:
+else. Released bridges have one driver from 0.11.1 on, `soulseek` ([Soulseek](https://www.slsknet.org/)). Beside an older bridge the page shows nothing of networks but that it needs 0.11.1 or newer. A bridge built without a driver has none:
 there `networks` in `GET /bridge` is `[]`, `GET /net` and `GET /net/drivers` answer empty lists, and
 every other route under `/net/` answers `404` `no-driver`. What a bridge with a network left in the cache is still shown, read, kept, counted and deleted by the routes of `/t/{h}`.
 

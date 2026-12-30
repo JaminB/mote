@@ -8,7 +8,7 @@
 import { PluginError } from './plugin-rpc.js'
 import { createBudget, BUDGETS } from './plugin-api.js'
 import { recordable } from './netitem.js'
-import { forPlugin, listingForPlugin, handleKind, statesOf, quoted, firstWord, NET_STATES, USE_TEXT } from './networks.js'
+import { forPlugin, listingForPlugin, handleKind, statesOf, quoted, firstWord, NET_STATES, NETS_SINCE, USE_TEXT } from './networks.js'
 
 export const NET_LIMITS = {
   query: [2, 120], // characters
@@ -108,7 +108,7 @@ export function createPluginNetworks (deps) {
     connecting: `${callName(n)} is connecting`,
     refused: `${callName(n)} refused the sign-in`,
     stopped: 'stopped: Mote sends nothing right now'
-  }[state] || (view.bridge !== 'ok' || !deps.alive() ? 'networks need the bridge' : `this bridge has no "${n.id}"`))
+  }[state] || (view.bridge === 'old' ? `networks need bridge ${NETS_SINCE} or newer` : view.bridge !== 'ok' || !deps.alive() ? 'networks need the bridge' : `this bridge has no "${n.id}"`))
   function tellStates () {
     for (const s of live.values()) {
       for (const n of s.nets) {

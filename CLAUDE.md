@@ -540,7 +540,7 @@ js/library.js   the library: index (localStorage) + detail (IndexedDB), migratio
 js/playlists.js one playlist: every change to it, limits, cleaning a stranger's (tested)
 js/netitem.js   library items that are no torrent (`nw`): what an item is fetched as, why one cannot be fetched (tested; also over the
                 library of 0.10.2, `test/old-page.js`)
-js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), every sentence made from them, a manifest's
+js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), a bridge too old for networks (`tooOldForNets`, before 0.11.1: the page shows nothing of them but that sentence, with the update), every sentence made from them, a manifest's
                 networks in the dialog, which networks appear, when a search carries `first` (`firstWord`), which networks the bridge is told a plugin names (`toAllow`), those whose last plugin left while it did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
 js/netsettings.js  networks in the settings: a row for each that appears (`netRow`), the sign-in's three kinds of account and its request's body, a sent sign-in's outcome (`since` tells
                 it from the account before), the one notice after the first song where the bridge makes the name (`firstDue`), the bridge's refusals in words and what leads on from each, the account's sheet, the one mark in the header. app.js draws it (`NS`, `netSection`, `netSignIn`, `netAccount`). A password is in the field, the

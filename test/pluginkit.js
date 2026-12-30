@@ -157,7 +157,7 @@ export function fakeDeps (over = {}) {
  * deps: fakeDeps(). sheet: what the user answers in Mote's sheet, (model) => { act, picks } or null for cancel; the models shown are in
  * `sheets`. emit goes to the plugin once runPlugin has a host.
  */
-export function fakeNetworks (bridge, deps, { sheet = m => ({ act: m.acts[0]?.id, picks: m.rows.map(r => r.file) }), now = Date.now, timers = globalThis, sleep, newKey } = {}) {
+export function fakeNetworks (bridge, deps, { sheet = m => ({ act: m.acts[0]?.id, picks: m.rows.map(r => r.file) }), now = Date.now, timers = globalThis, sleep, newKey, facts } = {}) {
   const sheets = []; const events = []
   const kit = { sheets, events, sheet, alive: true, emit: () => {}, taken: [] }
   const had = (h, i) => { const f = kit.taken.includes(h) && bridge.items.get(h)?.files[i]; return f ? { whole: f.have >= f.length, mode: f.mode } : null }
@@ -167,7 +167,7 @@ export function fakeNetworks (bridge, deps, { sheet = m => ({ act: m.acts[0]?.id
     sleep: sleep || (ms => new Promise(resolve => timers.setTimeout(resolve, ms))),
     newKey,
     bridge: bridge.networks,
-    facts: async () => ({ bridge: 'ok', speaks: ['example', 'shelf'], drivers: driversOf(await bridge.networks.drivers()), states: statesOf(await bridge.networks.get()) }),
+    facts: facts || (async () => ({ bridge: 'ok', speaks: ['example', 'shelf'], drivers: driversOf(await bridge.networks.drivers()), states: statesOf(await bridge.networks.get()) })),
     alive: () => kit.alive,
     activation: deps.activation,
     emit: (pid, data) => { events.push({ pid, ...data }); kit.emit(pid, data) },

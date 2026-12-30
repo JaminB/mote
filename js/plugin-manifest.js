@@ -13,8 +13,8 @@ const ITEM_API = 6 // the level that added actions on a film's or a show's page
 const VISUALS_API = 8 // the level that added pictures for the music player, four in a plugin
 const MORE_VISUALS_API = 9 // the level that takes twelve
 const NETWORKS_API = 10 // the level that adds "networks"
-/** Does this page take plugins that name a network? Not while no released bridge speaks one: turned on in the release that brings the first. */
-export const NETWORKS_OFFERED = false
+/** Does this page offer networks? Yes, since bridge 0.11.1, the first released one that speaks one (netitem.js tooOldForNets). */
+export const NETWORKS_OFFERED = true
 export const NO_NETWORKS = 'needs a newer Mote: this one cannot use networks beside torrents yet'
 const PROXY_API = 11 // the level that adds "proxy"
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json

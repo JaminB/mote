@@ -131,7 +131,9 @@ A row says how it stands: **off**, **waits for a device**, **checking…**, **wo
 
 ## Networks beside torrents
 
-**Not offered yet**: this page does not offer networks. The bridge you download, and the one in the Android app, can speak one, [Soulseek](https://www.slsknet.org/). This is how it will be.
+A network is a way to get files that is not a torrent. It needs bridge 0.11.1 or newer: the bridge you download, and the one in the Android app, speak [Soulseek](https://www.slsknet.org/). With an older bridge, a plugin that names a network and a pasted link of one say so, with **update the bridge**.
+
+The people and the server of a network see the address you come from, and what goes there is not encrypted. To show them another address, hold torrents to a VPN or set a proxy before you open a link or search. **stop all torrent traffic** stops networks too.
 
 When a plugin that names a network is installed and on, **settings**, **this mote** has a part called **networks**, with a row for each network that such a plugin names. A row says how the network stands: **works**, **checking…**, **off**, **stopped** or **one thing is missing**, with the reason and a button.
 
