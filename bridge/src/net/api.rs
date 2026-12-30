@@ -181,7 +181,7 @@ async fn turn(
 ) -> Response {
     let go = async {
         let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
-        let o = body(&b, &["on", "seen", "share", "listen"])?;
+        let o = body(&b, &["on", "seen", "share", "listen", "left", "asked"])?;
         let is = |k: &'static str| match o.get(k) {
             None => Ok(None),
             Some(v) => v.as_bool().map(Some).ok_or(no(k)),
@@ -204,9 +204,25 @@ async fn turn(
         if on == Some(true) && f.account == AccountKind::None && !seen {
             return Err(no("seen"));
         }
+        let left = is("left")?;
+        if left.is_some() && (left, on) != (Some(true), Some(false)) {
+            return Err(no("left"));
+        }
+        let asked = is("asked")?;
+        if asked == Some(false) {
+            return Err(no("asked"));
+        }
+        if asked.is_some() && !own {
+            return Err(No(403, "not-this-computer", None));
+        }
         // "off" first: whatever becomes of the rest, it holds
-        if on == Some(false) {
-            app.net.turn(n, false);
+        match (on, left) {
+            (Some(false), Some(_)) => app.net.left(n),
+            (Some(false), None) => app.net.turn(n, false),
+            _ => {}
+        }
+        if asked.is_some() {
+            app.net.told(n);
         }
         if let Some(share) = share {
             app.net.set_share(n, share).await?;
@@ -243,7 +259,13 @@ fn account(b: &[u8], f: &Facts) -> Result<(Account, bool), No> {
     let made = match (kind, has("pass"), o.get("make")) {
         (Kind::Fresh, false, None) if !has("user") => {
             let login = None;
-            return Ok((Account { kind, share, login }, false));
+            let a = Account {
+                kind,
+                share,
+                auto: false,
+                login,
+            };
+            return Ok((a, false));
         }
         (Kind::Fresh, ..) => return Err(no("key")),
         (Kind::Kept, false, Some(Value::Bool(true))) => true,
@@ -259,7 +281,13 @@ fn account(b: &[u8], f: &Facts) -> Result<(Account, bool), No> {
         false => account::login(f, user, text(&o, "pass")?),
     };
     let login = Some(login.map_err(no)?);
-    Ok((Account { kind, share, login }, made))
+    let a = Account {
+        kind,
+        share,
+        auto: false,
+        login,
+    };
+    Ok((a, made))
 }
 
 async fn set_account(
@@ -343,18 +371,38 @@ async fn sign_in(State(app): S, Own(own): Own, Path((_t, id)): Path<(String, Str
 
 // ---- search and browse ----
 
-async fn search(State(app): S, Path((_t, id)): Path<(String, String)>, b: Bytes) -> Response {
-    let go = || {
+async fn search(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
+    let go = async {
         let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
-        let o = body(&b, &["q", "kind", "for"])?;
+        let o = body(&b, &["q", "kind", "for", "first"])?;
         let audio = match text(&o, "kind")? {
             "audio" => true,
             "any" => false,
             _ => return Err(no("kind")),
         };
-        app.net.search(n, asker(&o)?, text(&o, "q")?.into(), audio)
+        let (who, q) = (asker(&o)?, text(&o, "q")?);
+        // The page's word that the owner typed or pressed this, for a network that a plugin declares. A plugin has to bring typed words.
+        let first = match o.get("first").map(Value::as_str) {
+            None => false,
+            Some(Some("typed")) if audio => true,
+            Some(Some("pressed")) if audio && !o.contains_key("for") => true,
+            _ => return Err(no("first")),
+        };
+        if first {
+            app.net.may_ask(n, q)?;
+            let a = app.clone();
+            app.net
+                .connect_first(n, own, move || own_places(&a))
+                .await?;
+        }
+        app.net.search(n, who, q.into(), audio)
     };
-    match go() {
+    match go.await {
         Ok(sid) => Json(json!({ "search": sid })).into_response(),
         Err(n) => n.into_response(),
     }

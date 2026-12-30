@@ -1,7 +1,7 @@
 // The layer at work: which networks are on, what was searched and listed, the items, and the one place that fetches their files.
 // One lock over all of it, never held over an await.
 
-use super::account::{Account, After, Presses, Who};
+use super::account::{Account, After, Past, Presses, Who};
 use super::driver::*;
 use super::facts::{ending, largest, sound, Can, Facts};
 use super::handles::{random, Asker, Handles, Thing, What};
@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+mod first;
 
 /// Rows of one search, of one source in it, and how many sources.
 const ROWS: usize = 2_000;
@@ -424,6 +426,8 @@ impl Net {
             if let Some(n) = note {
                 log::line(log::Level::Error, &n);
             }
+            let mut who = who;
+            let on = first::waits(s.driver.facts(), on, &mut who);
             st.nets.push(Now {
                 on,
                 saved: !unread,
@@ -536,13 +540,16 @@ impl Net {
     // ---- the networks ----
 
     fn state_word(&self, n: usize, x: &Now, open: bool) -> (&'static str, Option<&'static str>) {
-        if !x.on {
-            return ("off", None);
-        }
         let f = self.facts(n);
+        if !x.on {
+            let kept = !f.makes() || self.places.data.is_some();
+            let why = if kept { "first-search" } else { "not-kept" };
+            return ("off", Some(why).filter(|_| x.who.first.waits || !kept));
+        }
         if f.account != super::facts::AccountKind::None && x.who.current().is_none() {
             return match x.signed {
                 Signed::Refused(why) => ("refused", Some(why)),
+                _ if x.who.first.past == Past::Denied => ("refused", Some("denied")),
                 _ => ("signed-out", None),
             };
         }
@@ -570,6 +577,7 @@ impl Net {
                 json!({
                     "id": self.facts(n).id, "on": x.on, "state": state, "why": why, "whyUser": of, "since": x.since,
                     "retryAt": x.retry_at.map(|d| self.due_at(d)), "account": x.who.json(), "via": via,
+                    "first": x.who.first(),
                     "share": shown.json(x.who.shares(), x.saved),
                     "uploads": { "now": 0, "waiting": 0, "slots": 2, "limit": 0 },
                     "listen": { "on": false, "port": null, "open": false },
@@ -611,9 +619,27 @@ impl Net {
 
     /// Takes effect first and is saved after.
     pub fn turn(self: &Arc<Self>, n: usize, on: bool) {
+        if !on {
+            self.st().nets[n].who.first.waits = false;
+            return self.turn_off(n);
+        }
+        self.set_on(n, true);
+    }
+
+    fn turn_off(self: &Arc<Self>, n: usize) {
+        self.set_on(n, false);
+    }
+
+    fn set_on(self: &Arc<Self>, n: usize, on: bool) {
         {
             let mut st = self.st();
             let x = &mut st.nets[n];
+            // one that asks nobody to sign in waits for a search again, unless it has a login that was taken
+            let on = on
+                && (x.on || self.places.data.is_none() || {
+                    x.who.first.waits = false;
+                    first::waits(self.facts(n), true, &mut x.who)
+                });
             if x.on != on {
                 x.on = on;
                 (x.since, x.tries, x.retry_at) = (unix(), 0, None);
@@ -767,6 +793,17 @@ impl Net {
         own: impl Fn() -> Never,
     ) -> Result<(), No> {
         let _one = self.one[n].account.lock().await;
+        self.choose_and_go(n, a, made, own).await
+    }
+
+    /// Under `One::account`.
+    async fn choose_and_go(
+        self: &Arc<Self>,
+        n: usize,
+        a: Account,
+        made: bool,
+        own: impl Fn() -> Never,
+    ) -> Result<(), No> {
         let open = || self.gate.streams(Purpose::Net).0;
         let closed = No::new(409, "stopped");
         if made && self.places.data.is_none() {
@@ -783,19 +820,23 @@ impl Net {
                 return Err(No::new(500, "not-saved"));
             }
         }
-        let (was_on, before) = {
+        let (was_on, waited, before) = {
             let mut st = self.st();
             if !open() {
                 return Err(closed);
             }
-            self.press(&mut st, n, 0)?;
+            // what the bridge makes by itself has the limit of names, and leaves the owner his presses
+            if !a.auto {
+                self.press(&mut st, n, 0)?;
+            }
             let before = st.nets[n].who.choose(a, made);
             let before = before.ok_or(No::new(409, "too-many-waiting"))?;
             self.end(&mut st, n);
             let x = &mut st.nets[n];
             (x.tries, x.retry_at, x.silent, x.since) = (0, None, 0, unix());
             x.hold = true;
-            (std::mem::replace(&mut x.on, true), before)
+            let waited = std::mem::take(&mut x.who.first.waits);
+            (std::mem::replace(&mut x.on, true), waited, before)
         };
         let me = self.clone();
         let back = |made: bool| async move {
@@ -804,6 +845,8 @@ impl Net {
                 me.end(&mut st, n);
                 let x = &mut st.nets[n];
                 x.who.unchoose(before);
+                // "off" meanwhile was the later press
+                x.who.first.waits |= waited && x.on;
                 (x.hold, x.on) = (false, x.on && was_on);
                 if !x.on {
                     x.who.signed_out();
@@ -884,6 +927,8 @@ impl Net {
             w @ ("off" | "stopped" | "signed-out") => return Err(No::new(409, w)),
             "ready" => return Ok(()),
             _ if st.nets[n].who.current().is_none() => return Err(No::new(409, "signed-out")),
+            // the next name comes by itself
+            _ if st.nets[n].who.auto_waits() && st.nets[n].who.login().is_none() => return Ok(()),
             _ => {}
         }
         self.press(&mut st, n, if own { 0 } else { 3 })?;
@@ -968,21 +1013,35 @@ impl Net {
         if f.account == super::facts::AccountKind::None {
             return Ok(None);
         }
-        let (now, at) = {
+        let (now, at, auto) = {
             let mut st = self.st();
             let who = &mut st.nets[n].who;
             if let Some(l) = who.login() {
                 return Ok(Some(l));
             }
             let (now, at) = (unix(), who.next_name(unix()));
+            let auto = who.auto_waits();
             if at <= now {
                 who.count_name(now);
+                if auto {
+                    // written down with its time, before it is used
+                    who.put_auto(self.made_login(n));
+                }
             }
-            (now, at)
+            (now, at, auto)
         };
         // also when there may be none: times that a clock set back has moved must not move again at the next start
         let me = self.clone();
         let saved = tokio::task::spawn_blocking(move || me.save_settings(n)).await;
+        if auto {
+            // no timer makes one: the owner's next search may
+            let who = &mut self.st().nets[n].who;
+            let made = who.login().filter(|_| at <= now && saved.unwrap_or(false));
+            if made.is_none() {
+                who.drop_auto();
+            }
+            return made.map(Some).ok_or(("no-name", None));
+        }
         if at > now {
             return Err(("too-many-names", Some(at)));
         }
@@ -1122,7 +1181,9 @@ impl Net {
                     return;
                 }
                 Ok(NetErr::Closed) => return,
-                Ok(e @ (NetErr::Refused | NetErr::BadName | NetErr::Elsewhere)) => e,
+                Ok(e @ (NetErr::Refused | NetErr::Taken | NetErr::BadName | NetErr::Elsewhere)) => {
+                    e
+                }
                 Ok(NetErr::Silent) if x.silent >= SILENCES => NetErr::Silent,
                 Ok(e) => {
                     let wait = [15, 60, 300][(x.tries as usize).min(2)];
@@ -1234,6 +1295,17 @@ impl Net {
         Ok(())
     }
 
+    /// Is it a question that can be asked there?
+    pub fn may_ask(&self, n: usize, text: &str) -> Result<(), No> {
+        if !self.facts(n).can(Can::Search) {
+            return Err(No::new(400, "no-search"));
+        }
+        if !query_ok(text) {
+            return Err(No::new(400, "query"));
+        }
+        Ok(())
+    }
+
     pub fn search(
         self: &Arc<Self>,
         n: usize,
@@ -1242,12 +1314,7 @@ impl Net {
         audio: bool,
     ) -> Result<String, No> {
         let f = self.facts(n);
-        if !f.can(Can::Search) {
-            return Err(No::new(400, "no-search"));
-        }
-        if !query_ok(&text) {
-            return Err(No::new(400, "query"));
-        }
+        self.may_ask(n, &text)?;
         let gate = self.ready(n)?;
         let mut st = self.st();
         self.still(&st, n, &gate)?;
@@ -2845,6 +2912,8 @@ impl Net {
         match r {
             Ok(true) => {
                 (f.checked, f.held, l.wrong) = (true, false, 0);
+                let net = items.get(h).map(|x| x.net.clone());
+                self.song(&mut st, &net.unwrap_or_default(), &remote.name);
                 Ok(())
             }
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err("disk"),

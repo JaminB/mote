@@ -39,6 +39,9 @@ pub enum NetErr {
     Elsewhere,
     /// Of a sign-in only: they take no name of this form.
     BadName,
+    /// Of a sign-in only: somebody has this name, with another password. A driver says it only when the network said just that; anything
+    /// else, a ban too, is `Refused`, after which the bridge makes no other name by itself.
+    Taken,
     /// Of a sign-in only: they took the connection and said nothing.
     Silent,
 }
@@ -47,7 +50,7 @@ impl NetErr {
     pub fn word(self) -> &'static str {
         match self {
             NetErr::Offline => "offline",
-            NetErr::Refused | NetErr::Elsewhere | NetErr::BadName => "refused",
+            NetErr::Refused | NetErr::Elsewhere | NetErr::BadName | NetErr::Taken => "refused",
             NetErr::Full => "full",
             NetErr::Gone => "gone",
             NetErr::Unreachable => "unreachable",

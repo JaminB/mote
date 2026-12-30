@@ -96,6 +96,8 @@ pub struct Facts {
     pub sources: Sources,
     pub account: AccountKind,
     pub first_sign_in_makes_account: bool,
+    /// Nobody is asked to sign in: the bridge makes a name at the owner's first search for music there (`layer/first.rs`).
+    pub makes_name: bool,
     pub password_reset: bool,
     pub one_place: bool,
     pub one_answer: bool,
@@ -123,6 +125,10 @@ pub struct Facts {
 impl Facts {
     pub fn can(&self, c: Can) -> bool {
         self.can.contains(&c)
+    }
+    /// Can the bridge make a name there by itself?
+    pub fn makes(&self) -> bool {
+        self.makes_name && self.name_form.is_some() && super::account::Kind::Kept.fits(self)
     }
 }
 

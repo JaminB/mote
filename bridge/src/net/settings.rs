@@ -1,7 +1,7 @@
 // What stands of one network over a restart, `<data>/net-<id>.json`, readable by the owner alone: whether it is on, the account with its
 // password, and when names were made up. What it says is `Who::file` in `account.rs`.
 
-use super::account::Who;
+use super::account::{Past, Who};
 use super::facts::Facts;
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,10 @@ fn load_by(data: &Path, f: &Facts, marked: std::io::Result<()>) -> Loaded {
     }
     let mut who = read(data, f).who;
     who.forget();
+    // the record went with it, and with that what became of a name the bridge made
+    if f.makes() {
+        who.first.past = who.first.past.max(Past::Done);
+    }
     let gone = forget(data, f.id, &who.file(false));
     let note = "networks: a login that was forgotten is still in its file; it is not used";
     Loaded {
@@ -59,12 +63,28 @@ fn load_by(data: &Path, f: &Facts, marked: std::io::Result<()>) -> Loaded {
     }
 }
 
+/// Stands one there that made no sense? It may have said "off", or that no name is to be made. While nobody can tell: yes.
+fn set_aside(data: &Path, id: &str) -> bool {
+    let ours = file(id) + ".unusable-";
+    match std::fs::read_dir(data) {
+        Err(e) => e.kind() != NotFound,
+        Ok(mut all) => all.any(|e| {
+            let name = e.map(|e| e.file_name());
+            name.map_or(true, |n| n.to_string_lossy().starts_with(&ours))
+        }),
+    }
+}
+
 /// One that makes no sense is set aside, and the network is off: never on without the account that was there.
 pub fn read(data: &Path, f: &Facts) -> Loaded {
     let p = data.join(file(f.id));
     let bytes = match std::fs::read(&p) {
         Ok(b) => b,
-        Err(e) if e.kind() == NotFound => return Loaded::default(),
+        Err(e) if e.kind() == NotFound => {
+            let mut l = Loaded::default();
+            l.who.first.waits = f.makes() && !set_aside(data, f.id);
+            return l;
+        }
         Err(e) => return unread(e.kind()),
     };
     let v = serde_json::from_slice(&bytes).ok();
@@ -114,13 +134,19 @@ fn gone(data: &Path, p: &Path) -> std::io::Result<()> {
 /// Writes `what`, which has no login, and takes away whatever else may hold one; a file that cannot be written is deleted. `false`:
 /// a login is still there, and the mark, where that can be written, keeps the next start from using it.
 pub fn forget(data: &Path, id: &str, what: &serde_json::Value) -> bool {
-    let away = put(data, id, what).or_else(|_| gone(data, &data.join(file(id))));
-    if away.and_then(|_| clean(data, id)).is_ok() {
+    let put = put(data, id, what).is_ok();
+    let away = match put {
+        true => Ok(()),
+        false => gone(data, &data.join(file(id))),
+    };
+    let gone_all = away.and_then(|_| clean(data, id)).is_ok();
+    if gone_all && put {
         let _ = gone(data, &mark(data, id));
         return true;
     }
+    // also when only the record is missing: without one the network could look like one that nobody touched yet
     let _ = crate::pairing::save_private(data, &format!("net-{id}.forget"), b"");
-    false
+    gone_all
 }
 
 /// Takes away what may still hold a login beside the file itself. `Err`: something of it is still there.
@@ -212,6 +238,34 @@ mod tests {
         marked();
         save(&d, "example", &was).unwrap();
         assert!(load(&d, facts()).on);
+    }
+
+    #[test]
+    fn only_one_that_never_had_a_record_waits_for_a_first_search() {
+        let made = crate::net::drivers::example::Example::makes_name(([127, 0, 0, 1], 9).into());
+        let f = made.facts();
+        let d = folder().join("data");
+        assert!(!load(&d, facts()).who.first.waits, "another network");
+        let l = load(&d, f);
+        assert!(!l.on && l.who.first.waits);
+        // a login was forgotten, and nothing could be written but the mark
+        std::fs::write(mark(&d, f.id), "").unwrap();
+        for _ in 0..2 {
+            let l = load(&d, f);
+            assert!(!l.on && !l.who.first.waits && l.who.first.past == Past::Done);
+        }
+        std::fs::remove_file(d.join("net-example.json")).unwrap();
+        std::fs::write(d.join("net-example.json.unusable-7"), "{").unwrap();
+        assert!(!load(&d, f).who.first.waits);
+    }
+
+    #[test]
+    fn a_forgotten_login_whose_record_cannot_be_written_leaves_the_mark() {
+        let d = folder().join("data");
+        // in the way of the file that is written first
+        std::fs::create_dir_all(d.join("net-example.json.tmp")).unwrap();
+        assert!(forget(&d, "example", &Who::default().file(false)));
+        assert!(mark(&d, "example").exists());
     }
 
     #[cfg(windows)]

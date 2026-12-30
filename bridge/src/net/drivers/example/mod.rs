@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-static FACTS: Facts = Facts {
+const FACTS: Facts = Facts {
     id: "example",
     name: "Example",
     rules: Some("https://rules.example.org/"),
@@ -22,6 +22,7 @@ static FACTS: Facts = Facts {
     sources: Sources::Persons,
     account: AccountKind::UserPass,
     first_sign_in_makes_account: true,
+    makes_name: false,
     password_reset: false,
     one_place: true,
     one_answer: true,
@@ -58,10 +59,19 @@ static FACTS: Facts = Facts {
     },
 };
 
+static PLAIN: Facts = FACTS;
+/// The same network, but nobody is asked to sign in.
+#[cfg(test)]
+static MAKES_NAME: Facts = Facts {
+    makes_name: true,
+    ..FACTS
+};
+
 /// The most of one line that is held.
 const LINE: usize = 64 * 1024;
 
 pub struct Example {
+    facts: &'static Facts,
     server: SocketAddr,
     gate: Mutex<Option<NetGate>>,
 }
@@ -117,14 +127,28 @@ fn wrong(v: &Value) -> Option<NetErr> {
         "changed" => NetErr::Changed,
         "elsewhere" => NetErr::Elsewhere,
         "bad-name" => NetErr::BadName,
+        "taken" => NetErr::Taken,
         _ => NetErr::Refused,
     })
 }
 
 impl Example {
     pub fn new(server: SocketAddr) -> Arc<Example> {
+        Self::with(server, &PLAIN)
+    }
+
+    #[cfg(test)]
+    pub fn makes_name(server: SocketAddr) -> Arc<Example> {
+        Self::with(server, &MAKES_NAME)
+    }
+
+    fn with(server: SocketAddr, facts: &'static Facts) -> Arc<Example> {
         let gate = Mutex::default();
-        Arc::new(Example { server, gate })
+        Arc::new(Example {
+            facts,
+            server,
+            gate,
+        })
     }
 
     fn gate(&self) -> Result<NetGate, NetErr> {
@@ -141,7 +165,7 @@ impl Example {
 
 impl Driver for Example {
     fn facts(&self) -> &'static Facts {
-        &FACTS
+        self.facts
     }
 
     fn start(&self, account: Option<Login>, gate: NetGate, up: Up) -> BoxFut<'_, NetErr> {

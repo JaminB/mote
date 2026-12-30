@@ -48,13 +48,19 @@ fn with(kind: Kind, user: &str, pass: &str) -> Account {
     let facts = super::drivers::example::Example::new(([127, 0, 0, 1], 9).into());
     let login = login(super::driver::Driver::facts(&*facts), user, pass).ok();
     let share = false;
-    Account { kind, share, login }
+    Account {
+        kind,
+        share,
+        auto: false,
+        login,
+    }
 }
 
 fn fresh() -> Account {
     Account {
         kind: Kind::Fresh,
         share: false,
+        auto: false,
         login: None,
     }
 }

@@ -59,6 +59,8 @@ pub struct Account {
     pub kind: Kind,
     /// Chosen at the sign-in, for when there is sharing.
     pub share: bool,
+    /// Made by the bridge itself, at the owner's first search. Always `Kept`.
+    pub auto: bool,
     /// Of `Fresh` the name of this run, once it is made: in the memory only.
     pub login: Option<Login>,
 }
@@ -66,12 +68,14 @@ pub struct Account {
 impl Account {
     /// With the password: only for the file.
     fn file(&self) -> Value {
-        match &self.login {
-            Some(l) if self.kind != Kind::Fresh => {
-                json!({ "kind": self.kind.word(), "share": self.share, "user": l.user(), "pass": l.pass() })
-            }
-            _ => json!({ "kind": self.kind.word(), "share": self.share }),
+        let mut v = json!({ "kind": self.kind.word(), "share": self.share });
+        if let Some(l) = self.login.as_ref().filter(|_| self.kind != Kind::Fresh) {
+            (v["user"], v["pass"]) = (l.user().into(), l.pass().into());
         }
+        if self.auto {
+            v["auto"] = true.into();
+        }
+        v
     }
 
     /// Exactly what `file` writes, for a network with these facts.
@@ -79,14 +83,80 @@ impl Account {
         let o = v.as_object()?;
         let kind = Kind::parse(o.get("kind")?.as_str()?).filter(|k| k.fits(f))?;
         let share = o.get("share")?.as_bool()?;
-        let login = match (kind, o.len()) {
+        let auto = match o.get("auto") {
+            None => false,
+            Some(v) => v.as_bool().filter(|yes| *yes && kind == Kind::Kept)?,
+        };
+        let login = match (kind, o.len() - usize::from(auto)) {
             (Kind::Fresh, 2) => None,
             (Kind::Own | Kind::Kept, 4) => {
                 Some(login(f, o.get("user")?.as_str()?, o.get("pass")?.as_str()?).ok()?)
             }
             _ => return None,
         };
-        Some(Account { kind, share, login })
+        Some(Account {
+            kind,
+            share,
+            auto,
+            login,
+        })
+    }
+}
+
+/// What became of the name that the bridge makes by itself. It is made once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Past {
+    #[default]
+    Open,
+    /// The network took one, or the owner forgot one.
+    Done,
+    /// The network refused one for more than its name: no other is made, whatever happens.
+    Denied,
+}
+
+/// Was the owner told that people share there, after the first song?
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Told {
+    #[default]
+    No,
+    /// The song is here.
+    Due,
+    Yes,
+}
+
+/// Of a network that asks nobody to sign in (`Facts::makes_name`); of any other as it is by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct First {
+    /// Off, and the owner's next search turns it on.
+    pub waits: bool,
+    pub past: Past,
+    pub told: Told,
+}
+
+const PASTS: [(Past, &str); 3] = [
+    (Past::Open, "open"),
+    (Past::Done, "done"),
+    (Past::Denied, "denied"),
+];
+const TOLDS: [(Told, &str); 3] = [(Told::No, "no"), (Told::Due, "due"), (Told::Yes, "yes")];
+
+impl First {
+    fn file(&self) -> Value {
+        let past = PASTS.iter().find(|p| p.0 == self.past).map(|p| p.1);
+        let told = TOLDS.iter().find(|t| t.0 == self.told).map(|t| t.1);
+        json!({ "waits": self.waits, "name": past, "asked": told })
+    }
+
+    /// Exactly what `file` writes.
+    fn parse(v: &Value) -> Option<First> {
+        let o = v.as_object().filter(|o| o.len() == 3)?;
+        let word = |k: &str| o.get(k)?.as_str();
+        let (past, told) = (word("name")?, word("asked")?);
+        Some(First {
+            waits: o.get("waits")?.as_bool()?,
+            past: PASTS.iter().find(|p| p.1 == past)?.0,
+            told: TOLDS.iter().find(|t| t.1 == told)?.0,
+        })
     }
 }
 
@@ -119,6 +189,13 @@ pub struct Try {
     made: bool,
 }
 
+impl Try {
+    /// A typed password that was never taken goes with the next one, and a try without a login has nothing to stay for.
+    fn stays(&self) -> bool {
+        self.made && self.account.login.is_some()
+    }
+}
+
 /// One network's account over the restarts of the bridge, and what this run knows of it.
 #[derive(Default)]
 pub struct Who {
@@ -132,6 +209,7 @@ pub struct Who {
     thrown: bool,
     /// The name that was refused last, when nothing follows by itself.
     denied: Option<String>,
+    pub first: First,
 }
 
 impl Who {
@@ -166,7 +244,7 @@ impl Who {
     /// tried before, for `unchoose`; `None`: too many of those wait for an answer.
     pub fn choose(&mut self, mut a: Account, made: bool) -> Option<Vec<Try>> {
         let before = self.next.clone();
-        self.next.retain(|t| t.made);
+        self.next.retain(Try::stays);
         if made {
             let name = a.login.as_ref().map(|l| l.user().to_string());
             let same = |a: &Account| a.login.as_ref().map(|l| l.user()) == name.as_deref();
@@ -200,7 +278,7 @@ impl Who {
 
     /// Signed out by the owner: a password typed for a sign-in that never came leaves the memory.
     pub fn signed_out(&mut self) {
-        self.next.retain(|t| t.made);
+        self.next.retain(Try::stays);
         self.denied = None;
     }
 
@@ -209,6 +287,8 @@ impl Who {
         self.account = self.account.take().or(was.account);
         self.next.splice(0..0, was.next);
         self.made.extend(was.made);
+        self.first.past = self.first.past.max(was.first.past);
+        self.first.told = self.first.told.max(was.first.told);
         self.made.sort_unstable();
         let old = self.made.len().saturating_sub(DAY.0);
         self.made.drain(..old);
@@ -219,11 +299,18 @@ impl Who {
         self.denied.as_deref()
     }
 
-    /// All but the times, which hold the limit.
+    /// All but the times, which hold the limit, and what became of the name that the bridge made by itself: it makes no second one.
     pub fn forget(&mut self) {
         let made = std::mem::take(&mut self.made);
+        let mut first = self.first;
+        first.waits = false;
+        let mut all = self.next.iter().map(|t| &t.account).chain(&self.account);
+        if all.any(|a| a.auto) {
+            first.past = first.past.max(Past::Done);
+        }
         *self = Who {
             made,
+            first,
             ..Who::default()
         };
     }
@@ -234,10 +321,20 @@ impl Who {
         match self.next.pop() {
             Some(t) => {
                 self.next.clear();
+                // they let him in, by whatever login
+                if t.account.auto || self.first.past == Past::Denied {
+                    self.first.past = Past::Done;
+                }
                 self.account = Some(t.account);
                 true
             }
-            None => false,
+            None => {
+                let denied = self.first.past == Past::Denied;
+                if denied {
+                    self.first.past = Past::Done;
+                }
+                denied
+            }
         }
     }
 
@@ -273,9 +370,24 @@ impl Who {
                 return (After::Stop("no-name"), false);
             }
         }
+        let mut why = why;
+        if self.current().is_some_and(|a| a.auto) {
+            let waiting = self.next.last_mut();
+            if let Some(t) = waiting.filter(|_| matches!(e, NetErr::Taken | NetErr::BadName)) {
+                // one that was never theirs to refuse: another, by the same count as a name for one run
+                t.account.login = None;
+                self.refusals += 1;
+                if let Some(wait) = NAME_WAITS.get(self.refusals - 1) {
+                    return (After::Again(now + wait), true);
+                }
+                why = "no-name";
+            } else if e == NetErr::Refused {
+                (self.first.past, why) = (Past::Denied, "denied");
+            }
+        }
         self.denied = user;
         let written = self.next.pop().is_some_and(|t| t.made);
-        (After::Stop(why), written)
+        (After::Stop(why), written || why == "denied")
     }
 
     /// When a name may be made: now, or later.
@@ -309,7 +421,50 @@ impl Who {
             return Value::Null;
         };
         let user = self.login().map(|l| l.user().to_string());
-        json!({ "kind": a.kind.word(), "user": user, "accepted": self.next.is_empty() })
+        let mut v =
+            json!({ "kind": a.kind.word(), "user": user, "accepted": self.next.is_empty() });
+        if a.auto {
+            v["auto"] = true.into();
+        }
+        v
+    }
+
+    /// A login that the network took once.
+    pub fn taken(&self) -> bool {
+        self.account.is_some()
+    }
+
+    /// Is the login that is tried next one that the bridge made by itself and the network has not taken?
+    pub fn auto_waits(&self) -> bool {
+        self.next.last().is_some_and(|t| t.account.auto)
+    }
+
+    /// For a name that the bridge makes by itself in place of one that somebody has: written down with it (`file`).
+    pub fn put_auto(&mut self, l: Option<Login>) {
+        if let Some(t) = self.next.last_mut().filter(|t| t.account.auto) {
+            t.account.login = l;
+        }
+    }
+
+    /// No name could be made: the one that was tried goes.
+    pub fn drop_auto(&mut self) {
+        self.next.retain(|t| !t.account.auto);
+    }
+
+    /// Does the page have to tell the owner that people share there?
+    pub fn first(&self) -> bool {
+        let auto = self.account.as_ref().is_some_and(|a| a.auto && !a.share);
+        auto && self.next.is_empty() && self.first.told == Told::Due
+    }
+
+    /// A song from there is here and whole. -> is there something new to write down?
+    pub fn song(&mut self) -> bool {
+        let auto = self.account.as_ref().is_some_and(|a| a.auto && !a.share);
+        let new = auto && self.next.is_empty() && self.first.told == Told::No;
+        if new {
+            self.first.told = Told::Due;
+        }
+        new
     }
 
     /// The password that Mote may have made, for the owner who asks for it.
@@ -320,14 +475,24 @@ impl Who {
 
     /// With the passwords: only for the file.
     pub fn file(&self, on: bool) -> Value {
-        let next = self.next.iter().filter(|t| t.made);
+        // one without a login waits for its name
+        let next = (self.next.iter()).filter(|t| t.made && t.account.login.is_some());
         let next: Vec<Value> = next.map(|t| t.account.file()).collect();
-        json!({ "v": 1, "on": on, "account": self.account.as_ref().map(Account::file), "next": next, "made": self.made })
+        let mut v = json!({ "v": 1, "on": on, "account": self.account.as_ref().map(Account::file), "next": next, "made": self.made });
+        if self.first != First::default() {
+            v["first"] = self.first.file();
+        }
+        v
     }
 
     /// Exactly what `file` writes.
     pub fn parse(v: &Value, f: &Facts) -> Option<(bool, Who)> {
-        let o = v.as_object().filter(|o| o.len() == 5)?;
+        let first = match v.get("first") {
+            None => First::default(),
+            Some(v) => First::parse(v)?,
+        };
+        let keys = 5 + usize::from(v.get("first").is_some());
+        let o = v.as_object().filter(|o| o.len() == keys)?;
         if o.get("v") != Some(&json!(1)) {
             return None;
         }
@@ -351,6 +516,7 @@ impl Who {
             account,
             next: next?,
             made: made?,
+            first,
             ..Who::default()
         };
         Some((o.get("on")?.as_bool()?, who))
@@ -361,6 +527,7 @@ impl Who {
         self.account.get_or_insert(Account {
             kind: Kind::Own,
             share: false,
+            auto: false,
             login: Some(l),
         });
     }
@@ -562,7 +729,12 @@ mod tests {
     fn one(kind: Kind, user: &str) -> Account {
         let login = (kind != Kind::Fresh).then(|| Login::new(user, "a-test-word"));
         let share = false;
-        Account { kind, share, login }
+        Account {
+            kind,
+            share,
+            auto: false,
+            login,
+        }
     }
     fn form(min: usize, max: usize, chars: Chars) -> NameForm {
         NameForm { min, max, chars }

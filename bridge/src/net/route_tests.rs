@@ -857,6 +857,88 @@ async fn an_account_is_set_shown_and_forgotten_on_this_computer_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_search_makes_the_first_connection_only_when_it_says_that_it_may() {
+    let mut b = Bridge::new().await;
+    b.beat.abort();
+    {
+        let a = Arc::get_mut(&mut b.app).unwrap();
+        let slot = Slot {
+            driver: Example::makes_name(b.fake.addr),
+            login: None,
+        };
+        a.net = super::start(vec![slot], &b.gate, &a.store.dirs, true);
+    }
+    b.beat = tokio::spawn(super::api::run(b.app.clone()));
+    let at = "/net/example/search";
+    let q = |more: &str| format!(r#"{{"q":"example album"{more}}}"#);
+    let who = r#","for":"AAAAAAAAAAAAAAAAAAAAAA""#;
+
+    let r = b.own("POST", at, &q(r#","kind":"audio""#)).await;
+    assert_eq!(r.no(), (409, "off".into()));
+    for more in [
+        r#","kind":"any","first":"typed""#.to_string(),
+        r#","kind":"audio","first":"other""#.into(),
+        r#","kind":"audio","first":true"#.into(),
+        format!(r#","kind":"audio","first":"pressed"{who}"#),
+    ] {
+        let r = b.own("POST", at, &q(&more)).await;
+        assert_eq!(r.no(), (400, "first".into()), "{more}");
+    }
+    let bad = r#"{"q":"a","kind":"audio","first":"typed"}"#;
+    assert_eq!(b.own("POST", at, bad).await.no(), (400, "query".into()));
+    // no page of this computer
+    let typed = q(&format!(r#","kind":"audio","first":"typed"{who}"#));
+    let r = b.ask("POST", at, &typed).await;
+    assert_eq!(r.no(), (403, "not-this-computer".into()));
+    for (body, no) in [
+        (r#"{"left":true}"#, "left"),
+        (r#"{"on":true,"left":true}"#, "left"),
+        (r#"{"on":false,"left":false}"#, "left"),
+        (r#"{"asked":false}"#, "asked"),
+    ] {
+        let r = b.own("PUT", "/net/example", body).await;
+        assert_eq!(r.no(), (400, no.into()), "{body}");
+    }
+    some().await;
+    assert_eq!(b.fake.count("hello"), 0);
+    assert_eq!(b.net()["why"], "first-search");
+
+    // a plugin's typed search
+    let r = b.own("POST", at, &typed).await;
+    assert_eq!(r.code, 200, "{}", r.text());
+    assert_eq!(
+        (b.fake.count("hello"), &b.net()["state"]),
+        (1, &json!("ready"))
+    );
+    assert_eq!(b.net()["account"]["auto"], true);
+
+    // another device: neither the notice's end nor sharing, but the plugin that leaves
+    for body in [r#"{"asked":true}"#, r#"{"share":true}"#] {
+        let r = b.ask("PUT", "/net/example", body).await;
+        assert_eq!(r.no(), (403, "not-this-computer".into()), "{body}");
+    }
+    let r = b.own("PUT", "/net/example", r#"{"asked":true}"#).await;
+    assert_eq!((r.code, &r.json()["first"]), (200, &json!(false)));
+    let r = b
+        .ask("PUT", "/net/example", r#"{"on":false,"left":true}"#)
+        .await;
+    assert_eq!(
+        (&r.json()["state"], &r.json()["why"]),
+        (&json!("off"), &json!("first-search"))
+    );
+    assert!(r.json()["account"]["user"].is_string());
+    let r = b
+        .own("POST", at, &q(r#","kind":"audio","first":"pressed""#))
+        .await;
+    assert_eq!(r.code, 200, "{}", r.text());
+    let all = b.fake.asked.lock().unwrap();
+    let users: Vec<_> = (all.iter().filter(|v| v["do"] == "hello"))
+        .map(|v| v["user"].clone())
+        .collect();
+    assert_eq!((users.len(), &users[0]), (2, &users[1]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_the_account_routes_refuse() {
     let b = Bridge::new().await;
     for (path, body, code, word) in [

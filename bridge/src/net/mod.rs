@@ -22,6 +22,8 @@ mod shared;
 #[cfg(test)]
 mod account_tests;
 #[cfg(test)]
+mod first_tests;
+#[cfg(test)]
 mod none_tests;
 #[cfg(all(test, not(windows)))]
 mod route_tests;
