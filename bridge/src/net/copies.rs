@@ -255,7 +255,7 @@ impl Net {
         let looked = matches!(&by, By::Itself(g) if g.looking.is_some());
         // to the end: the same item made anew waits, and its part is not the one that goes here
         let _one = self.save_lock(h);
-        let (mark, old, same) = {
+        let (mark, same) = {
             let mut st = self.st();
             let word = self.word(&st, n);
             if word != "ready" {
@@ -317,7 +317,7 @@ impl Net {
             // nothing is fetched until it is bound
             l.clearing += 1;
             l.tell();
-            (l.copy, old, same)
+            (l.copy, same)
         };
         {
             let gone = same
