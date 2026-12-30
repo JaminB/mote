@@ -170,3 +170,10 @@ export function modal (...content) {
   if (first) first.focus()
   return close
 }
+
+// A step on another device (otherstep.js), on a line of its own.
+export function stepLine (s) {
+  return h('span', { class: 'onstep' },
+    h('b', {}, icon('device'), ' On ', s.name ? h('bdi', {}, s.name) : s.other, ':'), ' ',
+    s.parts.map(p => typeof p === 'string' ? p : h('bdi', {}, p.name)), '.')
+}

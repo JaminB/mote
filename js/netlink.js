@@ -6,6 +6,8 @@ import { networksOf } from './netitem.js'
 import { kindOf } from './infer.js'
 import { fmtBytes, plural } from './format.js'
 
+// the bridge takes no more handles than this in one item (bridge/API.md, "Networks")
+const MOST = 200
 export const LINK_TEXT = {
   title: 'link',
   noBridge: 'This needs the bridge.',
@@ -35,7 +37,8 @@ export const LINK_TEXT = {
   copied: 'Link copied',
   names: who => `This link names ${quoted(who)} and their folder.`,
   shares: (who, name) => `What ${quoted(who)} shares on ${name}.`,
-  up: 'back'
+  up: 'back',
+  most: `At most ${MOST} files at a time.`
 }
 const T = LINK_TEXT
 
@@ -197,7 +200,7 @@ export function createNetCard (deps) {
     S.linked = linked || null
     // a link to a file means that file, a link to a folder all of it; of a person's whole list nothing is ticked at first
     const all = S.list.folder !== S.top || (S.info.folder && !S.person)
-    S.picks = new Set(all ? files.map(f => f.file) : linked ? [linked.file] : [])
+    S.picks = new Set(all ? files.slice(0, MOST).map(f => f.file) : linked ? [linked.file] : [])
     if (!S.info.folder && !linked && S.list.folder === S.top) S.problem = { text: T.gone, away: true }
     show()
   }
@@ -226,14 +229,15 @@ export function createNetCard (deps) {
     if (!S?.list?.next) return
     return ask('opening', () => deps.browse({ at: S.list.folder, after: S.list.next }), r => {
       const files = Array.isArray(r?.files) ? r.files : []
-      if (S.info.folder) for (const f of files) S.picks.add(f.file)
+      if (S.info.folder) for (const f of files) if (S.picks.size < MOST) S.picks.add(f.file)
       S.list = { ...S.list, files: [...S.list.files, ...files], next: r?.next ?? null }
       show()
     })
   }
   function pick (file, on) {
     if (!S) return
-    if (on) S.picks.add(file); else S.picks.delete(file)
+    if (!on) S.picks.delete(file)
+    else if (S.picks.size < MOST) S.picks.add(file)
     show()
   }
 
@@ -297,6 +301,7 @@ export function createNetCard (deps) {
       m.files = all.map(f => ({ file: f.file, name: f.name, size: fmtBytes(f.size), picked: S.picks.has(f.file), linked: f.file === S.linked?.file }))
       m.folders = list.folders.map(d => ({ folder: d.folder, name: d.name }))
       m.more = !!list.next
+      if (all.length > MOST) m.lines.push(T.most)
       if (!all.length && !m.folders.length && !m.problem) m.problem = T.empty
       const some = picked()
       // a person's list asks for nothing until something is ticked: there is nothing to cancel

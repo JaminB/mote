@@ -225,6 +225,9 @@
 .rmt .offline > :first-child { margin-top: auto; }
 .rmt .downcard { display: grid; gap: var(--s4); padding: var(--s5) var(--s4); background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--ctl); border-radius: var(--r); }
 .rmt .downcard h2 { margin: 0; font: var(--w-light) var(--t-title)/1.25 var(--font-display); }
+.rmt .onstep { display: block; margin-top: var(--s1); color: var(--text); }
+.rmt .onstep b { font-weight: var(--w-bold); }
+.rmt .onstep svg.i { width: 1.1em; height: 1.1em; vertical-align: -.15em; }
 .rmt .downcard p { margin: 0; color: var(--dim); }
 .rmt .downcard .saw { font-size: var(--t-small); }
 .rmt .downcard .help { color: var(--accent); text-decoration: underline; padding: var(--s3) 0; }

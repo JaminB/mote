@@ -268,7 +268,9 @@ export function createNetSearch (deps) {
   function want (text, { idle = false } = {}) {
     if (!idle) typed(null)
     const q = words(text)
-    if (!q || ADDRESS.test(q) || !declared() || run?.q === q) return
+    // Enter tries again what was not asked (signing in, or an error); standing still never does
+    const failed = !idle && run && !run.open.size && (run.held || run.lines.length > 0)
+    if (!q || ADDRESS.test(q) || !declared() || (run?.q === q && !failed)) return
     pending = { q, how: 'typed', idle }
     retried = null
     if (!known) return learn()

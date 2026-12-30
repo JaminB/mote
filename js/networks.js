@@ -179,13 +179,13 @@ const mayDo = {
   fetch: () => 'fetch files you press for'
 }
 /** The few points that decide an install, from the facts; the address has its own line (gate.js othersSee). state: statesOf() of it. */
-function pointsOf (f, state) {
+function pointsOf (f, state, unsure) {
   const searches = others('searches')(f)
-  const who = f.makesName === true && !state?.account ? 'the made-up name' : 'your name there'
+  const who = f.makesName === true && !unsure && !state?.account ? 'the made-up name' : 'your name there'
   return [
     (searches || others('name')(f)) && ['seen', `Others there see ${who}${searches ? ' and what is searched' : ''}.`],
     f.clearData ? ['plain', 'It is not encrypted.'] : f.clearLogin && ['plain', 'Your password is sent unencrypted.'],
-    shares(f) && ['share', state?.shares
+    shares(f) && !unsure && ['share', state?.shares
       ? 'You share there already.'
       : f.makesName ? 'Nothing is shared until you say so.' : `${account(f) ? 'Signing in there' : 'Turning it on'} shares your kept and cached ${and(f.shares.map(k => KIND_WORDS[k]))} there, unless you say no.`]
   ].filter(Boolean).map(([id, text]) => ({ id, text }))
@@ -215,9 +215,9 @@ export function networkBlocks (manifest, { bridge = 'none', drivers = [], speaks
       now: on ? NETWORK_TEXT[on.account ? 'signedIn' : 'isOn'](name) : f && states === null ? NETWORK_TEXT.unsure(name) : null,
       may: `It may ${and(n.use.map(u => mayDo[u](name, source)))}.`,
       mayNew: !d?.added && n.use.some(u => d?.use.includes(u)),
-      points: f ? pointsOf(f, state) : [],
+      points: f ? pointsOf(f, state, states === null) : [],
       address: !!f && others('address')(f),
-      made: !!f && f.makesName === true && !state?.account,
+      made: !!f && f.makesName === true && states !== null && !state?.account,
       facts: f ? sentencesAt('install', f) : [],
       end: f ? null : NETWORK_TEXT[bridge === 'ok' ? speaks.includes(n.id) ? 'unread' : 'noDriver' : bridge === 'silent' ? 'silent' : 'noBridge'](name)
     }

@@ -312,6 +312,20 @@ describe('one person’s list, from a search result', () => {
     expect(x.c.model().up).toBe(false)
     expect(x.asked()).toHaveLength(before)
   })
+  it('ticks no more than 200 files, which is what one item takes', async () => {
+    const files = Array.from({ length: 210 }, (_, i) => ({ file: 'nf_' + i, name: i + '.flac', size: 1 }))
+    const net = createNetworkBridge({ drivers: [EXAMPLE] })
+    const x = card({ over: { browse: async body => body.at === 'np_x' ? { folder: 'nd_top', folders: [{ folder: 'nd_big', name: 'Big', files: 210 }], files: [] } : { folder: 'nd_big', folders: [], files, next: null }, items: net.networks.items } })
+    await x.c.person({ net: 'example', at: 'np_x', name: 'a' })
+    await x.c.into('nd_big')
+    const ticked = () => x.c.model().files.filter(f => f.picked).length
+    expect(ticked()).toBe(200)
+    expect(x.c.model().lines).toContain('At most 200 files at a time.')
+    x.c.pick('nf_205', true)
+    expect(ticked()).toBe(200)
+    x.c.pick('nf_0', false); x.c.pick('nf_205', true)
+    expect(ticked()).toBe(200)
+  })
   it('is not there on another device, and says what went wrong in its own words', async () => {
     const far = card({ over: { own: () => false } })
     await far.c.person({ net: 'example', at: 'np_x', name: 'a' })

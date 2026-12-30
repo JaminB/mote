@@ -149,6 +149,18 @@ describe('the search', () => {
     x.find.want('paper'); await x.settle()
     expect(x.searches().map(s => s.q)).toEqual(['paper', 'lamp', 'paper'])
   })
+  it('tries again at Enter what was not asked, and never by standing still', async () => {
+    for (const error of ['choose', 'connecting']) {
+      const x = make({ stands: 'paper' })
+      x.find.model('paper'); await x.settle()
+      x.bridge.fail = { status: 409, error }
+      x.find.want('paper'); await x.settle()
+      x.find.typed('paper'); await x.settle(SEARCH_LIMITS.still + 1)
+      expect(x.searches()).toHaveLength(1)
+      x.find.want('paper'); await x.settle()
+      expect(x.searches()).toHaveLength(2)
+    }
+  })
   it('over the bridge’s limit waits quietly and asks the last words once', async () => {
     const x = make()
     x.find.model('paper'); await x.settle()

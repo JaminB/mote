@@ -4,6 +4,7 @@
 //
 // The key ("p" and 32 hex) goes to this page's own bridge only (POST /remotes/play), never to POST /remotes: that
 // would put it in a request's path in the clear, and the bridge that made it voids it for that.
+import { onStep, thisMote } from './otherstep.js'
 import { cleanName } from './remotes.js'
 
 export const TEXT = {
@@ -15,7 +16,8 @@ export const TEXT = {
   notHere: 'Only Mote opened on this computer itself can make a code that may also play from here.',
   codes: 'codes that play from here',
   full: '8 codes are open or belong to a device that can still play from here. Revoke one to make room.',
-  qr: 'Open it on the other device: it needs the bridge, 0.10 or newer. The first device that opens it gets in, so show it only to yours.',
+  qr: 'The first device that opens this code gets in, so show it only to yours. It needs bridge 0.10 or newer.',
+  qrStep: onStep('', '', 'open this code in Mote', 'your other device'),
   gone: 'That code is over.',
   mine: 'it is mine',
   remove: 'remove',
@@ -24,7 +26,7 @@ export const TEXT = {
   revokeOpen: 'Nobody can use it after this.',
   revoked: 'Code revoked',
   connectAsk: 'connect and play from it?',
-  consent: 'This device will be able to see that computer’s list and play from what it has downloaded, until it is removed there. That computer can see which parts of which films this device fetches from it; this device can see which parts of which films it has.',
+  consent: 'This device will be able to see that computer’s list and play from what it has downloaded, until that computer removes this device. That computer can see which parts of which films this device fetches from it; this device can see which parts of which films it has.',
   once: 'The code works for one device, once.',
   turnsOn: 'This also turns on “play from your other Motes” on this device.',
   cannotHere: 'This device can see the list, but cannot play from other Motes yet.',
@@ -41,6 +43,10 @@ const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const KEY = /^p[0-9a-f]{32}$/
 const ID = /^k[0-9a-f]{7}$/
 const STATES = new Set(['open', 'used', 'expired', 'void'])
+
+// on the computer a code came from. name: its name, '' where unknown
+const there = (name, press, path = 'devices, sharing') => onStep(name, path, press, 'the other computer')
+const newCode = name => there(name, 'press “new link” and tick “can play from here”')
 
 /** Is this a play link's key? */
 export const isPlayKey = key => typeof key === 'string' && KEY.test(key)
@@ -138,24 +144,44 @@ export function newPairNotice (n) {
   }
 }
 
+const ADDRESS = 'That computer is on no network this device is on.'
+
+/**
+ * What is to be done after codeError's words -> steps, at most two. name: of the computer the code came from; mine: this one's.
+ */
+export function codeSteps (status, why = '', error = '', { name = '', mine = '' } = {}) {
+  const me = thisMote(mine, 'this device')
+  switch (why) {
+    case 'used': return [there(name, 'remove devices you do not know, then “new link”')]
+    case 'expired': case 'void': case 'refused': case 'bad': return [newCode(name)]
+    case 'full': return [there(name, 'press “remove” on one device')]
+    case 'no': return [there(name, ['under “blocked”, press “unblock” beside ', me])]
+    case 'unreachable': return [there(name, 'press “share this bridge’s list” if sharing is off')]
+    case 'lost': return [there(name, ['remove ', me, ' if listed, then “new link”'])]
+  }
+  return status === 403 && /address/.test(String(error || ''))
+    ? [onStep('', '', 'join its home network, or turn on Tailscale', 'this device'), there(name, 'turn on Tailscale, if this device is away', '')]
+    : []
+}
+
 /** Why a play link did not connect, in words. why: the bridge's word for it (POST /remotes/play). */
 export function codeError (status, why = '', error = '', addr = '') {
   switch (why) {
-    case 'used': return 'That code was used already. If you just used it here, this device may be connected: look under devices, then libraries. It works for one device, once: make a new one on the other computer. If no device of yours used it, remove the one that did there, under sharing.'
-    case 'expired': return 'That code ran out: it works for 10 minutes. Make a new one on the other computer.'
-    case 'void': return 'That code was ended: the bridge there was started again, or its key was sent over the network unprotected. Make a new one on the other computer.'
-    case 'full': return 'The other computer allows 16 devices already. Remove one there, then open this code again.'
-    case 'no': return 'The other computer does not let this device in: it is blocked there, or this code is from this very device.'
-    case 'refused': return 'The other computer does not know that code. It may have been revoked, or the bridge there is older than 0.10.'
+    case 'used': return 'That code was used already. It works for one device, once. If you just used it here, look under devices, then libraries.'
+    case 'expired': return 'That code ran out: it works for 10 minutes.'
+    case 'void': return 'That code was ended: the bridge that made it was started again, or its key was sent over the network unprotected.'
+    case 'full': return 'The other computer allows 16 devices already. Open this code again once one is removed.'
+    case 'no': return 'The other computer does not let this device in: this device is blocked, or the code is from this very device.'
+    case 'refused': return 'The other computer does not know that code. It may have been revoked, or its bridge is older than 0.10.'
     case 'busy': return 'Too many wrong codes came from here. Try again in a few minutes.'
-    case 'unreachable': return `No answer${addr ? ` at ${addr}` : ''}. Check that sharing is on there and that both devices are on the same network, or both on Tailscale.`
-    case 'bad': return 'What answered is not the bridge that made this code. Make a new one on the other computer.'
-    case 'lost': return 'The last step did not finish, and the other computer may have let this device in. Look there, under sharing: remove this device if it is listed, then make a new code.'
+    case 'unreachable': return `No answer${addr ? ` at ${addr}` : ''}. Both need one home network, or Tailscale on both.`
+    case 'bad': return 'What answered is not the bridge that made this code.'
+    case 'lost': return 'The last step did not finish, and the other computer may have let this device in.'
   }
   const e = String(error || '')
   if (status === 0) return 'This needs the bridge on this device.'
   if (status == null) return 'The bridge on this device stopped answering. Look under devices, then libraries, before you open the code again: it may have connected.'
-  if (status === 403 && /address/.test(e)) return 'That computer is on no network this device is on. Join its home network, or turn on Tailscale on both.'
+  if (status === 403 && /address/.test(e)) return ADDRESS
   if (status === 403) return TEXT.notOwn
   if (status === 404 || status === 405) return TEXT.tooOld
   if (status === 409) return 'This bridge already remembers 8 others. Remove one first, then open this code again.'
@@ -194,20 +220,26 @@ export function whyNot (fromMotes, name, here = false) {
   if (name == null) return null
   const who = name || 'your other Mote'; const Who = name || 'Your other Mote'
   switch (fromMotes.why) {
-    case 'not-allowed': return { text: `${Who} shares its list with this device but does not let it play from it.`, act: { id: 'how', label: 'how to allow it' } }
+    case 'not-allowed': return { text: `${Who} shares its list with this device but does not let this device play.`, act: { id: 'how', label: 'how to allow it' } }
     case 'off-here': return { text: 'Playing from your other Motes is switched off on this device.', act: { id: 'on', label: 'turn on' } }
     case 'not-held': return { text: `${Who} has not downloaded this one. Playing from peers.`, act: null }
     case 'unreachable': return { text: `${Who} is not answering. Playing from peers.`, act: { id: 'again', label: 'try again' } }
     case 'private': return { text: 'Private torrents are never fetched from another Mote.', act: null }
-    case 'old-bridge': return { text: `The bridge on ${who} is too old to play from.`, act: null }
+    case 'old-bridge': return { text: `The bridge on ${who} is too old to play from.`, act: null, steps: [onStep(name, 'settings, bridge', 'press “check for updates”')] }
     case 'no-list': return null // said above, whoever is named
     case 'not-here': return { text: 'This device cannot play from other Motes yet.', act: null }
     default: return null
   }
 }
 
-/** What to do on the other computer so that this one may play from it. */
-export const howLines = name => [`On ${name || 'the other computer'}, open devices, then sharing, and press “new link”.`, `Tick “${TEXT.box}”, make the link, and open its code on this device within 10 minutes.`]
+/**
+ * What lets this device play from another -> steps. paired: that one lists this one among its devices (a tick is enough);
+ * mine: this bridge's name.
+ */
+export function howSteps (name, { paired = false, mine = '' } = {}) {
+  if (paired) return [there(name, ['tick ', thisMote(mine, 'this device'), ' under “My Motes share with each other”'], 'settings, this mote')]
+  return [newCode(name), onStep('', '', 'open its code within 10 minutes', 'this device')]
+}
 
 /**
  * The Motes "try again" asks: those whose list names the torrent. When a list is missing, every one that is not

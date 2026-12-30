@@ -127,6 +127,11 @@ describe('the install dialog', () => {
     expect(model.permissions.find(p => p.id === 'networks').text).toBe(NETWORK_TEXT.permMade)
     expect(consentModel({ ...M(N('example')), permissions: ['networks'] }, 'x', { nets: ok(EXAMPLE) }).permissions.find(p => p.id === 'networks').text).not.toBe(NETWORK_TEXT.permMade)
   })
+  it('claims no new name and nothing about sharing while the bridge did not say what is there', () => {
+    const [b] = networkBlocks(M(N('example')), { ...ok({ ...EXAMPLE, makesName: true }), states: null })
+    expect(b.made).toBe(false)
+    expect(b.points.map(p => p.text)).toEqual(['Others there see your name there and what is searched.', 'It is not encrypted.'])
+  })
   it('S4: says when the network is on already, so the plugin can start at once', () => {
     const states = [{ id: 'example', on: true, account: true }, { id: 'shelf', on: true, account: false }]
     const now = (nets, id = 'example') => networkBlocks(M(N(id)), nets)[0].now

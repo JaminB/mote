@@ -4,6 +4,7 @@
 import { fmtTime } from './format.js'
 import { parsePair } from './pad-pair.js'
 import { APART, sawWords } from './pad-link.js'
+import { onStep, stepWords } from './otherstep.js'
 import { GO_TO, artOk } from './pad-wire.js'
 import { cycleRepeat } from './playorder.js'
 
@@ -314,7 +315,10 @@ export const STATES = new Set(['idle', 'connecting', 'slow', 'live', 'lost', 'go
 /** Stages a connection that worked before is tried again after (retryDelay), before the phone says so. */
 export const RETRIED = new Set(['unmet', 'asleep', 'apart', 'cut'])
 
-const NEW_LINK = 'The link may also have run out: it works for 10 minutes. For a new one, open devices, then remotes on the TV, and press “pair a remote”.'
+const RAN_OUT = 'The link may also have run out: it works for 10 minutes.'
+// a step on the Mote being controlled, or on the phone itself
+const onTv = (tv, path, press) => onStep(tv === 'Mote' ? '' : tv, path, press, 'the TV')
+const newPair = tv => onTv(tv, 'devices, remotes', 'press “pair a remote”')
 
 /**
  * What to say under the header, and on the card when it is not connected. tv: the page's name; gesture: the TV
@@ -331,27 +335,34 @@ export function statusLine (state, tv, { gesture = false, others = [], saw = nul
     case 'connecting': return { dot: 'wait', text: 'Connecting…' }
     case 'slow': return { dot: 'wait', text: `Still looking for ${name}…` }
     case 'live':
-      if (gesture) return { dot: 'live', text: `Press any key on ${name} once.` }
+      if (gesture) return { dot: 'live', text: `${It} waits for a first key press.`, steps: [onTv(name, '', 'press any key once')] }
       if (others.length) return { dot: 'live', text: `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} also connected.` }
       return { dot: 'live', text: '' }
     case 'lost': return { dot: 'warn', text: `Lost ${name}. Reconnecting…` }
-    case 'asleep': return { dot: 'off', text: `${It} is not answering. Mote must be open on it, in a tab you can see.`, note: fresh ? NEW_LINK : `If it is open there, look on ${it} under devices, then remotes: it says when it cannot be reached.`, retry: true, check: true }
+    case 'asleep': return {
+      dot: 'off',
+      text: `${It} is not answering.`,
+      note: fresh ? RAN_OUT : '',
+      steps: [onTv(name, '', 'open Mote, in a tab you can see'), fresh ? newPair(name) : onTv(name, 'devices, remotes', 'read why, if Mote is open')],
+      retry: true,
+      check: true
+    }
     case 'gone':
-      if (fresh) return { dot: 'off', text: 'That link no longer works: it ran out or was removed. Make a new one on the TV.', forget: true }
+      if (fresh) return { dot: 'off', text: 'That link no longer works: it ran out or was removed.', steps: [newPair(name)], forget: true }
       return { dot: 'off', text: `Removed on ${name}.`, forget: true }
-    case 'used': return { dot: 'off', text: 'That link is used up. Make a new one on the TV.', forget: true }
-    case 'fake': return { dot: 'bad', text: `Something answered as ${name} but could not prove it. Pair again.`, forget: true }
+    case 'used': return { dot: 'off', text: 'That link is used up.', steps: [newPair(name)], forget: true }
+    case 'fake': return { dot: 'bad', text: `Something answered as ${name} but could not prove it.`, steps: [newPair(name)], forget: true }
     case 'elsewhere': return { dot: 'off', text: `The remote for ${name} is used in another window.`, note: 'One window at a time controls a Mote. Opened later, that one has it now.', retry: true, again: REMOTE_TEXT.takeBack }
-    case 'offline': return { dot: 'off', text: 'This phone is offline.', note: 'Connect it to a network, best the same Wi-Fi as the TV.', retry: true }
+    case 'offline': return { dot: 'off', text: 'This phone is offline.', note: `Connect to a network, best the same Wi-Fi as ${it}.`, retry: true }
     case 'unmet': return { dot: 'off', text: `This phone cannot reach the service that introduces it to ${it}.`, note: 'Check its internet connection. Some networks block that service.', retry: true, check: true }
     case 'cut': return { dot: 'off', text: `The connection to ${it} broke off while it was being set up.`, retry: true, check: true }
     case 'apart': {
       const detail = sawWords(saw, 'this phone', it)
       const more = { dot: 'off', detail, retry: true, check: true }
       if (saw && !saw.mine.near && !saw.mine.far) return { ...more, text: 'This phone’s browser gave no address to connect to.', note: 'A setting or an extension in it may have turned WebRTC off.' }
-      if (saw && !saw.theirs.near && !saw.theirs.far) return { ...more, text: `The browser on ${it} gave no address to connect to.`, note: 'A setting or an extension there may have turned WebRTC off.' }
-      if (mobile) return { ...more, text: `This phone is on mobile data, and could not reach ${it} from there.`, note: `Connect it to the same Wi-Fi as ${it}.` }
-      return { ...more, text: `${It} answered, but this phone cannot reach it directly.`, note: APART + ' Put both on the same Wi-Fi first.' }
+      if (saw && !saw.theirs.near && !saw.theirs.far) return { ...more, text: `The browser on ${it} gave no address to connect to.`, note: 'WebRTC seems to be turned off.', steps: [onTv(name, 'the browser’s settings or extensions', 'allow WebRTC')] }
+      if (mobile) return { ...more, text: `This phone is on mobile data, and could not reach ${it} from there.`, note: `Connect this phone to the same Wi-Fi as ${it}.` }
+      return { ...more, text: `${It} answered, but this phone cannot reach it directly.`, note: `${APART} Put this phone and ${it} on one Wi-Fi first.` }
     }
     default: return { dot: 'off', text: '' }
   }
@@ -390,7 +401,8 @@ export const REMOTE_TEXT = {
   check: 'what to check',
   title: 'mote remote',
   pairHead: 'pair a mote',
-  pairHow: 'On the TV, open devices, then remotes, and pair a remote. Scan the code, or paste the link here.',
+  pairHow: 'Then scan the code, or paste the link here.',
+  pairStep: onStep('', 'devices, remotes', 'press “pair a remote”', 'the TV'),
   pairPlaceholder: 'link from the TV',
   pairBad: 'That is not a remote link from Mote.',
   pairAsk: 'Pair with this Mote?',
@@ -433,7 +445,10 @@ export function deviceWords (text, ...names) {
 export function wordsFor (shell) {
   if (shell !== 'app') return { TEXT: REMOTE_TEXT, w: text => text }
   const w = (text, ...names) => typeof text === 'string' ? deviceWords(text, ...names) : text
-  return { w, TEXT: { ...Object.fromEntries(Object.entries(REMOTE_TEXT).map(([k, v]) => [k, w(v)])), search: 'search that Mote', pairHow: 'On the Mote to control, open devices, then remotes, and pair a remote. Copy its link and paste it here.', pairPlaceholder: 'link from that Mote' } }
+  return { w, TEXT: { ...Object.fromEntries(Object.entries(REMOTE_TEXT).map(([k, v]) => [k, w(v)])), search: 'search that Mote', pairHow: 'Then copy the link and paste it here.', pairStep: onStep('', 'devices, remotes', 'press “pair a remote”', 'the Mote to control'), pairPlaceholder: 'link from the other Mote' } }
 }
 /** What statusLine says, in the shell's words. While connected it names other people's devices: left alone. */
-export const lineWords = (line, w, name) => line.dot === 'live' ? line : { ...line, text: w(line.text, name), note: w(line.note, name), detail: w(line.detail, name) }
+export const lineWords = (line, w, name) => {
+  const steps = line.steps && { steps: line.steps.map(s => stepWords(s, t => w(t, name))) }
+  return line.dot === 'live' ? { ...line, ...steps } : { ...line, ...steps, text: w(line.text, name), note: w(line.note, name), detail: w(line.detail, name) }
+}
