@@ -244,7 +244,7 @@ Also under **torrent traffic**, and only beside a bridge that can do it. A VPN o
 - With a proxy Mote finds peers through fewer ways, so fewer torrents start: a SOCKS5 proxy as Mote uses it carries no UDP, so there is no DHT, no `udp:` tracker, no local discovery, no incoming connection and no stream health.
 - When the proxy is off or refuses the login, torrents and plugin requests stop until it is back. They never go beside it. It can read and change what plain `http` trackers are asked and answer.
 - Updates, the public tracker list, your other Motes and devices at home do not use it.
-- It has been run only in tests so far, never with a real proxy.
+- It has been run by hand with two real proxies, for a few minutes each. One, with a login, was accepted and then refused every tracker, so nothing loaded. Through the other, without a login, a film did load, but too slowly to play.
 
 Only a browser on the bridge's own computer can change either. Another device sees how it stands.
 
@@ -272,16 +272,15 @@ What to know:
 - It is not on Android, where the system has its own setting ("block connections without VPN"), and not on a Linux older than 5.7.
 - Updates, the public tracker list, your other Motes and devices at home go on over your normal connection.
 
-It has been run by hand with one VPN program, on one computer: a commercial one, over OpenVPN, on Windows 11, with that program's own always-on kill switch off. A film loaded through the VPN. When the VPN was turned off in the middle, loading stopped and what was there played on. When it was back, loading went on by itself after some seconds. A bridge started again without the VPN stayed stopped.
+It has been run by hand with one VPN program, on one computer: a commercial one, over OpenVPN, on Windows 11, with that program's own always-on kill switch off. A film loaded through the VPN. When the VPN was turned off in the middle, loading stopped and what was there played on. When it was back, loading went on by itself after some seconds. A bridge started again without the VPN stayed stopped, and went on by itself once the VPN was connected; one started again with the VPN on went on loading through it. When the computer slept and woke up, everything was stopped until the VPN was back, and then went on by itself.
 
 Never run:
 
-- WireGuard, and any other VPN program;
+- loading over WireGuard (while the VPN program was switched to it, the bridge, which held to the OpenVPN connection, stayed stopped), and any other VPN program;
 - a VPN program that sends Mote past its tunnel;
-- the computer going to sleep and waking up;
 - macOS and Linux, except in tests with adapters made for them.
 
-The computer's network card was recorded for that one hour, in which the VPN went off twice, once while a film was loading, and was off for about 45 minutes. No packet of the bridge was found on it but its fetch of the public tracker list, which goes over the normal connection on purpose, and no name of a tracker from that list. That is what one evening showed, not a proof that none can get out.
+The computer's network card was recorded twice on that evening, for an hour and for 23 minutes, in which the VPN went off several times, once while a film was loading, and the computer slept once. No packet of the bridge was found on it but its fetch of the public tracker list, which goes over the normal connection on purpose, and in the first hour, the one looked through for them, no name of a tracker from that list. That is what one evening showed, not a proof that none can get out.
 
 ### Sending and incoming
 
