@@ -30,6 +30,37 @@ describe('buildEnv', () => {
       .toContain(` --remap-path-prefix=${sysroot}/lib/rustlib/src/rust=s `)
     expect(() => buildEnv('x', { home, sep: '/', registries, sysroot: '/a b' })).toThrow('space')
   })
+  describe('the linking of a released program', () => {
+    const of = (target, sysroot = '/t') => buildEnv(target, { home, sep: '/', registries, sysroot })
+    const links = env => env.RUSTFLAGS.split(' -C ').join('\n-C ').split(/\s(?=--remap)|\n/).filter(f => !f.startsWith('--remap'))
+    const linux = ['-C link-arg=-fuse-ld=lld', '-C link-arg=-Wl,--icf=safe', '-C link-arg=-Wl,--build-id=none', '-C force-unwind-tables=no']
+
+    it('packs, folds and drops the unwind tables on Linux x64, in the C code too', () => {
+      const env = of('x86_64-unknown-linux-musl')
+      expect(links(env)).toEqual([...linux, '-C link-arg=-Wl,-z,pack-relative-relocs'])
+      expect(env.CFLAGS_x86_64_unknown_linux_musl).toBe('-fno-asynchronous-unwind-tables -fno-unwind-tables')
+    })
+    it('does the same on Linux arm64 without the packing', () => {
+      const env = of('aarch64-unknown-linux-musl')
+      expect(links(env)).toEqual(linux)
+      expect(env.CFLAGS_aarch64_unknown_linux_musl).toBe('-fno-asynchronous-unwind-tables -fno-unwind-tables')
+    })
+    it('keeps Android\'s unwind tables: it unwinds', () => {
+      const env = of('aarch64-linux-android')
+      expect(links(env)).toEqual(['-C link-arg=-Wl,--pack-dyn-relocs=android', '-C link-arg=-Wl,--icf=safe'])
+      expect(Object.keys(env)).toEqual(['RUSTFLAGS'])
+    })
+    it('only drops the unwind tables on macOS', () => {
+      expect(links(of('universal-apple-darwin'))).toEqual(['-C force-unwind-tables=no'])
+    })
+    it('adds nothing to the app\'s library', () => {
+      for (const target of ['aarch64-linux-android', 'x86_64-linux-android', 'x86_64-unknown-linux-musl']) {
+        const env = buildEnv(target, { home, sep: '/', registries })
+        expect(env.RUSTFLAGS).not.toContain('-C ')
+        expect(Object.keys(env)).toEqual(['RUSTFLAGS'])
+      }
+    })
+  })
   it('refuses to go on without sources, or with a directory the flags cannot carry', () => {
     expect(() => buildEnv('x', { home, sep: '/', registries: [] })).toThrow('cargo fetch')
     expect(() => buildEnv('x', { home: '/a b', sep: '/', registries: ['/a b/r'] })).toThrow('space')

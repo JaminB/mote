@@ -498,6 +498,8 @@ machine that built it and is smaller. `RUSTFLAGS` replaces, never adds: Windows'
 On Windows the universal C runtime is the system's (`ucrt.lib`), and the job fails when the program imports a file that is not on its list.
 The released files are built by one named compiler (`RUST` in `bridge-release.yml`), which compiles the standard library for size
 (`-Zbuild-std`, `RUSTC_BOOTSTRAP=1`, in the build steps only); `--program` gives its sources the name `s`. A plain `cargo build` is as before.
+The same `--program` also gives the linker options that only the released programs get (packed relocations, identical code kept
+once, no unwind tables where a panic aborts); the script says which per target.
 aws-lc's C files need the compiler's own flag on Windows (`/d1trimfile`, undocumented, once per spelling of the directory). `check <program>`
 then fails a pull request whose program still names cargo's directory or the toolchain's (a warning on a tag). The compiler's own `/rustc/<hash>/…` may stay.
 A build by hand has the whole paths; `log::src_tail` makes both read the same in `bridge.log`.

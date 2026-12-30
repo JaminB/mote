@@ -21,6 +21,20 @@ const WINDOWS = 'x86_64-pc-windows-msvc'
 // has had it since Windows 10, instead of carried: the compiler's own part stays inside the program.
 const WINDOWS_RUNTIME = ['-C target-feature=+crt-static', '-C link-arg=/NODEFAULTLIB:libucrt.lib', '-C link-arg=/DEFAULTLIB:ucrt.lib']
 
+// What makes a released program smaller when it is linked, by target. Not for the app's library.
+// --icf=safe: code that is twice in it is kept once, unless its address may be told apart (C code does that; `all`
+// would not ask). The relocations of a program that may be loaded anywhere, packed: Linux's C library applies them
+// itself at the start, Android's loader reads its own form. No unwind tables where a panic aborts, which is
+// everywhere but Android: a panic's line in bridge.log does not come from them.
+const LINUX = ['-C link-arg=-fuse-ld=lld', '-C link-arg=-Wl,--icf=safe', '-C link-arg=-Wl,--build-id=none', '-C force-unwind-tables=no']
+const LINKING = {
+  'x86_64-unknown-linux-musl': [...LINUX, '-C link-arg=-Wl,-z,pack-relative-relocs'],
+  'aarch64-unknown-linux-musl': LINUX,
+  'aarch64-linux-android': ['-C link-arg=-Wl,--pack-dyn-relocs=android', '-C link-arg=-Wl,--icf=safe'],
+  'universal-apple-darwin': ['-C force-unwind-tables=no']
+}
+const NO_C_TABLES = '-fno-asynchronous-unwind-tables -fno-unwind-tables' // the same for the C code (aws-lc)
+
 // home: cargo's directory; registries: the directories the crates' sources are in; shorts: those by their Windows
 // short names; sysroot: the toolchain's directory, for a released program only -> { name: value } for the environment.
 // RUSTFLAGS set here replaces any other, so all of it is here.
@@ -33,11 +47,13 @@ export function buildEnv (target, { home, sep, registries, shorts = [], sysroot 
   const env = {
     RUSTFLAGS: [
       ...(win ? WINDOWS_RUNTIME : []),
+      ...(sysroot ? LINKING[target] ?? [] : []),
       ...registries.map(d => `--remap-path-prefix=${d}=r`),
       ...std.map(d => `--remap-path-prefix=${d}=s`),
       `--remap-path-prefix=${[home, 'git', 'checkouts'].join(sep)}=g`
     ].join(' ')
   }
+  if (sysroot && target.endsWith('-linux-musl')) env[`CFLAGS_${target.replaceAll('-', '_')}`] = NO_C_TABLES
   // aws-lc's C code names its files too. Its build cuts them itself except with Microsoft's compiler, which
   // it hands some files under their short names.
   if (win) env.CFLAGS_x86_64_pc_windows_msvc = [...new Set([...registries, ...shorts])].map(d => `-d1trimfile:${d}${sep}`).join(' ')
