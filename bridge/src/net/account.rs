@@ -60,7 +60,7 @@ pub struct Account {
     pub kind: Kind,
     /// Chosen at the sign-in, for when there is sharing.
     pub share: bool,
-    /// Made by the bridge itself, at the owner's first search. Always `Kept`.
+    /// Made by the bridge itself, at the owner's first press for that network. Always `Kept`.
     pub auto: bool,
     /// Of `Fresh` the name of this run, once it is made: in the memory only.
     pub login: Option<Login>,
@@ -128,7 +128,7 @@ pub enum Told {
 /// Of a network that asks nobody to sign in (`Facts::makes_name`); of any other as it is by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct First {
-    /// Off, and the owner's next search turns it on.
+    /// Off, and the owner's next press for this network turns it on.
     pub waits: bool,
     pub past: Past,
     pub told: Told,
@@ -211,6 +211,8 @@ pub struct Who {
     /// The name that was refused last, when nothing follows by itself.
     denied: Option<String>,
     pub first: First,
+    /// The page's word that a plugin which is on names this network: only then is it searched. No part of the login either.
+    pub search: bool,
     /// What is searched for there again and again. It is no part of the login, and stays when that is forgotten.
     pub looking: Vec<Looking>,
 }
@@ -285,7 +287,8 @@ impl Who {
         self.denied = None;
     }
 
-    /// What stood in the file, which could not be read before: this run knows only what came since.
+    /// What stood in the file, which could not be read before: this run knows only what came since. `search` stays as it is here: the
+    /// page says it anew.
     pub fn join(&mut self, was: Who) {
         self.account = self.account.take().or(was.account);
         self.next.splice(0..0, was.next);
@@ -316,6 +319,7 @@ impl Who {
         *self = Who {
             made: std::mem::take(&mut self.made),
             looking: std::mem::take(&mut self.looking),
+            search: self.search,
             first,
             ..Who::default()
         };
@@ -495,6 +499,9 @@ impl Who {
         if self.first != First::default() {
             v["first"] = self.first.file();
         }
+        if self.search {
+            v["search"] = true.into();
+        }
         if !self.looking.is_empty() {
             v["looking"] = self.looking.iter().map(Looking::to_json).collect();
         }
@@ -508,7 +515,12 @@ impl Who {
             Some(v) => First::parse(v)?,
         };
         let looking = v.get("looking");
-        let keys = 5 + usize::from(v.get("first").is_some()) + usize::from(looking.is_some());
+        let search = match v.get("search") {
+            None => false,
+            Some(v) => v.as_bool().filter(|yes| *yes)?,
+        };
+        let more = [v.get("first").is_some(), looking.is_some(), search];
+        let keys = 5 + more.into_iter().filter(|there| *there).count();
         let o = v.as_object().filter(|o| o.len() == keys)?;
         if o.get("v") != Some(&json!(1)) {
             return None;
@@ -541,6 +553,7 @@ impl Who {
             next: next?,
             made: made?,
             first,
+            search,
             ..Who::default()
         };
         Some((o.get("on")?.as_bool()?, who))
@@ -1121,6 +1134,16 @@ mod tests {
             json!({ "kind": "kept", "share": true, "user": "example-name", "pass": "a-test-word" });
         let good = json!({ "v": 1, "on": true, "account": a, "next": [k], "made": [1, 2] });
         assert_eq!(Who::parse(&good, facts()).unwrap().1.file(true), good);
+        let mut searched = good.clone();
+        searched["search"] = json!(true);
+        let (_, mut who) = Who::parse(&searched, facts()).unwrap();
+        assert!(who.search && who.file(true) == searched);
+        who.forget(facts());
+        assert!(who.search, "it is no part of the login");
+        for bad in [json!(false), json!(1), json!(null)] {
+            searched["search"] = bad;
+            assert!(Who::parse(&searched, facts()).is_none());
+        }
         let off = json!({ "v": 1, "on": true, "account": null, "next": [], "made": [] });
         assert!(Who::parse(&off, facts()).is_some());
         assert!(Who::parse(&good, plain()).is_none(), "no account there");

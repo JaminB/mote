@@ -37,7 +37,7 @@ fn restart_with(k: &mut Kit, data: bool) {
         keep: k.dir.join("keep"),
         data: data.then(|| k.dir.join("data")),
     };
-    k.net = Net::new(vec![slot], k.gate.clone(), places);
+    k.net = Net::new(vec![slot], k.gate.clone(), places).searchable();
     k.beat = beating(&k.net, &k.starved);
 }
 
@@ -117,21 +117,21 @@ fn own(user: &str) -> Account {
 #[tokio::test]
 async fn nothing_but_the_owners_search_makes_a_name() {
     let mut k = kit().await;
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     some().await;
     // a search the bridge makes by itself, a press on "on", on "sign in" and on another device
     let who = Asker::default;
     let got = k.net.search(0, who(), "first".into(), true);
     assert_eq!(got, Err(No(409, "off", None)));
     k.net.turn(0, true);
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     for own in [true, false] {
         assert_eq!(k.net.sign_in_again(0, own).await, no(409, "off"));
     }
     let other = k.net.connect_first(0, false, Never::default).await;
     assert_eq!(other, no(403, "not-this-computer"));
     restart(&mut k);
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     some().await;
     assert!(names(&k).is_empty());
     assert_eq!(file(&k)["made"], json!([]));
@@ -170,7 +170,7 @@ async fn it_is_on_the_disk_before_it_is_sent_and_waits_for_a_search_after_a_cras
     asks.abort();
     k.fake.script(|s| s.never_answers = false);
     restart(&mut k);
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     some().await;
     assert_eq!(names(&k).len(), 1, "not at a start");
     first(&k).await.unwrap();
@@ -187,7 +187,7 @@ async fn a_name_that_cannot_be_written_is_never_sent() {
     std::fs::write(&data, "in the way").unwrap();
     assert_eq!(first(&k).await, no(500, "not-saved"));
     some().await;
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     assert_eq!(now(&k)["account"], Value::Null);
     assert!(names(&k).is_empty());
     // none of these uses up the hour's three
@@ -215,7 +215,7 @@ async fn while_the_gate_is_closed_or_unsure_there_is_no_name() {
     assert_eq!(first(&k).await, no(409, "choose"));
     k.gate.stop(true);
     assert_eq!(first(&k).await, no(409, "stopped"));
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     assert_eq!(file(&k), Value::Null);
     k.gate.stop(false);
     some().await;
@@ -244,7 +244,7 @@ async fn an_unsure_gate_is_waited_for_and_no_longer_than_five_seconds() {
     });
     assert_eq!(asked, no(409, "stopped"));
     assert!(from.elapsed().as_secs() < 4);
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     assert!(names(&k).is_empty());
     let _ = std::fs::remove_dir_all(d);
 }
@@ -331,9 +331,10 @@ async fn after_a_ban_there_is_never_another_name() {
     k.net.turn(0, true);
     again(&k).await;
     is(&k, true, "refused", Some("denied"));
-    k.net.left(0);
+    // its last plugin leaves and one comes back
+    k.net.set_search(0, false);
     restart(&mut k);
-    is(&k, false, "off", Some("first-search"));
+    k.net.set_search(0, true);
     again(&k).await;
     is(&k, true, "refused", Some("denied"));
     k.net.forget_account(0).await.unwrap();
@@ -387,29 +388,82 @@ async fn signed_in_elsewhere_makes_no_other() {
 }
 
 #[tokio::test]
-async fn its_last_plugin_leaves_and_the_same_name_comes_back() {
+async fn its_last_plugin_leaves_and_nothing_is_disconnected() {
     let mut k = kit().await;
     first(&k).await.unwrap();
-    k.net.left(0);
-    is(&k, false, "off", Some("first-search"));
-    some().await;
-    restart(&mut k);
-    is(&k, false, "off", Some("first-search"));
+    let who = Asker::default;
+    let sid = k.net.search(0, who(), "first".into(), true).unwrap();
+    k.net.set_search(0, false);
+    is(&k, true, "ready", None);
+    let now_ = std::time::Duration::ZERO;
+    let r = k.net.results(&sid, 0, 10, now_).await.unwrap();
+    assert_eq!(r["done"], true, "what was being asked ends");
+    let got = k.net.search(0, who(), "first".into(), true);
+    assert_eq!(got, Err(No(409, "no-search", None)));
     some().await;
     assert_eq!(names(&k).len(), 1);
-    // it was taken, so this is no first connection
-    k.net.connect_first(0, false, Never::default).await.unwrap();
-    is(&k, true, "ready", None);
+    assert!(k.fake.count("search") < 2);
+    assert_eq!(file(&k)["search"], Value::Null);
+    // signed in at the next start as before, by whatever the owner used it for
+    restart(&mut k);
+    k.state("ready").await;
     assert_eq!(names(&k)[0], names(&k)[1]);
 
     // the owner's "off" outlasts a plugin that leaves and comes
     k.net.turn(0, false);
-    k.net.left(0);
-    is(&k, false, "off", None);
-    assert_eq!(first(&k).await, no(409, "off"));
+    for yes in [false, true] {
+        k.net.set_search(0, yes);
+        is(&k, false, "off", None);
+        assert_eq!(first(&k).await, no(409, "off"));
+    }
     restart(&mut k);
     assert_eq!(first(&k).await, no(409, "off"));
     assert_eq!(names(&k).len(), 2);
+}
+
+/// Another press than a search needs no plugin.
+#[tokio::test]
+async fn without_a_plugin_nothing_is_searched_and_a_press_connects_all_the_same() {
+    let k = kit().await;
+    k.net.set_search(0, false);
+    let song =
+        json!({ "artist": "Example Artist", "title": "Late Song", "duration": 10, "q": "full" });
+    let song = || super::again::Want::parse(&song);
+    let none = Some(No::new(409, "no-search"));
+    for on in [false, true] {
+        if on {
+            first(&k).await.unwrap();
+        }
+        assert_eq!(k.net.may_ask(0, "first").err(), none);
+        let got = k.net.search(0, Asker::default(), "first".into(), true);
+        assert_eq!(got.err(), none);
+        assert_eq!(k.net.find(None, song()).err(), none);
+        assert_eq!(k.net.look_for(0, None, song(), u64::MAX).await.err(), none);
+        some().await;
+        assert_eq!(names(&k).len(), usize::from(on));
+    }
+    is(&k, true, "ready", None);
+    assert_eq!(k.fake.count("search"), 0);
+}
+
+#[tokio::test]
+async fn the_word_that_it_is_searched_lasts() {
+    let k = kit().await;
+    // the kit says it in the memory alone
+    k.net.set_search(0, false);
+    k.net.set_search(0, true);
+    assert_eq!(file(&k)["search"], true);
+    let dir = k.dir.join("data");
+    let read = || {
+        let f = Example::makes_name(k.fake.addr);
+        super::settings::load(&dir, super::driver::Driver::facts(&*f)).who
+    };
+    let who = read();
+    assert!(who.search && who.first.waits, "and it still waits");
+    k.net.forget_account(0).await.unwrap();
+    assert!(read().search);
+    k.net.set_search(0, false);
+    assert!(!read().search);
 }
 
 #[tokio::test]
@@ -497,7 +551,7 @@ async fn any_other_network_is_as_before() {
     let facts = &k.net.drivers()["drivers"][0];
     assert_eq!(facts["makesName"], false);
     k.net.connect_first(0, true, Never::default).await.unwrap();
-    k.net.left(0);
+    k.net.set_search(0, false);
     is(&k, false, "off", None);
     some().await;
     assert!(names(&k).is_empty());
@@ -516,11 +570,11 @@ async fn what_the_bridge_looks_for_by_itself_makes_no_name() {
         later(&k, 3_700_000);
         some().await;
     }
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     restart(&mut k);
     later(&k, 3_700_000);
     some().await;
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     assert!(names(&k).is_empty());
     // forgetting the login leaves what is looked for
     let n = |k: &Kit| k.net.looking(0)["items"].as_array().unwrap().len();
@@ -610,13 +664,13 @@ async fn a_gate_that_shuts_between_two_names_leaves_the_next_to_a_search() {
     until("sent", || names(&k).len() == 1).await;
     some().await;
     k.gate.stop(true);
-    until("waits", || now(&k)["why"] == "first-search").await;
+    until("waits", || now(&k)["why"] == "first-use").await;
     assert_eq!(asks.await.unwrap(), no(409, "stopped"));
     k.gate.stop(false);
     later(&k, 7_200_000);
     some().await;
     assert_eq!(names(&k).len(), 1);
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     first(&k).await.unwrap();
     is(&k, true, "ready", None);
     assert_eq!(names(&k).len(), 2);
@@ -671,7 +725,7 @@ async fn a_name_whose_write_failed_as_the_gate_shut_is_written_before_it_is_sent
     later(&k, 16_000);
     until("made", || now(&k)["account"]["user"].is_string()).await;
     k.gate.stop(true);
-    until("waits", || now(&k)["why"] == "first-search").await;
+    until("waits", || now(&k)["why"] == "first-use").await;
     drop(go);
     assert_eq!(asks.await.unwrap(), no(409, "stopped"));
     k.gate.stop(false);
@@ -680,7 +734,7 @@ async fn a_name_whose_write_failed_as_the_gate_shut_is_written_before_it_is_sent
 
     assert_eq!(first(&k).await, no(500, "not-saved"));
     some().await;
-    is(&k, false, "off", Some("first-search"));
+    is(&k, false, "off", Some("first-use"));
     assert_eq!(names(&k).len(), 1);
     std::fs::remove_file(&data).unwrap();
     std::fs::rename(&aside, &data).unwrap();
@@ -702,7 +756,7 @@ async fn a_gate_that_shuts_for_a_moment_is_not_the_owners_off() {
     until("sent", || names(&k).len() == 1).await;
     k.gate.stop(true);
     // looked at more often than the search looks
-    while now(&k)["why"] != "first-search" {
+    while now(&k)["why"] != "first-use" {
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     }
     k.gate.stop(false);

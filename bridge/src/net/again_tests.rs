@@ -407,6 +407,38 @@ async fn it_leaves_the_list_only_once_it_was_looked_at() {
     assert_eq!(k.net.told().1, json!([]));
 }
 
+/// The last plugin that names the network is gone: what was agreed before is kept, and asks for nothing.
+#[tokio::test]
+async fn while_it_is_not_searched_neither_the_list_nor_a_lost_file_asks_for_another_copy() {
+    let k = Kit::on().await;
+    let theirs = k.copy("First.flac");
+    let h = k.wanted(Mode::Stream).await;
+    let look = k.net.look_for(0, None, Some(song("Late Song")), u64::MAX);
+    look.await.unwrap();
+    until("asked", || k.fake.count("search") == 2).await;
+    k.net.set_search(0, false);
+    k.leaves(WHO);
+    k.net.set_mode(&h, Some(0), Mode::Warm, u64::MAX).unwrap();
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    k.net.st().nets[0].who.looking[0].next = 1;
+    k.later(7_200_000);
+    some().await;
+    assert_eq!(k.fake.count("search"), 2);
+    assert_eq!(k.file(&h, 0)["moved"], false);
+    assert_eq!(k.net.looking(0)["items"].as_array().unwrap().len(), 1);
+    // nor is a song noted for later
+    let no = k.net.find(Some((h.clone(), 0)), Some(song("Late Song")));
+    assert_eq!(no.unwrap_err(), No(409, "no-search", None));
+    assert_eq!(k.net.copy_of(&h, 0).unwrap()["want"]["title"], "First");
+
+    k.net.set_search(0, true);
+    until("the list", || k.fake.count("search") == 3).await;
+    some().await;
+    k.later(120_000);
+    assert!(k.whole(&h).await == theirs);
+    assert_eq!(k.fake.count("search"), 4);
+}
+
 /// What is here of a file that is looked for stays until its source failed four times.
 #[tokio::test]
 async fn one_failure_gives_no_bytes_up_for_a_song_that_is_looked_for() {

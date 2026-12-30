@@ -570,7 +570,7 @@ impl Net {
             let kept = !f.makes() || self.places.data.is_some();
             let why = match (kept, x.who.first.waits) {
                 (false, _) => Some("not-kept"),
-                (true, true) => Some("first-search"),
+                (true, true) => Some("first-use"),
                 (true, false) => None,
             };
             return ("off", why);
@@ -606,7 +606,7 @@ impl Net {
                 json!({
                     "id": self.facts(n).id, "on": x.on, "state": state, "why": why, "whyUser": of, "since": x.since,
                     "retryAt": x.retry_at.map(|d| self.due_at(d)), "account": x.who.json(), "via": via,
-                    "first": x.who.first(),
+                    "first": x.who.first(), "search": x.who.search,
                     "share": shown.json(x.who.shares(), x.saved),
                     "uploads": { "now": 0, "waiting": 0, "slots": 2, "limit": 0 },
                     "listen": { "on": false, "port": null, "open": false },
@@ -660,14 +660,14 @@ impl Net {
     }
 
     fn set_on(self: &Arc<Self>, n: usize, on: bool) {
-        // whether it waits for a search goes by what is in there
+        // whether it waits for a first press goes by what is in there
         if on && self.facts(n).makes() {
             on_disk(|| self.read_late(n));
         }
         {
             let mut st = self.st();
             let x = &mut st.nets[n];
-            // one that asks nobody to sign in waits for a search again, unless it has a login that was taken
+            // one that asks nobody to sign in waits for a press again, unless it has a login that was taken
             let on = on
                 && (x.on || self.places.data.is_none() || {
                     x.who.first.waits = false;
@@ -684,6 +684,44 @@ impl Net {
         }
         self.save_or_owe(n, !on);
         self.poke.notify_one();
+    }
+
+    /// The page's word that a plugin which is on names this network, or that the last one left. Nothing is connected or disconnected by
+    /// it. Without it nobody is asked there for a song, and what was being asked ends.
+    pub fn set_search(self: &Arc<Self>, n: usize, yes: bool) {
+        // what stands in the file is older than this
+        on_disk(|| self.read_late(n));
+        {
+            let mut st = self.st();
+            let was = std::mem::replace(&mut st.nets[n].who.search, yes);
+            if was == yes {
+                return;
+            }
+            if !yes {
+                self.end_searches(&mut st, n);
+            }
+        }
+        self.save_or_owe(n, !yes);
+        self.poke.notify_one();
+    }
+
+    /// May it be searched there now, whatever its state?
+    pub fn searched(&self, st: &State, n: usize) -> Result<(), No> {
+        match st.nets[n].who.search {
+            true => Ok(()),
+            false => Err(No::new(409, "no-search")),
+        }
+    }
+
+    pub fn may_search(&self, n: usize) -> Result<(), No> {
+        self.searched(&self.st(), n)
+    }
+
+    /// As with a plugin that names each network, in the memory only.
+    #[cfg(test)]
+    pub fn searchable(self: Arc<Self>) -> Arc<Self> {
+        self.st().nets.iter_mut().for_each(|x| x.who.search = true);
+        self
     }
 
     /// `less`: what is turned off here would be on again after the next start, so it is tried until it is written.
@@ -1005,7 +1043,7 @@ impl Net {
         Ok(())
     }
 
-    /// Nobody answered three times, and nothing tries that login again by itself: a first search does, as a press would.
+    /// Nobody answered three times, and nothing tries that login again by itself: the owner's next first press does, as one on "sign in" would.
     pub(super) fn after_silence(&self, st: &mut State, n: usize, own: bool) -> Result<(), No> {
         match st.nets[n].signed == Signed::Refused("silent") {
             true => self.try_again(st, n, own),
@@ -1106,7 +1144,7 @@ impl Net {
         let me = self.clone();
         let saved = tokio::task::spawn_blocking(move || me.save_settings(n)).await;
         if auto {
-            // no timer makes one: the owner's next search may
+            // no timer makes one: the owner's next press may
             let who = &mut self.st().nets[n].who;
             let saved = saved.unwrap_or(false);
             let made = who.login().filter(|_| at <= now && saved);
@@ -1128,6 +1166,16 @@ impl Net {
         Ok(Some(Login::new(&user, &pass)))
     }
 
+    fn end_searches(&self, st: &mut State, n: usize) {
+        for s in st.searches.values_mut().filter(|s| s.net == n) {
+            if let Some(r) = s.run.take() {
+                r.abort();
+            }
+            s.ended.get_or_insert(self.ms());
+            s.says.send_modify(|x| *x += 1);
+        }
+    }
+
     /// The sign-in, its searches and its transfers end. What was fetched stays.
     fn end(&self, st: &mut State, n: usize) {
         let id = self.facts(n).id;
@@ -1140,13 +1188,7 @@ impl Net {
             self.slots[n].driver.stop();
         }
         (x.signed, x.me) = (Signed::Out, None);
-        for s in st.searches.values_mut().filter(|s| s.net == n) {
-            if let Some(r) = s.run.take() {
-                r.abort();
-            }
-            s.ended.get_or_insert(self.ms());
-            s.says.send_modify(|x| *x += 1);
-        }
+        self.end_searches(st, n);
         st.lists.retain(|_, l| l.0.net != n);
         if !st.nets[n].on {
             st.handles.forget(n);
@@ -1306,7 +1348,7 @@ impl Net {
                 let me = self.clone();
                 tokio::task::spawn_blocking(move || me.save_settings(n));
             }
-            // A name that the bridge made by itself and nobody took yet: once the way is shut only the owner's next search goes on with it,
+            // A name that the bridge made by itself and nobody took yet: once the way is shut only the owner's next press goes on with it,
             // or makes another. After a start it is the same, so nothing is written.
             let x = &st.nets[n];
             let halts = x.on && x.who.auto_waits() && !x.hold;
@@ -1390,6 +1432,7 @@ impl Net {
         if !self.facts(n).can(Can::Search) {
             return Err(No::new(400, "no-search"));
         }
+        self.may_search(n)?;
         if !query_ok(text) {
             return Err(No::new(400, "query"));
         }
@@ -1419,6 +1462,7 @@ impl Net {
         let gate = self.ready(n)?;
         let mut st = self.st();
         self.still(&st, n, &gate)?;
+        self.searched(&st, n)?;
         let now = self.ms();
         let most = f
             .limits

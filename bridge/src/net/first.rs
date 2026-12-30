@@ -1,5 +1,6 @@
-// A network that asks nobody to sign in (`Facts::makes_name`): the one place where a login is made without a press for it. Only a search
-// that the owner typed or pressed, on this computer, comes here (`api.rs`), and nothing does at a start or from a timer.
+// A network that asks nobody to sign in (`Facts::makes_name`): the one place where the bridge makes a login by itself. Only what
+// the owner pressed for that network, on this computer, comes here (`api.rs`), and nothing does at a start or from a timer. Today that
+// is a search; whoever calls says what else has to hold for it, before.
 
 use super::account::{name, password, Account, Kind, Past, Told, Who};
 use super::driver::Login;
@@ -9,12 +10,12 @@ use crate::egress::{Never, Purpose};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// So long a first search waits for a certain way out, and with the sign-in for all of it.
+/// So long a first press waits for a certain way out, and with the sign-in for all of it.
 const WAY: Duration = Duration::from_secs(5);
 const ALL: Duration = Duration::from_secs(15);
 const LOOK: Duration = Duration::from_millis(100);
 
-/// Where such a network stands after a start or once it is turned on: without a login that was taken it waits for a search. -> is it on?
+/// Where such a network stands after a start or once it is turned on: without a login that was taken it waits for a press. -> is it on?
 pub(super) fn waits(f: &Facts, on: bool, who: &mut Who) -> bool {
     let open = who.current().is_none() && who.first.past == Past::Open;
     if on && f.makes() && !who.taken() && (open || who.auto_waits()) {
@@ -24,8 +25,8 @@ pub(super) fn waits(f: &Facts, on: bool, who: &mut Who) -> bool {
 }
 
 impl Net {
-    /// A search that may turn the network on and make its login. `Ok`: `search` answers now, also when that is a refusal. No other
-    /// network is changed by it.
+    /// The owner pressed for this network: that may turn it on and make its login. `Ok`: what was pressed for can be asked now, also when
+    /// the answer is a refusal. No other network is changed by it.
     pub async fn connect_first(
         self: &Arc<Self>,
         n: usize,
@@ -96,7 +97,7 @@ impl Net {
         }
     }
 
-    /// One at a time: of two searches at once the second finds what the first began.
+    /// One at a time: of two presses at once the second finds what the first began.
     async fn begin_first(
         self: &Arc<Self>,
         n: usize,
@@ -169,16 +170,6 @@ impl Net {
     pub(super) fn made_login(&self, n: usize) -> Option<Login> {
         let form = self.facts(n).name_form.as_ref()?;
         Some(Login::new(&name(form, &mut rand::rng()), &password()?))
-    }
-
-    /// Its last plugin left: disconnected, and there again at the owner's next search. "Off" by the owner stays that.
-    pub fn left(self: &Arc<Self>, n: usize) {
-        if self.facts(n).makes() && self.places.data.is_some() {
-            let mut st = self.st();
-            let x = &mut st.nets[n];
-            x.who.first.waits |= x.on;
-        }
-        self.turn_off(n);
     }
 
     /// The owner has seen that people share there.

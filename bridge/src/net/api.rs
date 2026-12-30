@@ -203,7 +203,7 @@ async fn turn(
 ) -> Response {
     let go = async {
         let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
-        let o = body(&b, &["on", "seen", "share", "listen", "left", "asked"])?;
+        let o = body(&b, &["on", "seen", "share", "listen", "search", "asked"])?;
         let is = |k: &'static str| match o.get(k) {
             None => Ok(None),
             Some(v) => v.as_bool().map(Some).ok_or(no(k)),
@@ -226,22 +226,23 @@ async fn turn(
         if on == Some(true) && f.account == AccountKind::None && !seen {
             return Err(no("seen"));
         }
-        let left = is("left")?;
-        if left.is_some() && (left, on) != (Some(true), Some(false)) {
-            return Err(no("left"));
+        let search = is("search")?;
+        if search == Some(true) && !f.can(Can::Search) {
+            return Err(no("search"));
         }
         let asked = is("asked")?;
         if asked == Some(false) {
             return Err(no("asked"));
         }
-        if asked.is_some() && !own {
+        if (asked.is_some() || search.is_some()) && !own {
             return Err(No(403, "not-this-computer", None));
         }
         // "off" first: whatever becomes of the rest, it holds
-        match (on, left) {
-            (Some(false), Some(_)) => app.net.left(n),
-            (Some(false), None) => app.net.turn(n, false),
-            _ => {}
+        if on == Some(false) {
+            app.net.turn(n, false);
+        }
+        if let Some(search) = search {
+            app.net.set_search(n, search);
         }
         if asked.is_some() {
             app.net.was_asked(n);
@@ -408,7 +409,7 @@ async fn search(
             _ => return Err(no("kind")),
         };
         let (who, q) = (asker(&o)?, text(&o, "q")?);
-        // The page's word that the owner typed or pressed this, for a network that a plugin declares. A plugin has to bring typed words.
+        // The page's word that the owner pressed for this network here. A plugin has to bring typed words.
         let first = match o.get("first").map(Value::as_str) {
             None => false,
             Some(Some("typed")) if audio => true,
@@ -492,9 +493,12 @@ async fn find(State(app): S, Own(own): Own, b: Bytes) -> Response {
 }
 
 async fn looking(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
-    match app.net.slot_of(&id) {
-        Some(n) => Json(app.net.looking(n)).into_response(),
-        None => No(404, "no-driver", None).into_response(),
+    let Some(n) = app.net.slot_of(&id) else {
+        return No(404, "no-driver", None).into_response();
+    };
+    match app.net.may_search(n) {
+        Ok(()) => Json(app.net.looking(n)).into_response(),
+        Err(no) => no.into_response(),
     }
 }
 

@@ -89,7 +89,7 @@ impl Bridge {
             a.token = "test-token".into();
             a.origins = vec!["https://mote.example".into()];
             a.gate = gate.clone();
-            a.net = super::start(slots, &gate, &a.store.dirs, true);
+            a.net = super::start(slots, &gate, &a.store.dirs, true).searchable();
             std::fs::create_dir_all(&a.store.dirs.data).unwrap();
             a.library = Some(crate::library::Library::open(&a.store.dirs.data, 1).unwrap());
         }
@@ -883,6 +883,28 @@ async fn a_search_makes_the_first_connection_only_when_it_says_that_it_may() {
     let q = |more: &str| format!(r#"{{"q":"example album"{more}}}"#);
     let who = r#","for":"AAAAAAAAAAAAAAAAAAAAAA""#;
 
+    // no plugin names it: whatever is asked, nothing goes out and no name is made
+    let looking = "/net/example/looking";
+    let typed = q(&format!(r#","kind":"audio","first":"typed"{who}"#));
+    let song = r#"{"want":{"artist":"Example Artist","title":"First","duration":10,"q":"full"}}"#;
+    for (method, path, body) in [
+        ("POST", at, &q(r#","kind":"audio""#)[..]),
+        ("POST", at, &typed[..]),
+        ("POST", "/net/find", song),
+        ("POST", looking, song),
+        ("GET", looking, ""),
+    ] {
+        let r = b.own(method, path, body).await;
+        assert_eq!(r.no(), (409, "no-search".into()), "{method} {path}");
+    }
+    let r = b.ask("PUT", "/net/example", r#"{"search":true}"#).await;
+    assert_eq!(r.no(), (403, "not-this-computer".into()));
+    some().await;
+    assert!(b.fake.asked.lock().unwrap().is_empty());
+    let r = b.own("PUT", "/net/example", r#"{"search":true}"#).await;
+    let v = r.json();
+    assert_eq!((&v["search"], &v["on"]), (&json!(true), &json!(false)));
+
     let r = b.own("POST", at, &q(r#","kind":"audio""#)).await;
     assert_eq!(r.no(), (409, "off".into()));
     for more in [
@@ -897,13 +919,11 @@ async fn a_search_makes_the_first_connection_only_when_it_says_that_it_may() {
     let bad = r#"{"q":"a","kind":"audio","first":"typed"}"#;
     assert_eq!(b.own("POST", at, bad).await.no(), (400, "query".into()));
     // no page of this computer
-    let typed = q(&format!(r#","kind":"audio","first":"typed"{who}"#));
     let r = b.ask("POST", at, &typed).await;
     assert_eq!(r.no(), (403, "not-this-computer".into()));
     for (body, no) in [
-        (r#"{"left":true}"#, "left"),
-        (r#"{"on":true,"left":true}"#, "left"),
-        (r#"{"on":false,"left":false}"#, "left"),
+        (r#"{"on":false,"left":true}"#, "key"),
+        (r#"{"search":1}"#, "search"),
         (r#"{"asked":false}"#, "asked"),
     ] {
         let r = b.own("PUT", "/net/example", body).await;
@@ -911,7 +931,7 @@ async fn a_search_makes_the_first_connection_only_when_it_says_that_it_may() {
     }
     some().await;
     assert_eq!(b.fake.count("hello"), 0);
-    assert_eq!(b.net()["why"], "first-search");
+    assert_eq!(b.net()["why"], "first-use");
 
     // a plugin's typed search
     let r = b.own("POST", at, &typed).await;
@@ -922,30 +942,31 @@ async fn a_search_makes_the_first_connection_only_when_it_says_that_it_may() {
     );
     assert_eq!(b.net()["account"]["auto"], true);
 
-    // another device: neither the notice's end nor sharing, but the plugin that leaves
-    for body in [r#"{"asked":true}"#, r#"{"share":true}"#] {
+    // another device: neither the notice's end, nor sharing, nor whether it is searched
+    for body in [
+        r#"{"asked":true}"#,
+        r#"{"share":true}"#,
+        r#"{"search":false}"#,
+    ] {
         let r = b.ask("PUT", "/net/example", body).await;
         assert_eq!(r.no(), (403, "not-this-computer".into()), "{body}");
     }
     let r = b.own("PUT", "/net/example", r#"{"asked":true}"#).await;
     assert_eq!((r.code, &r.json()["first"]), (200, &json!(false)));
-    let r = b
-        .ask("PUT", "/net/example", r#"{"on":false,"left":true}"#)
-        .await;
+    // its last plugin leaves: still connected, and searched no more
+    let r = b.own("PUT", "/net/example", r#"{"search":false}"#).await;
+    let v = r.json();
     assert_eq!(
-        (&r.json()["state"], &r.json()["why"]),
-        (&json!("off"), &json!("first-search"))
+        (&v["state"], &v["search"]),
+        (&json!("ready"), &json!(false))
     );
-    assert!(r.json()["account"]["user"].is_string());
-    let r = b
-        .own("POST", at, &q(r#","kind":"audio","first":"pressed""#))
-        .await;
+    let pressed = q(r#","kind":"audio","first":"pressed""#);
+    let r = b.own("POST", at, &pressed).await;
+    assert_eq!(r.no(), (409, "no-search".into()));
+    b.own("PUT", "/net/example", r#"{"search":true}"#).await;
+    let r = b.own("POST", at, &pressed).await;
     assert_eq!(r.code, 200, "{}", r.text());
-    let all = b.fake.asked.lock().unwrap();
-    let users: Vec<_> = (all.iter().filter(|v| v["do"] == "hello"))
-        .map(|v| v["user"].clone())
-        .collect();
-    assert_eq!((users.len(), &users[0]), (2, &users[1]));
+    assert_eq!(b.fake.count("hello"), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

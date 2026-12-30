@@ -96,7 +96,7 @@ pub struct Facts {
     pub sources: Sources,
     pub account: AccountKind,
     pub first_sign_in_makes_account: bool,
-    /// Nobody is asked to sign in: the bridge makes a name at the owner's first search for music there (`first.rs`).
+    /// Nobody is asked to sign in: the bridge makes a name at the owner's first press for it (`first.rs`).
     pub makes_name: bool,
     pub password_reset: bool,
     pub one_place: bool,

@@ -57,7 +57,7 @@ pub(super) fn bridge(fake: &Fake, gate: &Gate, dir: &std::path::Path, data: bool
         keep: dir.join("keep"),
         data: data.then(|| dir.join("data")),
     };
-    Net::new(vec![slot], gate.clone(), places)
+    Net::new(vec![slot], gate.clone(), places).searchable()
 }
 
 pub(super) fn beating(net: &Arc<Net>, starved: &Arc<AtomicBool>) -> tokio::task::JoinHandle<()> {

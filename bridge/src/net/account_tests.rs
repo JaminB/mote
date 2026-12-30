@@ -30,7 +30,7 @@ fn start(k: &Kit) -> Arc<Net> {
         keep: k.dir.join("keep"),
         data: Some(k.dir.join("data")),
     };
-    Net::new(vec![slot], k.gate.clone(), places)
+    Net::new(vec![slot], k.gate.clone(), places).searchable()
 }
 
 fn restart(k: &mut Kit) {

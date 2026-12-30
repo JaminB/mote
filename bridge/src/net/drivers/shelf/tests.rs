@@ -342,6 +342,9 @@ async fn the_whole_way_over_the_routes() {
     let q = r#"{"q":"film","kind":"any"}"#;
     let r = b.ask("POST", "/net/shelf/search", q).await;
     assert_eq!(r.no(), (400, "no-search".into()));
+    // one without a search is never one that is searched
+    let r = b.ask("PUT", "/net/shelf", r#"{"search":true}"#).await;
+    assert_eq!(r.no(), (400, "search".into()));
 
     let r = b.ask("POST", "/net/browse", r#"{"network":"shelf"}"#).await;
     assert_eq!(r.code, 200, "{:?}", r.no());
