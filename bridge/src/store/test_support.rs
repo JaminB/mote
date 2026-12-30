@@ -29,6 +29,7 @@ pub(super) fn entry(files: Vec<FileEntry>) -> TorrentEntry {
 
 /// Would the cache leave this torrent alone, whatever its limit?
 #[cfg(feature = "networks")]
+#[cfg(not(windows))]
 pub(crate) fn test_pinned(app: &App, hx: &str) -> bool {
     cache_rows(app).iter().any(|r| r.hx == hx && r.pinned)
 }
