@@ -142,10 +142,10 @@ describe('the sign-in screen', () => {
     const m = signInModel(net({ account: null }))
     for (const k of m.kinds) {
       const inSight = [...m.lead, ...k.notes, ...m.share.lines, m.share.right, ...m.near]
-      expect(inSight.length).toBeLessThanOrEqual(6); expect(inSight).toEqual(expect.arrayContaining([T.shareWhat, T.shareRight, 'Others there see your address, and whoever carries your connection can read your searches.']))
+      expect(inSight.length).toBeLessThanOrEqual(6); expect(inSight).toEqual(expect.arrayContaining([T.shareWhat, T.shareRight, 'Whoever carries your connection can read your searches.']))
     }
     expect(m.kinds[0].notes).toEqual(['Everyone there sees this name, so do not use your own.'])
-    expect(signInModel(net({}, { ...EXAMPLE, clearData: false })).near).toEqual(['Others there see your address.']); expect(signInModel(net({}, { ...EXAMPLE, clearData: false, seen: { operator: [], others: [] } })).near).toEqual([])
+    expect(signInModel(net({}, { ...EXAMPLE, clearData: false })).near).toEqual([]); expect(m.address).toBe(true); expect(signInModel(net({}, { ...EXAMPLE, seen: { operator: [], others: [] } })).address).toBe(false)
     expect(signInModel(net({}, { ...EXAMPLE, madeUpNames: 'against' })).kinds.map(k => k.notes.some(t => /made-up/.test(t)))).toEqual([true, true, false])
   })
   it('says who reads the password when it goes through the owner’s proxy', () => {
@@ -156,7 +156,7 @@ describe('the sign-in screen', () => {
   it('leaves out no sentence that is true', () => {
     const f = { ...EXAMPLE, more: true, madeUpNames: 'against' }
     const all = said(signInModel(net({}, f)))
-    for (const s of saidAt('signin', f)) expect(all, s.id).toContain(s.text)
+    for (const s of saidAt('signin', f).filter(s => s.id !== 'addressSeen')) expect(all, s.id).toContain(s.text) // the address is a line of its own, by the way things go (gate.js othersSee)
     for (const at of ['typed', 'fresh']) for (const t of sentencesAt(at, f)) expect(all).toContain(t)
     expect(all).not.toContain(T.nothingShared); expect(signInModel(net({}, { ...EXAMPLE, can: ['search'], shares: [] }))).toMatchObject({ share: null, nothing: T.nothingShared, press: 'sign in' })
     expect(SENTENCES.filter(s => s.at.includes('signin')).length).toBeGreaterThan(10)

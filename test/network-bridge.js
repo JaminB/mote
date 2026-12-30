@@ -40,6 +40,23 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
   const accounts = new Map(drivers.filter(d => d.account !== 'none' && !d.makesName).map(d => [d.id, { kind: 'kept', user: 'example-owner', pass: 'made-by-the-bridge' }]))
   const more = new Map(drivers.map(d => [d.id, d.makesName ? { why: 'first-use' } : {}])) // what else GET /net says of it
   let clock = 1000
+  // links of `example`, as bridge/API.md says: example://<who>/<folder>/…/<file>, a folder with a `/` at its end
+  const escape = s => encodeURIComponent(s).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+  const unescape = s => { try { return decodeURIComponent(s) } catch { return s } }
+  const linkOf = (who, path, name) => `example://${[who, ...path].map(escape).join('/')}/${name ? escape(name) : ''}`
+  function readLink (text) {
+    const m = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(String(text))
+    if (!m) return { status: 400, error: 'link' }
+    const d = drivers.find(x => x.link?.scheme === m[1].toLowerCase())
+    if (!d) return { status: 404, error: 'no-driver' }
+    const folder = m[2].endsWith('/')
+    const parts = m[2].replace(/\/$/, '').split('/').map(unescape)
+    if (parts.length < 2 || parts.some(p => !p || p === '.' || p === '..')) return { status: 400, error: 'link' }
+    const [who, ...path] = parts
+    if ([...accounts].some(([id, a]) => id === d.id && a.user === who)) return { status: 409, error: 'own' }
+    const name = folder ? null : path.pop()
+    return { network: d.id, says: d.link.says, folder, from: d.link.says === 'what' ? null : who, name: name || path.at(-1) || who, link: linkOf(who, path, name), who, path, file: name }
+  }
   const b = {
     accounts,
     more,
@@ -88,6 +105,20 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
       const [, , one, two] = url.pathname.split('/')
       if (url.pathname === '/net/drivers') return { status: 200, json: { drivers } }
       if (url.pathname === '/net') return { status: 200, json: b.net() }
+      if (url.pathname === '/net/link') {
+        const r = readLink(body.link)
+        if (r.error) return no(r.status, r.error)
+        return { status: 200, json: Object.fromEntries(['network', 'says', 'folder', 'from', 'name', 'link'].map(k => [k, r[k]])) }
+      }
+      const linked = /^\/t\/([0-9a-f]{40})(?:\/(\d+))?\/link$/.exec(url.pathname)
+      if (linked) {
+        const item = items.get(linked[1])
+        if (!item) return no(404, 'unknown')
+        const path = item.nw.d.split('/'); const f = linked[2] === undefined ? null : item.files[+linked[2]]?.path.split('/').pop()
+        if ([...accounts].some(([id, a]) => id === item.net && a.user === item.nw.s)) return no(409, 'own')
+        if (!drivers.find(d => d.id === item.net)?.link) return no(409, 'no-link')
+        return { status: 200, json: { network: item.net, says: 'where', folder: !f, from: item.nw.s, name: f || path.at(-1), link: linkOf(item.nw.s, path, f) } }
+      }
       const known = v => keyed(body.for).things.get(v)
       const open = net => states.get(net) === 'ready' ? null : no(409, states.get(net))
       if (one === 'search') {
@@ -96,6 +127,27 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         if (method === 'DELETE') { searches.delete(two); return { status: 204, json: null } }
         const after = +url.searchParams.get('after'); const rows = s.rows.slice(after, Math.min(s.here, after + +url.searchParams.get('limit')))
         return { status: 200, json: { items: rows, next: after + rows.length, done: s.done && after + rows.length >= s.here, cut: 0, people: new Set(rows.map(r => r.from)).size } }
+      }
+      if (one === 'browse' && body.link !== undefined) {
+        if (!b.own) return no(403, 'not-this-computer')
+        const r = readLink(body.link)
+        if (r.error) return no(r.status, r.error)
+        const net = drivers.find(d => d.id === r.network)
+        if (r.says === 'what') return no(400, 'no-list')
+        if (body.first !== undefined && body.first !== 'pressed') return no(400, 'first')
+        if (body.first && net.makesName && states.get(net.id) !== 'ready') {
+          if (states.get(net.id) === 'off' && more.get(net.id).why !== 'first-use') return no(409, 'off')
+          if (!accounts.has(net.id)) accounts.set(net.id, { kind: 'kept', user: 'example-made' + ++made, pass: 'made-by-the-bridge', auto: true, share: false })
+          b.turn(net.id, 'ready')
+        }
+        if (open(net.id)) return open(net.id)
+        const all = sources[net.id].filter(x => x.who === r.who)
+        if (!all.length) return no(502, 'unreachable')
+        const s = all.find(x => x.path.join('/') === r.path.join('/'))
+        if (!s) return no(404, 'gone')
+        const files = s.files.map(f => b.row(body.for, net.id, s, f))
+        const page = b.page || 500
+        return { status: 200, json: { folder: give(body.for, 'd', [net.id, s.path]), from: give(body.for, 'p', [net.id, s.who]), fromName: s.who, name: s.path.at(-1), path: s.path.slice(0, -1), folders: [], files: files.slice(0, page), next: page < files.length ? 'x' + page : null, linked: files.find(f => f.name === r.file) || null } }
       }
       if (one === 'browse') {
         const at = body.network ? [body.network, null] : known(body.at)
@@ -250,6 +302,8 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     results: (sid, { after, limit, wait }) => call('GET', `/net/search/${sid}?after=${after}&limit=${limit}&wait=${wait}`),
     close: sid => call('DELETE', `/net/search/${sid}`),
     browse: body => call('POST', '/net/browse', body),
+    link: link => call('POST', '/net/link', { link }),
+    linkOf: (h, i = null) => call('GET', `/t/${h}${i == null ? '' : '/' + i}/link`),
     items: body => call('POST', '/net/items', body)
   }
   return b

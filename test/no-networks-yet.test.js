@@ -11,6 +11,10 @@ import { markDraw, factsNamed } from '../js/marks.js'
 import { EXAMPLE } from './network-facts.js'
 import { GATE_TEXT, whyWords } from '../js/gate.js'
 import { packageOf } from './pluginkit.js'
+import { sharedHash, parseRoute } from '../js/routes.js'
+import { linkIn } from '../js/motelink.js'
+import { handedText } from '../js/handed.js'
+import { netHash } from '../js/codec.js'
 
 // what a released bridge without a driver answers (none_tests.rs)
 const NET = { networks: [] }
@@ -63,5 +67,18 @@ describe('no network is offered in this release', () => {
     expect(app).toMatch(/const netList = \(\) => .*\(namesNets\(\) \|\| NS\.states\?\.some\(n => n\.shares\)\) \? netsOf\(.* : \[\]/)
     expect(app).toContain("t === 'share' ? sharers(netList()).length : true") // the tab "what i share"
     expect(app).toMatch(/return rows\.length > 0 && h\('section', \{ class: 'nets'/)
+  })
+})
+
+describe('nor a link of one', () => {
+  it('a link of an unknown scheme is what it was: no card, no word, no button', async () => {
+    const t = 'example://example-person/Music/a.flac'
+    expect(sharedHash(t)).toBeNull(); expect(linkIn(t)).toBeNull(); expect(parseRoute(netHash(t)).view).toBe('home')
+    expect(await handedText(t)).toBeNull()
+  })
+  it('a plugin hands in none, and what came from a network is not shared', () => {
+    expect(app).toContain('const own = NETWORKS_OFFERED && netLink(link)')
+    expect(app).toContain('return NETWORKS_OFFERED ? shareNetLink(hash, idx) : toast(NET_TEXT.share)')
+    expect(app).toContain("NETWORKS_OFFERED && r.net && !r.inLibrary && ib('link'")
   })
 })

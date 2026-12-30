@@ -3,6 +3,7 @@
 import { FIND_TEXT as T, MEANINGS } from './netsearch.js'
 import { plural } from './format.js'
 import { secondClick } from './gate.js'
+import { wayLine } from './netlink-view.js'
 
 /**
  * Where the focus goes after a redraw. keys: the data-k there are now; at: the one that had it. A button's key names the copy it
@@ -15,7 +16,7 @@ export function refocus (keys, at) {
   return keys.includes(to) ? to : null
 }
 
-/** on: { mark?(net) -> an element or null: where a find came from, stop(), more(what), fetch(copy, mode), use(id, key), href(id), back(), settings, about, off(id) } */
+/** on: { glyph() and hold(ev) for netlink-view.js wayLine(); mark?(net) -> an element or null: where a find came from, stop(), more(what), fetch(copy, mode), use(id, key), href(id), back(), settings, about, off(id) } */
 export function netViews (h, on) {
   const button = (k, label, run, cls = 'btn sm sec', name = null) => h('button', { class: cls, type: 'button', data: { k }, 'aria-label': name, onclick: run }, label)
   // key: the row or page; no: the copy's number; the artist tells two songs of one title apart
@@ -58,6 +59,7 @@ export function netViews (h, on) {
       h('div', { class: 'sec-h' }, h('h2', {}, T.head), h('span', { class: 'n', role: 'status' }, m.head), h('span', { class: 'more' }, act)),
       m.about && h('p', { class: 'quietline', dir: 'auto' }, m.about, ' · ', h('a', { class: 'link', href: on.about, target: '_blank', rel: 'noopener', data: { k: 'nabout', pad: 'no' } }, T.about)),
       m.told && h('p', { class: 'quietline', dir: 'auto' }, m.told.text, ' ', button('noff', T.off, once(() => on.off(m.told.id)), 'link')),
+      wayLine(h, m.told?.way, on),
       m.lines.map(state),
       list('albums', m.albums, m.moreAlbums),
       list('songs', m.songs, m.moreSongs),
