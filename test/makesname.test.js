@@ -1,8 +1,9 @@
 // A network where the bridge makes the name at the owner's first search (facts.makesName, bridge/API.md "Without a sign-in"),
 // the page's side: it appears with its plugin only, the first search says so, one notice after the first song. Stand-in bridge.
+import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import { El } from './fakedom.js'
-import { createNetSearch, FIND_TEXT, TOLD, begunOnMusic, sentFromMusic } from '../js/netsearch.js'
+import { createNetSearch, SEARCH_LIMITS, FIND_TEXT, TOLD, begunOnMusic, sentFromMusic } from '../js/netsearch.js'
 import { netViews } from '../js/netsearch-view.js'
 import { factsOf, statesOf, firstWord, sentencesAt, appearing } from '../js/networks.js'
 import { readNets, netsOf, netRow, netMarkOf, signInModel, kindsOf, beginWith, firstDue, accountModel, forgetModel, NETSET_TEXT as T } from '../js/netsettings.js'
@@ -137,13 +138,6 @@ describe('the search', () => {
     expect(m.can).toBe(false)
     expect(m.lines).toContainEqual({ word: '', text: T.searchThere })
   })
-  it('a card makes no name', async () => {
-    const x = make()
-    x.find.who(); await x.settle()
-    expect(x.find.who()).toEqual({ declared: true, nets: [] })
-    x.find.search('paper', { card: true })
-    expect(x.searches()).toEqual([])
-  })
   it('stays off when the owner turned it off', async () => {
     const x = make()
     await x.bridge.networks.off('example')
@@ -181,6 +175,47 @@ describe('the search', () => {
     expect(x.searches()).toHaveLength(1)
     x.bridge.turn('example', 'ready'); x.heard(); await x.settle()
     expect(x.searches()).toHaveLength(2)
+  })
+  it.each([
+    ['not checked behind a proxy, a stop, or a gate that shut: `first-use` again', b => b.turn('example', 'off', { why: 'first-use' })],
+    ['turned off', b => b.turn('example', 'off', { why: null })],
+    ['refused', b => b.turn('example', 'refused', { why: 'denied' })]
+  ])('does not wait for `ready` alone after `connecting`: %s', async (_, ends) => {
+    const x = make()
+    x.find.model('paper'); await x.settle()
+    x.bridge.fail = { status: 409, error: 'connecting' }
+    x.find.search('paper'); await x.settle()
+    expect(x.find.model('paper').lines.map(l => l.word)).not.toContain('none found') // nothing was asked there
+    x.bridge.turn('example', 'connecting'); x.heard(); await x.settle()
+    ends(x.bridge); x.heard(); await x.settle()
+    expect(x.searches()).toHaveLength(1)
+    const m = x.find.model('paper')
+    expect(m.lines.length).toBeGreaterThan(0)
+    expect(m.listening).toBe(false)
+    x.bridge.turn('example', 'ready'); x.heard(); await x.settle()
+    expect(x.searches()).toHaveLength(1) // the words are not sent later by themselves
+  })
+  it('gives the wait up when the whole sign-in was missed, but not while it still signs in', async () => {
+    for (const still of [false, true]) {
+      const x = make()
+      x.find.model('paper'); await x.settle()
+      x.bridge.turn('example', 'off', { why: 'first-use' }); x.heard()
+      x.bridge.fail = { status: 409, error: 'connecting' }
+      x.find.search('paper'); await x.settle()
+      if (still) { x.bridge.turn('example', 'connecting'); x.heard() }
+      await x.settle(SEARCH_LIMITS.connect + 1)
+      expect(x.find.model('paper').lines.some(l => l.text === FIND_TEXT.notConnected('Example'))).toBe(!still)
+      x.bridge.turn('example', 'ready'); x.heard(); await x.settle()
+      expect(x.searches()).toHaveLength(still ? 2 : 1)
+    }
+  })
+  it('says so for a sign-in not checked behind the proxy', async () => {
+    const x = make()
+    x.find.model('paper'); await x.settle()
+    x.bridge.fail = { status: 409, error: 'unchecked' }
+    x.find.search('paper'); await x.settle()
+    expect(x.find.model('paper').lines).toContainEqual(expect.objectContaining({ text: FIND_TEXT.notConnected('Example') }))
+    expect(x.find.model('paper').can).toBe(true)
   })
   it('says `not yet` when there is no way out', async () => {
     const x = make({ waiting: 'starting' })
@@ -355,5 +390,19 @@ describe('without a plugin that names it', () => {
   it('no word anywhere says that a search exists', () => {
     expect(all(['org.example.p']).filter(t => /search/i.test(t)).length).toBeGreaterThan(0) // the states do reach such words
     expect([...new Set(all([]).filter(t => /search|look(ed|ing)? for|\bfind/i.test(t)))]).toEqual([])
+  })
+})
+
+describe('while no network is offered', () => {
+  const states = statesOf({ networks: [{ id: 'example', on: true, state: 'ready', account: { kind: 'kept', user: 'x' } }, { id: 'shelf', on: true, state: 'ready', account: null }] })
+  const app = readFileSync('js/app.js', 'utf8')
+  it('a login, or being on, shows nothing: only a plugin that names it, or a share, would', () => {
+    expect(appearing([], { drivers: [MADE, SHELF], states, offered: false })).toEqual([])
+    expect(netsOf([], { drivers: [MADE, SHELF], states, offered: false })).toEqual([])
+    expect(netsOf([], { drivers: [MADE, SHELF], states })).toHaveLength(2)
+  })
+  it('and the page says it is not offered to what draws them', () => {
+    expect(app).toContain('offered: NETWORKS_OFFERED }')
+    expect(app).toContain('(NETWORKS_OFFERED && !!NS.states?.some(keptThere))')
   })
 })

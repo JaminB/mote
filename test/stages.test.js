@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, FEW_AFTER, FEW_SCORE, FEW_SEEDERS, STILL_LOOKING_AFTER, noPeersAfter, mediaFailed, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, PIECE_WAIT, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
 import { K } from '../js/health.js'
 
@@ -792,6 +793,23 @@ describe('while the bridge lets no torrent out', () => {
     for (const more of [{ opening: true }, { opening: true, metadata: true, peers: 2 }, { loaded: true, paused: false, waiting: true }]) expect(dockState({ ...all, ...more })).toMatchObject({ label: 'stopped', detail: closed.text, warn: true })
     for (const more of [{}, { metadata: true }, { metadata: true, peers: 4 }]) expect(torrentLine({ ...all, torrent: true, ...more })).toEqual({ tone: 'off', text: 'stopped', notice: { text: closed.text, hint: null } })
     expect(torrentLine({ ...all, torrent: true, held: true }).text).toBe(LABEL.held); expect(torrentLine({ ...all, torrent: true, metadata: true, state: 'paused' }).text).toBe(LABEL.idle)
+  })
+  it('a proxy that leads to no tracker is named while there are no peers, and only then', () => {
+    const no = { mode: 'bridge', closed: null, unreached: 'No tracker through this proxy.' }; const media = { loaded: true, ready: false, ahead: 0, left: 90 }
+    const waits = { ...no, metadata: true, received: 1, source: 'waiting', idle: 10, media }
+    for (const s of [{ ...no, waited: 10 }, { ...no, waited: 500 }, waits, { ...waits, seek: { at: 60 } }]) expect(pipeline(s), JSON.stringify(s)).toMatchObject({ detail: no.unreached, announce: expect.stringContaining('. ' + no.unreached) })
+    for (const more of [{ opening: true, waited: 10 }, { opening: true, waited: 500 }, { loaded: true, paused: false, waiting: true, source: 'waiting', idle: 10 }]) expect(dockState({ ...no, ...more })).toMatchObject({ detail: no.unreached, warn: true })
+    // a torrent that just began, or a short wait, is no sign of it
+    for (const s of [no, { ...no, waited: 9 }, { ...waits, idle: 9 }]) expect(JSON.stringify(pipeline(s))).not.toContain(no.unreached)
+    for (const more of [{ opening: true }, { opening: true, waited: 9 }, { loaded: true, paused: false, waiting: true, source: 'waiting', idle: 9 }]) expect(dockState({ ...no, ...more }).detail).not.toBe(no.unreached)
+    for (const more of [{ peers: 1 }, { mote: 'Desk' }, { source: 'disk' }, { local: 'cache' }]) {
+      expect(JSON.stringify(pipeline({ ...waits, ...more }))).not.toContain(no.unreached)
+      expect(dockState({ ...no, loaded: true, paused: false, waiting: true, source: 'waiting', idle: 10, ...more }).detail).not.toBe(no.unreached)
+    }
+  })
+  it('a long sentence does not push the small dock\u2019s buttons off a phone', () => {
+    const css = readFileSync('style.css', 'utf8'); const narrow = css.slice(css.indexOf('body { --dockh: calc(')).split('\n}')[0]
+    expect(narrow).toMatch(/\.dock:not\(\.full\) \.dstate\.warn \.dd \{[^}]*-webkit-line-clamp: 2/)
   })
   it('nothing changes without it', () => { for (const x of [undefined, null]) expect(pipeline({ mode: 'bridge', waited: 500, closed: x })).toEqual(pipeline({ mode: 'bridge', waited: 500 })) })
 })

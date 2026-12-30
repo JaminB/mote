@@ -286,6 +286,8 @@ pub(crate) mod testkit {
         pub leads_to: Option<SocketAddr>,
         /// What it does in place of its answer at these points.
         pub instead: Vec<(At, Does)>,
+        /// The same for a CONNECT by name, by where it leads.
+        pub by_name: Option<fn(&str, u16) -> Does>,
     }
 
     pub type Notes = Arc<Mutex<Vec<Heard>>>;
@@ -391,6 +393,15 @@ pub(crate) mod testkit {
             Some(a) => TcpStream::connect(a).await.ok(),
             None => None,
         };
+        let to = notes.lock().unwrap().last().cloned();
+        if let (Some(f), Some(Heard::ToName(_, name, port))) = (m.by_name, to) {
+            let m = Manners {
+                instead: vec![(At::Request, f(&name, port))],
+                ..m.clone()
+            };
+            let end = answer(s, &m, At::Request, &[], false).await?;
+            return Ok(end.unwrap_or(End::Closes));
+        }
         let reply = [5, if far.is_some() { 0 } else { 5 }, 0, 1, 0, 0, 0, 0, 0, 0];
         if let Some(end) = answer(s, m, At::Request, &reply, far.is_some()).await? {
             return Ok(end);

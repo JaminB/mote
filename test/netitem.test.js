@@ -1,7 +1,8 @@
 // Library items that are no torrent (js/netitem.js): what they are fetched as, and that every way a document takes keeps `nw`,
 // also through a page that knows nothing of it (old-page.js).
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
+import { parseMagnet, decodeLink, makeShareUrl } from '../js/codec.js'
 import { networkOf, sourceOf, nwFits, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, recordable, keepItem, NET_TEXT, UNREAD, NW_MAX } from '../js/netitem.js'
 import { memoryBackend } from '../js/detail.js'
 import { canon, tomb } from '../js/docs.js'
@@ -122,6 +123,40 @@ describe('nothing asks about it as a torrent', () => {
     expect(app.match(/engine\.fetchDetails\([^)]*\)/g)).toEqual(['engine.fetchDetails(magnetOf(hash)'])
     expect(app.match(/connectTorrent\b.*/g)).toEqual(['connectTorrent = createConnector({', 'connectTorrent(hash, how) }'])
     expect(app).toContain('const connect = async (hash, how) => { if (!heldNet(hash)) magnetOf(hash); return connectTorrent(hash, how) }')
+  })
+})
+
+describe('a link is a torrent', () => {
+  it('also where its hash would have fitted the mark that once named content', async () => {
+    const hash = 'b3c5ec9d831450e1373d84cd495953992bb3b332'
+    const magnet = `magnet:?xt=urn:btih:${hash}&dn=Nadia%20Quell%20-%20Low%20Tide.flac&xl=31234567`
+    expect(parseMagnet(magnet)).toMatchObject({ hash, name: 'Nadia Quell - Low Tide.flac' })
+    expect(sourceOf({ h: hash, n: 'x' })).toEqual({ magnet: `magnet:?xt=urn:btih:${hash}&dn=x` })
+    expect(decodeLink((await makeShareUrl({ hash }, 'https://mote.example/')).split('#')[1]).hash).toBe(hash)
+  })
+
+  // share dialog (web link and magnet), the disk page's copy, plugins, an exported file: the only ways a link goes out
+  it('no way a link goes out makes one of the id of an item that is no torrent', async () => {
+    const app = APP
+    const open = app.slice(app.indexOf('async function openShare'), app.indexOf('\n}', app.indexOf('async function openShare')))
+    expect(open.split('\n')[1].trim()).toBe('if (netOf(hash)) return toast(NET_TEXT.share)')
+    // the web link and "copy magnet" are made in that dialog and nowhere else, and no QR code is made of an item
+    expect(app.match(/makeShareUrl\(/g)).toHaveLength(1); expect(open).toContain('makeShareUrl(')
+    expect(app.match(/sourceOf\(\{/g)).toHaveLength(2); expect(open).toContain('sourceOf({')
+    expect(app).not.toMatch(/encodeLink|encodeShare|buildMagnet/)
+    expect(app.match(/encodeQr\([a-z]+\)/g)).toEqual(['encodeQr(l)', 'encodeQr(url)', 'encodeQr(link)', 'encodeQr(link)']) // does it fit, connect, join, pair
+    // outside app.js only these make a link: the codec, a link that came in, sourceOf() and a plugin's own magnet reduced
+    const makers = readdirSync(new URL('../js/', import.meta.url)).filter(f => f.endsWith('.js') && /\b(encodeLink|encodeShare|makeShareUrl|buildMagnet)\(/.test(readFileSync(new URL('../js/' + f, import.meta.url), 'utf8')))
+    expect(makers.sort()).toEqual(['app.js', 'codec.js', 'handed.js', 'netitem.js', 'plugin-page.js'])
+    // the disk page copies what the bridge gave, and nothing for such an item
+    const [row] = overview({ torrents: [{ infoHash: NET, net: 'example', magnet: 'magnet:?xt=urn:btih:' + NET, files: [{ length: 5, have: 5, complete: true }] }] }).rows
+    expect(row.magnet).toBe('')
+    expect(app).toContain("r.t.magnet && !r.net && ib('share'")
+    // a plugin and an exported file hold the id as an id, in no link
+    lib.applyRemote([netDoc()])
+    const e = lib.get(NET)
+    const file = await unpack(await pack(await lib.snapshot()), { migrate: lib.migrate, cleanOverride: lib.cleanOverride })
+    for (const out of [itemDetail(e, 'org.example.x', { files: true }), file.payload]) expect(JSON.stringify(out)).not.toMatch(/magnet:|#magnet|"magnet"/)
   })
 })
 

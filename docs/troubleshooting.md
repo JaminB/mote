@@ -118,7 +118,7 @@ An installed bridge never replaces itself with an older version: an older one yo
 
 From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0.8 bridge sets aside a settings file in which the setting `fromMotes` was turned on (see [Streaming between your Motes](motes.md)). Turn it off first: untick **play from your other Motes** under **settings**, then **network**. A bridge before 0.10.1 does the same with a file in which **tell your other Motes your plugins** (`sharePlugins`) was turned on: untick it in the same place first.
 
-No bridge released so far can hold torrents to a VPN or proxy. Once one does: a bridge from before that setting does not follow it, and its torrents use this computer's normal connection. A browser that had heard the setting says so at the top of the page, and still sends no plugin request itself until you update the bridge or press **use Mote without it**.
+A bridge before 0.11 cannot hold torrents to a VPN or proxy: it does not follow it, and its torrents use this computer's normal connection. A browser that had heard the setting says so at the top of the page, and still sends no plugin request itself until you update the bridge or press **use Mote without it**.
 
 A bridge before 0.11 does not know the [stop](bridge.md#stopping-all-torrent-traffic) either: if you stopped all torrent traffic, its torrents run again as soon as it starts. Pause each file under **fetching now** first if they should not (**stop all** there is forgotten at a restart). The stop is still set when you return to 0.11.
 

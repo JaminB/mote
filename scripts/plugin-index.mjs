@@ -1,9 +1,7 @@
 // Which plugins of this repository are in mote-plugins.json, and which are not yet (scripts/plugin.mjs validate). Pure.
 
 /** Plugins that are finished and not offered yet, by folder, each with the reason. The change that lists one takes it out here. */
-export const NOT_LISTED_YET = {
-  'proxy-finder': 'it needs API level 11, which the page offers from the change that goes with bridge 0.11.0'
-}
+export const NOT_LISTED_YET = {}
 
 /**
  * Every plugin folder is listed, or named above.

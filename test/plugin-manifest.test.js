@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, sameKeeper, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, grantOf, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { validateManifest, NETWORKS_OFFERED, NO_NETWORKS, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, sameKeeper, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, grantOf, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -404,9 +404,9 @@ describe('plugin-manifest: the health permission', () => {
     expect(validateManifest(dataOnly).errors).toEqual([])
   })
   it('is host API level 3: a plugin needing 3 installs, one needing more than this page has does not', () => {
-    expect(API_LEVEL).toBe(9)
+    expect(API_LEVEL).toBe(11)
     expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
-    expect(validateManifest({ ...base, api: 10 }).errors.join()).toMatch('needs a newer Mote (host API 10; this page has 9)')
+    expect(validateManifest({ ...base, api: 12 }).errors.join()).toMatch('needs a newer Mote (host API 12; this page has 11)')
   })
 })
 
@@ -438,11 +438,14 @@ describe('plugin-manifest: values of the wrong type never throw', () => {
 describe('plugin-manifest: networks', () => {
   const one = (over = {}) => ({ id: 'example', name: 'Example', about: 'People who share music.', use: ['search'], ...over })
   const net = (networks, over = {}) => validateManifest(base({ api: 10, permissions: ['networks'], networks, ...over }), { level: 10 })
-  it('this page does not offer the level yet: such a plugin needs a newer Mote, and is told nothing else', () => {
+  it('this page does not offer them yet, whatever level it has: such a plugin needs a newer Mote, and is told nothing else', () => {
     const m = base({ api: 10, permissions: ['networks'], networks: [one()] })
-    expect(validateManifest(m)).toEqual({ manifest: null, errors: ['needs a newer Mote (host API 10; this page has 9)'] })
+    expect(NETWORKS_OFFERED).toBe(false)
+    for (const x of [m, { ...m, networks: undefined }, { ...m, permissions: [] }, { ...m, networks: 'x' }, { ...m, api: 11 }]) expect(validateManifest(x)).toEqual({ manifest: null, errors: [NO_NETWORKS] })
+    expect(validateManifest(m, { networks: true }).errors).toEqual([])
+    expect(validateManifest(base({ api: 10 })).errors).toEqual([]) // the level alone asks for nothing
     expect(validateManifest(m, { level: 10 }).errors).toEqual([])
-    expect(validateManifest({ ...m, api: 9 }).errors).toEqual(['networks need "api": 10'])
+    expect(validateManifest({ ...m, api: 9 }, { networks: true }).errors).toEqual(['networks need "api": 10'])
   })
   it('reads them in the order written, the uses in a fixed one; without the key there are none', () => {
     const r = net([one({ id: 'shelf', name: ' Shelf ', use: ['fetch', 'browse'] }), one({ use: ['fetch', 'search', 'browse'] }), one({ id: 'ab' }), one({ id: 'a234567890123456', name: 'x'.repeat(40), about: 'y'.repeat(160) })])

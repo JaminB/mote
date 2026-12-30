@@ -27,29 +27,28 @@ export function netViews (h, on) {
     ]
   }
   // the words about the copy, and after whose it is the mark of its network: in the line, so it is no third button beside them
-  const lineOf = (c, like) => {
+  const lineOf = c => {
     const mark = on.mark?.(c.copy.net)
-    const words = [like?.(c), c.line].filter(Boolean).join(' · ')
-    if (!mark) return h('div', { class: 'rs', dir: 'auto' }, [words, c.others].filter(Boolean).join(' · '))
-    return h('div', { class: 'rs nline', dir: 'auto' }, words, words && ' · ', mark, c.others && ' · ' + c.others)
+    if (!mark) return h('div', { class: 'rs', dir: 'auto' }, [c.line, c.others].filter(Boolean).join(' · '))
+    return h('div', { class: 'rs nline', dir: 'auto' }, c.line, c.line && ' · ', mark, c.others && ' · ' + c.others)
   }
-  const row = (c, like) => h('div', { class: 'row nrow' },
+  const row = c => h('div', { class: 'row nrow' },
     h('div', { class: 'ficon audio', 'aria-hidden': 'true' }),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', dir: 'auto', href: on.href(c.id), data: { k: `n${c.id}` } }, c.title),
       c.sub && h('div', { class: 'rs', dir: 'auto' }, c.sub),
-      lineOf(c, like)),
+      lineOf(c)),
     h('div', { class: 'ract' }, playKeep(`n${c.id}`, c)))
   const words = () => h('details', { class: 'nwords' }, h('summary', { data: { k: 'nwords' } }, T.words),
     h('dl', {}, MEANINGS.map(([word, text]) => [h('dt', {}, word), h('dd', {}, text)])))
   const state = l => h('p', { class: 'quietline nstate', dir: 'auto' }, l.word && h('b', {}, l.word + ' '), l.text,
     l.link && [' ', h('a', { class: 'link', href: on.settings, data: { k: 'nset:' + l.id } }, T.settings)])
 
-  /** The children of the section, for netsearch.model(). like(card): a word put before a row's line, or nothing. */
-  function section (m, like = null) {
+  /** The children of the section, for netsearch.model(). */
+  function section (m) {
     const list = (what, rows, more) => rows.length > 0 && [
       h('h3', { class: 'nsub' }, T[what]),
-      h('div', { class: 'list' }, rows.map(c => row(c, like))),
+      h('div', { class: 'list' }, rows.map(row)),
       more > 0 && h('p', { class: 'quietline' }, button('nmore:' + what, `${T.more} (${more})`, () => on.more(what), 'link'))
     ]
     // two keys, and the second click of a double press does nothing: else it would stop what the first began

@@ -44,10 +44,6 @@ describe('the section', () => {
     expect(calls).toEqual([['fetch', { id: 1 }, 'warm'], ['fetch', { id: 1 }, 'keep'], ['more', 'albums'], ['search']])
     expect(el.querySelectorAll('dt')).toHaveLength(5)
   })
-  it('puts a word before a row that the caller knows something of', () => {
-    const el = box(views.section(model({ songs: [card(1), card(2)] }), c => c.id === 2 ? 'looks like it' : ''))
-    expect(el.querySelectorAll('.nrow').map(r => r.textContent.includes('looks like it · line'))).toEqual([false, true])
-  })
   it('offers the search, a stop while it listens, and neither where nothing is ready', () => {
     const label = over => by(box(views.section(model(over))), over.listening ? 'nstop' : 'ngo')?.textContent
     expect(label({ searched: false })).toBe(T.search)
