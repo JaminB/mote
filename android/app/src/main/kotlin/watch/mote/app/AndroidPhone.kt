@@ -65,7 +65,7 @@ internal class AndroidPhone(private val app: MoteApp, private val front: () -> F
     return try { task.get() } catch (e: ExecutionException) { throw e.cause ?: e }
   }
 
-  @SuppressLint("RequestInstallPackagesPolicy") // about Google Play, whose app has none of this
+  @SuppressLint("RequestInstallPackagesPolicy") // a rule of one store, which Mote is not made for: it updates itself
   override fun install(size: Long, fill: (OutputStream) -> Boolean, ended: (String?) -> Unit) {
     fun back() = main.post { front()?.back() }
     val over = { why: String? -> ended(why); back(); Unit }

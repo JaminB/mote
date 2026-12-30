@@ -238,7 +238,7 @@ class MainActivity : Activity() {
         return true
       }
     }
-    val text = HostObject.script(pairing, BuildConfig.CHANNEL, BuildConfig.VERSION_NAME, can = listOfNotNull("save now take", app.extras?.can).joinToString(" "))
+    val text = HostObject.script(pairing, BuildConfig.VERSION_NAME, can = listOfNotNull("save now take", app.extras?.can).joinToString(" "))
     var line: JavaScriptReplyProxy? = null // to the page's top window, from its first call on
     val tell = { it: String -> if (web === view) line?.postMessage(it) }
     this.tell = tell

@@ -57,7 +57,7 @@ describe('android/ready.sh', () => {
   it('stands before the first install, on every Android, and no install is repeated', () => {
     const s = readFileSync(new URL('../android/emulator.sh', import.meta.url), 'utf8')
     expect(s).toMatch(/^settled \(\) \{ bash android\/ready\.sh; \}$/m)
-    expect(s).toMatch(/\nsettled #.*\nadb install -r "\$apks\/github\/debug\/app-github-debug\.apk"\n/)
+    expect(s).toMatch(/\nsettled #.*\nadb install -r "\$apks\/debug\/app-debug\.apk"\n/)
     expect(s.slice(0, s.indexOf('\nsettled #'))).not.toMatch(/^\s*adb install/m)
     expect(s).not.toMatch(/(once|for|while|until)\b.*adb install/)
   })

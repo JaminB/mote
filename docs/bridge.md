@@ -131,7 +131,7 @@ A row says how it stands: **off**, **waits for a device**, **checking…**, **wo
 
 ## Networks beside torrents
 
-**Not offered yet**: this page does not offer networks. The bridge you download can speak one, [Soulseek](https://www.slsknet.org/); the one in the Play Store app speaks none. This is how it will be.
+**Not offered yet**: this page does not offer networks. The bridge you download, and the one in the Android app, can speak one, [Soulseek](https://www.slsknet.org/). This is how it will be.
 
 When a plugin that names a network is installed and on, **settings**, **this mote** has a part called **networks**, with a row for each network that such a plugin names. A row says how the network stands: **works**, **checking…**, **off**, **stopped** or **one thing is missing**, with the reason and a button.
 

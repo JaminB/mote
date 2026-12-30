@@ -40,8 +40,8 @@ logs=$!
 trap 'kill $logs 2> /dev/null || true' EXIT
 
 settled # the emulator action goes on at "boot completed", which is too early for an install
-adb install -r "$apks/github/debug/app-github-debug.apk"
-adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk"
+adb install -r "$apks/debug/app-debug.apk"
+adb install -r "$apks/androidTest/debug/app-debug-androidTest.apk"
 bash android/quiet.sh
 notes () { adb shell pm grant $app android.permission.POST_NOTIFICATIONS 2> /dev/null || true; } # older Androids have none
 notes
@@ -101,7 +101,7 @@ offers () {
   for c in good foreign other; do mkdir -p "$dir/$c/app-latest" "$dir/$c/app-v$version"; done
   cp android/next.apk "$dir/good/app-v$version/mote-$version.apk"
   "$tools/apksigner" sign --ks "$dir/other.p12" --ks-pass pass:throwaway --out "$dir/foreign/app-v$version/mote-$version.apk" android/next.apk
-  cp "$apks/androidTest/github/debug/app-github-debug-androidTest.apk" "$dir/other/app-v$version/mote-$version.apk"
+  cp "$apks/androidTest/debug/app-debug-androidTest.apk" "$dir/other/app-v$version/mote-$version.apk"
   for c in good foreign other; do
     MOTE_APP_NOTE_KEY=$(cat "$dir/note.pem") node scripts/app-release.mjs note "$dir/$c/app-v$version/mote-$version.apk" "$version" 2026-12-03 "x-later a line that this app does not know" > "$dir/$c/app-latest/mote-app.manifest"
   done
@@ -161,7 +161,7 @@ else
 
   if [ "$1" = yes ]; then # the same once more, but Mote does it
     adb uninstall $app
-    adb install "$apks/github/debug/app-github-debug.apk" || bad=1
+    adb install "$apks/debug/app-debug.apk" || bad=1
     notes
     offers
     run UpdaterTest#refuses -e bridge real -e key "$key" || bad=1

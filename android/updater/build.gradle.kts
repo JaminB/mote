@@ -1,7 +1,7 @@
 import kotlinx.kover.gradle.plugin.dsl.CoverageUnit
 
-// The app's own updater, in the app from GitHub alone: the Play version is not linked with it (../app/build.gradle.kts, and
-// scripts/play-clean.mjs looks into what was built). Plain Kotlin like ../core, tested the same way and held to the same gate.
+// The app's own updater (scripts/app-whole.mjs looks that it is in the built app). Plain Kotlin like ../core, tested the same way and
+// held to the same gate.
 plugins {
   alias(libs.plugins.kotlin.jvm)
   alias(libs.plugins.kover)

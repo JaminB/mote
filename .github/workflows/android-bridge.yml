@@ -56,35 +56,28 @@ jobs:
       - run: cargo fmt -p mote-bridge-jni --check
       - name: Inside an app, without the updater
         run: |
-          cargo test --locked --no-default-features host:: | tee host-tests.txt
+          cargo test --locked --no-default-features --features drivers host:: | tee host-tests.txt
           grep -Eq '^test result: ok\. [1-9]' host-tests.txt || { echo '::error::no test ran'; exit 1; }
           rm host-tests.txt
       - run: cargo ndk -t arm64-v8a -P 26 clippy -p mote-bridge-jni --locked -- -D warnings
-      - run: cargo ndk -t arm64-v8a -P 26 clippy -p mote-bridge-jni --locked --features networks -- -D warnings
-      # the Play Store app's library, without networks, and the one of the app from GitHub
-      - run: |
-          cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native/play build -p mote-bridge-jni --release --locked
-          cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native/github build -p mote-bridge-jni --release --locked --features networks
+      - run: cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/native build -p mote-bridge-jni --release --locked
       - name: It exports the app's five functions and nothing else
         run: |
           nm=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-nm)
           want=$(printf 'Java_watch_mote_bridge_NativeBridge_%s\n' start status stop verify waitForChange)
-          for so in ../android/native/*/*/libmote_bridge_jni.so; do
+          for so in ../android/native/*/libmote_bridge_jni.so; do
             got=$("$nm" -D --defined-only --format=just-symbols "$so" | sort)
             [ "$got" = "$want" ] || { echo "::error::$so exports:"; echo "$got"; exit 1; }
           done
       - name: The desktop bridge's updater is not in it
-        run: node ../scripts/no-updater.mjs ../android/native/*/*/libmote_bridge_jni.so
+        run: node ../scripts/no-updater.mjs ../android/native/*/libmote_bridge_jni.so
       - name: 16 KB pages
-        run: node ../scripts/elf-align.mjs ../android/native/*/*/*.so
+        run: node ../scripts/elf-align.mjs ../android/native/*/*.so
       - name: No build machine paths in it
-        run: for so in ../android/native/*/*/*.so; do node ../scripts/bridge-paths.mjs check "$so"; done
+        run: for so in ../android/native/*/*.so; do node ../scripts/bridge-paths.mjs check "$so"; done
       - name: Size budget
         if: ${{ !cancelled() }}
         run: |
           mkdir -p ../out
-          for abi in arm64-v8a x86_64; do
-            cp "../android/native/github/$abi/libmote_bridge_jni.so" "../out/libmote_bridge_jni-$abi.so"
-            cp "../android/native/play/$abi/libmote_bridge_jni.so" "../out/libmote_bridge_jni-play-$abi.so"
-          done
+          for abi in arm64-v8a x86_64; do cp "../android/native/$abi/libmote_bridge_jni.so" "../out/libmote_bridge_jni-$abi.so"; done
           node ../scripts/bridge-size.mjs ../out --budget android/size-budget.txt

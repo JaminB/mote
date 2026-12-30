@@ -3113,7 +3113,7 @@ const frontFacts = about => ({
 })
 /** The front page's children, or null where home shows the library. */
 function frontView (about = false, quiet = null) {
-  const m = HOST ? appFrontModel(frontFacts(about), HOST.channel) : frontModel(frontFacts(about))
+  const m = HOST ? appFrontModel(frontFacts(about)) : frontModel(frontFacts(about))
   return m && drawFront(m, quiet, about)
 }
 function drawFront (m, quiet, about = false) {

@@ -2,7 +2,7 @@ plugins {
   alias(libs.plugins.android)
 }
 
-// The bridge library is built by cargo into android/native/<channel>/<abi>/ (not committed): the one for `play` has no network. Which processors go into the APK:
+// The bridge library is built by cargo into android/native/<abi>/ (not committed). Which processors go into the APK:
 // phones are arm64; the emulator in CI is x86_64.
 val abis = providers.gradleProperty("mote.abis").orElse("arm64-v8a").map { it.split(',') }
 
@@ -21,23 +21,9 @@ android {
     versionName = "0.1.0"
     testInstrumentationRunner = "watch.mote.app.TestRunner"
     ndk { abiFilters += abis.get() }
-  }
-
-  // One app, two ways to get it: the same package and key, so one can be installed over the other. Updater code may
-  // exist only in src/github, never in src/main or src/play (scripts/android-manifest.mjs and scripts/play-clean.mjs check the built APKs).
-  flavorDimensions += "channel"
-  productFlavors {
-    create("github") {
-      dimension = "channel"
-      buildConfigField("String", "CHANNEL", "\"github\"")
-      // public halves, which may be none yet: then a release has no updater (src/github)
-      buildConfigField("String", "NOTE_KEYS", hexLines("release-keys.txt").joinToString("\\n", "\"", "\""))
-      buildConfigField("String", "RELEASE_CERT", hexLines("release-cert.txt").joinToString("", "\"", "\""))
-    }
-    create("play") {
-      dimension = "channel"
-      buildConfigField("String", "CHANNEL", "\"play\"")
-    }
+    // of the app's own updater (../updater). Public halves, which may be none yet: then a release has no updater
+    buildConfigField("String", "NOTE_KEYS", hexLines("release-keys.txt").joinToString("\\n", "\"", "\""))
+    buildConfigField("String", "RELEASE_CERT", hexLines("release-cert.txt").joinToString("", "\"", "\""))
   }
 
   // public on purpose, it protects nothing (../debug.keystore.txt): one test build installs over another and keeps the library
@@ -71,10 +57,7 @@ android {
     assets.directories.add(rootDir.resolve("../test/fixtures/android").path)
     assets.directories.add(rootDir.resolve("../plugins").path)
   }
-  // two libraries: only the app from GitHub has networks in it (scripts/play-clean.mjs checks the built APKs)
-  for (channel in listOf("github", "play")) {
-    sourceSets.getByName(channel) { jniLibs.directories.add(rootDir.resolve("native/$channel").path) }
-  }
+  sourceSets.getByName("main") { jniLibs.directories.add(rootDir.resolve("native").path) }
 
   lint {
     warningsAsErrors = true
@@ -96,7 +79,7 @@ tasks.matching { Regex("pre\\w+ReleaseBuild").matches(it.name) }.configureEach {
 
 dependencies {
   implementation(project(":core"))
-  "githubImplementation"(project(":updater")) // never in the Play version
+  implementation(project(":updater"))
   implementation(libs.webkit)
   androidTestImplementation(libs.junit)
   androidTestImplementation(libs.test.runner)

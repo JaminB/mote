@@ -16,7 +16,7 @@ import { linkIn } from '../js/motelink.js'
 import { handedText } from '../js/handed.js'
 import { netHash } from '../js/codec.js'
 
-// what a bridge without a driver answers, as the one in the Play Store app (none_tests.rs)
+// what a bridge without a driver answers (none_tests.rs)
 const NET = { networks: [] }
 const app = readFileSync('js/app.js', 'utf8')
 const own = () => JSON.parse(readFileSync('mote-plugins.json', 'utf8')).plugins.map(p => JSON.parse(readFileSync(p.path + '/plugin.json', 'utf8')))

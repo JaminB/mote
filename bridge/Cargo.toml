@@ -14,12 +14,12 @@ doctest = false
 default = ["self-update", "networks", "drivers"]
 # The bridge puts a newer one in its own place (`update.rs`). Mote's Android app leaves it out (`no_update.rs`).
 self-update = []
-# Networks beside BitTorrent (`src/net/`). The app in the Play Store leaves it out.
+# Networks beside BitTorrent (`src/net/`). Every released build has them.
 networks = []
 # The invented network of the tests, with its server inside, to try the page by hand. In no released build.
 test-drivers = ["networks"]
-# The drivers that releases have: every released build but the Play Store app's (`android/bridge-jni`), so a default build is what
-# is released. `net/registry.rs` has the test that pins them.
+# The drivers that releases have. They are on by default, so a default build is what is released; Mote's Android app asks for them
+# by name (`android/bridge-jni`). `net/registry.rs` has the test that pins them.
 drivers = ["driver-soulseek"]
 # A network's driver.
 driver-soulseek = ["networks"]

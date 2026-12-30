@@ -1,5 +1,5 @@
-// Is the desktop bridge's own updater left out of the library in Mote's Android app? Google Play forbids an app code that updates it
-// any other way, called or not, and the app's bridge comes with the app. No dependencies.
+// Is the desktop bridge's own updater left out of the library in Mote's Android app? The app brings its bridge itself and updates the
+// two as one, so a bridge in there that changed itself would be another program than the one the app was signed with. No dependencies.
 //
 //   node scripts/no-updater.mjs <libmote_bridge_jni.so>...
 //   node scripts/no-updater.mjs --must-have <mote-bridge>...

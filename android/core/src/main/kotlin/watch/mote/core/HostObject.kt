@@ -17,11 +17,10 @@ object HostObject {
    * origins, a sandboxed frame's opaque one included; the test in it keeps it from a frame of the page's own origin too.
    * It holds the token: never log it.
    */
-  fun script(pairing: Pairing, channel: String, app: String, can: String): String {
-    require(channel == "github" || channel == "play") { "bad channel" }
+  fun script(pairing: Pairing, app: String, can: String): String {
     require(VERSION.matches(app)) { "bad version" }
     require(CAN.matches(can)) { "bad list of calls" }
-    val value = Json.write(linkedMapOf("v" to 1, "port" to pairing.port, "token" to pairing.token, "channel" to channel, "app" to app, "can" to can))
+    val value = Json.write(linkedMapOf("v" to 1, "port" to pairing.port, "token" to pairing.token, "app" to app, "can" to can))
     // the app's port comes to each frame of this origin, also to one without an address of its own (so `origin`, not location's);
     // there is none that needs it, and the shell hears only the top window
     return "if(origin===${Json.quote(Page.ORIGIN)}){if(self===top){Object.defineProperty(self,'moteHost',{value:Object.freeze($value)});$FILE}else delete self.moteHostPort}"

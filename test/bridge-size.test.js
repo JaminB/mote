@@ -124,7 +124,7 @@ describe('run as a program', { timeout: 60_000 }, () => {
   it('reads another budget when told to', () => {
     const r = spawnSync(process.execPath, [tool, join(scratch, 'none'), '--budget', 'android/size-budget.txt'], { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '' } })
     expect(r.status).toBe(1)
-    expect(r.stdout.match(/\*\*missing\*\*/g)).toHaveLength(4)
+    expect(r.stdout.match(/\*\*missing\*\*/g)).toHaveLength(2)
     expect(r.stdout).toContain('is in android/size-budget.txt but')
     expect(spawnSync(process.execPath, [tool, scratch, '--budget']).status).toBe(2)
   })
@@ -138,15 +138,14 @@ describe('run as a program', { timeout: 60_000 }, () => {
     expect(parts.join('')).not.toMatch(/jni/)
     const app = parseBudget(read('android/size-budget.txt'))
     expect(app.problems).toEqual([])
-    const abis = ['arm64-v8a', 'x86_64'] // of the app from GitHub, then of the one in the Play Store
-    expect([...app.budget.keys()]).toEqual(['', 'play-'].flatMap(p => abis.map(a => `libmote_bridge_jni-${p}${a}.so`)))
+    expect([...app.budget.keys()]).toEqual(['arm64-v8a', 'x86_64'].map(a => `libmote_bridge_jni-${a}.so`))
   })
-  it('the app has a budget of its own, for the two files that its workflow builds', () => {
+  it('the app has a budget of its own, for the file that its workflow builds', () => {
     const app = parseBudget(read('android/app-size-budget.txt'))
     expect(app.problems).toEqual([])
-    expect([...app.budget.keys()]).toEqual(['mote-github.apk', 'mote-play.apk'])
+    expect([...app.budget.keys()]).toEqual(['mote.apk'])
     const workflow = read('.github/workflows/android.yml')
-    expect(workflow).toContain('for c in github play; do cp "android/app/build/outputs/apk/$c/release/app-$c-release-unsigned.apk" "sizes/mote-$c.apk"; done')
+    expect(workflow).toContain('cp android/app/build/outputs/apk/release/app-release-unsigned.apk sizes/mote.apk')
     expect(workflow).toContain('node scripts/bridge-size.mjs sizes --budget android/app-size-budget.txt')
   })
   it('refuses a flag it does not know', () => {

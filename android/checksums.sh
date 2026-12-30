@@ -25,8 +25,7 @@ XML
 # all that CI and a release build
 ./gradlew --no-daemon --no-build-cache -Pmote.unsigned=true --write-verification-metadata sha256 \
   :core:test :updater:test :core:koverLog :updater:koverLog :core:koverVerify :updater:koverVerify \
-  lintGithubDebug lintPlayDebug lintGithubRelease lintPlayRelease \
-  assembleGithubDebug assemblePlayDebug assembleGithubRelease assemblePlayRelease assembleGithubDebugAndroidTest
+  lintDebug lintRelease assembleDebug assembleRelease assembleDebugAndroidTest
 
 # One tool is another file on each system, and Gradle saw only this one's.
 aapt2=$(sed -n 's/.*<component group="com.android.tools.build" name="aapt2" version="\([^"]*\)">.*/\1/p' "$file")

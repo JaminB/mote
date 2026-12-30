@@ -752,7 +752,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 waits for which of it, whose turn it is, and the bytes that go out: a driver has only its `Shelf`), shared.rs (its routes, and what the store
                 knows of a torrent's files), registry.rs (one line each); drivers/ one
                 directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
-                the first real network's driver (Soulseek), behind a feature of its own that is on in every released build but the Play Store app's (`default` in bridge/Cargo.toml; `networks` in android/bridge-jni): mod.rs (its facts, its links), wire.rs (how messages are written, bounded reading,
+                the first real network's driver (Soulseek), behind a feature of its own that is on in every released build (`default` in bridge/Cargo.toml; `drivers` in android/bridge-jni/Cargo.toml): mod.rs (its facts, its links), wire.rs (how messages are written, bounded reading,
                 unpacking with a limit, names in old letters), md5.rs, session.rs (the sign-in and all the server tells), people.rs (links to people, each dialled from here, and how much one of them may have done at once), fetch.rs (files
                 and lists of others), give.rs (answers, lists and files for others, from the `Shelf`), tree.rs (the tree that passes searches down); standin_tests.rs is its server and its
                 people on 127.0.0.1. Its tests never dial another address
@@ -846,8 +846,7 @@ scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
 android/bridge-jni/  the bridge as the library in Mote's Android app: five functions over `host.rs` and `signature.rs`, a member of bridge/'s
-                workspace (one Cargo.lock); built with panic=unwind, twice: without a network for the Play Store app (android/native/play), with
-                the drivers for the app from GitHub (android/native/github); its budget is android/size-budget.txt, and it is
+                workspace (one Cargo.lock); built with panic=unwind, with the drivers (android/native); its budget is android/size-budget.txt, and it is
                 never in mote-bridge.manifest, whose names every bridge in the field knows
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/speed-file.mjs  the site's speed-1.bin, always the same bytes: released bridges know its hash (tested; ci.yml, never in an app)
@@ -857,8 +856,8 @@ scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machi
 scripts/app-release.mjs   the app's version code and the signed note about its newest version (tested; android-release.yml)
 scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)
 scripts/driver-alone.mjs fails a pull request that brings a network's driver and changes more in bridge/src/net/ than that driver and its own lines in the two lists (tested; CI)
-scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library, which Google Play forbids, and is in every released desktop program, or no installed bridge could update again (tested; CI)
-scripts/play-clean.mjs   the app's own updater and the networks' drivers are not in the built Google Play version, and are in the one from GitHub (tested; CI)
+scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library (the app brings its bridge itself), and is in every released desktop program, or no installed bridge could update again (tested; CI)
+scripts/app-whole.mjs    the built app has its own updater and, in the bridge's library, the networks' drivers (tested; CI)
 scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
 scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
@@ -867,7 +866,7 @@ android/        the Android app (Gradle, Kotlin; CI only builds it, .github/work
                 nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
                 `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie),
                 `Background` (what goes on out of sight), `Incoming` and `Inbox` (what other apps hand over)
-                updater/  the app's own updater, plain Kotlin under the same gate, linked into the GitHub version alone: `Note`, `Web`, `Updater`
+                updater/  the app's own updater, plain Kotlin under the same gate, linked into the app: `Note`, `Web`, `Updater`
                 app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
                 `Files` (Android's
                 dialogs), `Arrivals` (intents of other apps), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
@@ -1016,8 +1015,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A tag runs the workflow of its own commit: what keeps a foreign one from the keys is the environment (`app-v*` tags, the owner's approval),
   not a check in the file. The APK for phones (arm64) is checked but never started by CI; the emulator starts the x86_64 build.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
-  Updater code may exist only in `updater/` and `app/src/github`, never in `core/`, `src/main` or `src/play`; `scripts/play-clean.mjs` looks into the built files.
-* The app from GitHub updates itself (`Updater`): it looks when Mote is opened, at most once a day (a switch turns that off), fetches only after a press and
+  The app's updater code may exist only in `updater/` and `app/`, never in `core/`; `scripts/app-whole.mjs` looks into the built files that it is there.
+* The app updates itself (`Updater`): it looks when Mote is opened, at most once a day (a switch turns that off), fetches only after a press and
   installs only after another, never while something plays, is fetched or saved. In this order: the note's signature against
   `android/release-keys.txt`; a version not older than one it has seen signed (kept with its signature, so an old note takes nothing back) nor than itself, offered only when higher than its own;
   the file's size and SHA-256; its package name, certificate and version as Android reads them. Android then checks the certificate itself. Without both public
@@ -1025,7 +1024,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Android kills the process for it, and the WebView may hold for a minute what the page wrote: the page is closed first, which makes it write, and
   comes back when Android does not install (`Front`).
   An installed app takes no line in the note that it does not know, except `x-<name> <text>` at the end, which it ignores: any new form of the note must respect that.
-  `UpdaterTest` in `updater/` has every refusal; the one in `src/androidTestGithub` updates the app in the emulator, with throwaway keys and a server of its own.
+  `UpdaterTest` in `updater/` has every refusal; the one in `app/src/androidTest` updates the app in the emulator, with throwaway keys and a server of its own.
 * `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
   for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
 * The emulators (jobs `emulator` and `playing`, 20 minutes) hold up a pull request only when it changes the app's own code (`android/`, its

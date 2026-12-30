@@ -2,10 +2,7 @@ package watch.mote.app
 
 import watch.mote.core.Call
 
-/**
- * What the way this app came adds to it: the app from GitHub and the one from Google Play each have a `channelExtras` of their own, in
- * src/github and src/play. All of it on the main thread.
- */
+/** What a release adds to the app: it updates itself (`updaterExtras`), which a test build does not. All of it on the main thread. */
 interface Extras {
   /** The words the page finds in `moteHost.can` for it. */
   val can: String

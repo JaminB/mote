@@ -11,7 +11,7 @@ import { settingsModel, installLine, updateModel, ownedByApp } from '../js/bridg
 const TOKEN = '0123456789abcdef'.repeat(2)
 // Read once, while the file is collected: under load a first read can take seconds (a virus scanner), and no test is timed for it.
 const SOURCE = Object.fromEntries(['js/app.js', 'js/engine.js', 'remote/remote.js'].map(p => [p, readFileSync(new URL('../' + p, import.meta.url), 'utf8')]))
-const good = { v: 1, port: 43117, token: TOKEN, channel: 'github', app: '0.1.0', can: 'update open' }
+const good = { v: 1, port: 43117, token: TOKEN, app: '0.1.0', can: 'update open' }
 const windowWith = (value, { origin = APP_ORIGIN, desc = {}, top } = {}) => {
   const win = { location: { origin } }
   win.top = top === undefined ? win : top
@@ -22,7 +22,7 @@ const read = (over = {}, how) => readHost(windowWith(Object.freeze({ ...good, ..
 describe('the host object', () => {
   it('is taken as the app sets it, as a frozen object of our own', () => {
     const h = read()
-    expect(h).toEqual({ port: 43117, token: TOKEN, channel: 'github', app: '0.1.0', can: ['update', 'open'] })
+    expect(h).toEqual({ port: 43117, token: TOKEN, app: '0.1.0', can: ['update', 'open'] })
     expect(Object.isFrozen(h) && Object.isFrozen(h.can)).toBe(true)
     expect(read({ can: '' }).can).toEqual([])
   })
@@ -34,7 +34,7 @@ describe('the host object', () => {
   it.each([
     [{ v: 2 }], [{ v: '1' }], [{ port: '43117' }], [{ port: 80 }], [{ port: 65536 }], [{ port: 1.5e4 + 0.5 }], [{ port: NaN }],
     [{ token: TOKEN.toUpperCase() }], [{ token: TOKEN.slice(1) }], [{ token: TOKEN + '\n' }], [{ token: [TOKEN] }],
-    [{ channel: 'beta' }], [{ channel: 'toString' }], [{ app: '1.0' }], [{ app: '1.0.0-x' }], [{ can: ['update'] }], [{ can: 'update  open' }], [{ can: 'UPDATE' }], [{ more: 1 }]
+    [{ channel: 'github' }], [{ app: '1.0' }], [{ app: '1.0.0-x' }], [{ can: ['update'] }], [{ can: 'update  open' }], [{ can: 'UPDATE' }], [{ more: 1 }]
   ])('refuses %o', over => expect(read(over)).toBeNull())
   it('refuses one with a key missing, one that can be changed, and no plain object', () => {
     for (const k of Object.keys(good)) { const o = { ...good }; delete o[k]; expect(readHost(windowWith(Object.freeze(o))), k).toBeNull() }
@@ -282,16 +282,10 @@ describe('Android’s back button', () => {
 })
 
 describe('updates', () => {
-  const gh = { channel: 'github', app: '0.1.0', can: ['update'] }; const play = { ...gh, channel: 'play' }
+  const gh = { app: '0.1.0', can: ['update'] }
   it('what the app says is checked', () => {
     expect(updateState({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x' })).toEqual({ phase: 'found', version: '0.2.0', done: 0.5, error: 'x', auto: null, at: null, named: null, dated: null, size: null })
     for (const v of [null, 1, 'x', { phase: 'constructor', version: '<b>', done: 2, error: {} }]) expect(updateState(v)).toEqual({ phase: 'idle', version: null, done: null, error: null, auto: null, at: null, named: null, dated: null, size: null })
-  })
-  it('the Play version never names or links anything else', () => {
-    for (const phase of ['idle', 'checking', 'latest', 'found', 'downloading', 'ready', 'failed']) {
-      const r = updateRow(play, updateState({ phase, version: '0.2.0' }))
-      expect(r.link).toBeNull(); expect(JSON.stringify(r)).not.toMatch(/github/i); expect(r.line).toBe('Mote 0.1.0. Updates come through Google Play.')
-    }
   })
   it('a version that cannot look for updates says where they are, without a button', () => {
     const r = updateRow({ ...gh, can: [] }, updateState({ phase: 'found', version: '0.2.0' }))
@@ -314,7 +308,7 @@ describe('updates', () => {
     for (const error of [null, 'toString']) expect(at({ phase: 'failed', error })[0]).toBe('The update failed. Nothing was changed.')
     expect(updateRow(gh).text).toBe('')
   })
-  it('the daily look and the last answer: only from an app that says them, and never in the Play version', () => {
+  it('the daily look and the last answer: only from an app that says them, and only where it can look', () => {
     const s = updateState({ phase: 'latest', auto: false, at: 5, named: '0.1.0' })
     const r = updateRow(gh, s, ms => 'at ' + ms)
     expect(r.auto.on).toBe(false); expect(r.auto.note).toMatch(/asks GitHub, at most once a day/); expect(r.last).toBe('Last answer: at 5, the newest was 0.1.0.')
@@ -323,7 +317,7 @@ describe('updates', () => {
     expect(dated('2026-12-03')).toBe('Last answer: at 5, the newest was 0.1.0 of day ' + Date.UTC(2026, 11, 3) + '.')
     for (const d of ['2026-13-03', '3 December', '<b>', 7]) expect(dated(d)).toBe('Last answer: at 5, the newest was 0.1.0.')
     expect(updateRow(gh, updateState({ ...s, dated: '2026-12-03' })).last).toMatch(/ 0\.1\.0 of .*2026.*\.$/)
-    for (const [h, v] of [[gh, null], [gh, { auto: 'yes', at: '5', named: '0.1.0' }], [gh, { at: 5, named: '<b>' }], [gh, { at: 1e99, named: '0.1.0' }], [play, s], [{ ...gh, can: [] }, s]]) {
+    for (const [h, v] of [[gh, null], [gh, { auto: 'yes', at: '5', named: '0.1.0' }], [gh, { at: 5, named: '<b>' }], [gh, { at: 1e99, named: '0.1.0' }], [{ ...gh, can: [] }, s]]) {
       expect(updateRow(h, updateState(v))).toEqual(expect.objectContaining({ auto: null, last: null }))
     }
   })
@@ -349,10 +343,9 @@ describe('the page inside the app', () => {
     expect(appFrontModel({ ...facts, empty: false })).toBeNull(); expect(appFrontModel({ ...facts, empty: false, about: true }).whole).toBe(true)
     expect(frontModel(facts).bridge).not.toBeNull()
   })
-  it('the front page of the version from Google Play leaves Subtitles and Proxy Finder out; the other one and a browser do not', () => {
+  it('the front page inside the app has every plugin, as in a browser', () => {
     const names = m => m.plugins.list.map(p => p.name); const facts = { empty: true, installed: [] }
-    expect(names(appFrontModel(facts, 'play'))).toEqual(['Free to Share', 'Cast and facts', 'Music Visualizer'])
-    for (const m of [appFrontModel(facts, 'github'), frontModel(facts)]) expect(names(m)).toEqual(['Free to Share', 'Subtitles', 'Cast and facts', 'Music Visualizer', 'Proxy Finder'])
+    for (const m of [appFrontModel(facts), frontModel(facts)]) expect(names(m)).toEqual(['Free to Share', 'Subtitles', 'Cast and facts', 'Music Visualizer', 'Proxy Finder'])
   })
   it('the bridge’s page: no start at login, its place, its updates, its own cache default', () => {
     const settings = { autostart: true, cacheLimit: null }
