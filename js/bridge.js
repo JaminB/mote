@@ -672,7 +672,7 @@ export const networks = {
   shared: (id, after = '', limit = 500) => pcall(`/net/${id}/shared?after=${encodeURIComponent(after)}&limit=${limit}`),
   leave: (at, share) => pcall('/net/shared/' + at.join('/'), jbody('PUT', { share })),
   leaveArtist: (artist, share) => pcall('/net/shared/artist', jbody('PUT', { artist, share })),
-  // what: { h } for one item, or { all } for exactly the songs that the sum said nobody can tell of
+  // what: { h, files } for these of one item, or { all } for exactly the songs that the sum said nobody can tell of
   vouch: what => pcall('/net/shared/vouch', jbody('POST', what)),
   names: body => pcall('/net/shared/names', jbody('PUT', body)),
   forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' }),

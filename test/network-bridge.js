@@ -133,17 +133,19 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         if (two === 'names') { Object.assign(b.names, body); return { status: 200, json: { taken: Object.keys(body).length, saved: true } } }
         if (two === 'vouch') {
           if (!b.own) return no(403, 'not-this-computer')
-          if (!body.h && body.all !== b.untold().all) return no(409, 'changed')
-          const n = body.h ? 1 : b.untold().items; for (const r of b.shared) if (r.state === 'untold' && (!body.h || r.h === body.h)) r.state = 'shared'
-          return { status: 200, json: { items: n } }
+          const waits = b.shared.filter(r => r.state === 'untold' && (!body.h || (r.h === body.h && (!body.files || body.files.includes(r.i)))))
+          if (body.h ? body.files && waits.length !== body.files.length : body.all !== b.untold().all) return no(409, 'changed')
+          for (const r of waits) r.state = 'shared'
+          return { status: 200, json: { items: new Set(waits.map(r => r.h)).size, songs: waits.length } }
         }
         if (two === 'looked') { b.sum.why = null; return { status: 204, json: null } }
         if (body.share === true && !b.own) return no(403, 'not-this-computer')
         const by = r => b.names[r.h]?.artist
         if (two === 'artist') {
           if (body.share) b.leftArtists.delete(body.artist); else b.leftArtists.add(body.artist)
-          for (const r of b.shared) if (by(r) === body.artist && ['shared', 'left'].includes(r.state) && !r.alone) r.state = body.share ? 'shared' : 'left'
-          return { status: 200, json: { saved: true } }
+          const took = b.shared.filter(r => by(r) === body.artist && ['shared', 'untold'].includes(r.state)).length
+          for (const r of b.shared) if (by(r) === body.artist && ['shared', 'left', 'untold'].includes(r.state) && !r.alone) r.state = body.share ? 'shared' : 'left'
+          return { status: 200, json: { saved: true, ...(!body.share && { took }) } }
         }
         const meant = b.shared.filter(r => r.h === two && (three === undefined || r.i === +three))
         if (body.share && meant.some(r => b.leftArtists.has(by(r)))) return no(409, 'artist-left')

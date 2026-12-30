@@ -43,6 +43,7 @@ export const SHARING_TEXT = {
   unsaved: 'This could not be saved. After a restart it would be shared again.',
   unsavedAgain: 'This could not be saved. After a restart it would be left out again.',
   namesFull: 'The bridge has no room for more names, so some of your music is not on the list.',
+  artistOut: (n, name) => `${many(n, 'song')} left out. Later music by ${isolate(name)} stays out too.`,
   artistBack: name => `New music by ${isolate(name)} is shared again too.`
 }
 const T = SHARING_TEXT
@@ -169,16 +170,30 @@ export function thingsOf (songs, rows) {
 }
 /**
  * The calls for a press. what: { artist } with { songs } for all of an artist, or { songs } alone; share: put back.
+ * names: what the bridge is told (`namesOf`): a song that it does not know under that artist, as one of a torrent named like the artist,
+ * is left out by itself, or it would go on being shared.
  * artistLeft: the bridge said that the artist as a whole is left out: then the others by it are left out one by one first, so that nothing
  * but what was pressed is shared again. -> [{ artist, share } | { at: [h, i?], share }]
  */
-export function callsFor ({ songs, artist = null, all = [] }, share, rows, artistLeft = false) {
+export function callsFor ({ songs, artist = null, all = [] }, share, rows, { artistLeft = false, names = new Map() } = {}) {
   const each = (list, on) => thingsOf(list, rows).map(at => ({ at, share: on }))
   const named = artist && slug(artist) !== slug(UNKNOWN_ARTIST)
-  if (named && !artistLeft) return share ? [{ artist, share }, ...each(songs, true)] : [{ artist, share }]
+  const told = s => { const it = names.get(s.h); const own = it?.files?.[s.i]; return own === undefined ? null : own.artist || it.artist }
+  if (named && !artistLeft) return [{ artist, share }, ...each(share ? songs : songs.filter(s => told(s) !== artist), share)]
   if (!artistLeft || !named) return each(songs, share)
   const mine = new Set(songs.map(s => s.h + ':' + s.i))
   return [...each(all.filter(s => !mine.has(s.h + ':' + s.i)), false), { artist, share: true }, ...each(songs, true)]
+}
+
+/** How many songs a press left out: what the bridge says of the artist, and those that went one by one. done: [{ call, answer }] */
+export function tookOf (done, rows) {
+  let n = 0
+  for (const { call, answer } of done) {
+    if (call.share) continue
+    if (call.artist) n += Number.isSafeInteger(answer?.took) && answer.took > 0 ? answer.took : 0
+    else n += rows.filter(r => r.h === call.at[0] && (call.at.length < 2 || r.i === call.at[1]) && ['shared', 'untold'].includes(r.state)).length
+  }
+  return n
 }
 
 /* ---- the head ---- */
@@ -228,17 +243,13 @@ export function vouchOf (sum, own) {
   if (!own || typeof u?.all !== 'string' || ![u.songs, u.albums].every(Number.isSafeInteger) || u.songs < 1 || u.albums < 0) return null
   return { text: `${u.albums ? many(u.albums, 'album') + ', ' : ''}${many(u.songs, 'song')} from before: share them too?`, all: u.all }
 }
-/**
- * The same for one album. The bridge takes the word for a whole torrent, so what else of it waits is left out first, song by song: nothing
- * goes along that was not pressed. -> [{ at: [h, i], share: false } | { vouch: { h } }]
- */
-export function vouchCalls (songs, rows) {
-  const hs = new Set(songs.filter(s => s.state === 'untold').map(s => s.h)); const mine = new Set(songs.map(s => s.h + ':' + s.i))
-  const others = rows.filter(r => hs.has(r.h) && r.state === 'untold' && !mine.has(r.h + ':' + r.i))
-  return [...others.map(r => ({ at: [r.h, r.i], share: false })), ...[...hs].map(h => ({ vouch: { h } }))]
+/** The same for one album: exactly its songs that wait, torrent by torrent. -> [{ h, files }] */
+export function vouchCalls (songs) {
+  const by = new Map(); for (const s of songs) if (s.state === 'untold') by.set(s.h, [...by.get(s.h) || [], s.i])
+  return [...by].map(([h, files]) => ({ h, files }))
 }
 /** Why the bridge did not do it. */
 export function shareError (err) {
-  const no = { 'left-full': 'The list of what you left out is full. Leave out whole artists or albums, or stop sharing.', changed: T.changed, private: 'It is from a private torrent, so it is never shared.', tracker: 'Its torrent uses a tracker that is not on a public list, so it is never shared.', asked: 'Another Mote asked for it. It can be shared once you play or keep it.', 'left-unreadable': NETSET_TEXT.leftLost, 'not-this-computer': T.elsewhere, 'not-saved': 'The bridge could not read or write its list, so nothing was changed. Look whether the disk is full.' }
+  const no = { 'left-full': 'The list of what you left out is full. Leave out whole artists or albums, or stop sharing.', changed: T.changed, 'artist-left': 'The artist is left out as a whole. Share the artist again first.', private: 'It is from a private torrent, so it is never shared.', tracker: 'Its torrent uses a tracker that is not on a public list, so it is never shared.', asked: 'Another Mote asked for it. It can be shared once you play or keep it.', 'left-unreadable': NETSET_TEXT.leftLost, 'not-this-computer': T.elsewhere, 'not-saved': 'The bridge could not read or write its list, so nothing was changed. Look whether the disk is full.' }
   return Object.hasOwn(no, err?.message) ? no[err.message] : 'The bridge did not do it. Try again.'
 }

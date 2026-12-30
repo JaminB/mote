@@ -1,12 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
-import { SHARING_TEXT as T, namesOf, nameCalls, shareList, whyLine, pressOf, thingsOf, callsFor, sharers, headOf, placesOf, shareError, vouchOf, vouchCalls } from '../js/sharing.js'
+import { SHARING_TEXT as T, namesOf, nameCalls, shareList, whyLine, pressOf, thingsOf, callsFor, sharers, headOf, placesOf, shareError, tookOf, vouchOf, vouchCalls } from '../js/sharing.js'
 import { NETSET_TEXT } from '../js/netsettings.js'
 import { entry } from './fixtures.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
 import { createNetworkBridge } from './network-bridge.js'
 
-const A = 'a'.repeat(40); const B = 'b'.repeat(40); const C = 'c'.repeat(40)
+const A = 'a'.repeat(40); const B = 'b'.repeat(40); const C = 'c'.repeat(40); const D = 'd'.repeat(40)
 const one = entry(['Example Artist/First Example (2001)/01 - Opening.flac', 'Example Artist/First Example (2001)/02 - Closing.flac', 'Example Artist/First Example (2001)/cover.jpg'], { h: A, n: 'some-release-name' })
 const two = entry(['Example Artist/Second Example (2004)/01 - Again.mp3', 'Other Artist/Third Example (2009)/01 - Else.mp3'], { h: B, n: 'two-in-one' })
 const book = entry(['Example Writer - Example Book/Example Book - Chapter 01.mp3', 'Example Writer - Example Book/Example Book - Chapter 02.mp3', 'Example Writer - Example Book/Example Book - Chapter 03.mp3'], { h: C, n: 'Example Writer - Example Book (audiobook)' })
@@ -87,9 +87,24 @@ describe('the list', () => {
   })
   it('an artist by name, what has none by its songs', () => {
     const songs = [{ h: A, i: 0 }, { h: A, i: 1 }]
-    expect(callsFor({ songs, artist: 'Example Artist' }, false, rows)).toEqual([{ artist: 'Example Artist', share: false }])
+    expect(callsFor({ songs, artist: 'Example Artist' }, false, rows, { names: namesOf(cat) })).toEqual([{ artist: 'Example Artist', share: false }])
     expect(callsFor({ songs, artist: 'Example Artist' }, true, rows)).toEqual([{ artist: 'Example Artist', share: true }, { at: [A], share: true }])
     expect(callsFor({ songs, artist: 'Unknown artist' }, false, rows)).toEqual([{ at: [A], share: false }])
+  })
+  it('leaving out an artist leaves out every song shown under it, also one that the bridge does not know by that name', async () => {
+    const c = build([one, two, entry(['Example Artist/Best Example (2005)/01 - Best.mp3'], { h: D, n: 'Example Artist' })]); const names = namesOf(c)
+    const b = createNetworkBridge(); await b.networks.names(Object.fromEntries(names)); b.names[D] = { ...b.names[D], artist: null } // whoever told it
+    b.shared = [row(A, 0), row(A, 1, 'untold'), row(D, 0)]; names.set(D, b.names[D])
+    const [a] = shareList(c, b.shared).artists; const songs = a.albums.flatMap(x => x.songs); expect(songs).toHaveLength(3)
+    const was = b.shared.map(r => ({ ...r })); const done = []
+    for (const call of callsFor({ songs, artist: a.name }, false, was, { names })) done.push({ call, answer: await (call.artist ? b.networks.leaveArtist(call.artist, call.share) : b.networks.leave(call.at, call.share)) })
+    expect(b.shared.map(r => r.state)).toEqual(['left', 'left', 'left']); expect(tookOf(done, was)).toBe(3); expect(T.artistOut(3, a.name)).toBe('3 songs left out. Later music by Example Artist stays out too.')
+    // a song in nobody's names goes by itself
+    expect(callsFor({ songs: [{ h: A, i: 0 }], artist: 'Example Artist' }, false, [row(A, 0)])).toEqual([{ artist: 'Example Artist', share: false }, { at: [A], share: false }])
+    for (const answer of [null, {}, { took: -1 }, { took: '4' }]) expect(tookOf([{ call: { artist: 'x', share: false }, answer }], [])).toBe(0)
+  })
+  it('each song of a torrent with several artists goes under its own', () => {
+    expect(callsFor({ songs: [{ h: B, i: 0 }], artist: 'Example Artist' }, false, [row(B, 0), row(B, 1)], { names: namesOf(cat) })).toEqual([{ artist: 'Example Artist', share: false }])
   })
   it('one album of an artist who is left out: the others stay out', async () => {
     const b = createNetworkBridge(); b.names = { [A]: { artist: 'Example Artist' }, [B]: { artist: 'Example Artist' } }
@@ -97,7 +112,7 @@ describe('the list', () => {
     expect(b.shared.map(r => r.state)).toEqual(['left', 'left', 'left'])
     await expect(b.networks.leave([A], true)).rejects.toMatchObject({ message: 'artist-left' })
     const all = b.shared.map(({ h, i }) => ({ h, i }))
-    for (const c of callsFor({ songs: all.slice(0, 2), all, artist: 'Example Artist' }, true, b.shared, true)) await (c.artist ? b.networks.leaveArtist(c.artist, c.share) : b.networks.leave(c.at, c.share))
+    for (const c of callsFor({ songs: all.slice(0, 2), all, artist: 'Example Artist' }, true, b.shared, { artistLeft: true })) await (c.artist ? b.networks.leaveArtist(c.artist, c.share) : b.networks.leave(c.at, c.share))
     expect(b.shared.map(r => r.state)).toEqual(['shared', 'shared', 'left'])
   })
 })
@@ -135,11 +150,11 @@ describe('how it stands', () => {
   })
   it('one album of a torrent with several: only that one goes along', async () => {
     const b = createNetworkBridge(); b.shared = [row(A, 0, 'untold'), row(B, 0, 'untold'), row(B, 1, 'untold')]
-    expect(vouchCalls([b.shared[0]], b.shared)).toEqual([{ vouch: { h: A } }])
-    const calls = vouchCalls([b.shared[1]], b.shared); expect(calls).toEqual([{ at: [B, 1], share: false }, { vouch: { h: B } }])
-    for (const c of calls) await (c.vouch ? b.networks.vouch(c.vouch) : b.networks.leave(c.at, c.share))
-    expect(b.shared.map(r => r.state)).toEqual(['untold', 'shared', 'left'])
-    for (const w of ['private', 'tracker', 'asked']) expect(shareError({ message: w })).not.toMatch(/Try again/)
+    expect(vouchCalls([b.shared[0], row(A, 1), row(A, 2, 'part')])).toEqual([{ h: A, files: [0] }]); expect(vouchCalls([row(A, 0)])).toEqual([])
+    const [what] = vouchCalls([b.shared[1]]); expect(what).toEqual({ h: B, files: [0] })
+    await b.networks.vouch(what); expect(b.shared.map(r => r.state)).toEqual(['untold', 'shared', 'untold']) // the rest of the torrent stays as it was
+    await expect(b.networks.vouch({ h: B, files: [0, 1] })).rejects.toMatchObject({ message: 'changed' }); expect(b.shared[2].state).toBe('untold')
+    for (const w of ['private', 'tracker', 'asked', 'artist-left']) expect(shareError({ message: w })).not.toMatch(/Try again/)
   })
   it('what the bridge would not do', () => {
     expect(shareError({ message: 'left-full' })).toMatch(/full/); expect(shareError({ message: 'not-this-computer' })).toBe(T.elsewhere)

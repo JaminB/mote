@@ -40,7 +40,7 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
-import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, sharers, headOf, placesOf, shareError, whyLine, vouchOf, vouchCalls } from './sharing.js'
+import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, sharers, headOf, placesOf, shareError, whyLine, tookOf, vouchOf, vouchCalls } from './sharing.js'
 import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
 import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
@@ -9736,23 +9736,23 @@ function sharedList () {
 async function shareSet (what, share, ev) {
   if (SH.busy || secondClick(ev)) return
   SH.busy = true
-  let saved = true; let artist = false
-  const run = async calls => { for (const c of calls) { const r = c.artist ? await engine.networks.leaveArtist(c.artist, c.share) : await engine.networks.leave(c.at, c.share); if (r?.saved === false) saved = false } }
+  let saved = true; let artist = false; const done = []; const rows = SH.rows; const names = namesOf(localCat())
+  const run = async calls => { for (const call of calls) { const answer = call.artist ? await engine.networks.leaveArtist(call.artist, call.share) : await engine.networks.leave(call.at, call.share); done.push({ call, answer }); if (answer?.saved === false) saved = false } }
   try {
-    try { await run(callsFor(what, share, SH.rows)) } catch (err) {
+    try { await run(callsFor(what, share, rows, { names })) } catch (err) {
       if (err?.message !== 'artist-left' || !what.by) throw err
-      artist = true; await run(callsFor({ ...what, artist: what.by }, share, SH.rows, true))
+      artist = true; await run(callsFor({ ...what, artist: what.by }, share, rows, { artistLeft: true }))
     }
-    if (!saved) toast(share ? SHARING_TEXT.unsavedAgain : SHARING_TEXT.unsaved, 'bad'); else if (artist) toast(SHARING_TEXT.artistBack(what.by))
+    if (!saved) toast(share ? SHARING_TEXT.unsavedAgain : SHARING_TEXT.unsaved, 'bad'); else if (artist) toast(SHARING_TEXT.artistBack(what.by)); else if (what.artist && !share && tookOf(done, rows)) toast(SHARING_TEXT.artistOut(tookOf(done, rows), what.artist))
   } catch (err) { toast(shareError(err), 'bad') }
   SH.busy = false
   await readShared(); readNetsNow()
 }
-/** what: all that the sum spoke of, or one album. */
-async function shareVouch (calls, ev) {
+/** whats: all that the sum spoke of, or the songs of one album. */
+async function shareVouch (whats, ev) {
   if (SH.busy || secondClick(ev)) return
   SH.busy = true
-  try { for (const c of calls) if (c.vouch) await engine.networks.vouch(c.vouch); else await engine.networks.leave(c.at, c.share) } catch (err) { toast(shareError(err), 'bad') }
+  try { for (const what of whats) await engine.networks.vouch(what) } catch (err) { toast(shareError(err), 'bad') }
   SH.busy = false
   await readShared(); readNetsNow()
 }
@@ -9768,7 +9768,7 @@ function shareView () {
     return h('div', { class: 'sh-album' + (b.shared ? '' : ' none') },
       h('div', { class: 'sh-row' }, h('div', { class: 'rmain' }, b.id ? h('a', { class: 'sh-t', href: href.album(b.artistId, b.id), dir: 'auto' }, b.title) : h('span', { class: 'sh-t', dir: 'auto' }, b.title), b.year && h('span', { class: 'n' }, ' ' + b.year), h('p', { class: 'small' }, b.line)),
         h('p', { class: 'uact' }, h('button', { class: 'link', type: 'button', data: { k: 'shs:' + b.key }, 'aria-expanded': String(open), 'aria-label': `${SHARING_TEXT.songs}: ${b.title}`, onclick: () => { if (open) SH.open.delete(b.key); else SH.open.add(b.key); drawShared() } }, SHARING_TEXT.songs),
-          own && b.songs.some(s => s.state === 'untold') && h('button', { class: 'link', type: 'button', data: { k: 'shv:' + b.key }, 'aria-label': `${SHARING_TEXT.vouchOne}: ${b.title}`, onclick: ev => shareVouch(vouchCalls(b.songs, SH.rows), ev) }, SHARING_TEXT.vouchOne),
+          own && b.songs.some(s => s.state === 'untold') && h('button', { class: 'link', type: 'button', data: { k: 'shv:' + b.key }, 'aria-label': `${SHARING_TEXT.vouchOne}: ${b.title}`, onclick: ev => shareVouch(vouchCalls(b.songs), ev) }, SHARING_TEXT.vouchOne),
           press({ songs: b.songs, by: a.name, all }, b, b.key, b.title))),
       open && h('ul', { class: 'sh-songs' }, b.songs.map(s => song(a, all, b, s))))
   }
@@ -9780,7 +9780,7 @@ function shareView () {
       SH.full && h('p', { class: 'notice' }, SHARING_TEXT.namesFull),
       places.length > 1 && [h('h3', { class: 'bh' }, SHARING_TEXT.where), h('div', { class: 'uses' }, places.map(p => h('div', { class: 'use' }, h('div', {}, h('b', { dir: 'auto' }, netName(p)), h('p', { class: 'small' }, p.text), p.act && h('p', { class: 'uact' }, h('button', { class: 'link', type: 'button', 'aria-label': `${p.act.label}: ${netName(p)}`, data: { k: 'shp:' + p.id }, onclick: ev => netAct(p.id, p.act.id, ev) }, p.act.label))))))],
       !list ? SH.failed ? h('p', { class: 'small' }, SHARING_TEXT.failed, ' ', h('button', { class: 'link', type: 'button', data: { k: 'sh-retry' }, onclick: () => { SH.failed = false; drawShared() } }, SHARING_TEXT.retry)) : h('p', { class: 'small', role: 'status' }, SHARING_TEXT.loading)
-        : [vouch && h('div', { class: 'notice' }, h('p', {}, vouch.text), h('p', { class: 'small' }, SHARING_TEXT.vouchWhy + ' ' + SHARING_TEXT.right), h('p', { class: 'uact' }, h('button', { class: 'btn sm sec', type: 'button', data: { k: 'sh-vouch' }, onclick: ev => shareVouch([{ vouch: { all: vouch.all } }], ev) }, SHARING_TEXT.vouch))),
+        : [vouch && h('div', { class: 'notice' }, h('p', {}, vouch.text), h('p', { class: 'small' }, SHARING_TEXT.vouchWhy + ' ' + SHARING_TEXT.right), h('p', { class: 'uact' }, h('button', { class: 'btn sm sec', type: 'button', data: { k: 'sh-vouch' }, onclick: ev => shareVouch([{ all: vouch.all }], ev) }, SHARING_TEXT.vouch))),
             !own && list.artists.some(a => a.left) && h('p', { class: 'small' }, SHARING_TEXT.elsewhere),
             list.artists.map(a => { const all = a.albums.flatMap(b => b.songs); return h('section', { class: 'sh-artist' }, h('div', { class: 'sh-row' }, h('h3', { dir: 'auto' }, a.name), h('p', { class: 'uact' }, a.albums.length > 1 && press({ songs: all, artist: a.name }, { ...a, songs: all }, a.key, a.name))), a.albums.map(b => album(a, all, b))) }),
             list.list.length > 0 && h('details', { class: 'sh-as', open: SH.as || null, ontoggle: ev => { SH.as = ev.currentTarget.open } }, h('summary', { data: { k: 'sh-as' } }, SHARING_TEXT.asRead), h('p', { class: 'small' }, SHARING_TEXT.never), h('pre', { dir: 'ltr' }, list.list.join('\n')))]])]
