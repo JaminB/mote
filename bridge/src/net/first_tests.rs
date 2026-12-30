@@ -9,7 +9,6 @@ use crate::cache::Mode;
 use crate::egress::{Gate, Never};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 async fn kit() -> Kit {
     kit_behind(None, true).await

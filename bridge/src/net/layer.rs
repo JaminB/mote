@@ -543,8 +543,12 @@ impl Net {
         let f = self.facts(n);
         if !x.on {
             let kept = !f.makes() || self.places.data.is_some();
-            let why = if kept { "first-search" } else { "not-kept" };
-            return ("off", Some(why).filter(|_| x.who.first.waits || !kept));
+            let why = match (kept, x.who.first.waits) {
+                (false, _) => Some("not-kept"),
+                (true, true) => Some("first-search"),
+                (true, false) => None,
+            };
+            return ("off", why);
         }
         if f.account != super::facts::AccountKind::None && x.who.current().is_none() {
             return match x.signed {
