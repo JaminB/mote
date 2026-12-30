@@ -26,10 +26,6 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-// beside this file, and a part of it: it works on what is private here
-#[path = "first.rs"]
-mod first;
-
 /// Rows of one search, of one source in it, and how many sources.
 const ROWS: usize = 2_000;
 const ROWS_OF_ONE: usize = 100;
@@ -84,15 +80,15 @@ const NEAR: u64 = 8 * 1024 * 1024;
 pub struct No(pub u16, pub &'static str, pub Option<u64>);
 
 impl No {
-    fn new(code: u16, word: &'static str) -> No {
+    pub(super) fn new(code: u16, word: &'static str) -> No {
         No(code, word, None)
     }
 }
 
 pub struct Net {
     slots: Vec<Slot>,
-    gate: Gate,
-    places: Places,
+    pub(super) gate: Gate,
+    pub(super) places: Places,
     /// Taken before `now` when both are held, never after it.
     saves: [Mutex<()>; 16],
     now: Mutex<State>,
@@ -102,10 +98,10 @@ pub struct Net {
     pub(super) looks: Arc<AtomicUsize>,
     /// `forget_all` is at work.
     forgets: std::sync::atomic::AtomicBool,
-    one: Vec<One>,
+    pub(super) one: Vec<One>,
     /// What of the music here others may see.
     pub share: Sharing,
-    poke: tokio::sync::Notify,
+    pub(super) poke: tokio::sync::Notify,
     clock: Instant,
     /// The same moment on the clock that goes on in a sleep.
     began: Option<clock::Moment>,
@@ -128,13 +124,13 @@ pub struct Net {
 
 /// What a network does one at a time.
 #[derive(Default)]
-struct One {
+pub(super) struct One {
     list: tokio::sync::Mutex<()>,
     /// A sign-in begins only once nothing of the one before runs any more.
     sign_in: tokio::sync::Mutex<()>,
     settings: Mutex<()>,
     /// One change of its account at a time.
-    account: tokio::sync::Mutex<()>,
+    pub(super) account: tokio::sync::Mutex<()>,
 }
 
 /// Bytes that are counted for as long as this is there.
@@ -187,8 +183,8 @@ pub struct Slot {
 }
 
 #[derive(Default)]
-struct State {
-    nets: Vec<Now>,
+pub(super) struct State {
+    pub(super) nets: Vec<Now>,
     handles: Handles,
     searches: HashMap<String, Search>,
     lists: HashMap<String, (Arc<List>, usize, u64)>,
@@ -197,17 +193,17 @@ struct State {
 }
 
 #[derive(Default)]
-struct Now {
-    on: bool,
+pub(super) struct Now {
+    pub(super) on: bool,
     saved: bool,
     signed: Signed,
-    since: u64,
-    retry_at: Option<Due>,
-    tries: u32,
+    pub(super) since: u64,
+    pub(super) retry_at: Option<Due>,
+    pub(super) tries: u32,
     me: Option<String>,
     run: Option<JoinHandle<()>>,
     gate: Option<NetGate>,
-    who: Who,
+    pub(super) who: Who,
     /// Its file could not be read (`settings::Loaded::unread`).
     unread: bool,
     /// "Off", of the network or of its sharing, is not in the file yet, and is written at this time of this run.
@@ -215,7 +211,7 @@ struct Now {
     /// The account is being written down: no sign-in begins before.
     hold: bool,
     /// So many sign-ins in a row were not answered.
-    silent: u32,
+    pub(super) silent: u32,
     /// When the owner signed in, looked at the password, asked for a name, and another device pressed "sign in".
     presses: [Presses; 4],
     /// When it searched.
@@ -224,7 +220,7 @@ struct Now {
 
 /// When something is tried again: in Unix seconds for the page, and in the time that no clock setting moves (`Net::past`).
 #[derive(Clone, Copy)]
-struct Due {
+pub(super) struct Due {
     at: u64,
     past: u64,
 }
@@ -389,7 +385,7 @@ pub enum Ask {
     },
 }
 
-fn unix() -> u64 {
+pub(super) fn unix() -> u64 {
     #[cfg(test)]
     return crate::api::now() - SET_BACK.with(|s| s.get());
     #[cfg(not(test))]
@@ -429,7 +425,7 @@ impl Net {
                 log::line(log::Level::Error, &n);
             }
             let mut who = who;
-            let on = first::waits(s.driver.facts(), on, &mut who);
+            let on = super::first::waits(s.driver.facts(), on, &mut who);
             st.nets.push(Now {
                 on,
                 saved: !unread,
@@ -478,7 +474,7 @@ impl Net {
         })
     }
 
-    fn st(&self) -> MutexGuard<'_, State> {
+    pub(super) fn st(&self) -> MutexGuard<'_, State> {
         self.now.lock().unwrap()
     }
     fn ms(&self) -> u64 {
@@ -593,7 +589,7 @@ impl Net {
         json!({ "networks": nets })
     }
 
-    fn word(&self, st: &State, n: usize) -> &'static str {
+    pub(super) fn word(&self, st: &State, n: usize) -> &'static str {
         let (open, _) = self.gate.streams(Purpose::Net);
         self.state_word(n, &st.nets[n], open).0
     }
@@ -632,7 +628,7 @@ impl Net {
         self.set_on(n, true);
     }
 
-    fn turn_off(self: &Arc<Self>, n: usize) {
+    pub(super) fn turn_off(self: &Arc<Self>, n: usize) {
         self.set_on(n, false);
     }
 
@@ -644,7 +640,7 @@ impl Net {
             let on = on
                 && (x.on || self.places.data.is_none() || {
                     x.who.first.waits = false;
-                    first::waits(self.facts(n), true, &mut x.who)
+                    super::first::waits(self.facts(n), true, &mut x.who)
                 });
             if x.on != on {
                 x.on = on;
@@ -660,7 +656,7 @@ impl Net {
     }
 
     /// `less`: what is turned off here would be on again after the next start, so it is tried until it is written.
-    fn save_or_owe(&self, n: usize, less: bool) {
+    pub(super) fn save_or_owe(&self, n: usize, less: bool) {
         if !on_disk(|| self.save_settings(n)) && less && self.places.data.is_some() {
             let again = self.ms() + OWED;
             self.st().nets[n].owed = Some(again);
@@ -803,7 +799,7 @@ impl Net {
     }
 
     /// Under `One::account`.
-    async fn choose_and_go(
+    pub(super) async fn choose_and_go(
         self: &Arc<Self>,
         n: usize,
         a: Account,

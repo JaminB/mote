@@ -1,8 +1,13 @@
 // A network that asks nobody to sign in (`Facts::makes_name`): the one place where a login is made without a press for it. Only a search
 // that the owner typed or pressed, on this computer, comes here (`api.rs`), and nothing does at a start or from a timer.
 
-use super::super::account::{name, password, Account, Kind, Past, Told, Who};
-use super::*;
+use super::account::{name, password, Account, Kind, Past, Told, Who};
+use super::driver::Login;
+use super::facts::{music, Facts};
+use super::layer::{unix, Net, No, State};
+use crate::egress::{Never, Purpose};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// So long a first search waits for a certain way out, and with the sign-in for all of it.
 const WAY: Duration = Duration::from_secs(5);
@@ -157,7 +162,7 @@ impl Net {
         let Some(n) = self.slot_of(net).filter(|n| self.facts(*n).makes()) else {
             return;
         };
-        if super::super::facts::music(name) && st.nets[n].who.song() {
+        if music(name) && st.nets[n].who.song() {
             let me = self.clone();
             tokio::task::spawn_blocking(move || me.save_or_owe(n, true));
         }
