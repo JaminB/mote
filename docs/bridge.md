@@ -165,6 +165,15 @@ Where others can fetch from you, the screen has a tick for sharing your music th
 
 **stop sharing** in the network's row ends it there, and **share my music** begins it again. You stay signed in either way.
 
+### A network's own link
+
+A network can have links of its own, as torrents have magnets. Paste one, drop it, or give it to **open**, and Mote shows a card: what it names, whose it is, and what opening it tells the other side. Nothing goes to the network until you press **open** there, also when the link came with a web address, another app or a plugin.
+
+- The card then lists the folder, with the file the link names marked. Tick what you want, and press **play** or **keep**.
+- It opens only on the computer the bridge runs on. Other devices show the card and say so.
+- If the person is not there, the card says so, and **try again** asks once more. Nothing is asked by itself.
+- **share** on something that came from a network gives its link instead of a magnet. The link names the person and their folder.
+
 ### What I share
 
 **music**, **what i share** is the one list for all networks. It is there while a plugin names a network that can fetch from you, and while the bridge shares on one, also when this browser has no plugin for it.

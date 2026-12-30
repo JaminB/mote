@@ -539,6 +539,8 @@ js/sharing.js   what I share: the names the bridge is told of the library's musi
                 beside each (`shareList`), the calls for leaving out and sharing again (`callsFor`, `backTries`), how it stands (`headOf`). app.js draws it (`SH`, `shareView`) (tested)
 js/copies.js    the rows of a network search as albums and songs: which copy is which person's, its quality from the file's own facts, the order
                 they are picked in, the words for why (pure) (tested)
+js/netlink.js     the card of a network's own link: only the bridge reads it, nothing goes to a network before the press, the list, the fetch and the words of every refusal (tested; over a stand-in bridge too)
+js/netlink-view.js  draws the card, names as text (tested)
 js/netsearch.js  the owner's search over the networks: asked only at a press, or from the music page where the bridge makes the name at the first search, stop, the words of each state, the page of a find, the
                 fetch of a copy; over given functions (tested with `test/network-bridge.js`)
 js/marks.js     where an item came from: which mark, whether any shows at all (decided once per draw), its elements; the shape from the network's facts (tested)

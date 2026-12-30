@@ -1104,6 +1104,15 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
 .netfiles li > .small { flex: none; }
 .netsheet h3, .netsheet p { overflow-wrap: anywhere; }
 .netsheet h3 { text-transform: none; }
+/* a network's own link: the file it names */
+.netcard .netfiles li { border-left: 2px solid transparent; padding-left: var(--s2); }
+.netcard .netfiles li.linked { border-left-color: var(--accent); font-weight: var(--w-bold); }
+.netfiles .opt { flex: 1; min-width: 0; }
+.netfiles .opt > span[dir] { min-width: 0; overflow-wrap: anywhere; }
+.netfiles .chip { background: var(--bg); flex: none; }
+.nl-look { display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--s2); }
+.nl-look input { flex: 1; min-width: 12em; }
+.nl-look .btn { min-height: 36px; }
 .netline { background: var(--raised); border: 1px solid var(--ctl); border-radius: var(--r); padding: var(--s2) var(--s4); font-size: var(--t-small); overflow-wrap: anywhere; }
 .netline p { margin: var(--s1) 0; }
 .pnet { margin: var(--s3) 0; padding-left: var(--s3); border-left: 1px solid var(--line); overflow-wrap: anywhere; }

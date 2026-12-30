@@ -83,6 +83,27 @@ function base32ToHex (s) {
   return hex.slice(0, 40)
 }
 
+// ---------- a network's own link ----------
+export const NET_LINK_MAX = 2048 // bytes, as the bridge takes it
+// never one of a network's own
+const NO_NETWORK = ['http', 'https', 'magnet', 'mote', 'file', 'data', 'blob', 'content', 'javascript']
+/** Is this text a network's own link? -> the link without spaces around it, or null. It never splits one: only the bridge reads it. */
+export function netLink (text) {
+  const t = String(text ?? '').slice(0, NET_LINK_MAX + 64).trim()
+  const m = /^([a-z][a-z0-9+.-]{1,31}):\/\//i.exec(t)
+  if (!m || NO_NETWORK.includes(m[1].toLowerCase()) || /[\r\n]/.test(t) || te.encode(t).length > NET_LINK_MAX) return null
+  return t
+}
+/** The fragment of Mote's web link that carries such a link as it is: `#l=<base64url of its bytes>`. */
+export const netHash = link => '#l=' + b64uEncode(te.encode(link))
+/** -> the link a `#l=` fragment's value holds, or null. */
+export function netFromHash (value) {
+  try { return netLink(new TextDecoder('utf-8', { fatal: true }).decode(b64uDecode(String(value)))) } catch { return null }
+}
+
+/** Mote's web link for a network's own link, on the page at `at`. */
+export const netShareUrl = (link, at) => at.split('#')[0].replace(/index\.html$/, '') + netHash(link)
+
 // ---------- magnet ----------
 export function parseMagnet (uri) {
   uri = uri.trim()

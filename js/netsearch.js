@@ -255,6 +255,14 @@ export function createNetSearch (deps) {
     if (!known) return learn()
     attempt()
   }
+  /** The words of a link's card, pressed there: asked as soon as the bridge has said what there is. */
+  function look (text) {
+    const q = words(text)
+    if (!q || !declared()) return
+    pending = { q, how: 'pressed', look: true }
+    if (!known) return learn()
+    attempt()
+  }
   /** The sign-in that the words waited for ended without one: said, and the press is there again. Nothing is sent by itself. */
   function giveUp () {
     const { id, run: R } = pending
@@ -265,6 +273,7 @@ export function createNetSearch (deps) {
   }
   function attempt () {
     if (!pending || !known) return
+    if (pending.look) { const { q } = pending; pending = null; return search(q) }
     const def = nets().filter(n => n.facts.makesName)
     if (!def.length) { pending = null; return }
     const { q, how, held: why } = pending
@@ -493,5 +502,5 @@ export function createNetSearch (deps) {
 
   /** A network's name for a row of "fetching now": only while there is more than one to tell apart. */
   const label = id => { if (!known) learn(); return several() ? netName(id) : '' }
-  return { model, page, search, want, poke: attempt, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
+  return { model, page, search, want, look, poke: attempt, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
 }

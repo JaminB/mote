@@ -39,6 +39,21 @@ function make ({ sources = SOURCES, drivers = BOTH, plugins = plugin(), facts, b
 }
 const posts = b => b.log.filter(x => x.method === 'POST')
 
+describe('the words of a link\'s card', () => {
+  it('are searched at once, also where the bridge was not asked yet', async () => {
+    const x = make()
+    x.find.look(' paper '); await x.settle()
+    expect(posts(x.bridge).filter(p => p.path.endsWith('/search')).map(p => p.body.q)).toEqual(['paper', 'paper'])
+    x.find.look('lanterns'); await x.settle()
+    expect(posts(x.bridge).filter(p => p.path.endsWith('/search')).at(-1).body.q).toBe('lanterns')
+  })
+  it('are dropped without words or without a plugin, and when the page shows others', async () => {
+    const none = make({ plugins: [] }); none.find.look('paper'); const x = make(); x.find.look('  ')
+    x.find.look('paper'); x.find.at('other'); await x.settle(); await none.settle()
+    expect(posts(none.bridge)).toEqual([]); expect(posts(x.bridge)).toEqual([])
+  })
+})
+
 describe('when the section shows', () => {
   it('shows nothing without words, a plugin, a network that can be searched or a bridge', async () => {
     const none = make({ plugins: [] })

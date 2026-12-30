@@ -1,6 +1,6 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, trackersTold, copyOf, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
+import { parseMagnet, trackersTold, copyOf, decodeShare, decodeLink, makeShareUrl, netLink, netFromHash, netShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
@@ -42,9 +42,11 @@ import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peer
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
 import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, backTries, sharers, headOf, placesOf, shareError, whyLine, tookOf, vouchOf, vouchCalls } from './sharing.js'
 import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, firstDue, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
-import { driversOf, statesOf, lastOf, toAllow, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
+import { driversOf, statesOf, lastOf, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, tellSearch, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { markDraw, marking, factsNamed, hashesOf, markNode } from './marks.js'
+import { createNetCard, noLinkWords, LINK_TEXT as NL_TEXT } from './netlink.js'
+import { netCardView } from './netlink-view.js'
 import { createNetSearch, FIND_TEXT, begunOnMusic, sentFromMusic } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
@@ -2123,7 +2125,12 @@ async function openLink ({ kind, value }) {
     case 'join': return askLinked({ join: value })
     case 'remote': return remoteAble(window) ? remoteWith({ pair: value }) : toast(PAD_TEXT.insecure, 'bad')
     case 'bridge': return handlePairing(value)
-    case 'share': location.hash = value; return
+    case 'share': {
+      // a network's own link opens its card over the page that is there: its names stay out of the address and the history
+      const own = value.startsWith('#l=') && netFromHash(value.slice(3))
+      if (own) return NETCARD.open(own)
+      location.hash = value; return
+    }
     default: toast(BAD_LINK, 'bad')
   }
 }
@@ -2152,6 +2159,7 @@ async function drawRoute () {
   try {
     switch (r.view) {
       case 'share': return await handleShare(r.value, r.v)
+      case 'netlink': return showNetLink(r.value)
       case 'magnet': return await openMagnet(r.uri)
       case 'torrent': return showTorrent(r.hash, r.idx)
       case 'search': return showSearch(r)
@@ -3117,6 +3125,14 @@ async function handleShare (str, v) {
   return showTorrent(s.hash, null)
 }
 
+// `#l=`: the link leaves the address, and only its card shows
+function showNetLink (value) {
+  const link = netFromHash(value)
+  putPage('')
+  showSection(parseRoute(''))
+  if (link) NETCARD.open(link); else toast(NL_TEXT.notOpened, 'bad')
+}
+
 async function openMagnet (uri) {
   const m = parseMagnet(uri)
   if (!m) return toast('Not a magnet link.', 'bad')
@@ -3859,7 +3875,10 @@ qInput.addEventListener('keydown', ev => {
 })
 // Enter's search, without the magnet and info-hash shortcut (a remote's Enter in the box comes here only)
 function searchNow (v) {
-  if (linkIn(v)) { qInput.value = ''; toast('That is a Mote link, not a search. Open it on this device.', 'bad'); return }
+  const link = linkIn(v)
+  // a network's own link only shows its card, whose presses a remote is refused
+  if (link?.value?.startsWith?.('#l=')) { qInput.value = ''; openLink(link); return }
+  if (link) { qInput.value = ''; toast('That is a Mote link, not a search. Open it on this device.', 'bad'); return }
   clearTimeout(searchTimer); qInput.dispatchEvent(new Event('input')); clearTimeout(searchTimer)
   const target = href.search(v)
   if (location.hash !== target) location.hash = target; else showSearch(parseRoute(target))
@@ -4047,6 +4066,7 @@ function diskRow (r) {
       r.inLibrary
         ? ib('link', 'Share ' + r.name, () => openShare(r.hash, null), { tip: 'Share link', data: { k: 'ds:' + k } })
         : !r.net && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'da:' + k }, onclick: () => { adopt(r.t); toast('Added to the library') } }, 'add to library'),
+      NETWORKS_OFFERED && r.net && !r.inLibrary && ib('link', 'Share ' + r.name, () => openShare(r.hash, null), { tip: 'Share link', data: { k: 'ds:' + k } }),
       r.t.magnet && !r.net && ib('share', 'Copy magnet link of ' + r.name, () => copyText(r.t.magnet, 'Magnet link copied'), { tip: 'Copy magnet', data: { k: 'dm:' + k } }),
       sum.cached > 0 && ib('trash', 'Drop cached data of ' + r.name, () => dropCached(r.hash), { tip: 'Drop cached data', data: { k: 'dd:' + k } })))
 }
@@ -8300,7 +8320,7 @@ async function saveAll (hash) {
 /* -------------------------------------------------------------------- share */
 
 async function openShare (hash, idx, time = 0) {
-  if (netOf(hash)) return toast(NET_TEXT.share)
+  if (netOf(hash)) return NETWORKS_OFFERED ? shareNetLink(hash, idx) : toast(NET_TEXT.share)
   const e = lib.get(hash) || {}
   const state = { play: idx != null || (e.files || []).some(f => f.m.kind === 'video' || f.m.kind === 'audio'), time: time > 0 }
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
@@ -8321,6 +8341,25 @@ async function openShare (hash, idx, time = 0) {
       h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, ...copyOf(e.tr, cacheTorrent(hash)?.magnet) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
   await refresh()
+  url.focus(); url.select()
+}
+
+// What came from a network is shared by that network's own link, which the bridge alone writes: no magnet, no tracker.
+async function shareNetLink (hash, idx) {
+  if (engine.mode !== 'bridge') return toast(NL_TEXT.noBridge)
+  let r
+  try { r = await engine.networks.linkOf(hash, idx) } catch (err) { return toast(noLinkWords(err), 'bad') }
+  const name = (await netFacts()).drivers?.find(d => d.id === r.network)?.name || r.network
+  const url = h('input', { class: 'url', readonly: true, value: netShareUrl(r.link, HOST ? linkBase(location, C.state?.site) : location.href), 'aria-label': 'Link', onfocus: ev => ev.target.select() })
+  const e = lib.get(hash) || {}
+  const copy = (text, done) => async () => { try { await navigator.clipboard.writeText(text); toast(done) } catch { toast('Could not copy. Select the text instead.', 'bad') } }
+  const close = modal(
+    h('h3', {}, 'Share'), h('p', { dir: 'auto' }, idx != null ? (e.files?.[idx]?.m.label || r.name) : (e.n || r.name)),
+    url,
+    r.from && h('p', { class: 'small', dir: 'auto' }, NL_TEXT.names(r.from)),
+    h('div', { class: 'foot wraps' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, NL_TEXT.close), h('span', { class: 'acts' },
+      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'nl-own' }, onclick: copy(r.link, NL_TEXT.copied) }, NL_TEXT.copy(name)),
+      h('button', { class: 'btn sm', type: 'button', data: { k: 'nl-web' }, onclick: copy(url.value, NL_TEXT.copied) }, 'Copy link'))))
   url.focus(); url.select()
 }
 
@@ -8425,6 +8464,13 @@ function pluginDeps () {
         return { h: m.hash, added: true }
       },
       annotate: (hh, pid, v) => { if (!lib.setAnnotation(hh, pid, v)) throw new Error('the note was not kept (too large, or too many plugins left notes on this item)') }
+    },
+    // a network's own link from a plugin that names a network: the card, for one of those, and no answer at all.
+    // -> what hands it in, or null: a link this plugin cannot hand in
+    netHand: (link, pid) => {
+      const own = NETWORKS_OFFERED && netLink(link)
+      const nets = own && PL.host?.get(pid)?.rec.manifest.networks?.map(n => n.id)
+      return nets?.length ? () => { NETCARD.open(own, { nets }) } : null
     },
     open: async (magnet, pid) => { const ok = await openFromPlugin(magnet, pid); if (ok === null) throw new Error(NET_TEXT.state); return ok },
     player: {
@@ -9084,7 +9130,12 @@ function thumbUrl (k, cold) {
 async function pluginAction (r, a, values) {
   try {
     // the user pressed this, in the plugin's own tab: the page carries it out itself
-    if (a.open != null) { if (await openFromPlugin(a.open, r.pid) === false) toast('That is not a magnet link or share link.', 'bad'); return }
+    if (a.open != null) {
+      const hand = pluginDeps().netHand(a.open, r.pid)
+      if (hand) return hand()
+      if (await openFromPlugin(a.open, r.pid) === false) toast('That is not a magnet link or share link.', 'bad')
+      return
+    }
     if (a.play) {
       if (!lib.get(a.play.h)?.files?.[a.play.i]) return
       // the plugin wrote what stands on its button: that press agrees to nothing Mote's sheet would ask
@@ -9648,6 +9699,77 @@ async function offerPackage (pkg, source, opts = {}) {
   if (model.networks.length) $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
 }
 
+/* ---- the card of a network's own link (netlink.js decides and words, netlink-view.js draws) ---- */
+const NETCARD = createNetCard({
+  connected: () => engine.mode === 'bridge' && engine.alive(),
+  info: () => engine.bridgeInfo().catch(e => { if (e.status === 404) return null; throw e }),
+  read: link => engine.networks.link(link),
+  browse: body => engine.networks.browse(body),
+  items: body => engine.networks.items(body),
+  facts: netFacts,
+  own: () => netAt().own,
+  address: () => ({ proxy: 'your proxy’s address', vpn: 'your VPN’s address' })[gateHere()?.way] || 'your address',
+  named: id => isNamed(id, PL.host?.list() || []),
+  choose: again => meetsChoice(again),
+  pressed: () => readNetsNow(),
+  take: takeNetItem,
+  play: (hh, i) => { playFile(hh, i) }, // the press was for this
+  say: text => toast(text),
+  elsewhere: q => { location.hash = href.search(q); FIND.look(q) },
+  changed: () => drawCard(),
+  closed: () => CARD.shut?.()
+})
+const CARD = { shut: null, root: null, waits: false, sig: '', acts: '', arm: null, words: null }
+const cardDraw = netCardView(h, {
+  act: id => {
+    if (id === 'cancel') return NETCARD.close()
+    if (!CARD.arm?.on) return
+    if (id === 'open') return NETCARD.press()
+    if (id === 'again') return NETCARD.again()
+    NETCARD.fetch(id === 'play' ? 'warm' : 'keep')
+  },
+  into: folder => NETCARD.into(folder),
+  more: () => NETCARD.more(),
+  pick: (file, on) => NETCARD.pick(file, on),
+  look: words => NETCARD.look(words)
+})
+/** The dialog follows the card. It waits for a dialog that is open; a plugin's own panel gives way. */
+function drawCard () {
+  const m = NETCARD.model()
+  if (!m) { if (!NETCARD.shown) CARD.shut?.(); return }
+  if (!CARD.shut) {
+    const box = $('#modal')
+    if (!box.hidden && !(PL.panel && panelShown(PL.panel))) {
+      if (CARD.waits) return
+      CARD.waits = true
+      box.firstElementChild?.addEventListener('closed', () => setTimeout(() => { CARD.waits = false; drawCard() }), { once: true })
+      return
+    }
+    const root = CARD.root = h('div', { class: 'netsheet netcard' })
+    CARD.arm = createArm({ timers: { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: t => clearTimeout(t) }, set: on => { for (const b of root.querySelectorAll('[data-act]')) b.disabled = !on } })
+    const close = modal(root)
+    Object.assign(CARD, { sig: '', acts: '', words: null })
+    const shut = CARD.shut = () => { CARD.shut = null; CARD.arm.stop(); for (const ev of ['pointerdown', 'keydown']) removeEventListener(ev, CARD.arm.touch, true); close() }
+    for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, CARD.arm.touch, true)
+    // closed by the owner, or another dialog took its place: the card is over
+    root.closest('.dlg').addEventListener('closed', () => { if (CARD.shut !== shut) return; CARD.shut = null; CARD.arm.stop(); for (const ev of ['pointerdown', 'keydown']) removeEventListener(ev, CARD.arm.touch, true); NETCARD.close() }, { once: true })
+  }
+  const root = CARD.root
+  const sig = JSON.stringify(m)
+  if (sig === CARD.sig) return
+  CARD.sig = sig
+  const at = root.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  const words = root.querySelector('[data-k="nl-words"]')?.value ?? null
+  const scroll = root.querySelector('ul.netfiles')?.scrollTop || 0
+  root.replaceChildren(...cardDraw(m, words))
+  const list = root.querySelector('ul.netfiles'); if (list) list.scrollTop = scroll
+  // a press meant for what stood here before never agrees to what stands here now
+  const acts = m.acts.map(a => a.id).join()
+  if (acts !== CARD.acts) { CARD.acts = acts; CARD.arm.start() } else if (!CARD.arm.on) for (const b of root.querySelectorAll('[data-act]')) b.disabled = true
+  const to = (at && root.querySelector(`[data-k="${CSS.escape(at)}"]:not(:disabled)`)) || (!root.contains(document.activeElement) && root.querySelector('[data-k="nl-cancel"]'))
+  if (to) to.focus({ preventScroll: true })
+}
+
 /* What plugins name as networks (networks.js), in one place: the facts for the dialog above and its blocks. */
 
 // Asked only for a plugin that names one, and /net only of a bridge that says it has networks: any other is asked nothing new.
@@ -9752,6 +9874,7 @@ function marksNamed () {
   drawNow()
 }
 function drawNets () {
+  NETCARD.poke()
   firstNotice()
   header({ net: netMarkOf(netList(), { alive: engine.alive(), gate: gateHere() }) })
   marksNamed()
@@ -10167,7 +10290,7 @@ function allowSearch () {
   const nets = netList()
   for (const n of nets) if (n.now?.search) NS.allowed.delete(n.id)
   if (netAt().own !== true) return
-  for (const id of toAllow(nets)) if (!NS.allowed.has(id)) { NS.allowed.add(id); engine.networks.allow(id, true).then(readNetsNow, () => {}) }
+  tellSearch(nets, NS.allowed, { allow: id => engine.networks.allow(id, true).then(readNetsNow), later: (f, ms) => setTimeout(f, ms) })
 }
 async function switchPlugin (p, box) {
   const on = box.checked
@@ -13262,6 +13385,7 @@ if (!engine.supported() && !HOST && held?.kind !== 'bridge') {
   // no in-page streaming here (plain http): the bridge is the only way, so home (or #/about) is all this shows
   renderTabs(parseRoute(''))
   view.replaceChildren(...(parseRoute(location.hash).view === 'about' ? frontView(true) : homeView(cat(), lib.all())).filter(Boolean))
+  if (parseRoute(location.hash).view === 'netlink') showNetLink(parseRoute(location.hash).value)
   if (held) { const link = held; held = null; openLink(link) }
 } else {
   await route()
@@ -13401,6 +13525,7 @@ if (takeLine) {
     async text (text) {
       const it = await handedText(text)
       if (!it) return toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
+      if (it.net) return NETCARD.open(it.net) // the card asks itself, and waits for a dialog that is open
       askHanded(it, () => { if (location.hash === it.target) route(); else location.hash = it.target })
     },
     async file (f) {
