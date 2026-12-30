@@ -89,7 +89,7 @@ function searchLine (n, e, stopped) {
     return { word: 'wait a moment', text: `${n.name} takes only so many searches a minute.${secs ? ` Try again in ${plural(secs, 'second')}.` : ''}` }
   }
   if (e?.status === 409 && ['connecting', 'stopped', 'signed-out', 'refused', 'off'].includes(word)) return stateLine(n, word, stopped)
-  if (word === 'not-this-computer') return { word: '', text: NETSET_TEXT.searchThere }
+  if (word === 'not-this-computer' || (e?.status === 409 && word === 'no-search')) return { word: '', text: NETSET_TEXT.searchThere }
   if (word === 'no-driver') return { word: 'not answering', text: NETSET_TEXT.noDriver }
   if (word === 'no-search') return { word: '', text: `${n.name} cannot be searched.` }
   return { word: 'not answering', text: `${n.name} does not answer.` }
@@ -120,10 +120,10 @@ export function createNetSearch (deps) {
   let late = null // words for which no way out came in time
   let retried = null // words that were sent once more already
 
-  const nets = () => appearing(deps.plugins(), known || {}).filter(n => !n.only && n.facts?.can.includes('search'))
+  const nets = () => appearing(deps.plugins(), known || {}).filter(n => n.plugins.length && n.facts?.can.includes('search'))
   const state = id => known?.states.find(s => s.id === id)
   // where Mote makes the name, may the words be sent: the state is ready, or this search is what connects
-  const open = n => n.state === 'ready' || (!!n.facts?.makesName && (state(n.id)?.why === 'first-search' && n.state === 'off' || state(n.id)?.why === 'no-name' && n.state === 'refused'))
+  const open = n => n.state === 'ready' || (!!n.facts?.makesName && (state(n.id)?.why === 'first-use' && n.state === 'off' || state(n.id)?.why === 'no-name' && n.state === 'refused'))
   // and a name is made only for the owner, on the computer the bridge runs on
   const elsewhere = n => !!n.facts?.makesName && !state(n.id)?.account && deps.own?.() === false
   const declared = () => deps.plugins().some(p => p.rec.enabled !== false && p.rec.manifest.networks?.length)
@@ -197,6 +197,8 @@ export function createNetSearch (deps) {
     try {
       // asked anew at each search: is the plugin for it still on?
       const first = firstWord(R.how, n.facts, isNamed(n.id, deps.plugins()), 'audio')
+      // the bridge searches only where it was told that a plugin names the network; refused, the search says why
+      if (state(n.id)?.search !== true) await deps.bridge.allow(n.id, true).catch(() => {})
       sid = (await deps.bridge.search(n.id, { q: R.q, kind: 'audio', ...(first && { first }) })).search
       if (R !== run || !R.open.has(n.id)) return close(sid)
       R.sids.set(n.id, sid)

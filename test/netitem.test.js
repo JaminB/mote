@@ -51,7 +51,7 @@ describe('what an item is', () => {
     expect(netNeeds('example', { bridge: true })).toBe(NET_TEXT.asking)
     expect(netNeeds('example', at)).toBe('This needs a newer bridge.')
     expect(netNeeds('example', { bridge: true, networks: ['other'] })).toBe(NET_TEXT.bridge)
-    expect(netNeeds('example', { bridge: true, networks: ['example'] })).toBe('This needs a plugin for example.')
+    expect(netNeeds('example', { bridge: true, networks: ['example'] })).toBe(NET_TEXT.asking) // nothing is wanting here: no word of a plugin
     expect(netNeeds('example', { bridge: true, networks: [], app: true })).toBe(NET_TEXT.app)
     expect(netNeeds('example', { bridge: true, networks: null, app: true })).toBe(NET_TEXT.bridge)
   })

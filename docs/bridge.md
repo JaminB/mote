@@ -142,7 +142,7 @@ For some networks there is nothing to sign in to. Mote makes a name and a passwo
 - That is the music page's search when you send it, the press **search** with the network's name under **from networks** on the search page, or a plugin's search with words you typed. Typing alone sends nothing, and neither does a start of Mote.
 - What goes to the network then is the made name, this computer's address (or your proxy's or VPN's) and what you search.
 - Nothing of yours is shared until you say so. After your first song from there, one notice asks: **see what you would share** or **not now**. Sharing begins only with **share my music**. The notice is not shown again.
-- The network is there only while a plugin that names it is on. Turning that plugin off disconnects it; turning it on again brings it back under the same name.
+- Something is searched there only while a plugin that names it is on. Turning the last such plugin off, or removing it, disconnects nothing: the network keeps its row, with your account, what you share and **turn off**, for as long as it is on or Mote has a name for it.
 - **turn off**, in its row or under the search results, ends it until you turn it on again, also before it ever connected.
 - To use an account you have, press **use my own account**. The tick for sharing is off there.
 - If the network turns the name away, Mote makes no other one.

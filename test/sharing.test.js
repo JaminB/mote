@@ -198,16 +198,16 @@ describe('how it stands', () => {
     expect(placesOf([net()], true)).toMatchObject([{ name: 'Example', act: null }])
     const two = [net(), net({ shares: false }, EXAMPLE, 'other', 'Other'), net({ shares: false }, SHELF, 'shelf')]
     expect(placesOf(two, true).map(p => p.act?.id)).toEqual(['unshare', 'share']); expect(placesOf(two, false).map(p => p.act?.id)).toEqual(['unshare', undefined])
-    expect(sharers([{ ...net({ shares: false }), only: 'share' }, { ...net(), now: null }])).toEqual([])
+    expect(sharers([{ ...net(), now: null }])).toEqual([])
   })
   it('a network that shares counts also when no plugin of this browser names it', async () => {
     const b = createNetworkBridge(); b.accounts.set('example', { kind: 'kept', user: 'x', share: true }); b.turn('example', 'ready')
     for (const drivers of [[EXAMPLE, SHELF], []]) {
       const at = () => netsOf([], { drivers, states: readNets(b.net()) })
-      expect(at()).toMatchObject([{ id: 'example', only: 'share' }]); expect(sharers(at())).toHaveLength(1)
+      expect(sharers(at())).toMatchObject([{ id: 'example', plugins: [] }]); expect(sharers(at())).toHaveLength(1)
       const says = headOf(at(), { albums: 1, songs: 2, bytes: 20, artists: [{}] }, { own: true })
       expect(says.is).not.toBe('none'); expect(says.act).toEqual({ id: 'unshare', label: T.stop, ids: ['example'] }); expect(placesOf(at(), true)).toMatchObject([{ id: 'example', text: T.sees }])
-      await b.networks.share('example', false); expect(at()).toEqual([]); expect(headOf(at(), null).text).toBe(T.none); await b.networks.share('example', true)
+      await b.networks.share('example', false); expect(sharers(at())).toHaveLength(drivers.length ? 1 : 0); if (!drivers.length) expect(headOf(at(), null).text).toBe(T.none); await b.networks.share('example', true)
     }
   })
   it('what nobody can tell of is shared on a press, and only what was shown', async () => {

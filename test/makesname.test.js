@@ -4,9 +4,9 @@ import { describe, it, expect } from 'vitest'
 import { El } from './fakedom.js'
 import { createNetSearch, FIND_TEXT, TOLD, begunOnMusic, sentFromMusic } from '../js/netsearch.js'
 import { netViews } from '../js/netsearch-view.js'
-import { factsOf, statesOf, firstWord, sentencesAt, appearing, partingOf, partingCall } from '../js/networks.js'
-import { readNets, netsOf, netRow, netMarkOf, signInModel, kindsOf, beginWith, firstDue, accountModel, NETSET_TEXT as T } from '../js/netsettings.js'
-import { headOf } from '../js/sharing.js'
+import { factsOf, statesOf, firstWord, sentencesAt, appearing } from '../js/networks.js'
+import { readNets, netsOf, netRow, netMarkOf, signInModel, kindsOf, beginWith, firstDue, accountModel, forgetModel, NETSET_TEXT as T } from '../js/netsettings.js'
+import { headOf, placesOf } from '../js/sharing.js'
 import { panelModel } from '../js/downloads.js'
 import { createActivation } from '../js/plugin-api.js'
 import { buildApi } from '../js/plugin-api.js'
@@ -19,8 +19,8 @@ const plugin = (enabled = true) => [{ state: 'idle', rec: { id: 'org.example.p',
 const sound = { bitrate: 1000, duration: 200, rate: 44100, depth: 16 }
 const SOURCES = { example: [{ who: 'a-person', path: ['Ada Wren', 'Paper Lanterns'], free: true, speed: 5, queue: 0, files: [{ name: '01 Tide.flac', size: 10, audio: sound }] }], shelf: [] }
 
-function make ({ drivers = [MADE], plugins = plugin(), own = true, waiting = null } = {}) {
-  const bridge = createNetworkBridge({ sources: SOURCES, drivers })
+function make ({ drivers = [MADE], plugins = plugin(), own = true, waiting = null, unsearched = false } = {}) {
+  const bridge = createNetworkBridge({ sources: SOURCES, drivers, unsearched })
   bridge.own = own !== false
   const timers = []; const chosen = []
   let said = 0; let on = plugins; let why = waiting
@@ -72,13 +72,20 @@ describe('the facts and the word `first`', () => {
     expect(appearing([], { drivers: [MADE] })).toEqual([])
     expect(appearing(plugin(false), { drivers: [MADE] })).toEqual([])
   })
-  it('turns it off with words of its own when its last plugin goes', () => {
-    const states = statesOf({ networks: [{ id: 'example', on: true, state: 'ready', account: {} }] })
-    expect(partingOf([{ id: 'example', name: 'Example' }], { drivers: [MADE], states }).lines[0]).toContain('Mote disconnects from it')
-  })
 })
 
 describe('the search', () => {
+  it('says first that a plugin names the network, and only from the bridge’s own computer', async () => {
+    const x = make({ unsearched: true })
+    x.find.model('paper'); await x.settle()
+    expect(x.bridge.log.filter(r => r.method === 'PUT')).toEqual([])
+    x.find.search('paper'); await x.settle()
+    expect(x.bridge.log.filter(r => r.method !== 'GET').slice(0, 2)).toMatchObject([{ method: 'PUT', path: '/net/example', body: { search: true } }, { method: 'POST', path: '/net/example/search' }])
+    expect(x.find.model('paper').songs.length + x.find.model('paper').albums.length).toBeGreaterThan(0)
+    const far = make({ unsearched: true, own: false })
+    far.find.model('paper'); await far.settle(); far.find.search('paper'); await far.settle()
+    expect(far.find.model('paper').lines.map(l => l.text)).toContain(T.searchThere)
+  })
   it('is not sent while typing, and the press says `pressed`', async () => {
     const x = make()
     x.find.model('pa'); x.find.model('paper'); await x.settle()
@@ -190,7 +197,7 @@ describe('the search', () => {
   it('says stopped when the gate shuts in the middle of a first search, and the press stays', async () => {
     const x = make()
     x.find.model('paper'); await x.settle()
-    x.bridge.fail = { status: 409, error: 'stopped' } // the state is `first-search` again
+    x.bridge.fail = { status: 409, error: 'stopped' } // the state is `first-use` again
     x.find.want('paper'); await x.settle()
     const m = x.find.model('paper')
     expect(m.lines).toEqual([expect.objectContaining({ word: 'stopped', text: 'stopped words', link: true })])
@@ -242,14 +249,14 @@ describe('the settings, the notice and the rest', () => {
   const auto = { kind: 'kept', user: 'example-made', accepted: true, auto: true }
 
   it('before the first search the row does not read as turned off by the owner', () => {
-    const r = row({ on: false, state: 'off', why: 'first-search' })
+    const r = row({ on: false, state: 'off', why: 'first-use' })
     expect([r.label, r.words]).toEqual([T.on, T.notYet])
     expect(r.acts.map(a => a.label)).toEqual([T.turnOff, T.ownAccount])
-    expect(row({ on: false, state: 'off', why: 'first-search' }, { own: false }).words).toContain(T.searchThere)
-    const again = row({ on: false, state: 'off', why: 'first-search', account: auto, share: { on: false } })
+    expect(row({ on: false, state: 'off', why: 'first-use' }, { own: false }).words).toContain(T.searchThere)
+    const again = row({ on: false, state: 'off', why: 'first-use', account: auto, share: { on: false } })
     expect(again.words).toContain('signs in there again as')
     expect(ids(again)).toEqual(['off', 'account'])
-    expect(netMarkOf([net({ on: false, state: 'off', why: 'first-search' })])).toBe(null)
+    expect(netMarkOf([net({ on: false, state: 'off', why: 'first-use' })])).toBe(null)
   })
   it('turned off by the owner, and where no name can be kept', () => {
     const off = row({ on: false, state: 'off' })
@@ -268,7 +275,7 @@ describe('the settings, the notice and the rest', () => {
     expect(accountModel(net({ account: auto })).mayShow).toBe(true)
   })
   it('types only the own account, with nothing shared until ticked; after forget a kept name is offered', () => {
-    const fresh = net({ on: false, state: 'off', why: 'first-search' })
+    const fresh = net({ on: false, state: 'off', why: 'first-use' })
     expect(signInModel(fresh).kinds.map(k => k.id)).toEqual(['own'])
     expect(signInModel(fresh).share.on).toBe(false)
     expect(beginWith(fresh)).toEqual({ kind: 'own', user: '' })
@@ -286,7 +293,7 @@ describe('the settings, the notice and the rest', () => {
     expect(firstDue([netsOf(plugin(), { drivers: [EXAMPLE], states: readNets({ networks: [{ id: 'example', on: true, state: 'ready', first: true }] }) })[0]])).toBeUndefined()
   })
   it('“what I share” says it connects at the first search', () => {
-    expect(headOf([net({ on: false, state: 'off', why: 'first-search' })], null, { own: true }).text).toBe('Your list is on no network. Example connects at your first search for music.')
+    expect(headOf([net({ on: false, state: 'off', why: 'first-use' })], null, { own: true }).text).toBe('Your list is on no network. Example connects at your first search for music.')
   })
   it('a refused row is a person’s, with one line while nothing is shared', () => {
     const item = { infoHash: 'a'.repeat(40), name: 'x', net: 'example', state: 'live', peers: 0, down: 0, up: 0, files: [{ index: 0, path: 'a/b.flac', length: 10, have: 0, mode: 'warm', why: 'refused', status: 'failed', down: 0, eta: null }] }
@@ -313,10 +320,6 @@ describe('a plugin’s search', () => {
 })
 
 describe('what decides whether a network is contacted', () => {
-  it('says `left` only where Mote makes the name, and else turns off', () => {
-    expect(partingCall({ makesName: true })).toBe('left')
-    for (const f of [{}, { makesName: false }, undefined, null]) expect(partingCall(f)).toBe('off')
-  })
   it('keeps on the search page what the page before it was', () => {
     expect(begunOnMusic('music', false)).toBe(true)
     expect(begunOnMusic('search', true)).toBe(true)
@@ -330,5 +333,27 @@ describe('what decides whether a network is contacted', () => {
     expect(sentFromMusic(true, 'movies', true)).toBe(false)
     expect(sentFromMusic(false, 'music', true)).toBe(false)
     expect(sentFromMusic(undefined, 'music', true)).toBe(false)
+  })
+})
+
+describe('without a plugin that names it', () => {
+  const account = o => ({ kind: 'kept', user: 'x', ...o })
+  const states = [
+    { on: false, state: 'off', why: 'first-use', account: null }, { on: false, state: 'off', why: 'first-use', account: account({ auto: true }) },
+    { on: false, state: 'off', account: null }, { on: false, state: 'off', why: 'not-kept', account: null }, { on: false, state: 'off', account: account() },
+    { on: true, state: 'off', account: account({ waits: true }) }, { on: true, state: 'signed-out', account: null }, { on: true, state: 'stopped', account: account(), share: { on: true } },
+    { on: true, state: 'connecting', account: account() }, { on: true, state: 'ready', account: account({ auto: true }), share: { on: false }, first: true },
+    { on: true, state: 'ready', account: account(), share: { on: true, songs: 2 } }, { on: true, state: 'refused', why: 'denied', account: account() },
+    { on: true, state: 'refused', why: 'wrong-password', account: account() }, { on: true, state: 'refused', why: 'elsewhere', account: account() }
+  ]
+  const words = v => typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(words) : []
+  const all = plugins => [MADE, EXAMPLE, SHELF].flatMap(f => states.flatMap(s => {
+    const n = { id: f.id, name: f.name, said: false, about: null, plugins, facts: f, state: s.state, now: readNets({ networks: [{ id: f.id, ...s }] })[0] }
+    const at = [true, false].flatMap(own => [netRow(n, { own }), headOf([n], { albums: 1, songs: 2, bytes: 20, artists: [{}] }, { own }), placesOf([n], own)])
+    return words([at, signInModel(n), accountModel(n), forgetModel(n), forgetModel(n, true), netMarkOf([n])])
+  }))
+  it('no word anywhere says that a search exists', () => {
+    expect(all(['org.example.p']).filter(t => /search/i.test(t)).length).toBeGreaterThan(0) // the states do reach such words
+    expect([...new Set(all([]).filter(t => /search|look(ed|ing)? for|\bfind/i.test(t)))]).toEqual([])
   })
 })
