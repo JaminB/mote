@@ -231,7 +231,9 @@ pub(super) struct Now {
     /// So many sign-ins in a row were not answered.
     pub(super) silent: u32,
     /// The owner wants it now: the next sign-in waits for nothing.
-    wanted: bool,
+    pub(super) wanted: bool,
+    /// Under `One::account` a sign-in waits until its login may go out.
+    asks: bool,
     /// When the last sign-in began that nobody pressed for, and which pause follows it.
     unasked: Option<(u64, usize)>,
     /// When the owner signed in, looked at the password, asked for a name, and another device pressed "sign in".
@@ -796,7 +798,10 @@ impl Net {
 
     /// May the owner's music be seen there? Takes effect first and is saved after. No sign-in begins or is taken back meanwhile.
     pub async fn set_share(self: &Arc<Self>, n: usize, on: bool) -> Result<(), No> {
-        let _one = self.one[n].account.lock().await;
+        let _one = match on {
+            true => self.one[n].account.lock().await,
+            false => self.account_now(n).await,
+        };
         let known = on_disk(|| {
             let _one = self.one[n].settings.lock().unwrap();
             self.have_read(n)
@@ -979,6 +984,24 @@ impl Net {
         self.choose_and_go(n, a, made, own).await
     }
 
+    /// `One::account` for what does not wait for a look at the proxy: a sign-in that does is ended first, and nothing of its login was
+    /// sent.
+    async fn account_now(&self, n: usize) -> tokio::sync::MutexGuard<'_, ()> {
+        let mut one = std::pin::pin!(self.one[n].account.lock());
+        loop {
+            {
+                let mut st = self.st();
+                if st.nets[n].asks && !self.gate.proxy_checked() {
+                    self.end(&mut st, n);
+                }
+            }
+            let soon = Duration::from_millis(100);
+            if let Ok(one) = tokio::time::timeout(soon, one.as_mut()).await {
+                return one;
+            }
+        }
+    }
+
     /// Under `One::account`.
     pub(super) async fn choose_and_go(
         self: &Arc<Self>,
@@ -1059,11 +1082,14 @@ impl Net {
             let goes = open() && st.nets[n].on;
             if goes {
                 self.sign_in(&mut st, n, never, Some(says));
+                st.nets[n].asks = true;
             }
             goes
         };
         // the gate may close at any moment until the login is used for the first time
-        if goes && begun.await == Ok(true) {
+        let went = goes && begun.await == Ok(true);
+        self.st().nets[n].asks = false;
+        if went {
             return Ok(());
         }
         let unchecked = open() && !self.gate.proxy_checked();
@@ -1129,6 +1155,7 @@ impl Net {
         self.end(st, n);
         let x = &mut st.nets[n];
         x.who.pressed();
+        x.wanted = true;
         (x.tries, x.retry_at, x.silent, x.since) = (0, None, 0, unix());
         Ok(())
     }
@@ -1143,7 +1170,7 @@ impl Net {
 
     /// Signs out and forgets the account: at once in the memory, then on the disk. `Err`: it is still there, and not used again.
     pub async fn forget_account(self: &Arc<Self>, n: usize) -> Result<(), No> {
-        let _one = self.one[n].account.lock().await;
+        let _one = self.account_now(n).await;
         {
             let mut st = self.st();
             st.nets[n].on = false;
@@ -1460,11 +1487,17 @@ impl Net {
                 let me = self.clone();
                 tokio::task::spawn_blocking(move || me.save_settings(n));
             }
-            // A name that the bridge made by itself and nobody took yet: once the way is shut only the owner's next press goes on with it,
-            // or makes another. After a start it is the same, so nothing is written.
+            // A name that the bridge made by itself and nobody took yet: once its way is over, also when another is there already, only the
+            // owner's next press goes on with it, or makes another. After a start it is the same, so nothing is written.
             let x = &st.nets[n];
-            let halts = x.on && x.who.auto_waits() && !x.hold;
-            if !open && halts && !matches!(x.signed, Signed::Refused(_)) {
+            let over = match (&x.signed, &x.gate) {
+                (Signed::Refused("silent" | "home"), _) if x.run.is_none() => other,
+                (Signed::Refused(_), _) => false,
+                (_, Some(g)) => !open || g.is_before(way),
+                // one that was pressed for since goes by the way there is now
+                (_, None) => !open || other && !x.wanted,
+            };
+            if x.on && x.who.auto_waits() && !x.hold && over {
                 st.nets[n].on = false;
                 self.end(&mut st, n);
                 let x = &mut st.nets[n];

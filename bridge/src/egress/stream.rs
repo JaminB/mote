@@ -345,8 +345,7 @@ impl Stream {
     }
 
     /// Ends it at once: what was written and still waits here to be sent does not go out. A plain drop sends it.
-    #[cfg(feature = "networks")]
-    pub fn reset(self) {
+    pub fn reset(&self) {
         if let Some(s) = locked(&self.io).socket.take() {
             let _ = s.set_zero_linger();
         }
@@ -385,11 +384,10 @@ impl Drop for Stream {
         self.ends.abort();
         // the task may not have been dropped yet, and holds the socket too. When the way is over already, it had no turn
         // to cut it, and a plain close would still send what waits
-        if let Some(s) = locked(&self.io).socket.take() {
-            if !self.holds() {
-                let _ = s.set_zero_linger();
-            }
+        if !self.holds() {
+            self.reset();
         }
+        drop(locked(&self.io).socket.take());
     }
 }
 

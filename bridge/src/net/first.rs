@@ -136,7 +136,7 @@ impl Net {
             if x.who.current().is_some() || x.who.first.past != Past::Open {
                 let turned = std::mem::take(&mut x.who.first.waits);
                 if turned {
-                    x.on = true;
+                    (x.on, x.wanted) = (true, true);
                     (x.since, x.tries, x.retry_at, x.silent) = (t, 0, None, 0);
                 }
                 drop(st);
@@ -160,9 +160,11 @@ impl Net {
             login: Some(login),
         };
         let r = self.choose_and_go(n, a, true, own).await;
-        if r == Err(No::new(500, "not-saved")) {
-            // it was not sent, so it is none of the hour's three
+        if r.is_err() {
+            // whatever the word: it was not sent, so it is none of the hour's three, in the file neither
             self.st().nets[n].who.uncount_name(t);
+            let me = self.clone();
+            let _ = tokio::task::spawn_blocking(move || me.save_settings(n)).await;
         }
         r
     }

@@ -199,6 +199,7 @@ async fn a_login_whose_proxy_is_not_checked_is_not_kept() {
         let a = Account {
             kind: Kind::Own,
             share: false,
+            auto: false,
             login: Login::new("example-chosen", "example-word").into(),
         };
         let asked = tokio::spawn(async move { net.sign_in_as(0, a, false, Never::default).await });
@@ -219,6 +220,41 @@ async fn a_login_whose_proxy_is_not_checked_is_not_kept() {
     k.gate.told_fresh(p.addr, true);
     some().await;
     assert_eq!(asked(&p), 0);
+}
+
+/// Nobody waits 45 s to take something back.
+#[tokio::test]
+async fn forget_and_share_no_more_end_a_sign_in_that_waits_for_the_proxy() {
+    let (k, p) = behind(true).await;
+    k.gate.told_fresh(p.addr, false);
+    for forgets in [false, true] {
+        let net = k.net.clone();
+        let a = Account {
+            kind: Kind::Own,
+            share: true,
+            auto: false,
+            login: Login::new("example-chosen", "example-word").into(),
+        };
+        let asked = tokio::spawn(async move { net.sign_in_as(0, a, false, Never::default).await });
+        let user = || k.net.json()["networks"][0]["account"]["user"].clone();
+        until("chosen", || user() == "example-chosen").await;
+        some().await;
+        assert!(!asked.is_finished());
+        let done = async {
+            match forgets {
+                true => k.net.forget_account(0).await,
+                false => k.net.set_share(0, false).await,
+            }
+        };
+        let done = tokio::time::timeout(std::time::Duration::from_secs(5), done).await;
+        assert_eq!(done, Ok(Ok(())));
+        assert_eq!(asked.await.unwrap(), Err(No(409, "unchecked", None)));
+        assert!(user() != "example-chosen");
+        assert_eq!(k.net.json()["networks"][0]["share"]["on"], false);
+    }
+    k.gate.told_fresh(p.addr, true);
+    some().await;
+    assert_eq!((how(&k).0, asked(&p)), ("off".into(), 0));
 }
 
 #[tokio::test]

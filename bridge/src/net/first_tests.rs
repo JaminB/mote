@@ -762,3 +762,74 @@ async fn a_gate_that_shuts_for_a_moment_is_not_the_owners_off() {
     k.gate.stop(false);
     assert_eq!(asks.await.unwrap(), no(409, "stopped"));
 }
+
+/// Behind the owner's proxy a login waits for a look at it. One that never went out is none of the hour's three.
+#[tokio::test]
+async fn a_name_that_the_proxy_kept_back_gives_its_time_back() {
+    use crate::egress::testkit::{FakeProxy, Manners};
+    let mut k = kit().await;
+    let p = FakeProxy::start(Manners {
+        leads_to: Some(k.fake.addr),
+        ..Manners::default()
+    })
+    .await;
+    k.gate = Gate::behind(p.addr, None, &crate::settings::Settings::default());
+    restart(&mut k);
+    for word in ["unchecked", "stopped", "unchecked", "stopped"] {
+        k.gate.told_fresh(p.addr, false);
+        let net = k.net.clone();
+        let asks = tokio::spawn(async move { net.connect_first(0, true, Never::default).await });
+        until("written", || file(&k)["next"][0]["user"].is_string()).await;
+        assert_eq!(file(&k)["made"].as_array().unwrap().len(), 1);
+        some().await;
+        assert!(!asks.is_finished());
+        match word {
+            "unchecked" => later(&k, 45_000),
+            _ => k.gate.told(crate::egress::ProxyNow::Down),
+        }
+        assert_eq!(asks.await.unwrap(), no(409, word));
+        is(&k, false, "off", Some("first-use"));
+        assert_eq!(now(&k)["account"], Value::Null);
+        assert_eq!(file(&k)["made"], json!([]));
+    }
+    assert!(names(&k).is_empty());
+    k.gate.told_fresh(p.addr, true);
+    first(&k).await.unwrap();
+    is(&k, true, "ready", None);
+    assert_eq!(names(&k).len(), 1);
+}
+
+/// Any other login goes on by the next way. One the bridge made and nobody took yet waits for the owner.
+#[tokio::test]
+async fn a_name_nobody_took_does_not_go_another_way_by_itself() {
+    let k = kit().await;
+    let flap = || {
+        k.gate.stop(true);
+        k.gate.stop(false);
+    };
+    k.fake.script(|s| s.never_answers = true);
+    let net = k.net.clone();
+    let asks = tokio::spawn(async move { net.connect_first(0, true, Never::default).await });
+    until("sent", || names(&k).len() == 1).await;
+    // before anybody looked
+    flap();
+    assert_eq!(asks.await.unwrap(), no(409, "stopped"));
+    some().await;
+    is(&k, false, "off", Some("first-use"));
+    assert_eq!(names(&k).len(), 1);
+
+    // pressed right after the way changed: it goes by the new one
+    k.fake
+        .script(|s| (s.never_answers, s.no_hello) = (false, Some(("home", 1))));
+    flap();
+    first(&k).await.unwrap();
+    is(&k, true, "refused", Some("home"));
+    flap();
+    until("waits", || now(&k)["why"] == "first-use").await;
+    some().await;
+    assert_eq!(names(&k).len(), 2);
+    first(&k).await.unwrap();
+    is(&k, true, "ready", None);
+    let all = names(&k);
+    assert!(all.len() == 3 && all.iter().all(|n| *n == all[0]));
+}
