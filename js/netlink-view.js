@@ -1,10 +1,16 @@
 // Draws netlink.js: the card of a network's own link, inside a dialog. Every name is a stranger's and goes in as text, with its
 // own direction. h makes an element (ui.js), so this is tested without a page.
 import { LINK_TEXT as T } from './netlink.js'
-import { secondClick } from './gate.js'
+import { secondClick, GATE_TEXT } from './gate.js'
+
+/** The line of gate.js othersSee(), with the header's own drawing. on: { glyph() -> that drawing, or null; hold(ev) }. pad: a remote is refused the press. */
+export function wayLine (h, way, on) {
+  return way && h('p', { class: 'wayline gmark', data: { icon: way.icon } }, way.icon && on.glyph?.(), h('span', {}, way.text,
+    way.hold && [' ', h('button', { class: 'link', type: 'button', data: { k: 'way-hold', pad: 'no' }, onclick: ev => { if (!secondClick(ev)) on.hold(ev) } }, GATE_TEXT.holdTo)]))
+}
 
 /**
- * on: { act(id), into(folder), more(), pick(file, on), look(words) }. words: what stands in the field now, kept over a redraw.
+ * on: { act(id), into(folder), more(), pick(file, on), look(words), glyph(), hold(ev) }. words: what stands in the field now, kept over a redraw.
  * The card's presses are the owner's own, so a remote is refused them (pad: 'no'); it may put the card away.
  */
 export function netCardView (h, on) {
@@ -23,6 +29,7 @@ export function netCardView (h, on) {
         h('span', { class: 'small' }, f.size)))),
       m.more && h('p', { class: 'quietline' }, button('nl-more', T.more, () => on.more(), 'link')),
       field && h('p', { class: 'nl-look' }, field, button('nl-look', T.elsewhere, () => on.look(field.value), 'btn sm sec')),
+      wayLine(h, m.way, on),
       h('div', { class: 'foot wraps' }, button('nl-cancel', m.acts[0].label, () => on.act('cancel'), 'btn sm sec', { k: 'nl-cancel' }),
         h('span', { class: 'acts' }, m.acts.slice(1).map(a => h('button', { class: 'btn sm' + (a.main ? '' : ' sec'), type: 'button', data: { k: 'nl-' + a.id, pad: 'no', act: a.id }, onclick: once(() => on.act(a.id)) }, a.label))))
     ].flat(Infinity).filter(Boolean)

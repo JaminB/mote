@@ -94,8 +94,8 @@ const playable = f => ['audio', 'video'].includes(kindOf(f.name))
 
 /**
  * deps: connected() -> is a bridge here; info(), read(link), browse(body), items(body): the bridge's answers; facts() ->
- * { drivers, states } (app.js netFacts); own() -> is this the bridge's own computer (null: not said yet); address() -> whose
- * address the network sees; named(id) -> a plugin that is on names it, and it can be searched; choose(again) -> true when how
+ * { drivers, states } (app.js netFacts); own() -> is this the bridge's own computer (null: not said yet); way() -> gate.js
+ * othersSee(), what they see of the address; named(id) -> a plugin that is on names it, and it can be searched; choose(again) -> true when how
  * torrents connect has to be chosen first; pressed(): a press went out; take(item); play(h, i); say(text); changed();
  * elsewhere(words); closed(): the card is done.
  */
@@ -235,7 +235,7 @@ export function createNetCard (deps) {
     if (!S || S.hidden) return null
     const { info, facts, problem, list } = S
     const own = deps.own()
-    const m = { title: info?.name || T.title, lines: [], busy: S.busy ? T[S.busy] : null, problem: problem?.text || null, files: null, folders: [], more: false, elsewhere: null, acts: [] }
+    const m = { title: info?.name || T.title, lines: [], busy: S.busy ? T[S.busy] : null, problem: problem?.text || null, files: null, folders: [], more: false, elsewhere: null, way: null, acts: [] }
     const act = (id, label, main) => m.acts.push({ id, label, main: !!main })
     act('cancel', problem && !problem.retry && !list ? T.close : T.cancel)
     if (!info) {
@@ -247,9 +247,10 @@ export function createNetCard (deps) {
     m.lines.push(what ? `A file on ${name}.` : `A ${info.folder ? 'folder' : 'file'} of ${quoted(info.from)} on ${name}.`)
     if (what) { m.problem = T.kind; m.acts[0].label = T.close; return m }
     if (own === false) { m.problem = T.there; m.acts[0].label = T.close; return m }
+    m.way = deps.way() // the address they see, said above the buttons and nowhere else on the card
     if (!list) {
       const whom = facts.sources === 'persons' ? 'that person' : 'that server'
-      m.lines.push(`Opening it connects to ${whom}, who sees ${deps.address()}; they and ${name} see your name there.${facts.makesName && !S.account ? T.makes : ''}`)
+      m.lines.push(`Opening it connects to ${whom}; they and ${name} see your name there.${facts.makesName && !S.account ? T.makes : ''}`)
       if (own !== true) m.busy = T.reading
       else if (!problem || problem.retry) act('open', problem ? T.again : T.open, true)
     } else {

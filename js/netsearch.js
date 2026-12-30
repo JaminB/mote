@@ -36,7 +36,7 @@ export const FIND_TEXT = {
   off: 'turn off',
   searchOne: name => `search ${name}`,
   from: (name, kinds, persons) => `from ${name}${persons ? ` · people who share ${kinds} from their own computers` : ''}`,
-  made: (name, address) => `Mote asks there as ${name}. They see that name, ${address} and what you search.`,
+  made: name => `Mote asks there as ${name}. They see that name and what you search.`,
   lateWord: 'not yet',
   notConnectedWord: 'not connected',
   notConnected: name => `${name} did not connect, so nothing was searched there. Search again.`,
@@ -107,7 +107,7 @@ function searchLine (n, e, stopped) {
  * changed(): draw again; take(item): into the library; play(hash, idx); say(text). For a network where Mote makes the name at
  * the first search (facts.makesName): own() -> is this the bridge's own computer (null: not known); waiting() -> 'choose' (how
  * torrents connect is not chosen) | 'starting' (no way out yet) | null; choose(): opens that choice; account(id) ->
- * { kind, user } | null; told: { count(), add() }; address() -> whose address the network sees, in words.
+ * { kind, user } | null; told: { count(), add() }; way() -> gate.js othersSee(), what they see of the address.
  */
 export function createNetSearch (deps) {
   let turn = 0 // another bridge: what was asked of the one before is dropped
@@ -387,7 +387,7 @@ export function createNetSearch (deps) {
       out.about = T.from(def.name, def.facts.kinds.map(k => KINDS_SAID[k]).join(' and '), def.facts.sources === 'persons')
       if (all.length === 1) out.search = T.searchOne(def.name)
       const a = deps.account?.(def.id)
-      if (R?.rows.has(def.id) && a?.kind === 'kept' && a.user && deps.told.count() <= TOLD) out.told = { id: def.id, text: T.made(a.user, deps.address()) }
+      if (R?.rows.has(def.id) && a?.kind === 'kept' && a.user && deps.told.count() <= TOLD) out.told = { id: def.id, text: T.made(a.user), way: deps.way() }
     }
     if (!R) return out
     const { albums = [], songs = [] } = R.groups || {}

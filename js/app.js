@@ -46,7 +46,7 @@ import { driversOf, statesOf, lastOf, leftWith, leftAt, isNamed, storedNow, name
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { markDraw, marking, factsNamed, hashesOf, markNode } from './marks.js'
 import { createNetCard, noLinkWords, LINK_TEXT as NL_TEXT } from './netlink.js'
-import { netCardView } from './netlink-view.js'
+import { netCardView, wayLine } from './netlink-view.js'
 import { createNetSearch, FIND_TEXT, begunOnMusic, sentFromMusic } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
@@ -122,7 +122,7 @@ import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNamePro
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, doneBut, unreached, gateKey, stillSaid, whyWords } from './gate.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, doneBut, unreached, gateKey, stillSaid, whyWords, othersSee } from './gate.js'
 import { PROTECT_TEXT, choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, shownLately, atMost, HINT_MS, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
@@ -2954,10 +2954,13 @@ const openMark = () => gateSheet(() => markOf(gateHere()), close => {
   return [sheetHead(mark.word), h('p', { role: 'status' }, mark.text), mark.acts.some(a => a.id === 'off') && h('p', { class: 'small' }, offWords(gateHere())),
     h('div', { class: 'foot wraps' }, h('a', { class: 'link', href: href.network(), data: { k: 'gate-settings' }, onclick: ev => { ev.preventDefault(); close(); gateAct('more') } }, 'network settings'), h('span', { class: 'acts' }, sheetClose(close), gateButtons(mark.acts, 'sheet')))]
 })
+const WAY = { said: '' }
 function drawGate () {
   if (!gateHere()?.trying) GT.calledOff = false
   header({ gate: markOf(gateHere()) }); GT.sheet?.()
   choiceMoved(); drawNets()
+  const way = JSON.stringify(othersSee(gateHere()))
+  if (way !== WAY.said) { WAY.said = way; drawFinds() } // the line about what others see follows the way
   drawGateNote(); drawNow()
   const was = document.getElementById('gate-group'); const now = pageRoute().view === 'network' && gateGroup()
   if (was && now) {
@@ -9425,7 +9428,7 @@ const FIND = createNetSearch({
   choose: () => openHow(),
   account: id => NS.states?.find(s => s.id === id)?.account || null,
   told: { count: () => netTold(), add: () => { try { localStorage.setItem(TOLD_KEY, String(netTold() + 1)) } catch { /* no storage: the line shows again */ } } },
-  address: () => ({ proxy: 'your proxy’s address', vpn: 'your VPN’s address' })[gateHere()?.way] || 'this computer’s address'
+  way: () => othersSee(gateHere())
 })
 const TOLD_KEY = 'mote.netmade' // how often the line about the made name was up
 const netTold = () => { try { return Number(localStorage.getItem(TOLD_KEY)) || 0 } catch { return 0 } }
@@ -9441,6 +9444,8 @@ const FINDS = netViews(h, {
   get about () { return docsHref('bridge', 'on-without-a-sign-in') },
   off: id => netDo(id, 'off', () => engine.networks.off(id)),
   back: () => history.back(),
+  glyph: () => wayGlyph(),
+  hold: ev => gateAct('vpn', ev),
   get settings () { return href.mote() }
 })
 /** The section under a search, or the page of one find (n). It is there also while it shows nothing, to be filled when the bridge has answered. */
@@ -9708,7 +9713,7 @@ const NETCARD = createNetCard({
   items: body => engine.networks.items(body),
   facts: netFacts,
   own: () => netAt().own,
-  address: () => ({ proxy: 'your proxy’s address', vpn: 'your VPN’s address' })[gateHere()?.way] || 'your address',
+  way: () => othersSee(gateHere()),
   named: id => isNamed(id, PL.host?.list() || []),
   choose: again => meetsChoice(again),
   pressed: () => readNetsNow(),
@@ -9731,8 +9736,12 @@ const cardDraw = netCardView(h, {
   into: folder => NETCARD.into(folder),
   more: () => NETCARD.more(),
   pick: (file, on) => NETCARD.pick(file, on),
-  look: words => NETCARD.look(words)
+  look: words => NETCARD.look(words),
+  glyph: () => wayGlyph(),
+  hold: ev => gateAct('vpn', ev)
 })
+/** The header's own drawing of a VPN or a proxy (index.html), for a line that says what others see. */
+const wayGlyph = () => $('#gate-mark .gglyph').cloneNode(true)
 /** The dialog follows the card. It waits for a dialog that is open; a plugin's own panel gives way. */
 function drawCard () {
   const m = NETCARD.model()
@@ -10096,7 +10105,13 @@ function netSignIn (id) {
   const choices = m.kinds.length > 1 && h('fieldset', { class: 'ways', 'aria-label': NETSET_TEXT.account }, m.kinds.map(k => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'net-kind', value: k.id, checked: k.id === kind || null, onchange: () => choose(k.id) }), h('span', {}, k.label, k.text && h('small', {}, k.text)))))
   // the way may change while this is open, and with it who reads the password
   const near = h('div', {}); let told = null
-  const tell = now => { const all = signInModel(now).near; if (told !== all.join('\n')) { told = all.join('\n'); near.replaceChildren(...all.map(line)) } }
+  const way = h('div', {}); let went = null
+  const tell = now => {
+    const { near: all, address } = signInModel(now)
+    if (told !== all.join('\n')) { told = all.join('\n'); near.replaceChildren(...all.map(line)) }
+    const seen = address ? othersSee(gateHere()) : null
+    if (went !== JSON.stringify(seen)) { went = JSON.stringify(seen); way.replaceChildren(...(seen ? [wayLine(h, seen, { glyph: wayGlyph, hold: ev => gateAct('vpn', ev) })] : [])) }
+  }
   tell(n)
   const press = h('button', { class: 'btn sm', type: 'button', data: { k: 'net-go' }, onclick: ev => go(ev) }, m.press)
   const say = (text, bad = false, acts = []) => {
@@ -10198,6 +10213,7 @@ function netSignIn (id) {
     m.share && h('div', { class: 'give' }, h('label', { class: 'opt', for: 'net-share' }, give, m.share.label), h('div', { id: 'net-share-n' }, sum, m.share.lines.map(line), line(m.share.right)), fold(m.share.more)),
     near, m.nothing && line(m.nothing),
     m.more && fold(m.more, its),
+    way,
     h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), press)))
   draw()
   const close = netSheetOpen(id, box, { login: !!kind, follow, closed: () => { open = false; pass.value = '' } })

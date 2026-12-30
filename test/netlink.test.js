@@ -26,7 +26,7 @@ function card ({ drivers = [EXAMPLE, SHELF], speaks = ['example', 'shelf'], over
     items: net.networks.items,
     facts: async () => ({ drivers: drivers.map(factsOf), states: net.net().networks.map(n => ({ id: n.id, account: !!n.account })) }),
     own: () => true,
-    address: () => 'your address',
+    way: () => ({ text: 'way words', icon: '', hold: false }),
     named: () => false,
     choose: () => false,
     pressed: () => did.pressed++,
@@ -84,7 +84,8 @@ describe('the card', () => {
     expect(asked()).toEqual([]); expect(net.log.map(l => l.path)).toEqual(['/net/link'])
     const m = c.model()
     expect(m.title).toBe('02 Second Example.flac')
-    expect(m.lines).toEqual(['A file of “example-person” on Example.', 'Opening it connects to that person, who sees your address; they and Example see your name there.'])
+    expect(m.lines).toEqual(['A file of “example-person” on Example.', 'Opening it connects to that person; they and Example see your name there.'])
+    expect(m.way.text).toBe('way words')
     expect(acts(c)).toEqual(['cancel', 'open'])
     c.poke(); await sleep()
     expect(asked()).toEqual([])
