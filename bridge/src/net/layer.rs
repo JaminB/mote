@@ -19,7 +19,7 @@ use crate::egress::clock;
 use crate::egress::{Gate, Never, Purpose};
 use crate::log;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -337,9 +337,6 @@ impl Default for Live {
 }
 
 impl Live {
-    pub(super) fn read_or_fetched(&self) -> bool {
-        !self.reads.is_empty() || !self.jobs.is_empty()
-    }
     pub(super) fn played(&self) -> bool {
         self.reads.values().any(|r| r.2)
     }
@@ -699,6 +696,7 @@ impl Net {
     fn holding_of(&self, h: &str, i: &Item) -> Option<Holding> {
         let one = |(n, f): (usize, &item::File)| Its {
             name: f.name.clone(),
+            called: f.called(),
             length: f.length,
             at: match &f.kept {
                 Some(k) => crate::paths::join_inside(&self.places.keep, k),
@@ -707,7 +705,8 @@ impl Net {
             asked: false,
             untold: false,
         };
-        let any = i.files.iter().any(|f| super::facts::music(&f.name));
+        // another copy may make music of an audiobook's ending, and what is left out before is out then
+        let any = i.files.iter().any(|f| sound(&f.name));
         any.then(|| Holding {
             h: h.into(),
             from: From::Net(i.net.clone(), i.source.clone(), i.folder.clone()),
@@ -715,6 +714,20 @@ impl Net {
             tracker: false,
             files: i.files.iter().enumerate().map(one).collect(),
         })
+    }
+
+    /// What the sources of an item and of its other copies are called, their folders and the files there: no names for others.
+    pub fn named_there(&self, h: &str) -> BTreeSet<String> {
+        let st = self.st();
+        let item = st.items.get(h);
+        let one = |x: &Item| {
+            let first = [x.source.clone(), x.folder.clone()];
+            let now = (0..x.files.len()).filter_map(|i| x.remote(i));
+            let now = now.flat_map(|r| [r.source, r.folder, r.name]);
+            let names = x.files.iter().map(|f| f.name.clone());
+            first.into_iter().chain(names).chain(now).collect()
+        };
+        item.map(one).unwrap_or_default()
     }
 
     /// An item with songs, as sharing sees it.
@@ -1826,7 +1839,8 @@ impl Net {
         let gate = self.ready(n)?;
         // one that is here already needs no question to its source
         if folder.is_none() {
-            if let Some((h, i)) = self.have_item(n, &source, &dir, &picked) {
+            let here = self.have_item(n, &source, &dir, &picked);
+            if let Some((h, i)) = here.filter(|x| self.used(&mut self.st(), &x.0)) {
                 return Ok((h, i, false));
             }
         }
@@ -1866,8 +1880,8 @@ impl Net {
         }) {
             all = picked.clone();
         }
-        if let Some(x) = self.have_item(n, &source, &dir, &all) {
-            let (h, _) = x;
+        let here = self.have_item(n, &source, &dir, &all);
+        if let Some((h, _)) = here.filter(|x| self.used(&mut self.st(), &x.0)) {
             let i = self.numbers(&h, &picked).ok_or(unknown)?;
             return Ok((h, i, false));
         }
@@ -1928,6 +1942,15 @@ impl Net {
             .find_map(|h| self.numbers(&h, files).map(|i| (h, i)))
     }
 
+    /// Somebody asks for an item that is here: from now on it is not one that only the bridge has touched. `false`: it is not here.
+    fn used(&self, st: &mut State, h: &str) -> bool {
+        let here = st.items.contains_key(h);
+        if here {
+            st.live.entry((h.into(), 0)).or_default();
+        }
+        here
+    }
+
     /// `of`: the network, and the sign-in it was asked under. After that nothing new is stored.
     /// -> was it put there now?
     fn put(&self, h: &str, item: Item, of: (usize, &NetGate)) -> Result<bool, No> {
@@ -1937,8 +1960,8 @@ impl Net {
     fn put_now(&self, h: &str, item: Item, (n, gate): (usize, &NetGate)) -> Result<bool, No> {
         let _one = self.save_lock(h);
         {
-            let st = self.st();
-            if st.items.contains_key(h) {
+            let mut st = self.st();
+            if self.used(&mut st, h) {
                 return Ok(false);
             }
             self.still(&st, n, gate)?;
@@ -2274,7 +2297,11 @@ impl Net {
                 let Some(f) = items.get_mut(h).and_then(|x| x.files.get_mut(i)) else {
                     continue;
                 };
-                let l = live.entry((h.to_string(), i)).or_default();
+                let key = (h.to_string(), i);
+                if held && f.mode == Mode::Stream && !live.contains_key(&key) {
+                    continue;
+                }
+                let l = live.entry(key).or_default();
                 let fetched = f.mode != Mode::Stream || !l.jobs.is_empty() || !l.reads.is_empty();
                 if f.full() || (held && !fetched) {
                     continue;
@@ -2401,15 +2428,24 @@ impl Net {
 
     /// `kept`: whether kept files are deleted; must be said when there are any.
     pub fn forget(&self, h: &str, kept: Option<bool>) -> Result<(), No> {
-        on_disk(|| self.forget_now(h, kept))
+        on_disk(|| self.forget_now(h, kept, |_| true))
     }
 
-    fn forget_now(&self, h: &str, kept: Option<bool>) -> Result<(), No> {
+    /// `may`: does it go? Asked under the lock under which it goes.
+    pub(super) fn forget_now(
+        &self,
+        h: &str,
+        kept: Option<bool>,
+        may: impl FnOnce(&State) -> bool,
+    ) -> Result<(), No> {
         // held to the end: the same item made anew waits until the old one's folder is gone
         let _one = self.save_lock(h);
         let files: Vec<PathBuf> = {
             let mut st = self.st();
             let item = st.items.get(h).ok_or(No::new(404, "unknown"))?;
+            if !may(&st) {
+                return Err(No::new(409, "changed"));
+            }
             let files: Vec<_> = item.files.iter().filter_map(|f| f.kept.clone()).collect();
             if !files.is_empty() && kept.is_none() {
                 return Err(No::new(

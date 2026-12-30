@@ -283,9 +283,9 @@ fn others(all: &[String]) -> usize {
     all.iter().enumerate().filter(is).count()
 }
 
-/// Do the folders say that it is another recording? Such a word counts as said only in a folder, or a part of its name, that is the
+/// Do the folders or the guests say that it is another recording? Such a word counts as said only in a folder, or a part of its name, that is the
 /// title, the artist or the album: a song named "Live Forever" says nothing of a folder "Live in Example Town". And an album with such a
-/// word must be there. The file's own name has no word beside those (`named`).
+/// word must be there. The file's own name is made of nothing but these three (`named`), but for what stands among its guests.
 fn another(w: &Want, folders: &[String], stem: &str) -> bool {
     let album = w.album.as_deref().map(words).unwrap_or_default();
     let told = [title(&w.title), words(&w.artist), album.clone()];
@@ -307,18 +307,21 @@ fn another(w: &Want, folders: &[String], stem: &str) -> bool {
         let said = |p: &[String]| told.iter().any(|t| is(p, t));
         // over the words as they stand, also those of the guests
         let had = others(&words(name));
-        if folder && had > 0 && !said(&whole) {
-            let loose = all.iter().any(|p| others(p) > 0 && !said(p));
-            if loose || all.iter().map(|p| others(p)).sum::<usize>() != had {
-                return true;
-            }
+        let lost = all.iter().map(|p| others(p)).sum::<usize>() != had;
+        let loose = || all.iter().any(|p| others(p) > 0 && !said(p));
+        let other = match folder {
+            true => !said(&whole) && (lost || loose()),
+            false => lost,
+        };
+        if had > 0 && other {
+            return true;
         }
     }
     !seen
 }
 
 /// Is the name made of the title, and beside it of nothing but the artist, the album and a number before it? One behind it is the
-/// song's ("First Song - 2").
+/// song's ("First Song - 2"). Guests, and what is said of the file, are not looked at here: see `another`.
 fn named(w: &Want, stem: &str) -> bool {
     let all: Vec<Vec<String>> = parts(stem).into_iter().map(bare).collect();
     let (title, artist) = (title(&w.title), words(&w.artist));
@@ -589,6 +592,42 @@ mod tests {
             ("First Song (Instrumental).flac", Some(200), None, No),
             ("First Song - Karaoke Version.mp3", Some(200), Some(320), No),
             ("First Song (Clean).mp3", Some(200), Some(320), No),
+            (
+                "First Song feat. Somebody Live.mp3",
+                Some(200),
+                Some(320),
+                No,
+            ),
+            (
+                "First Song ft. Somebody Remix.mp3",
+                Some(200),
+                Some(320),
+                No,
+            ),
+            (
+                "First Song feat. Somebody - Acoustic.mp3",
+                Some(200),
+                Some(320),
+                No,
+            ),
+            (
+                "First Song (feat. Somebody Live).mp3",
+                Some(200),
+                Some(320),
+                No,
+            ),
+            (
+                "First Song [feat. Somebody] (Remix).mp3",
+                Some(200),
+                Some(320),
+                No,
+            ),
+            (
+                "First Song feat. Somebody 8 Bit.mp3",
+                Some(200),
+                Some(320),
+                No,
+            ),
             ("First Song (8 Bit).mp3", Some(200), Some(320), No),
             ("First Song 8bit.mp3", Some(200), Some(320), No),
             ("First Song [24 bit].flac", Some(200), None, Song),
@@ -636,6 +675,9 @@ mod tests {
         let is = |w: &Want, n: &str| fits(w, &at(n), Some(200), Some(320), None);
         assert_eq!(is(&w, "First Song (Live)"), Fit::Song);
         assert_eq!(is(&w, "First Song"), Fit::No);
+        assert_eq!(is(&w, "Example Artist - First Song - Live"), Fit::Song);
+        assert_eq!(is(&w, "First Song (Live) feat. Somebody"), Fit::Song);
+        assert_eq!(is(&w, "First Song (Live) feat. Somebody Remix"), Fit::No);
         // the record it was on was a live one, and a row that does not say so may be the other recording
         let mut w = want();
         w.album = Some("Live in Example Town".into());

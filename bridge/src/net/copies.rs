@@ -7,6 +7,7 @@ use super::facts::{alike, largest, sound, Can, Kind};
 use super::handles::{random, Asker, Thing, What};
 use super::item;
 use super::layer::{fresh, on_disk, unix, Around, Live, Net, No, State};
+use super::share;
 use super::Remote;
 use crate::cache::Mode;
 use crate::log;
@@ -79,18 +80,32 @@ fn idle(f: &item::File, l: &Live) -> bool {
     !f.held && !f.full() && l.jobs.is_empty() && l.busy == 0 && l.clearing == 0
 }
 
-/// Are the bytes that are here given up? One that is only played is tried again by nobody.
+/// Did its source fail since the file was bound to it: for good, or often enough for what is here? One that waits has not failed.
 fn given_up(f: &item::File, l: &Live) -> bool {
-    f.have.sum() == 0 || f.mode == Mode::Stream || l.failed.is_some() || l.tries >= PATIENCE
+    let most = if f.have.sum() == 0 { 1 } else { PATIENCE };
+    l.failed.is_some() || l.tries >= most
+}
+
+/// Has nobody but the call that made it asked for this item? Whoever does leaves something in `live`.
+fn untouched(st: &State, h: &str) -> bool {
+    let plain = |f: &item::File| f.mode == Mode::Stream && f.want.is_none() && f.here() == 0;
+    let any = st.live.keys().any(|k| k.0 == h);
+    !any && st.items.get(h).is_some_and(|x| x.files.iter().all(plain))
+}
+
+/// While the list of what was left out makes no sense nothing is shared, and the owner is told that it is lost. Else it must be there.
+fn noted(r: share::Saved) -> Result<(), No> {
+    match r {
+        Ok(_) | Err("left-unreadable") => Ok(()),
+        Err(_) => Err(No::new(500, "not-saved")),
+    }
 }
 
 /// Is it time for another copy? Only the owner's press gave it a `want`.
 fn stuck(f: &item::File, l: &Live) -> bool {
     let theirs = !matches!(l.why, "" | "disk" | "limit" | "gate");
-    let most = if f.have.sum() == 0 { 1 } else { PATIENCE };
     let wanted = f.mode != Mode::Stream || l.played();
-    let failed = l.failed.is_some() || l.tries >= most;
-    f.want.is_some() && wanted && theirs && failed && idle(f, l)
+    f.want.is_some() && wanted && theirs && given_up(f, l) && idle(f, l)
 }
 
 impl Live {
@@ -310,7 +325,10 @@ impl Net {
                     Err(e) => e.kind() == std::io::ErrorKind::NotFound,
                     Ok(()) => true,
                 };
-            let along = self.left_out_goes_along(h, i, (&old.0, &old.1), (facts.id, &to));
+            let along = match gone {
+                true => self.left_out_goes_along(h, i, facts.id, &to),
+                false => Ok(()),
+            };
             let mut st = self.st();
             let State { items, live, .. } = &mut *st;
             let l = live.get_mut(&key).filter(|l| l.copy == mark);
@@ -337,17 +355,23 @@ impl Net {
         Ok(())
     }
 
-    /// The one place for it: a file, or an artist, that the owner left out of sharing under the old copy's names must stay left out
-    /// under the new one's. Nothing is shared yet; with `share.rs` (#403) it is done here, before the file is bound and before anything
-    /// of the new copy is asked for. `Err`: it could not be written down, and the file stays with the old copy.
-    fn left_out_goes_along(
-        &self,
-        _h: &str,
-        _i: usize,
-        _old: (&str, &Remote),
-        _new: (&str, &Remote),
-    ) -> Result<(), No> {
-        Ok(())
+    /// What the owner left out of sharing stays out where the file goes on: its own mark is by its first name and stays, and here the
+    /// new copy's place gets one. `Err`: it could not be noted, and the file stays with the old copy.
+    fn left_out_goes_along(&self, h: &str, i: usize, net: &str, to: &Remote) -> Result<(), No> {
+        let Some(t) = self.holding(h) else {
+            return Ok(());
+        };
+        let from = share::From::Net(net.into(), to.source.clone(), to.folder.clone());
+        let its = share::Its {
+            name: to.name.clone(),
+            ..t.files[i].clone()
+        };
+        let to = share::Holding {
+            from,
+            files: vec![its],
+            ..t.clone()
+        };
+        noted(self.share.leave_along(&t, i as u32, &to))
     }
 
     /// The files that go on from elsewhere, and what was looked for and found: the last ones, for `_dl`. They name nobody.
@@ -403,13 +427,13 @@ impl Net {
             })
         };
         let list = || {
-            // paused, on its way just now, or here and not yet looked at: later
+            // paused, on its way, not failed yet, or here and not yet looked at: later
             let free = |l: &Looking| {
                 l.of.as_ref().is_none_or(|k| {
                     let f = st.items.get(&k.0).and_then(|x| x.files.get(k.1));
                     f.is_some_and(|f| {
                         let l = st.live.get(k);
-                        !f.held && !f.full() && l.is_none_or(|l| idle(f, l) && given_up(f, l))
+                        !f.held && !f.full() && l.is_some_and(|l| idle(f, l) && given_up(f, l))
                     })
                 })
             };
@@ -603,22 +627,28 @@ impl Net {
         let (h, i, new) = made?;
         let i = *i.first().ok_or(No::new(404, "unknown"))?;
         let key = (h.clone(), i);
-        let done = {
-            let mut st = self.st();
+        // does it still go? And has nobody asked for this file before?
+        let goes = |st: &State| {
+            let x = st.items.get(&h)?;
+            let f = x.files.get(i)?;
             // the owner may have bound it to something else since
-            let is = |x: &item::Item| {
-                let copy = x.files.get(i).is_some_and(|f| f.copy.is_some());
-                !copy || x.remote(i).is_some_and(|now| same_bytes(&now, &row_of))
-            };
-            let stands = g.stands(&st) && st.items.get(&h).is_some_and(is);
-            let State {
-                nets, items, live, ..
-            } = &mut *st;
-            let f = items.get_mut(&h).and_then(|x| x.files.get_mut(i));
-            let f = f.ok_or(No::new(404, "unknown"))?;
-            let failed = live.get(&key).is_some_and(|l| l.failed.is_some());
+            let is = f.copy.is_none() || x.remote(i).is_some_and(|now| same_bytes(&now, &row_of));
+            let failed = st.live.get(&key).is_some_and(|l| l.failed.is_some());
             let goes = f.whole() || (!f.held && !failed && f.length <= limit);
-            if stands && goes {
+            let first = f.mode == Mode::Stream && f.here() == 0;
+            (g.stands(st) && is && goes).then_some(first)
+        };
+        let first = goes(&self.st());
+        let noted = match self.holding(&h).filter(|_| first == Some(true)) {
+            Some(t) => noted(on_disk(|| self.share.leave_new(&t, i as u32))),
+            None => Ok(()),
+        };
+        let done = noted.is_ok() && {
+            let mut st = self.st();
+            let goes = goes(&st).is_some();
+            let State { nets, items, .. } = &mut *st;
+            let f = items.get_mut(&h).and_then(|x| x.files.get_mut(i));
+            if let Some(f) = f.filter(|_| goes) {
                 if new && f.want.is_none() {
                     f.want = Some(g.want.clone());
                 }
@@ -633,29 +663,18 @@ impl Net {
                     }
                 }
             }
-            stands && goes
+            goes
         };
         if !done {
-            // nobody but this call has touched it yet
-            if new && self.untouched(&h) {
-                let _ = self.forget(&h, None);
+            if new {
+                // unless somebody else has touched it since
+                let _ = on_disk(|| self.forget_now(&h, None, |st| untouched(st, &h)));
             }
             return Err(No::new(409, "changed"));
         }
         self.save(&h, false);
         self.poke.notify_one();
         Ok(key)
-    }
-
-    fn untouched(&self, h: &str) -> bool {
-        let st = self.st();
-        let unread = st
-            .live
-            .iter()
-            .filter(|(k, _)| k.0 == h)
-            .all(|(_, l)| !l.read_or_fetched());
-        let plain = |f: &item::File| f.mode == Mode::Stream && f.want.is_none() && f.here() == 0;
-        unread && st.items.get(h).is_some_and(|x| x.files.iter().all(plain))
     }
 
     // ---- what the owner keeps looking for ----
@@ -671,6 +690,7 @@ impl Net {
         n: usize,
         of: Option<(String, usize)>,
         said: Option<Want>,
+        limit: u64,
     ) -> Result<Value, No> {
         if !self.finds(n) {
             return Err(No::new(400, "no-search"));
@@ -678,7 +698,24 @@ impl Net {
         if self.places.data.is_none() {
             return Err(No::new(409, "cache-off"));
         }
+        if let Some((h, i)) = &of {
+            let st = self.st();
+            let f = st.items.get(h).and_then(|x| x.files.get(*i));
+            if f.is_some_and(|f| f.mode == Mode::Stream && f.length > limit) {
+                return Err(No::new(409, "too-large"));
+            }
+        }
         let want = self.wanted(of.as_ref(), said)?;
+        // its own source is asked first: another copy is taken only once that one failed
+        if let Some((h, i)) = &of {
+            let mut st = self.st();
+            let f = st.items.get_mut(h).and_then(|x| x.files.get_mut(*i));
+            if let Some(f) = f.filter(|f| f.mode == Mode::Stream) {
+                f.mode = Mode::Warm;
+                drop(st);
+                self.save(h, false);
+            }
+        }
         let new = Looking {
             id: random(),
             want,
@@ -757,7 +794,11 @@ mod tests {
             k.beat.abort();
             let (h, _) = k.fetch(Mode::Warm).await;
             let want = json!({ "artist": "Example Artist", "title": "First", "duration": 10, "q": "full" });
-            let l = k.net.look_for(0, None, Want::parse(&want)).await.unwrap();
+            let l = k
+                .net
+                .look_for(0, None, Want::parse(&want), u64::MAX)
+                .await
+                .unwrap();
             let g = goal(&k, &l, "First");
             let r = k.net.st().items[&h].remote(0).unwrap();
             match what {
@@ -815,10 +856,61 @@ mod tests {
             async move { net.of_handles(&me, None, vec![row], (1, size)).await }
         };
         let (h, i, new) = make().await.unwrap();
-        assert!(new && k.net.untouched(&h));
+        assert!(new && untouched(&k.net.st(), &h));
+        k.net.hold_all(true);
+        assert!(untouched(&k.net.st(), &h), "nothing of it was paused");
+        // the owner opens it, only to play
         assert_eq!(make().await, Ok((h.clone(), i, false)));
-        k.net.set_mode(&h, Some(0), Mode::Warm, u64::MAX).unwrap();
-        assert!(!k.net.untouched(&h), "somebody wants it");
+        assert!(!untouched(&k.net.st(), &h));
+        let no = k.net.forget_now(&h, None, |st| untouched(st, &h));
+        assert_eq!(no.unwrap_err().1, "changed");
+        assert!(k.net.st().items.contains_key(&h));
+    }
+
+    /// A copy that was just bound and waits, and a file that is only played: neither has failed.
+    #[tokio::test]
+    async fn only_what_failed_is_given_up_for_a_song_that_is_looked_for() {
+        for (what, moves) in [
+            ("waits", false),
+            ("stream", false),
+            ("failed", true),
+            ("failed with something here", false),
+            ("failed, then bound", false),
+        ] {
+            let k = Kit::on().await;
+            k.beat.abort();
+            let (h, _) = k.fetch(Mode::Warm).await;
+            let want = json!({ "artist": "Example Artist", "title": "First", "duration": 10, "q": "full" });
+            let of = Some((h.clone(), 0));
+            let l = k.net.look_for(0, of.clone(), Want::parse(&want), u64::MAX);
+            let mut g = goal(&k, &l.await.unwrap(), "First");
+            g.of = of;
+            let mut to = k.net.st().items[&h].remote(0).unwrap();
+            (to.source, to.size) = ("example-friend".into(), 500);
+            if what == "stream" {
+                k.net.set_mode(&h, Some(0), Mode::Stream, 0).unwrap();
+            }
+            if what.starts_with("failed") {
+                let mut st = k.net.st();
+                let key = (h.clone(), 0);
+                st.live.entry(key).or_default().fail("offline", 0);
+                if what.contains("something") {
+                    st.items.get_mut(&h).unwrap().files[0].have.add(0, 100);
+                }
+            }
+            if what.ends_with("bound") {
+                to.source = "example-other".into();
+                let to = (0, to.clone());
+                k.net.bind(&h, 0, to, u64::MAX, By::Owner).unwrap();
+            }
+            to.source = "example-friend".into();
+            let r = k.net.bind(&h, 0, (0, to), u64::MAX, By::Itself(&g));
+            assert_eq!(
+                r.map_err(|e| e.1).err(),
+                (!moves).then_some("changed"),
+                "{what}"
+            );
+        }
     }
 
     /// The owner takes it off the list, or stops everything, while it is still searched for.
@@ -832,7 +924,11 @@ mod tests {
             let want =
                 json!({ "artist": "Example Artist", "title": "Song", "duration": 10, "q": "full" });
             let want = Want::parse(&want).unwrap();
-            let l = k.net.look_for(0, None, Some(want.clone())).await.unwrap();
+            let l = k
+                .net
+                .look_for(0, None, Some(want.clone()), u64::MAX)
+                .await
+                .unwrap();
             let id = l["id"].as_str().unwrap().to_string();
             let g = Goal {
                 want,

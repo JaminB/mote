@@ -68,12 +68,16 @@ fn torrent(app: &App, h: &str, e: &TorrentEntry, look: bool) -> Option<Holding> 
         false => Vec::new(),
     };
     at.resize(e.files.len(), None);
-    let one = |(i, (f, at)): (usize, (&crate::cache::FileEntry, _))| Its {
-        name: f.path.rsplit('/').next().unwrap_or("").into(),
-        length: f.length,
-        at,
-        asked: asked(app, e, &id, i as u32),
-        untold: crate::store::shared::untold(e, i as u32),
+    let one = |(i, (f, at)): (usize, (&crate::cache::FileEntry, _))| {
+        let name = f.path.rsplit('/').next().unwrap_or("");
+        Its {
+            name: name.into(),
+            called: name.into(),
+            length: f.length,
+            at,
+            asked: asked(app, e, &id, i as u32),
+            untold: crate::store::shared::untold(e, i as u32),
+        }
     };
     Some(Holding {
         h: h.into(),
@@ -170,14 +174,8 @@ async fn set_names(State(app): S, b: Bytes) -> Response {
         let all = super::share::parse_names(&o).map_err(no)?;
         let may = |h: &str| {
             if let Some(t) = app.net.holding(h) {
-                let own = match &t.from {
-                    From::Net(_, source, folder) => {
-                        let files = t.files.iter().map(|f| &f.name[..]);
-                        Called::of([&source[..], folder].into_iter().chain(files))
-                    }
-                    From::Torrent => Called::of([]),
-                };
-                return Some((t, own));
+                let own = app.net.named_there(h);
+                return Some((t, Called::of(own.iter().map(String::as_str))));
             }
             let e = app.store.entry(h)?;
             let t = torrent(&app, h, &e, false).filter(|t| !t.private)?;

@@ -1,7 +1,7 @@
 // What of the music here others may see, by which names, and what the owner left out. Only decided and listed here: nothing is sent.
 // The page says what is music; a torrent's name, a path in it and a source's folder are never one of these names.
 
-use super::facts::{ending, music};
+use super::facts::{ending, music, sound};
 use super::item::begins_right;
 use super::rules::{hidden, NAME_BYTES};
 use crate::nearby::{hex, mac, random, unhex};
@@ -475,9 +475,9 @@ impl Left {
                 }
             }
             (Some(i), true) => {
-                // one song of an album that is left out: all the others stay out
+                // one song of an album that is left out: all the others stay out, also one that another copy makes music of
                 if self.all.remove(&whole) {
-                    for o in (0..all).filter(|o| music(&t.files[*o as usize].name)) {
+                    for o in (0..all).filter(|o| sound(&t.files[*o as usize].name)) {
                         self.all.insert(of(self, o)?);
                     }
                 }
@@ -541,8 +541,10 @@ impl Left {
 /// One file as it lies here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Its {
-    /// Its own name, of which only the ending is ever seen.
+    /// Its name as it was listed first: what was left out goes by it.
     pub name: String,
+    /// The same with the ending of the copy it comes from now, of which only that is ever seen: it says what the bytes are.
+    pub called: String,
     pub length: u64,
     /// Where all of it is, when it is whole.
     pub at: Option<PathBuf>,
@@ -613,7 +615,7 @@ impl List {
         for t in things {
             let n = named.get(&t.h).filter(|_| !t.private);
             let out = left.is_some_and(|l| l.has(t, None));
-            for (i, f) in t.files.iter().enumerate().filter(|f| music(&f.1.name)) {
+            for (i, f) in t.files.iter().enumerate().filter(|f| music(&f.1.called)) {
                 let i = i as u32;
                 let song = n.and_then(|n| n.files.get(&i));
                 let artists = || n.into_iter().flat_map(|n| n.artists(i));
@@ -638,7 +640,7 @@ impl List {
                     ..is
                 };
                 if shareable(&read).is_ok() {
-                    is.fits = f.at.as_ref().is_some_and(|p| fits(p, &f.name, f.length));
+                    is.fits = f.at.as_ref().is_some_and(|p| fits(p, &f.called, f.length));
                 }
                 let state = shareable(&is);
                 let artist = artists().next();
@@ -655,7 +657,7 @@ impl List {
                     }
                     let artist = artist.filter(|_| shown);
                     let folder = format!("Music\\{}\\{album}", artist.unwrap_or(NO_ARTIST));
-                    let e = ending(&f.name);
+                    let e = ending(&f.called);
                     let title = match Some(&title[..]).filter(told).unwrap_or("") {
                         "" => format!("Track {}", i + 1),
                         t => cut(t, NAME_BYTES - AGAIN - e.len() - 1).to_string(),
@@ -1044,7 +1046,7 @@ impl Sharing {
                     }
                     continue;
                 };
-                let songs = || (0..).zip(&t.files).filter(|(_, f)| music(&f.name));
+                let songs = || (0..).zip(&t.files).filter(|(_, f)| music(&f.called));
                 let (out, stay): (Vec<u32>, Vec<u32>) =
                     songs().map(|(i, _)| i).partition(|i| lost(*i));
                 // all its songs: one entry for it
@@ -1149,7 +1151,7 @@ impl Sharing {
         };
         self.leave(|l| {
             let artist = |i: u32| l.artist(named.iter().flat_map(|n| n.artists(i)));
-            let mut songs = (0..).zip(&t.files).filter(|(_, f)| music(&f.name));
+            let mut songs = (0..).zip(&t.files).filter(|(_, f)| music(&f.called));
             // an item goes back but for the songs of such an artist, when it has others
             let out = match file {
                 Some(i) => artist(i),
@@ -1163,6 +1165,25 @@ impl Sharing {
             }
             l.change(t, file, share)
         })
+    }
+
+    /// The owner left out this file, and it goes on from `to` (one file): that place stays out too, as an item of its own.
+    pub fn leave_along(&self, t: &Holding, i: u32, to: &Holding) -> Saved {
+        self.leave(|l| match l.has(t, None) || l.has(t, Some(i)) {
+            true => l.change(to, Some(0), false),
+            false => Ok(()),
+        })
+    }
+
+    /// A song that is looked for came from somewhere, and nobody can tell by its mark whether it is one the owner left out. While
+    /// there is any such, or an album, this one stays out until the owner shares it.
+    pub fn leave_new(&self, t: &Holding, i: u32) -> Saved {
+        self.leave(
+            |l| match l.all.iter().all(|e| matches!(e, Entry::Artist(_))) {
+                true => Ok(()),
+                false => l.change(t, Some(i), false),
+            },
+        )
     }
 
     /// The same with everything by an artist, now and later. -> is it on the disk, and was it another way before?

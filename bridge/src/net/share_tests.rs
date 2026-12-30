@@ -12,6 +12,7 @@ const B: &str = "10112233445566778899aabbccddeeff00112233";
 fn song(name: &str) -> Its {
     Its {
         name: name.into(),
+        called: name.into(),
         length: 100,
         at: None,
         asked: false,
@@ -158,6 +159,59 @@ fn a_file_is_shared_only_when_everything_holds() {
         ),
     ] {
         assert_eq!(shareable(&is), Err(why));
+    }
+}
+
+/// A file that comes from another copy is judged by that one's ending, and left out by the name it was listed under.
+#[test]
+fn another_copy_is_shared_as_what_it_is() {
+    let mp3 = || b"ID3".repeat(40);
+    for (listed, now, bytes, state) in [
+        ("one.flac", "one.mp3", mp3(), Some("shared")),
+        ("one.mp3", "one.flac", flac(120, 1), Some("shared")),
+        ("one.m4b", "one.mp3", mp3(), Some("shared")),
+        ("one.flac", "one.m4b", mp3(), None),
+        // its first bytes are looked at by that ending too
+        ("one.mp3", "one.ogg", mp3(), Some("other")),
+    ] {
+        let d = folder();
+        let s = load(&d);
+        both(&s);
+        let first = Holding {
+            files: vec![song(listed), song("two.flac")],
+            ..fetched(&d, A, "x")
+        };
+        let mut bound = first.clone();
+        let at = d.join("cache").join("bound");
+        std::fs::write(&at, &bytes).unwrap();
+        bound.files[0] = Its {
+            called: now.into(),
+            length: bytes.len() as u64,
+            at: Some(at),
+            ..song(listed)
+        };
+        let is = |s: &Sharing| {
+            let v = s.list(vec![bound.clone()]).page(None, 500).unwrap();
+            let all = v["items"].as_array().unwrap().clone();
+            all.into_iter().find(|r| r["i"] == 0)
+        };
+        let r = is(&s);
+        let word = r.as_ref().map(|r| r["state"].as_str().unwrap());
+        assert_eq!(word, state, "{listed} {now}");
+        if let Some(r) = &r {
+            let ending = now.rsplit_once('.').unwrap().1;
+            assert!(r["as"].as_str().unwrap().ends_with(&format!(".{ending}")));
+        }
+        // left out before it was bound, by itself or as what stays of an album
+        s.set(&first, Some(0), false).unwrap();
+        if state == Some("shared") {
+            assert_eq!(is(&s).unwrap()["state"], "left");
+            s.set(&bound, Some(0), true).unwrap();
+            assert_eq!(is(&s).unwrap()["state"], "shared");
+            s.set(&first, None, false).unwrap();
+            s.set(&first, Some(1), true).unwrap();
+            assert_eq!(is(&s).unwrap()["state"], "left", "{listed} {now}");
+        }
     }
 }
 

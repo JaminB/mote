@@ -182,6 +182,7 @@ When a song stops because its source is gone, Mote can go on with another copy o
 - Once you asked for a song to be found again, the bridge notes its artist, title, album, length and quality beside the file, on your computer. From then on it may look for another copy by itself when the source fails, at most once an hour for a file. The network gets the artist and the title, as with a search of yours.
 - It takes a copy by itself only when it is surely the same song in the quality you asked for. When there is only a lesser one, it leaves the choice to you. The other copy is fetched from its start: parts of two people's files are never mixed.
 - You can have up to 10 songs for each network looked for once an hour, also after a restart, until they are here. The list is on your computer beside the login.
+- What you left out of sharing stays out, whichever copy it comes from. If you left out any single song or album, a song that Mote looked for and found is not shared either until you press **share again**: it cannot tell whether it is one of those.
 - Nobody is asked while torrent traffic is stopped, or while the network is off or signed out.
 - You can start this only on the computer the bridge runs on.
 

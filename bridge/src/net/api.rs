@@ -460,7 +460,7 @@ async fn look_for(
         here(own)?;
         let n = app.net.slot_of(&id).ok_or(No(404, "no-driver", None))?;
         let (of, want) = wish(&b)?;
-        app.net.look_for(n, of, want).await
+        app.net.look_for(n, of, want, app.store.limit()).await
     };
     match go.await {
         Ok(v) => Json(v).into_response(),
