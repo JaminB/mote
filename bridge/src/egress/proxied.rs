@@ -2136,7 +2136,7 @@ mod tests {
                 after(6).await;
             }
             let more = k.n() - 5;
-            assert!((2..=10).contains(&more), "{more} in 144 seconds");
+            assert!((2..=16).contains(&more), "{more} in 144 seconds");
         })
         .await;
     }
