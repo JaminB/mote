@@ -294,7 +294,7 @@ export function overview (state, has = () => false) {
   let cached = 0; let kept = 0
   for (const t of torrents) {
     const sum = torrentSummary(t)
-    const row = { hash: t.infoHash, name: t.name || t.infoHash.slice(0, 12), magnet: t.magnet || '', inLibrary: !!has(t.infoHash), net: !!t.net, lastUsed: num(t.lastUsed), sum, t }
+    const row = { hash: t.infoHash, name: t.name || t.infoHash.slice(0, 12), magnet: t.net ? '' : t.magnet || '', inLibrary: !!has(t.infoHash), net: !!t.net, lastUsed: num(t.lastUsed), sum, t }
     cached += sum.cached; kept += sum.kept
     if (sum.cached > 0 || sum.keptFiles || sum.warming) rows.push(row)
     else if (!row.inLibrary && !row.net) known.push(row)
