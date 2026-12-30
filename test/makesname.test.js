@@ -187,6 +187,30 @@ describe('the search', () => {
     y.find.search('paper'); await y.settle()
     expect(y.find.model('paper').lines).toContainEqual(expect.objectContaining({ word: FIND_TEXT.lateWord }))
   })
+  it('says stopped when the gate shuts in the middle of a first search, and the press stays', async () => {
+    const x = make()
+    x.find.model('paper'); await x.settle()
+    x.bridge.fail = { status: 409, error: 'stopped' } // the state is `first-search` again
+    x.find.want('paper'); await x.settle()
+    const m = x.find.model('paper')
+    expect(m.lines).toEqual([expect.objectContaining({ word: 'stopped', text: 'stopped words', link: true })])
+    expect([m.can, m.listening]).toEqual([true, false])
+    x.find.search('paper'); await x.settle(60000)
+    expect(x.searches()).toHaveLength(2)
+    expect([x.find.model('paper').albums.length + x.find.model('paper').songs.length, x.find.model('paper').lines]).toEqual([1, []])
+  })
+  it('leads to the sign-in where "on" gives signed out, after a record that made no sense', async () => {
+    const x = make()
+    x.bridge.turn('example', 'signed-out', { why: null }) // what the bridge answers to "on" then
+    const [n] = netsOf(plugin(), { drivers: [MADE], states: readNets(x.bridge.net()) })
+    const r = netRow(n, { own: true, gate: { way: 'direct' }, speaks: ['example'], now: 5000 })
+    expect([r.state, r.words]).toEqual(['missing', T.notSignedIn])
+    expect(r.acts[0]).toEqual({ id: 'signin', label: T.signIn })
+    expect(beginWith(n).kind).toBe('kept')
+    x.find.want('paper'); await x.settle()
+    expect(x.searches()).toEqual([])
+    expect(x.find.model('paper').lines[0]).toMatchObject({ word: 'signed out', link: true })
+  })
   it('draws the heading’s line and turns the network off from it', () => {
     const h = (tag, props, ...kids) => {
       const el = new El(tag)
