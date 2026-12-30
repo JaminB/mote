@@ -1142,6 +1142,7 @@ function header (what) {
       if (x.title != null && el.title !== x.title) el.title = x.title
       if (x.href && el.tagName === 'A' && el.getAttribute('href') !== x.href) el.setAttribute('href', x.href)
       if (x.is != null && (el.dataset.is || '') !== x.is) el.dataset.is = x.is
+      if (x.icon != null && (el.dataset.icon || '') !== x.icon) el.dataset.icon = x.icon
       if (x.live != null) el.querySelector('.dot, .mring').classList.toggle('live', x.live)
     }
   }

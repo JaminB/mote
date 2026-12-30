@@ -61,7 +61,7 @@ export function remoteMark ({ remotes = [], control = null } = {}) {
  * The mark for what the bridge holds back (gate.js markOf): it opens its sheet. Always with its word, also on a narrow
  * screen, where it stands with what comes and goes: a glyph alone would not say that nothing is fetched.
  */
-export const gateMark = mark => ({ id: 'gate-mark', shown: !!mark, text: mark?.word ?? '', title: mark?.text ?? '', is: mark?.stopped ? 'stopped' : '' })
+export const gateMark = mark => ({ id: 'gate-mark', shown: !!mark, text: mark?.word ?? '', title: mark?.text ?? '', is: mark?.stopped ? 'stopped' : '', icon: mark?.icon ?? '' })
 
 /** The mark for all networks together (netsettings.js netMarkOf): it opens its sheet. Drawn as the marks beside it: on a phone the triangle alone. */
 export const netMark = mark => ({ id: 'net-mark', shown: !!mark, text: mark?.word ?? '', title: mark?.text ?? '', is: mark?.is ?? '' })
