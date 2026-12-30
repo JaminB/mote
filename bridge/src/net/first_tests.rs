@@ -228,13 +228,16 @@ async fn an_unsure_gate_is_waited_for_and_no_longer_than_five_seconds() {
     let from = std::time::Instant::now();
     assert_eq!(first(&k).await, no(409, "starting"));
     assert!((4..9).contains(&from.elapsed().as_secs()));
-    // it opens while the search waits
+    // what comes meanwhile is said at once; a hold that was tied needs a restart to go straight out
+    let from = std::time::Instant::now();
     let (asked, _) = tokio::join!(first(&k), async {
         some().await;
-        k.gate.stop(false);
+        k.gate.stop(true);
     });
-    asked.unwrap();
-    assert_eq!(names(&k).len(), 1);
+    assert_eq!(asked, no(409, "stopped"));
+    assert!(from.elapsed().as_secs() < 4);
+    is(&k, false, "off", Some("first-search"));
+    assert!(names(&k).is_empty());
     let _ = std::fs::remove_dir_all(d);
 }
 

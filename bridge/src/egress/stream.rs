@@ -95,6 +95,14 @@ impl Gate {
         (may(who, &way).is_ok(), via)
     }
 
+    /// Why it is closed, as a word for the page.
+    pub fn why(&self) -> Option<&'static str> {
+        match self.now().way {
+            Way::Closed(why) => Some(why.word()),
+            _ => None,
+        }
+    }
+
     /// Without a hold: straight to a checked address.
     async fn dial(&self, to: &Dest, who: Purpose, never: &Never) -> Result<TcpStream, NoStream> {
         let mut last = NoStream::Refused;

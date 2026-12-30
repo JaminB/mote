@@ -26,6 +26,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+// beside this file, and a part of it: it works on what is private here
+#[path = "first.rs"]
 mod first;
 
 /// Rows of one search, of one source in it, and how many sources.

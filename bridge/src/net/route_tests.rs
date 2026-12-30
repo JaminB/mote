@@ -860,6 +860,8 @@ async fn an_account_is_set_shown_and_forgotten_on_this_computer_alone() {
 async fn a_search_makes_the_first_connection_only_when_it_says_that_it_may() {
     let mut b = Bridge::new().await;
     b.beat.abort();
+    // it holds the app until it is gone
+    let _ = (&mut b.beat).await;
     {
         let a = Arc::get_mut(&mut b.app).unwrap();
         let slot = Slot {

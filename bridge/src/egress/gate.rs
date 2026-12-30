@@ -387,14 +387,6 @@ impl Gate {
         self.0.says.borrow().clone()
     }
 
-    /// Why it is closed, as a word for the page.
-    pub fn why(&self) -> Option<&'static str> {
-        match &self.0.says.borrow().way {
-            Way::Closed(why) => Some(why.word()),
-            _ => None,
-        }
-    }
-
     pub fn closed(&self) -> bool {
         matches!(self.0.says.borrow().way, Way::Closed(_))
     }
