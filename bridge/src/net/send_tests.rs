@@ -590,6 +590,31 @@ async fn what_is_on_its_way_ends_when_it_may_not_go_on() {
     o.cut(id).await;
 }
 
+/// He does not read, so some MB wait in the system when the owner takes the song back.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_to_be_sent_is_dropped_with_the_cut() {
+    use tokio::io::AsyncReadExt;
+    let o = Out::new(&[BIG]).await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let to = crate::egress::Dest::Here(l.local_addr().unwrap());
+    let gate = super::driver::NetGate::new(o.k.gate.clone(), Default::default());
+    let link = gate.source("one", &to).await.unwrap();
+    let (mut theirs, _) = l.accept().await.unwrap();
+    let t = o.shelf().ask(he("one"), FIRST.as_bytes()).await.unwrap();
+    let out = t.send(0).await.unwrap();
+    let going = tokio::spawn(async move { out.over(link).await.map(drop) });
+    some().await;
+    some().await;
+    let t = o.all.lock().unwrap()[0].clone();
+    o.k.net.share.set(&t, Some(0), false).unwrap();
+    o.k.net.recheck(None);
+    assert!(going.await.unwrap().is_err());
+    let mut b = Vec::new();
+    // an error and no end, whatever had arrived there already
+    assert!(theirs.read_to_end(&mut b).await.is_err());
+    assert!(b.len() < BIG);
+}
+
 #[tokio::test]
 async fn nothing_goes_on_when_sharing_the_sign_in_or_the_gate_ends() {
     let o = Out::new(&[BIG, 3_000]).await;

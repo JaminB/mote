@@ -219,10 +219,11 @@ impl Its {
 
     /// Nothing of it goes out after this. `shut`: the file is closed too, whoever reads it now.
     fn cut(&self, why: Deny, shut: bool) {
-        self.says.send_replace(Stage::Over(why));
+        // first of all: whoever sends hears of `Over`, and would drop the link in a way that still sends what waits
         if let Some(l) = self.link.lock().unwrap().take() {
             l.cut();
         }
+        self.says.send_replace(Stage::Over(why));
         if shut {
             self.file.lock().unwrap().take();
         }
@@ -1290,11 +1291,15 @@ impl Outgoing {
         // cut before the link was known: asked only now
         let mut says = its.says.subscribe();
         let cut = says.wait_for(|s| matches!(s, Stage::Over(_)));
-        tokio::select! {
+        let r = tokio::select! {
             biased;
-            _ = cut => return Err(NetErr::Closed),
-            r = self.copy(&mut link) => r?,
+            _ = cut => Err(NetErr::Closed),
+            r = self.copy(&mut link) => r,
+        };
+        if r.is_err() {
+            link.cutter().cut();
         }
+        r?;
         its.link.lock().unwrap().take();
         self.place.sent();
         Ok(link)

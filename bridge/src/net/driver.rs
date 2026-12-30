@@ -416,7 +416,9 @@ struct Io {
 
 impl Io {
     fn cut(&mut self) {
-        self.stream = None;
+        if let Some(s) = self.stream.take() {
+            s.reset();
+        }
         for w in [self.reads.take(), self.writes.take()]
             .into_iter()
             .flatten()
@@ -426,7 +428,7 @@ impl Io {
     }
 }
 
-/// Cuts one link, whoever holds it.
+/// Cuts one link, whoever holds it. What waits in the system to be sent is dropped too.
 pub(super) struct Cutter(Weak<Mutex<Io>>);
 
 impl Cutter {
@@ -495,7 +497,7 @@ impl AsyncWrite for Link {
 mod tests {
     use super::*;
     use crate::settings::Settings;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
     async fn one_source_gets_two_connections_and_a_place_comes_back() {
@@ -555,5 +557,29 @@ mod tests {
         assert_eq!(g.source("two", &to).await.map(drop), Err(NetErr::Closed));
         let more = tokio::time::timeout(Duration::from_millis(200), l.accept()).await;
         assert!(more.is_err(), "nothing more goes out");
+    }
+
+    #[tokio::test]
+    async fn a_cut_drops_what_waits_to_be_sent() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = Dest::Here(l.local_addr().unwrap());
+        let g = NetGate::new(Gate::direct(&Settings::default()), Never::default());
+        for hard in [true, false] {
+            let mut a = g.source("one", &to).await.unwrap();
+            let (mut theirs, _) = l.accept().await.unwrap();
+            // until nothing more fits into the two sockets
+            let (mut sent, piece) = (0, vec![7; 1 << 16]);
+            let soon = Duration::from_millis(300);
+            while let Ok(n) = tokio::time::timeout(soon, a.write(&piece)).await {
+                sent += n.unwrap();
+            }
+            match hard {
+                true => a.cutter().cut(),
+                false => drop(a),
+            }
+            let mut b = Vec::new();
+            let r = theirs.read_to_end(&mut b).await;
+            assert_eq!((r.is_err(), b.len() < sent), (hard, hard));
+        }
     }
 }
