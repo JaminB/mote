@@ -391,11 +391,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    a view tree checked by `plugin-view.js` and drawn with Mote's own components, text as text. Every
    package passes `plugin-zip.js` / `plugin-package.js` / `plugin-manifest.js` before it is stored,
    whatever its source (zip, repository, bridge disk), and nothing is installed or updated without the
-   consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10, which `API_LEVEL` does not offer yet; it goes to 10 with the first released bridge that has the layer, that one number and the docs).
+   consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10, refused while `NETWORKS_OFFERED` in `plugin-manifest.js` is false, whatever `API_LEVEL` is; it goes to true with the first released bridge that has a driver, that one word and the docs; test/no-networks-yet.test.js).
    What a plugin does on a network goes through `plugin-networks.js` alone: each call for a declared network and use, a search
    only with typed words or after a press and then shown, a fetch only after Mote's own sheet. A plugin gets handles and cut
    paths (`forPlugin`, a list of allowed keys), never a user name, an address, the bridge's words or whether the name is a kept one.
-   Free proxies go through `plugin-proxy.js` alone (permission `proxy`, API level 11, offered with the first released bridge that has `can.test`): a test only on the bridge's own computer and the
+   Free proxies go through `plugin-proxy.js` alone (permission `proxy`, API level 11, with a bridge that has `can.test`, 0.11): a test only on the bridge's own computer and the
    first after a start only after a press, a proxy put to use only by a press in Mote's own dialog, stored as `plugin:<id>`. The plugin gets words and numbers about the addresses it named, never which proxy is in use or why none can be tried. Network access goes only to
    declared https hosts (`plugin-net.js`), without credentials or referrer; through the bridge only via
    `/fetch` with the plugin's declared `hosts` (checked on every redirect), which refuses private addresses.
