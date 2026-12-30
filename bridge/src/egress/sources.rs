@@ -372,6 +372,7 @@ const CRATES: &[&str] = &[
     "crc32fast",
     "flate2",
     "hyper-util",
+    "icu_normalizer",
     "libc",
     "librqbit",
     "miniz_oxide",

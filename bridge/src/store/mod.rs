@@ -4,9 +4,9 @@
 use crate::{
     api::now,
     cache::{
-        build_magnet, clear_file_pieces, file_ranges, load_index, pick_evictions, pinned, plan,
-        save_index, torrent_bytes, CacheItem, FileEntry, FileView, Index, Mode, Plan, TorrentEntry,
-        PAGE_TIMEOUT_SECS, READ_GRACE_SECS,
+        build_magnet, clear_file_pieces, file_ranges, load_index, magnet_told, pick_evictions,
+        pinned, plan, save_index, torrent_bytes, CacheItem, FileEntry, FileView, Index, Mode,
+        Origin, Plan, TorrentEntry, PAGE_TIMEOUT_SECS, READ_GRACE_SECS,
     },
     downloads::{self, Facts, Hold},
     paths::{join_inside, keep_rel_path, torrent_names_ok, Dirs},
@@ -40,6 +40,8 @@ pub mod preroll;
 mod retry;
 mod saves;
 mod session;
+#[cfg(feature = "networks")]
+pub mod shared;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod tracking;
@@ -227,13 +229,25 @@ pub fn parse_info(info: &[u8]) -> Result<Meta, String> {
 }
 
 /// Raw info dict and announce URLs of a .torrent file.
-fn split_torrent(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
+/// -> (info dict, its trackers, how many of them were not read)
+fn split_torrent(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>, usize), String> {
     let t = torrent_from_bytes(bytes).map_err(|e| format!("bad torrent: {e}"))?;
-    let trackers = t
-        .iter_announce()
-        .filter_map(|b| std::str::from_utf8(b.as_ref()).ok().map(str::to_string))
-        .collect();
-    Ok((t.info.raw_bytes.as_ref().to_vec(), trackers))
+    let text = |b: &[u8]| std::str::from_utf8(b).ok().map(str::to_string);
+    let all = t.iter_announce().count();
+    let trackers: Vec<String> = t.iter_announce().filter_map(|b| text(b.as_ref())).collect();
+    // beside a list this one is not read
+    let beside = t.announce.as_ref().filter(|a| !a.as_ref().is_empty());
+    let unread = beside.is_some_and(|a| !t.iter_announce().any(|b| b.as_ref() == a.as_ref()));
+    let lost = all - trackers.len() + usize::from(unread);
+    Ok((t.info.raw_bytes.as_ref().to_vec(), trackers, lost))
+}
+
+/// Are the stored trackers all of them? `over`: so many were not stored. `told`: what whoever gave them says.
+fn all_stored(over: usize, told: Option<bool>) -> Option<bool> {
+    match over {
+        0 => told,
+        _ => Some(false),
+    }
 }
 
 fn display_paths(meta: &Meta) -> Vec<String> {
@@ -572,6 +586,26 @@ impl Store {
 
     fn info_path(&self, hex: &str) -> PathBuf {
         self.dirs.data.join("torrents").join(format!("{hex}.info"))
+    }
+
+    fn less_path(&self, hex: &str) -> PathBuf {
+        self.info_path(hex).with_extension("less")
+    }
+
+    /// This torrent has, or may have, a tracker that is not on the public list (`TorrentEntry::own_tracker`). Kept beside its info dict
+    /// too, so that it is still known when the index is lost.
+    fn less(&self, hex: &str) {
+        if self.is_less(hex) {
+            return;
+        }
+        if let Err(e) = std::fs::write(self.less_path(hex), b"") {
+            elogln!("cache: {hex}: {}", crate::log::no_paths(&e.to_string()));
+        }
+    }
+
+    /// In doubt it is so.
+    fn is_less(&self, hex: &str) -> bool {
+        !matches!(self.less_path(hex).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     }
 
     /// Is the torrent's info dict on disk (one metadata call, nothing read)? A torn one is.
@@ -933,6 +967,17 @@ impl Store {
         self.kept_path(&f)
     }
 
+    #[cfg(feature = "networks")]
+    pub fn entries(&self) -> Vec<(String, TorrentEntry)> {
+        let i = self.index.lock().unwrap();
+        (i.torrents.iter().map(|(h, e)| (h.clone(), e.clone()))).collect()
+    }
+
+    #[cfg(feature = "networks")]
+    pub fn has(&self, hex: &str) -> bool {
+        self.index.lock().unwrap().torrents.contains_key(hex)
+    }
+
     pub fn entry(&self, hex: &str) -> Option<TorrentEntry> {
         self.index.lock().unwrap().torrents.get(hex).cloned()
     }
@@ -954,11 +999,14 @@ fn store_info(store: &Store, h: &str, info: &[u8], id: Id20) -> Result<(), Fail>
     Ok(())
 }
 
-/// Record a torrent (verified info dict + trackers) in the index and load it.
+/// Record a torrent (verified info dict + trackers) in the index and load it. `told`: are these all its trackers (`Origin::all`)?
+/// `again`: it was here, and its entry is lost, so nobody can tell who asked for its files.
 async fn register(
     app: &App,
     info: Vec<u8>,
     trackers: Vec<String>,
+    told: Option<bool>,
+    again: bool,
     peers: Vec<SocketAddr>,
 ) -> Result<String, Fail> {
     let meta = parse_info(&info).map_err(Fail::BadRequest)?;
@@ -971,7 +1019,8 @@ async fn register(
     let h = hex(meta.hash);
     app.store.note_private(meta.hash, meta.private);
     store_info(&app.store, &h, &info, meta.hash)?;
-    {
+    let less = app.store.is_less(&h);
+    let own = {
         let mut idx = app.store.index.lock().unwrap();
         let t = now();
         let paths = display_paths(&meta);
@@ -998,10 +1047,21 @@ async fn register(
                 added: t,
                 cached: false,
                 seen: None,
+                origin: (!again).then(Origin::default),
             });
         e.trackers = crate::trackers::merge(&e.trackers, &trackers);
+        // where the index knows of such a tracker by itself, the mark says no more
+        e.tell(if less && !e.own_tracker() {
+            Some(false)
+        } else {
+            told
+        });
         e.magnet = e.public_magnet(&h);
         e.last_used = t;
+        e.own_tracker()
+    };
+    if own {
+        app.store.less(&h);
     }
     app.store.mark_dirty();
     ensure_loaded(app, &h, false, peers).await?;
@@ -1053,8 +1113,8 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     let stop = app.stop_resolves.notified();
     tokio::pin!(stop);
     let mut resolved = false;
-    // (info dict, trackers to store, peers, the info dict parsed when an arm needed it)
-    let (info, trackers, peers, parsed) = match text {
+    // (info dict, trackers to store, whether these are all of them, peers, the info dict parsed when an arm needed it)
+    let (info, trackers, told, peers, parsed) = match text {
         Some(t) if t.starts_with("magnet:") => {
             let m = librqbit::Magnet::parse(t).map_err(|e| Fail::BadRequest(format!("{e:#}")))?;
             let id = m
@@ -1072,6 +1132,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
             // Checked before librqbit sees any of them: it announces to a magnet's trackers
             // while it fetches metadata.
             let checked = checked_trackers(app, &h, &m.trackers).await;
+            let told = all_stored(checked.over, magnet_told(t));
             let trackers = checked.keep;
             // A stored info dict that is torn is fetched from peers again (`register` rewrites it).
             let stored = app
@@ -1080,7 +1141,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                 .and_then(|_| std::fs::read(app.store.info_path(&h)).ok())
                 .filter(|info| info_usable(info, id).is_some());
             if let Some(info) = stored {
-                (info, trackers, vec![], None)
+                (info, trackers, told, vec![], None)
             } else {
                 // A background resolve (the page's peek queue) waits while a stream plays or
                 // everything is stopped; one the user asked for never does.
@@ -1118,34 +1179,28 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                     _ = &mut stop => return Err(stopped(background)),
                 };
                 resolved = true;
-                let (info, _) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
-                (info, trackers, lr.seen_peers, None)
+                let (info, ..) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
+                (info, trackers, told, lr.seen_peers, None)
             }
         }
         Some(t) if t.starts_with("http://") || t.starts_with("https://") => {
             // Downloaded under the same rules as POST /fetch (public addresses only), not by
             // librqbit's own client, then handled like uploaded bytes.
             let bytes = download_torrent(t, &app.gate).await?;
-            let (info, tr) = split_torrent(&bytes).map_err(Fail::BadRequest)?;
+            let (info, tr, lost) = split_torrent(&bytes).map_err(Fail::BadRequest)?;
             let m = parse_info(&info);
             let h = m.as_ref().map(|m| hex(m.hash)).unwrap_or_default();
-            (
-                info,
-                checked_trackers(app, &h, &tr).await.keep,
-                vec![],
-                Some(m),
-            )
+            let checked = checked_trackers(app, &h, &tr).await;
+            let told = all_stored(checked.over + lost, Some(true));
+            (info, checked.keep, told, vec![], Some(m))
         }
         _ => {
-            let (info, tr) = split_torrent(body).map_err(Fail::BadRequest)?;
+            let (info, tr, lost) = split_torrent(body).map_err(Fail::BadRequest)?;
             let m = parse_info(&info);
             let h = m.as_ref().map(|m| hex(m.hash)).unwrap_or_default();
-            (
-                info,
-                checked_trackers(app, &h, &tr).await.keep,
-                vec![],
-                Some(m),
-            )
+            let checked = checked_trackers(app, &h, &tr).await;
+            let told = all_stored(checked.over + lost, Some(true));
+            (info, checked.keep, told, vec![], Some(m))
         }
     };
     // A load that would otherwise get nothing waits for the public list
@@ -1178,7 +1233,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     }
     let a = app.clone();
     to_end(g, async move {
-        let h = register(&a, info, trackers, peers).await?;
+        let h = register(&a, info, trackers, told, false, peers).await?;
         asked::taken_over(&a, &h, None);
         let e = a
             .store
@@ -1237,6 +1292,8 @@ pub async fn add_trackers(app: &Arc<App>, body: &[u8]) -> Result<Value, Fail> {
         return Err(Fail::NotFound("unknown torrent".into()));
     }
     let checked = checked_trackers(app, &h, &m.trackers).await;
+    // more of them says nothing of the rest
+    let less = all_stored(checked.over, magnet_told(text)) == Some(false);
     with_ops(app, move |a| async move {
         let app = &*a;
         let e = {
@@ -1246,9 +1303,15 @@ pub async fn add_trackers(app: &Arc<App>, body: &[u8]) -> Result<Value, Fail> {
                 .get_mut(&h)
                 .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
             e.trackers = crate::trackers::merge(&e.trackers, &checked.keep);
+            if less {
+                e.tell(Some(false));
+            }
             e.magnet = e.public_magnet(&h);
             e.clone()
         };
+        if e.own_tracker() {
+            app.store.less(&h);
+        }
         app.store.mark_dirty();
         Ok(added_json(&h, &e))
     })
@@ -1520,6 +1583,9 @@ pub async fn set_mode(
             Mode::Stream => asked::stopped(app, hx, &idxs),
             _ => asked::taken_over(app, hx, Some(&idxs)),
         }
+        if mode == Mode::Keep {
+            asked::his(app, hx, &idxs);
+        }
         app.store.mark_dirty();
         if mode != Mode::Keep {
             app.store.cancel_copies(hx, Some(&idxs));
@@ -1627,6 +1693,7 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
 fn forget_entry(app: &App, hx: &str) -> Result<(), Fail> {
     app.store.index.lock().unwrap().torrents.remove(hx);
     let _ = std::fs::remove_file(app.store.info_path(hx));
+    let _ = std::fs::remove_file(app.store.less_path(hx));
     let id = Id20::from_str(hx).map_err(fail_internal)?;
     app.store.forget_runtime(id, Gone::Torrent);
     app.store.mark_dirty();
@@ -2310,7 +2377,7 @@ pub async fn reconcile(app: &App) -> Recheck {
         .keep;
         match info {
             Some(info) => {
-                if let Err(e) = register(app, info, trackers, vec![]).await {
+                if let Err(e) = register(app, info, trackers, None, true, vec![]).await {
                     elogln!("cache: recovering {hx}: {}", e.logged());
                 }
             }
@@ -2331,6 +2398,9 @@ pub async fn reconcile(app: &App) -> Recheck {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     for (hx, e) in entries {
+        if e.own_tracker() {
+            app.store.less(&hx);
+        }
         // A kept file the user deleted or moved: stop tracking it as kept, never re-fetch it behind their back.
         let gone: Vec<usize> = e
             .files
@@ -2421,6 +2491,32 @@ impl crate::relay_host::Holder for Lending {
     /// In the index only, and written once: a file without the mark changes nothing.
     fn lent(&self, id: Id20, files: &[usize]) {
         self.0.store.unwatch(&hex(id), files);
+    }
+}
+
+#[cfg(test)]
+mod trackers_lost {
+    #[test]
+    fn a_tracker_that_is_not_read_is_counted() {
+        let of = |head: &str| {
+            let info =
+                "4:infod6:lengthi1e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
+            let (_, t, lost) = super::split_torrent(format!("d{head}{info}e").as_bytes()).unwrap();
+            (t.len(), lost)
+        };
+        assert_eq!(of(""), (0, 0));
+        assert_eq!(of("8:announce3:a:1"), (1, 0));
+        assert_eq!(
+            of("8:announce3:a:113:announce-listll3:a:1el3:b:1ee"),
+            (2, 0)
+        );
+        assert_eq!(
+            of("8:announce3:c:113:announce-listll3:a:1ee"),
+            (1, 1),
+            "beside the list"
+        );
+        assert_eq!(super::all_stored(1, Some(true)), Some(false));
+        assert_eq!(super::all_stored(0, None), None);
     }
 }
 
