@@ -19,7 +19,7 @@ describe('buildEnv', () => {
     const long = win + String.raw`\registry\src\index`
     const short = String.raw`C:\Users\ci\CARGO~1\registry\src\index`
     const env = buildEnv('x86_64-pc-windows-msvc', { home: win, sep: '\\', registries: [long], shorts: [short] })
-    expect(env.RUSTFLAGS).toBe(`-C target-feature=+crt-static --remap-path-prefix=${long}=r --remap-path-prefix=${win}\\git\\checkouts=g`)
+    expect(env.RUSTFLAGS).toBe(`-C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib --remap-path-prefix=${long}=r --remap-path-prefix=${win}\\git\\checkouts=g`)
     expect(env.CFLAGS_x86_64_pc_windows_msvc).toBe(`-d1trimfile:${long}\\ -d1trimfile:${short}\\`)
     const same = buildEnv('x86_64-pc-windows-msvc', { home: win, sep: '\\', registries: [long], shorts: [long] })
     expect(same.CFLAGS_x86_64_pc_windows_msvc).toBe(`-d1trimfile:${long}\\`)

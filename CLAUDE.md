@@ -495,6 +495,7 @@ request shrinks the build. On a tag, over budget is a warning, and publishing ne
 Build machine paths: `scripts/bridge-paths.mjs env <target>` gives the release builds their `RUSTFLAGS` (after `cargo fetch`):
 `--remap-path-prefix` writes `r` for the registry's directory and `g` for the git checkouts, so the program names no directory of the
 machine that built it and is smaller. `RUSTFLAGS` replaces, never adds: Windows' `+crt-static` is made there too, and no build step may set its own.
+On Windows the universal C runtime is the system's (`ucrt.lib`), and the job fails when the program imports a file that is not on its list.
 aws-lc's C files need the compiler's own flag on Windows (`/d1trimfile`, undocumented, once per spelling of the directory). `check <program>`
 then fails a pull request whose program still names cargo's directory (a warning on a tag). The standard library's `/rustc/<hash>/…` stays: it is prebuilt.
 A build by hand has the whole paths; `log::src_tail` makes both read the same in `bridge.log`.

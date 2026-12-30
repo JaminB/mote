@@ -90,6 +90,24 @@ jobs:
           & $exe --version
           if ($LASTEXITCODE) { throw 'it does not start' }
 
+      # A system file of Windows may be asked for, nothing that has to be installed: no vcruntime140*.dll, no
+      # msvcp*.dll. A new name here is looked at before it is added.
+      - name: What Windows has to bring
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $want = 'advapi32 bcryptprimitives crypt32 iphlpapi kernel32 ntdll ole32 shell32 ws2_32 api-ms-win-core-synch-l1-2-0'.Split(' ')
+          $want += 'convert environment heap locale math runtime stdio string utility'.Split(' ') | ForEach-Object { "api-ms-win-crt-$_-l1-1-0" }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          $said = & $dumpbin.FullName -nologo -dependents "$env:GITHUB_WORKSPACE/${{ matrix.out }}"
+          if ($LASTEXITCODE) { throw 'dumpbin failed' }
+          $have = $said | ForEach-Object { if ($_ -match '^\s+(\S+)\.dll$') { $Matches[1].ToLower() } } | Sort-Object -Unique
+          "imports: $($have -join ' ')"
+          if ($have -notcontains 'kernel32') { throw 'the list of imports cannot be read' }
+          $new = $have | Where-Object { $want -notcontains $_ }
+          if ($new) { throw "it asks for $($new -join ', ')" }
+
       # not only that it starts: the released file itself answers, does TLS, hashes and quits (the script says what)
       - name: The program works (Windows)
         if: matrix.target == 'x86_64-pc-windows-msvc'

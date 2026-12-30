@@ -14,6 +14,10 @@ import { fileURLToPath } from 'node:url'
 
 const WINDOWS = 'x86_64-pc-windows-msvc'
 
+// No Visual C++ runtime to install (+crt-static), and the universal part of the C runtime taken from Windows, which
+// has had it since Windows 10, instead of carried: the compiler's own part stays inside the program.
+const WINDOWS_RUNTIME = ['-C target-feature=+crt-static', '-C link-arg=/NODEFAULTLIB:libucrt.lib', '-C link-arg=/DEFAULTLIB:ucrt.lib']
+
 // home: cargo's directory; registries: the directories the crates' sources are in; shorts: those by their Windows
 // short names -> { name: value } for the environment. RUSTFLAGS set here replaces any other, so all of it is here.
 export function buildEnv (target, { home, sep, registries, shorts = [] }) {
@@ -23,7 +27,7 @@ export function buildEnv (target, { home, sep, registries, shorts = [] }) {
   const win = target === WINDOWS
   const env = {
     RUSTFLAGS: [
-      ...(win ? ['-C target-feature=+crt-static'] : []), // no Visual C++ runtime to install
+      ...(win ? WINDOWS_RUNTIME : []),
       ...registries.map(d => `--remap-path-prefix=${d}=r`),
       `--remap-path-prefix=${[home, 'git', 'checkouts'].join(sep)}=g`
     ].join(' ')
