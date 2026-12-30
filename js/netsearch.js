@@ -4,6 +4,7 @@
 // with a stand-in; netsearch-view.js draws it. Every name in a row is a stranger's text.
 import { groupCopies, copyWords, formatWords, songsWords, QUALITY_WORDS } from './copies.js'
 import { appearing, firstWord, isNamed } from './networks.js'
+import { peopleOf, keyOf } from './netpicture.js'
 import { fmtBytes, fmtTime, plural } from './format.js'
 import { NETSET_TEXT } from './netsettings.js'
 
@@ -121,6 +122,8 @@ export function createNetSearch (deps) {
   const chosen = new Map() // number -> the copy.key picked by hand
   const shownAs = new Map() // number -> the copies its group was last seen with, the picked one first
   const busy = new Map() // copy.key -> { also } while it is being fetched
+  const owners = new Map() // info-hash of what was asked for from here -> whose it is, for the picture
+  let searches = 0 // tells the picture one search from the next
   const now = deps.now || Date.now
   let pending = null // words that wait for the facts, or for a sign-in that the search itself began: { q }
   let late = null // words that were not sent, for want of a way out: { q, why }
@@ -167,7 +170,7 @@ export function createNetSearch (deps) {
     typed(null)
     stop()
     known = null; asking = false; run = null; silent = null; pending = null; late = null; retried = null
-    ids.clear(); nos.clear(); chosen.clear(); shownAs.clear(); busy.clear()
+    ids.clear(); nos.clear(); chosen.clear(); shownAs.clear(); busy.clear(); owners.clear()
     deps.changed()
   }
 
@@ -323,7 +326,7 @@ export function createNetSearch (deps) {
     stop()
     if (!toldNow && ready.some(n => n.facts.makesName)) { toldNow = true; deps.told?.add() }
     chosen.clear(); shownAs.clear()
-    const R = run = { q, how, rows: new Map(ready.map(n => [n.id, []])), open: new Set(ready.map(n => n.id)), people: new Map(), lines: [], sids: new Map(), groups: null, shown: { albums: SEARCH_LIMITS.albums, songs: SEARCH_LIMITS.songs, copies: SEARCH_LIMITS.copies } }
+    const R = run = { q, how, gen: ++searches, rows: new Map(ready.map(n => [n.id, []])), open: new Set(ready.map(n => n.id)), people: new Map(), lines: [], sids: new Map(), groups: null, shown: { albums: SEARCH_LIMITS.albums, songs: SEARCH_LIMITS.songs, copies: SEARCH_LIMITS.copies } }
     deps.changed()
     for (const n of ready) one(R, n)
   }
@@ -486,6 +489,7 @@ export function createNetSearch (deps) {
     for (const files of folders.values()) {
       const item = await deps.bridge.items({ files: files.map(f => f.file), count: files.length, size: files.reduce((n, f) => n + f.size, 0), mode })
       if (mine !== turn) return null
+      owners.set(item.infoHash, keyOf(copy))
       deps.take(item)
       first ||= item
     }
@@ -505,7 +509,7 @@ export function createNetSearch (deps) {
   async function fetch (copy, mode) {
     const on = busy.get(copy.key)
     if (on) { if (mode !== on.mode) on.also = mode; return }
-    const job = { mode, also: null }
+    const job = { mode, also: null, who: keyOf(copy) }
     busy.set(copy.key, job)
     const mine = turn
     const kept = () => deps.say(`Keeping ${plural(copy.files.length, 'song')}.`)
@@ -523,7 +527,41 @@ export function createNetSearch (deps) {
     }
   }
 
+  /**
+   * What netpicture.js draws of the search for these words (none: whichever is on screen): the people who answered, never
+   * a server, and what a fetch and the uploads are told apart by. null: there is none, and nothing is drawn.
+   */
+  function picture (text) {
+    const R = run
+    if (!R || (text != null && R.q !== words(text))) return null
+    const persons = nets().filter(n => n.facts.sources === 'persons')
+    const asked = new Set(persons.filter(n => R.rows.has(n.id)).map(n => n.id))
+    if (!asked.size) return null
+    const theirs = list => (list || []).map(g => ({ ...g, copies: g.copies.filter(c => asked.has(c.net)) })).filter(g => g.copies.length)
+    const stopped = persons.every(n => n.state === 'stopped')
+    return {
+      id: R.gen,
+      list: peopleOf({ albums: theirs(R.groups?.albums), songs: theirs(R.groups?.songs) }, (g, album) => numbered(ids, groupId(g, album))),
+      count: [...asked].reduce((t, id) => t + (R.people.get(id) || 0), 0),
+      listening: [...asked].some(id => R.open.has(id)),
+      state: stopped ? 'stopped' : R.open.size || persons.some(n => n.state === 'ready') ? 'ready' : 'off',
+      shared: persons.filter(n => state(n.id)?.shares).map(n => n.id),
+      owners,
+      asked: [...busy.values()].map(j => j.who)
+    }
+  }
+  /** "show more" as often as it takes until that find is among the rows. */
+  function reveal (number) {
+    if (!run?.groups) return
+    const found = find(number, run.q)
+    if (!found) return
+    const what = found.album ? 'albums' : 'songs'
+    const at = run.groups[what].indexOf(found.x)
+    while (at >= run.shown[what]) run.shown[what] += SEARCH_LIMITS.more
+    deps.changed()
+  }
+
   /** A network's name for a row of "fetching now": only while there is more than one to tell apart. */
   const label = id => { if (!known) learn(); return several() ? netName(id) : '' }
-  return { model, page, search, typed, want, look, poke: attempt, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
+  return { model, page, picture, reveal, search, typed, want, look, poke: attempt, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
 }

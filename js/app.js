@@ -5633,7 +5633,7 @@ function makeSwarm (side = null) {
   const sampleNet = mine => {
     const now = performance.now()
     const nw = lib.get(mine.hash)?.nw
-    const d = FIND.picture?.()
+    const d = FIND.picture()
     let owner = d?.owners.get(mine.hash)
     let list = d?.list
     let id = d?.id
@@ -9658,7 +9658,7 @@ function bandFrame (t) {
 function runBand () { if (!BAND.raf && bandMoves()) BAND.raf = requestAnimationFrame(bandFrame) }
 /** The band for the words q, brought up to what is known now, or null: nothing of it is there, and nothing is asked. */
 function feedBand (q) {
-  const d = NETWORKS_OFFERED ? FIND.picture?.(q) : null
+  const d = NETWORKS_OFFERED ? FIND.picture(q) : null
   if (!d) { clearInterval(BAND.timer); BAND.timer = 0; return null }
   BAND.view ||= makeBand()
   BAND.timer ||= setInterval(askUploads, 1000)
@@ -14139,6 +14139,9 @@ function padStart (items = padItems(), content = false) {
 
 // -> true (moved or scrolled), or NOPE_EDGE when nothing lies that way (the remote only ticks).
 function padMove (dir) {
+  // on the picture of a search, left and right go from person to person; up and down leave it
+  const pic = BAND.view?.canvas
+  if (pic && document.activeElement === pic && (dir === 'left' || dir === 'right') && BAND.view.press(dir === 'left' ? 'ArrowLeft' : 'ArrowRight')) return true
   const layer = padLayer()
   const items = padItems(layer)
   const at = items.findIndex(x => x.el === document.activeElement)
