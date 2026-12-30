@@ -92,7 +92,7 @@ describe('the list', () => {
     expect(callsFor({ songs, artist: 'Unknown artist' }, false, rows)).toEqual([{ at: [A], share: false }])
   })
   it('leaving out an artist leaves out every song shown under it, also one that the bridge does not know by that name', async () => {
-    const c = build([one, two, entry(['Example Artist/Best Example (2005)/01 - Best.mp3'], { h: D, n: 'Example Artist' })]); const names = namesOf(c)
+    const c = build([one, two, entry(['Example Artist/Best Example (2005)/01 - Best.mp3'], { h: D, n: 'Example Artist' })]); const names = namesOf(c); expect(names.get(D).artist).toBe('Example Artist')
     const b = createNetworkBridge(); await b.networks.names(Object.fromEntries(names)); b.names[D] = { ...b.names[D], artist: null } // whoever told it
     b.shared = [row(A, 0), row(A, 1, 'untold'), row(D, 0)]; names.set(D, b.names[D])
     const [a] = shareList(c, b.shared).artists; const songs = a.albums.flatMap(x => x.songs); expect(songs).toHaveLength(3)

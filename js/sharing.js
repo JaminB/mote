@@ -76,7 +76,7 @@ export function namesOf (cat) {
         title: [no, [who, title].filter(Boolean).join(' - ')].filter(Boolean).join(' ') || `Song ${i + 1}`,
         album: ok(al.title),
         year: al.year >= 1000 && al.year <= 9999 ? +al.year : null,
-        artist: al.artist === UNKNOWN_ARTIST ? null : ok(al.artist)
+        artist: al.artist === UNKNOWN_ARTIST ? null : al.artist // also when a torrent is named like it: leaving out goes by this name
       }
     })
     if (!sound) continue
