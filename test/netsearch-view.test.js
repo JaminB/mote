@@ -28,8 +28,10 @@ describe('the section', () => {
   it('has a mark for where each find came from, and none without', () => {
     const marked = netViews(h, { mark: net => new El('span', {}, [net]), href: () => '#' })
     const m = model({ albums: [card(1, { copy: { net: 'a1' } })] })
-    expect(box(marked.section(m)).querySelector('.srccol').textContent).toBe('a1')
-    expect(box(views.section(m)).querySelector('.srccol')).toBeNull()
+    const el = box(marked.section(m))
+    expect(el.querySelector('.nline').textContent).toBe('line · a1 · 1 other copy') // in the words, after whose it is
+    expect(el.querySelector('.ract span')).toBeNull() // and not among the buttons
+    expect(box(views.section(m)).querySelector('.nline')).toBeNull()
   })
   it('has the albums and songs as rows, with a name as text', () => {
     const el = box(views.section(model({ albums: [card(1)], songs: [card(2, { sub: '', others: '' })], moreAlbums: 3, foot: 'foot' })))

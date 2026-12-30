@@ -26,14 +26,20 @@ export function netViews (h, on) {
       button(`${k}:keep:${no}`, T.keep, () => on.fetch(copy, 'keep'), 'btn sm sec', `${T.keep}: ${named}`)
     ]
   }
-  const from = net => { const m = on.mark?.(net); return m && h('span', { class: 'srccol' }, m) }
+  // the words about the copy, and after whose it is the mark of its network: in the line, so it is no third button beside them
+  const lineOf = (c, like) => {
+    const mark = on.mark?.(c.copy.net)
+    const words = [like?.(c), c.line].filter(Boolean).join(' · ')
+    if (!mark) return h('div', { class: 'rs', dir: 'auto' }, [words, c.others].filter(Boolean).join(' · '))
+    return h('div', { class: 'rs nline', dir: 'auto' }, words, words && ' · ', mark, c.others && ' · ' + c.others)
+  }
   const row = (c, like) => h('div', { class: 'row nrow' },
     h('div', { class: 'ficon audio', 'aria-hidden': 'true' }),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', dir: 'auto', href: on.href(c.id), data: { k: `n${c.id}` } }, c.title),
       c.sub && h('div', { class: 'rs', dir: 'auto' }, c.sub),
-      h('div', { class: 'rs', dir: 'auto' }, [like?.(c), c.line, c.others].filter(Boolean).join(' · '))),
-    h('div', { class: 'ract' }, from(c.copy.net), playKeep(`n${c.id}`, c)))
+      lineOf(c, like)),
+    h('div', { class: 'ract' }, playKeep(`n${c.id}`, c)))
   const words = () => h('details', { class: 'nwords' }, h('summary', { data: { k: 'nwords' } }, T.words),
     h('dl', {}, MEANINGS.map(([word, text]) => [h('dt', {}, word), h('dd', {}, text)])))
   const state = l => h('p', { class: 'quietline nstate', dir: 'auto' }, l.word && h('b', {}, l.word + ' '), l.text,
