@@ -86,8 +86,9 @@ pub struct First {
 
 /// May a VPN be chosen? One for each system, since each ties its sockets in its own way: it is turned on once this was
 /// tried by hand with a real VPN there, and says nothing of the others. Until then a record that holds to one, as a
-/// test build may have left it, stays closed.
-pub const HOLD_WINDOWS: bool = false;
+/// test build may have left it, stays closed. Windows: with one VPN program over OpenVPN; docs/bridge.md says what was
+/// not tried.
+pub const HOLD_WINDOWS: bool = true;
 pub const HOLD_LINUX: bool = false;
 pub const HOLD_MACOS: bool = false;
 
@@ -433,9 +434,9 @@ pub mod tests {
             assert_eq!(can["vpn"], here, "{windows} {linux} {macos}");
             assert_eq!(can["why"].is_null(), here);
         }
-        // none was tried with a real VPN yet
+        // tried with a real VPN on Windows only
         let all = [HOLD_WINDOWS, HOLD_LINUX, HOLD_MACOS];
-        assert_eq!((all, HOLD), ([false; 3], false));
+        assert_eq!((all, HOLD), ([true, false, false], cfg!(windows)));
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
