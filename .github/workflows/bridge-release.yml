@@ -134,7 +134,10 @@ jobs:
           lipo -info mote-bridge
           ./mote-bridge --version
           # one plain entry and nothing else: the bridge's self-update unpacks exactly that (update.rs)
-          tar --format ustar --no-mac-metadata --no-xattrs -czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+          tar --format ustar --no-mac-metadata --no-xattrs -cf "$GITHUB_WORKSPACE/mote-bridge-macos.tar" mote-bridge
+          # the same gzip, compressed harder: every bridge and every tar reads it
+          brew install -q zopfli
+          zopfli "$GITHUB_WORKSPACE/mote-bridge-macos.tar"
 
       - name: The program works (macOS, both halves)
         if: matrix.target == 'universal-apple-darwin'
@@ -152,13 +155,15 @@ jobs:
         if: endsWith(matrix.target, '-linux-musl')
         env:
           RUSTC_BOOTSTRAP: '1'
+          OUT: ${{ matrix.out }}
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q musl-tools lld
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools lld zopfli
           cargo build --release --locked --target ${{ matrix.target }} -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size
           cp target/${{ matrix.target }}/release/mote-bridge .
           file mote-bridge
           ./mote-bridge --version
-          tar --format=ustar -czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+          tar --format=ustar -cf "$GITHUB_WORKSPACE/${OUT%.gz}" mote-bridge
+          zopfli "$GITHUB_WORKSPACE/${OUT%.gz}"
 
       - name: The program works (Linux)
         if: endsWith(matrix.target, '-linux-musl')
@@ -171,6 +176,7 @@ jobs:
           # would panic. Unwinding keeps that to the one failed tracker request instead of the process.
           CARGO_PROFILE_RELEASE_PANIC: unwind
           RUSTC_BOOTSTRAP: '1'
+          OUT: ${{ matrix.out }}
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           # for this machine, not the phone: without the program's flags
@@ -178,7 +184,9 @@ jobs:
           cargo ndk --target arm64-v8a --platform 24 build --release --locked -Zbuild-std=std,panic_unwind,panic_abort -Zbuild-std-features=optimize_for_size,panic-unwind
           cp target/${{ matrix.target }}/release/mote-bridge .
           file mote-bridge
-          tar --format=ustar -czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+          tar --format=ustar -cf "$GITHUB_WORKSPACE/${OUT%.gz}" mote-bridge
+          sudo apt-get update -q && sudo apt-get install -y -q zopfli
+          zopfli "$GITHUB_WORKSPACE/${OUT%.gz}"
 
       - name: The program works (Android)
         if: matrix.target == 'aarch64-linux-android'
@@ -203,6 +211,46 @@ jobs:
           path: ${{ matrix.out }}
           if-no-files-found: error
           retention-days: 7
+
+  # Each archive as built: tar takes out one file, mote-bridge, and the self-update (update.rs, `unpack`) gets the same
+  # bytes from it. An installed bridge that could not read an archive could never update again.
+  archives:
+    name: The archives unpack
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bridge
+          key: archives
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mote-bridge-*.tar.gz
+          path: check
+          merge-multiple: true
+      - name: With tar
+        run: |
+          [ "$(ls check/*.tar.gz | wc -l)" = 4 ]
+          for f in check/*.tar.gz; do
+            mkdir one
+            tar xzf "$f" -C one
+            [ "$(ls -A one)" = mote-bridge ]
+            mv one/mote-bridge "$f.prog"
+            rmdir one
+          done
+      - name: With the bridge's own unpack
+        working-directory: bridge
+        run: |
+          MOTE_ARCHIVES="$GITHUB_WORKSPACE/check" cargo test --locked unpack_the_built_archives -- --ignored | tee "$RUNNER_TEMP/unpack.log"
+          grep -q '1 passed' "$RUNNER_TEMP/unpack.log"
 
   # The unit tests once more, built as a release is (LTO, size optimised), with the debug assertions kept: a
   # build without them would install itself and write start-at-login entries while testing (install.rs).
@@ -320,7 +368,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/bridge-v')
-    needs: [build, defender]
+    needs: [build, defender, archives]
     runs-on: ubuntu-latest
     # holds MOTE_RELEASE_KEY; restricted to bridge-v* tags. The build jobs never see it.
     environment: release
