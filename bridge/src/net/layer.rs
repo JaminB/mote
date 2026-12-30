@@ -21,6 +21,7 @@ use crate::egress::{Gate, Never, Purpose};
 use crate::log;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -230,6 +231,10 @@ pub(super) struct Now {
     hold: bool,
     /// So many sign-ins in a row were not answered.
     pub(super) silent: u32,
+    /// It had no room, and until it lets somebody in no way there is tried before this.
+    full: Option<Due>,
+    /// The address the network said we come from, in this sign-in.
+    seen: Option<IpAddr>,
     /// The owner wants it now: the next sign-in waits for nothing.
     pub(super) wanted: bool,
     /// Under `One::account` a sign-in waits until its login may go out, or what it changed is not taken back yet: no other one begins.
@@ -650,6 +655,18 @@ impl Net {
             })
             .collect();
         json!({ "networks": nets })
+    }
+
+    /// `json` for a page on this computer: with the address that each network says we come from, which is the owner's own or his VPN's.
+    pub fn json_here(&self) -> Value {
+        let mut v = self.json();
+        for (n, x) in self.st().nets.iter().enumerate().take(self.count()) {
+            v["networks"][n]["seenAt"] = x.seen.map_or(
+                Value::Null,
+                |ip| json!({ "ip": ip.to_string(), "public": crate::netguard::ip_public(ip) }),
+            );
+        }
+        v
     }
 
     /// Is there a network that sends, or would if the gate were open? The watch over the proxy goes on for it.
@@ -1312,7 +1329,7 @@ impl Net {
             g.end();
             self.slots[n].driver.stop();
         }
-        (x.signed, x.me) = (Signed::Out, None);
+        (x.signed, x.me, x.seen) = (Signed::Out, None, None);
         self.sends.end(n, Deny::Closed, self.ms());
         self.end_searches(st, n);
         st.lists.retain(|_, l| l.0.net != n);
@@ -1354,7 +1371,7 @@ impl Net {
             match s {
                 Said::Ready => {
                     (x.signed, x.tries, x.retry_at, x.since) = (Signed::Ready, 0, None, unix());
-                    x.silent = 0;
+                    (x.silent, x.full) = (0, None);
                     let new = x.who.accepted();
                     drop(st);
                     net.poke.notify_one();
@@ -1365,7 +1382,10 @@ impl Net {
                 }
                 Said::Connecting => x.signed = Signed::Connecting,
                 Said::Me(m) => x.me = Some(m),
-                Said::SeenAt(ip) => g.never_dial(ip),
+                Said::SeenAt(ip) => {
+                    x.seen = Some(ip);
+                    g.never_dial(ip);
+                }
             }
         }));
         x.run = Some(tokio::spawn(async move {
@@ -1444,14 +1464,22 @@ impl Net {
                 }
                 Ok(NetErr::Silent) if x.silent >= SILENCES => NetErr::Silent,
                 Ok(e) => {
-                    // no room can also mean too many of one address, behind a VPN those of strangers: never a quick try
-                    let (why, waits) = match e {
-                        NetErr::Full => ("full", [300, 900, 1800]),
-                        _ => ("server", [15, 60, 300]),
+                    // no room can also mean too many of one address, behind a VPN those of strangers: never a quick try, nor when
+                    // it says nothing at all after that
+                    let full = e == NetErr::Full;
+                    let long = full || e == NetErr::Silent && x.full.is_some();
+                    let waits = if long {
+                        [300, 900, 1800]
+                    } else {
+                        [15, 60, 300]
                     };
-                    let wait = waits[(x.tries as usize).min(2)];
+                    let due = me.due(unix() + waits[(x.tries as usize).min(2)]);
                     x.tries += 1;
-                    (x.signed, x.retry_at) = (Signed::Server(why), Some(me.due(unix() + wait)));
+                    if long {
+                        x.full = Some(due);
+                    }
+                    let why = if full { "full" } else { "server" };
+                    (x.signed, x.retry_at) = (Signed::Server(why), Some(due));
                     return;
                 }
             };
@@ -1518,11 +1546,12 @@ impl Net {
                 x.silent = 0;
                 // by another way somebody may answer, and a server at home may be reached
                 if matches!(x.signed, Signed::Refused("silent" | "home")) && x.run.is_none() {
-                    (x.signed, x.tries, x.retry_at) = (Signed::Out, 0, None);
+                    (x.signed, x.tries, x.retry_at) = (Signed::Out, 0, x.full);
                 }
             }
             let x = &st.nets[n];
-            // no sign-in outlives its way, also when the next one is there already. One that waits for its next try tries now
+            // no sign-in outlives its way, also when the next one is there already. One that waits for its next try tries now,
+            // unless there was no room
             let left = match &x.gate {
                 Some(g) => g.is_before(way),
                 None => other,
@@ -1532,7 +1561,7 @@ impl Net {
             if (!open || left) && !refused && (x.run.is_some() || x.signed != Signed::Out) {
                 self.end(&mut st, n);
                 let x = &mut st.nets[n];
-                (x.tries, x.retry_at, x.since) = (0, None, t);
+                (x.tries, x.retry_at, x.since) = (0, x.full, t);
                 if !open {
                     continue;
                 }
