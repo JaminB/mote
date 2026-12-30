@@ -342,7 +342,7 @@ impl Net {
                 return Err(No::new(507, "disk"));
             }
             if along.is_ok() {
-                item.bind(i, facts.id, to);
+                item.bind(i, facts.id, to.clone());
                 if !same {
                     // whoever began to read meanwhile was told the old length
                     l.copy = fresh();
@@ -351,6 +351,8 @@ impl Net {
             l.tell();
             along?;
         }
+        // the owner may have left it out just before it was bound, and then this place is not marked yet
+        let _ = self.left_out_goes_along(h, i, facts.id, &to);
         self.write(h, false);
         self.poke.notify_one();
         Ok(())
@@ -455,6 +457,13 @@ impl Net {
             let mut all = st.nets[*n].who.looking.iter_mut();
             if let Some(l) = all.find(|l| l.id == *id) {
                 (l.last, l.next) = (Some(unix()), unix() + EVERY);
+            }
+        } else {
+            // one search an hour for a file, also when it is on the list
+            for n in &g.nets {
+                let all = st.nets[*n].who.looking.iter_mut();
+                all.filter(|l| l.of == g.of)
+                    .for_each(|l| l.next = unix() + EVERY);
             }
         }
         st.seeks.at = now + BETWEEN;
@@ -699,6 +708,8 @@ impl Net {
             }
         }
         let want = self.wanted(of.as_ref(), said)?;
+        let stops = self.st().seeks.stops;
+        let _one = self.one[n].looking.lock().await;
         let new = Looking {
             id: random(),
             want,
@@ -726,16 +737,24 @@ impl Net {
         }
         // only now: its own source is asked first, and another copy is taken once that one failed
         if let Some((h, i)) = &new.of {
-            let mut st = self.st();
-            let f = st.items.get_mut(h).and_then(|x| x.files.get_mut(*i));
-            if let Some(f) = f.filter(|f| f.mode == Mode::Stream) {
-                f.mode = Mode::Warm;
-                drop(st);
-                self.save(h, false);
-            }
+            self.wanted_here(h, *i, limit, stops);
         }
         self.poke.notify_one();
         Ok(there.unwrap_or_else(|| new.to_json()))
+    }
+
+    /// Unless the owner stopped everything since the press, or bound it to a copy that is too large.
+    fn wanted_here(&self, h: &str, i: usize, limit: u64, stops: u64) {
+        {
+            let mut st = self.st();
+            let same = st.seeks.stops == stops;
+            let f = st.items.get_mut(h).and_then(|x| x.files.get_mut(i));
+            match f.filter(|f| same && f.mode == Mode::Stream && f.length <= limit) {
+                Some(f) => f.mode = Mode::Warm,
+                None => return,
+            }
+        }
+        self.save(h, false);
     }
 
     /// At once in the memory; `Err`: it is still in the file.
@@ -859,6 +878,56 @@ mod tests {
         let no = k.net.forget_now(&h, None, |st| untouched(st, &h));
         assert_eq!(no.unwrap_err().1, "changed");
         assert!(k.net.st().items.contains_key(&h));
+    }
+
+    /// The press took a while to be written, and something else came first.
+    #[tokio::test]
+    async fn a_press_that_was_overtaken_fetches_nothing() {
+        let k = Kit::on().await;
+        k.beat.abort();
+        let (h, _) = k.fetch(Mode::Stream).await;
+        let mode = || k.net.st().items[&h].files[0].mode;
+        let stops = k.net.st().seeks.stops;
+        k.net.wanted_here(&h, 0, 1, stops);
+        assert_eq!(mode(), Mode::Stream, "too large");
+        k.net.hold_all(true);
+        k.net.wanted_here(&h, 0, u64::MAX, stops);
+        assert_eq!(mode(), Mode::Stream, "stopped");
+        k.net.wanted_here(&h, 0, u64::MAX, stops + 1);
+        assert_eq!(mode(), Mode::Warm);
+    }
+
+    /// What was searched for as a played file is not searched for again as one on the list.
+    #[tokio::test]
+    async fn one_search_an_hour_for_a_file_on_the_list_too() {
+        let k = Kit::on().await;
+        k.beat.abort();
+        let (h, _) = k.fetch(Mode::Warm).await;
+        let want =
+            json!({ "artist": "Example Artist", "title": "First", "duration": 10, "q": "full" });
+        let of = Some((h.clone(), 0));
+        let l = k.net.look_for(0, of, Want::parse(&want), u64::MAX);
+        l.await.unwrap();
+        let r = k.net.read(&h, 0, 0, true).unwrap();
+        let due = || k.net.st().nets[0].who.looking[0].due(unix());
+        assert!(due());
+        {
+            let mut st = k.net.st();
+            let l = st.live.get_mut(&(h.clone(), 0)).unwrap();
+            l.fail("gone", 0);
+            l.sought = None;
+        }
+        let watched = |_: &str, _| false;
+        let around = Around {
+            starved: false,
+            quiet: false,
+            limit: u64::MAX,
+            watched: &watched,
+            own: &Default::default,
+        };
+        k.net.seek(&mut k.net.st(), true, &around);
+        assert!(k.net.st().seeks.run.is_some() && !due());
+        drop(r);
     }
 
     /// A copy that was just bound and waits, and a file that is only played: neither has failed.

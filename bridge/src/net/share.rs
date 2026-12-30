@@ -816,7 +816,7 @@ struct Files {
 /// What was last listed: when, and after how many changes.
 type Last = Option<(u64, Instant, Arc<List>)>;
 /// Whether a file's first bytes went with its ending: by its place, and how long and how old it was then.
-type Began = HashMap<PathBuf, (u64, Option<SystemTime>, bool)>;
+type Began = HashMap<PathBuf, (u64, Option<SystemTime>, bool, String)>;
 
 pub struct Sharing {
     /// `None`: nothing is kept over a restart.
@@ -1287,12 +1287,17 @@ impl Sharing {
             if !m.is_file() || m.len() != length {
                 return false;
             }
-            let as_was = was.get(p).filter(|w| w.0 == length && w.1.is_some());
+            // the same bytes may go by another copy's ending now
+            let same = |w: &&(u64, _, bool, String)| w.0 == length && w.3 == ending(name);
+            let as_was = was.get(p).filter(same).filter(|w| w.1.is_some());
             let ok = match as_was.filter(|w| w.1 == m.modified().ok()) {
                 Some(w) => w.2,
                 None => begins(p).is_ok_and(|b| begins_right(name, &b)),
             };
-            now.insert(p.to_path_buf(), (length, m.modified().ok(), ok));
+            now.insert(
+                p.to_path_buf(),
+                (length, m.modified().ok(), ok, ending(name)),
+            );
             ok
         });
         *self.began.lock().unwrap() = now;

@@ -645,7 +645,12 @@ async fn a_file_is_wanted_here_only_once_it_is_on_the_list() {
     k.net.look_no_more(0, id.as_str().unwrap()).await.unwrap();
     std::fs::remove_file(k.settings()).unwrap();
     std::fs::create_dir(k.settings()).unwrap();
-    assert_eq!(look(of.clone()).await.unwrap_err().1, "not-saved");
+    // two at once: neither counts on what the other could not write
+    let (a, b) = tokio::join!(look(of.clone()), look(of.clone()));
+    assert_eq!(
+        (a.unwrap_err().1, b.unwrap_err().1),
+        ("not-saved", "not-saved")
+    );
     assert_eq!(mode(), "stream");
     std::fs::remove_dir(k.settings()).unwrap();
     look(of).await.unwrap();

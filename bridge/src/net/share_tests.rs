@@ -196,6 +196,10 @@ fn another_copy_is_shared_as_what_it_is() {
             let all = v["items"].as_array().unwrap().clone();
             all.into_iter().find(|r| r["i"] == 0)
         };
+        // looked at as the first copy a moment ago
+        let mut before = bound.clone();
+        before.files[0].called = listed.into();
+        s.list(vec![before]);
         let r = is(&s);
         let word = r.as_ref().map(|r| r["state"].as_str().unwrap());
         assert_eq!(word, state, "{listed} {now}");

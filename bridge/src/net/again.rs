@@ -102,7 +102,9 @@ impl Want {
             duration: number("duration", 86_400)?,
             q: QUALITIES.iter().find(|x| x.1 == q)?.0,
         };
-        (!words(&w.artist).is_empty() && !title(&w.title).is_empty()).then_some(w)
+        // and words that can be searched for: one alone may be too long
+        let told = !words(&w.artist).is_empty() && !title(&w.title).is_empty();
+        (told && !w.query().is_empty()).then_some(w)
     }
 
     pub fn to_json(&self) -> Value {
@@ -114,7 +116,8 @@ impl Want {
     pub fn query(&self) -> String {
         let mut q = String::new();
         for w in words(&self.artist).into_iter().chain(title(&self.title)) {
-            if q.chars().count() + 1 + w.chars().count() > 120 {
+            let space = usize::from(!q.is_empty());
+            if q.chars().count() + space + w.chars().count() > 120 {
                 break;
             }
             if !q.is_empty() {
@@ -323,7 +326,9 @@ fn another(w: &Want, folders: &[String], stem: &str) -> bool {
 /// Is the name made of the title, and beside it of nothing but the artist, the album and a number before it? One behind it is the
 /// song's ("First Song - 2"). Guests, and what is said of the file, are not looked at here: see `another`.
 fn named(w: &Want, stem: &str) -> bool {
-    let all: Vec<Vec<String>> = parts(stem).into_iter().map(bare).collect();
+    let all = parts(stem).into_iter().map(bare);
+    // nothing is left of "First Song - Remastered"'s second part
+    let all: Vec<Vec<String>> = all.filter(|p| !p.is_empty()).collect();
     let (title, artist) = (title(&w.title), words(&w.artist));
     let album = w.album.as_deref().map(words).unwrap_or_default();
     let mut seen = false;
@@ -573,6 +578,8 @@ mod tests {
             ("Second Song.mp3", Some(200), Some(320), No),
             ("First Song 2.mp3", Some(200), Some(320), No),
             ("First Song - 2.mp3", Some(200), Some(320), No),
+            ("First Song - Remastered.mp3", Some(200), Some(320), Song),
+            ("First Song - FLAC.flac", Some(200), None, Song),
             ("01 - First Song.mp3", Some(200), Some(320), Song),
             (
                 "First Song - Example Artist.mp3",
@@ -699,6 +706,15 @@ mod tests {
         assert_eq!(is(&w, "99 Songs"), Fit::Song);
         assert_eq!(is(&w, "03 99 Songs"), Fit::Song);
         assert_eq!(is(&w, "Songs"), Fit::No);
+    }
+
+    #[test]
+    fn what_cannot_be_searched_for_is_no_song() {
+        let of = |n: usize| {
+            Want::parse(&json!({ "artist": "a".repeat(n), "title": "Song", "q": "low" }))
+        };
+        assert_eq!(of(120).unwrap().query(), "a".repeat(120));
+        assert_eq!(of(121), None);
     }
 
     /// Such a word in the title hides none in a folder.

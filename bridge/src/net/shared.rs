@@ -239,7 +239,13 @@ async fn leave(app: Arc<App>, own: bool, h: String, i: Option<String>, b: Bytes)
         if i.is_some_and(|i| i as usize >= t.files.len()) {
             return Err(No(404, "unknown", None));
         }
-        Ok(app.net.share.set(&t, i, share))
+        let saved = app.net.share.set(&t, i, share);
+        // bound to another copy meanwhile: that place too
+        let now = |t: &Holding| t.files.iter().map(|f| f.now.clone()).collect::<Vec<_>>();
+        match holding(app, &h).filter(|x| now(x) != now(&t)) {
+            Some(t) => Ok(app.net.share.set(&t, i, share)),
+            None => Ok(saved),
+        }
     })
     .await
 }

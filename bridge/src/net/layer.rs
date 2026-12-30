@@ -100,7 +100,7 @@ pub struct Net {
     pub(super) looks: Arc<AtomicUsize>,
     /// `forget_all` is at work.
     forgets: std::sync::atomic::AtomicBool,
-    one: Vec<One>,
+    pub(super) one: Vec<One>,
     /// What of the music here others may see.
     pub share: Sharing,
     pub(super) poke: tokio::sync::Notify,
@@ -126,13 +126,15 @@ pub struct Net {
 
 /// What a network does one at a time.
 #[derive(Default)]
-struct One {
+pub(super) struct One {
     list: tokio::sync::Mutex<()>,
     /// A sign-in begins only once nothing of the one before runs any more.
     sign_in: tokio::sync::Mutex<()>,
     settings: Mutex<()>,
     /// One change of its account at a time.
     account: tokio::sync::Mutex<()>,
+    /// One is put on the list of what is looked for at a time: until it is written nobody else counts on it.
+    pub(super) looking: tokio::sync::Mutex<()>,
 }
 
 /// Bytes that are counted for as long as this is there.
