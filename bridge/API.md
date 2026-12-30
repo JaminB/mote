@@ -1333,7 +1333,9 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `POST /{token}/net/{id}/search` | `{ "q", "kind": "audio" or "any", "for", "first" }` → `{ "search": "ns_…" }`. `first`: **without a sign-in**, below. `409` with the state's word unless it is `ready`, `409` `no-search` while its state says `"search": false`, whatever else holds, `400` `no-search` where the driver has none, `429` with `Retry-After` after 20 in a minute (or the network's own lower number), `503` `busy` with 16 open |
 | `GET /{token}/net/search/{sid}?after=&limit=&wait=` | `{ "items", "next", "done", "cut", "people" }`; waits up to `wait` ms (at most 10,000) for the first new row; at most 200 rows. `404` `unknown` |
 | `DELETE /{token}/net/search/{sid}` | `204` |
-| `POST /{token}/net/browse` | `{ "at": "nd_…" or "np_…" }` or `{ "network": id }`, with `after` (the `next` of the page before) and `for` → a folder's list, 500 files a page. `400` `no-top`, `404`, `502` `unreachable`, `504` `no-answer` after 30 s. One list at a time for a network: the next waits, `503` `busy` after 30 s |
+| `POST /{token}/net/link` | `{ "link" }` → what a network's own link says, without asking anybody: [links](#a-networks-own-link), below |
+| `GET /{token}/t/{h}/link`, `/t/{h}/{i}/link` | the link of an item's folder, or of one of its files: below |
+| `POST /{token}/net/browse` | `{ "at": "nd_…" or "np_…" }`, `{ "network": id }` or `{ "link" }` (below), with `after` (the `next` of the page before) and `for` → a folder's list, 500 files a page. `400` `no-top`, `404`, `502` `unreachable`, `504` `no-answer` after 30 s. One list at a time for a network: the next waits, `503` `busy` after 30 s |
 | `POST /{token}/net/items` | makes an item and begins to fetch: below |
 | `POST /{token}/net/find` | searches every ready network with music for a song: [another copy](#another-copy), below |
 | `GET /{token}/t/{h}/{i}/copy`, `PUT` | where a file comes from now; binds it to another copy: below |
@@ -1377,7 +1379,7 @@ their list and wait; `DELETE …/looking/{lid}` works. **Nothing is connected or
 **Without a sign-in.** A driver may say `"makesName": true` in its facts; none of today does. Nobody is asked to sign in to such a network: the bridge makes a name and a password when the owner first presses for it.
 No start, no timer and no request without `first` does that. Until then its state is `"on": false`, `off`, `why` `first-use`: nothing is connected, and such a press turns it on.
 
-**`first` is the page's word that the owner pressed for this network, here.** It says nothing about plugins: that is `search`, above. Today a search alone takes it.
+**`first` is the page's word that the owner pressed for this network, here.** It says nothing about plugins: that is `search`, above. A search takes it, and `POST /net/browse` with a [link](#a-networks-own-link).
 A plain `{"on": false}` is the owner's own "turn off": `why` is `null`, and it stays off for every browser, also when a plugin comes or goes, until somebody turns it on (`{"on": true}`; without a login that is `first-use` again). "Forget" deletes the login and is an "off" like that.
 
 `first` in the body of a search says how the owner asked for it: `"typed"` (their own words, sent with Enter or the button) or `"pressed"` (the press that searches this network).
@@ -1484,6 +1486,29 @@ fetched from this network).
 - `GET /t/{h}/{i}` has an `ETag`, which is another one when the file comes from another copy. `If-Range` with one that no longer holds gets the whole of the file that is there now.
 - A kept file that is gone from the keep directory at a start, or has another length, is no longer kept: its mode is `stream` again.
 - `PUT /t/{h}/{i}/mode` with `stream` stops the fetch of a file that nobody reads.
+
+#### A network's own link
+
+A network may have links of its own, as torrents have magnets. Its facts say so: `link` is `{ "scheme", "says" }`, or `null`. `says` is `where` (a person or a server, and a folder or a file there) or `what` (a file's check value, size and name, whoever has it).
+The driver alone reads and writes them. No two networks have one scheme, and none has `http`, `https`, `magnet`, `mote`, `file`, `data`, `blob`, `content` or `javascript`. The examples are of the invented network of the tests.
+
+**`POST /net/link`** `{ "link": "example://example-person/Music/Example%20Album/01%20First.flac" }`, for every page with the token, also while the network is off. It connects to nobody and writes nothing:
+
+```json
+{ "network": "example", "says": "where", "folder": false, "from": "example-person", "name": "01 First.flac",
+  "link": "example://example-person/Music/Example%20Album/01%20First.flac" }
+```
+
+`from` is the source's name (`null` for `what`), `name` that of the file or of the folder, `link` the link as Mote writes it. `400` `link` for all that is no such link: over 2,048 bytes (as it came, or as Mote writes it), a character nobody sees, an escape that is none,
+a name that is empty, `.`, `..`, over 255 bytes or has a separator in it, a folder over 16 parts or 1,024 bytes, a source of another form than the network's names. `404` `no-driver`: no network here has that scheme. `409` `own`: it names a login of this bridge there. `500` `not-saved`: the network's record cannot be read, so nobody can tell that.
+No refusal repeats a part of the link, and nothing of it is logged.
+
+**`POST /net/browse`** `{ "link", "first": "pressed" }` opens one: the answer is the folder's list as for a handle, for the owner's own screen, and `linked`, the row of the file that the link names, also when it stands on a later page; `null` for a folder, or when the file is not there. What follows goes by the handles in it: `POST /net/items`, and the next page by `{ "at": folder, "after": next }`.
+Only from a page on the bridge's own computer, connected or not: `403` `not-this-computer`. `first` is the owner's press on the link, exactly as **without a sign-in** describes it for a search, with the same refusals; whether the network may be searched does not matter. Without `first` nothing is connected that was not: `409` with the state's word.
+`400` `no-list` for a link that says `what`: there is no place to list. `400` with the key for `at`, `network`, `after` or `for` beside `link` (no plugin opens one), and `400` `first` for any other value, or beside a handle. The refusals of the link as above, and those of any list.
+
+**`GET /t/{h}/link`** and **`GET /t/{h}/{i}/link`** answer the same as `/net/link`, for an item's folder or for a file where it comes from now. For every page with the token; the page never gives it to a plugin. It names the source and its folder, and never a login of this bridge (`409` `own`, for an item out of a library that was made where the source was somebody else), a path here or an address of this computer.
+`409` `no-link`: the network has none, a name was not UTF-8, the link would be too long or would not lead back to the same thing, or it says `what` and is asked for a folder. `404` `unknown` for a torrent, `404` `no-driver` when the bridge does not have the network.
 
 #### Another copy
 

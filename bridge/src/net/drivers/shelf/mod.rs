@@ -5,6 +5,7 @@
 use crate::egress::Dest;
 use crate::net::driver::*;
 use crate::net::facts::*;
+use crate::net::link::{escape, unescape, Linked};
 use crate::net::rules::Audio;
 use crate::net::Remote;
 use std::net::SocketAddr;
@@ -51,6 +52,10 @@ static FACTS: Facts = Facts {
         sign_ins_a_day: None,
         same_address: None,
     },
+    link: Some(LinkFacts {
+        scheme: "shelf",
+        says: Says::What,
+    }),
     hosts: &["films.example.org", "books.example.org"],
     talk: TalkFacts {
         direct: false,
@@ -149,6 +154,27 @@ impl Shelf {
 impl Driver for Shelf {
     fn facts(&self) -> &'static Facts {
         &FACTS
+    }
+
+    /// `<check value>/<size>/<name>`: no server is named.
+    fn read_link(&self, rest: &str) -> Option<Linked> {
+        let [check, size, name] = rest.split('/').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let number = size.parse::<u64>().ok();
+        Some(Linked::What {
+            sum: sum(check)?.to_vec(),
+            size: number.filter(|n| n.to_string() == size)?,
+            name: unescape(name)?,
+        })
+    }
+
+    fn write_link(&self, what: &Linked) -> Option<String> {
+        let Linked::What { sum, size, name } = what else {
+            return None;
+        };
+        let sum: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+        Some(format!("{sum}/{size}/{}", escape(name)))
     }
 
     /// Nobody signs in: it is ready once the servers answer.

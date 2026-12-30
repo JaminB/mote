@@ -298,6 +298,7 @@ async fn without_the_token_there_is_nothing() {
         ("PUT", "/net/example"),
         ("POST", "/net/example/search"),
         ("POST", "/net/browse"),
+        ("POST", "/net/link"),
         ("POST", "/net/items"),
         ("PUT", "/net/example/account"),
         ("DELETE", "/net/example/account"),
@@ -334,6 +335,7 @@ async fn without_a_network_two_routes_answer_and_the_rest_says_so() {
         ("GET", "/net/search/ns_x"),
         ("DELETE", "/net/search/ns_x"),
         ("POST", "/net/browse"),
+        ("POST", "/net/link"),
         ("POST", "/net/items"),
         ("PUT", "/net/example/account"),
         ("POST", "/net/example/account/show"),
@@ -881,21 +883,7 @@ async fn an_account_is_set_shown_and_forgotten_on_this_computer_alone() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_makes_the_first_connection_only_when_it_says_that_it_may() {
-    let mut b = Bridge::new().await;
-    b.beat.abort();
-    // it holds the app until it is gone
-    let _ = (&mut b.beat).await;
-    // and what it started a moment longer
-    until("the app is free", || Arc::get_mut(&mut b.app).is_some()).await;
-    {
-        let a = Arc::get_mut(&mut b.app).unwrap();
-        let slot = Slot {
-            driver: Example::makes_name(b.fake.addr),
-            login: None,
-        };
-        a.net = super::start(vec![slot], &b.gate, &a.store.dirs, true);
-    }
-    b.beat = tokio::spawn(super::api::run(b.app.clone()));
+    let b = unasked().await;
     let at = "/net/example/search";
     let q = |more: &str| format!(r#"{{"q":"example album"{more}}}"#);
     let who = r#","for":"AAAAAAAAAAAAAAAAAAAAAA""#;
@@ -984,6 +972,141 @@ async fn a_search_makes_the_first_connection_only_when_it_says_that_it_may() {
     let r = b.own("POST", at, &pressed).await;
     assert_eq!(r.code, 200, "{}", r.text());
     assert_eq!(b.fake.count("hello"), 1);
+}
+
+const LINK: &str =
+    "example://example-person/Music/Example%20Artist/Example%20Album/01%20First.flac";
+
+/// A network that waits for its first press, and that no plugin names.
+async fn unasked() -> Bridge {
+    let mut b = Bridge::new().await;
+    b.beat.abort();
+    // it holds the app until it is gone
+    let _ = (&mut b.beat).await;
+    until("the app is free", || Arc::get_mut(&mut b.app).is_some()).await;
+    let a = Arc::get_mut(&mut b.app).unwrap();
+    let slot = Slot {
+        driver: Example::makes_name(b.fake.addr),
+        login: None,
+    };
+    a.net = super::start(vec![slot], &b.gate, &a.store.dirs, true);
+    b.beat = tokio::spawn(super::api::run(b.app.clone()));
+    b
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_is_read_by_any_page_and_opened_by_a_press_on_this_computer() {
+    let b = unasked().await;
+    let of = |more: Value| {
+        let mut v = json!({ "link": LINK });
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v.to_string()
+    };
+    let r = b.ask("POST", "/net/link", &of(json!({}))).await;
+    let want = json!({
+        "network": "example", "says": "where", "folder": false, "from": WHO, "name": "01 First.flac", "link": LINK,
+    });
+    assert_eq!((r.code, r.json()), (200, want));
+    let r = b.own("POST", "/net/browse", &of(json!({}))).await;
+    assert_eq!(r.no(), (409, "off".into()));
+    let who = "AAAAAAAAAAAAAAAAAAAAAA";
+    for (more, word) in [
+        (json!({ "for": who }), "for"),
+        (json!({ "at": "nd_x" }), "at"),
+        (json!({ "network": "example" }), "network"),
+        (json!({ "after": "cx" }), "after"),
+        (json!({ "first": "typed" }), "first"),
+        (json!({ "first": true }), "first"),
+        (json!({ "link": 1 }), "link"),
+        (
+            json!({ "link": "example://a/../b", "first": "pressed" }),
+            "link",
+        ),
+        (json!({ "says": "where" }), "key"),
+    ] {
+        let r = b.own("POST", "/net/browse", &of(more)).await;
+        assert_eq!(r.no(), (400, word.into()));
+    }
+    // a press belongs to a link here, and not to a handle
+    let r = r#"{"at":"nd_x","first":"pressed"}"#;
+    let r = b.own("POST", "/net/browse", r).await;
+    assert_eq!(r.no(), (400, "first".into()));
+    // another device, before the first connection
+    let pressed = of(json!({ "first": "pressed" }));
+    let r = b.ask("POST", "/net/browse", &pressed).await;
+    assert_eq!(r.no(), (403, "not-this-computer".into()));
+    some().await;
+    assert!(b.fake.asked.lock().unwrap().is_empty());
+    assert_eq!(b.net()["why"], "first-use");
+
+    let r = b.own("POST", "/net/browse", &pressed).await;
+    assert_eq!(r.code, 200, "{}", r.text());
+    let v = r.json();
+    assert_eq!(v["linked"]["name"], "01 First.flac");
+    let n = b.net();
+    assert_eq!(
+        (&n["state"], &n["search"]),
+        (&json!("ready"), &json!(false))
+    );
+    assert_eq!((b.fake.count("hello"), b.fake.count("search")), (1, 0));
+    // and after it: only this computer
+    let lists = b.fake.count("list");
+    let r = b.ask("POST", "/net/browse", &pressed).await;
+    assert_eq!(r.no(), (403, "not-this-computer".into()));
+    assert_eq!(b.fake.count("list"), lists);
+
+    let row = &v["linked"];
+    let ask = json!({ "files": [row["file"]], "count": 1, "size": row["size"] });
+    let r = b.own("POST", "/net/items", &ask.to_string()).await;
+    assert_eq!(r.code, 200, "{}", r.text());
+    let h = r.json()["infoHash"].as_str().unwrap().to_string();
+    let r = b.get(&format!("/t/{h}/0/link")).await;
+    assert_eq!((r.code, &r.json()["link"]), (200, &json!(LINK)));
+    let r = b.get(&format!("/t/{}/link", h.to_uppercase())).await;
+    let dir = LINK.trim_end_matches("01%20First.flac");
+    assert_eq!(
+        (&r.json()["link"], &r.json()["folder"]),
+        (&json!(dir), &json!(true))
+    );
+    assert_eq!(
+        b.get(&format!("/t/{h}/99/link")).await.no(),
+        (404, "unknown".into())
+    );
+    // no torrent has one
+    for path in ["link", "0/link"] {
+        let r = b.get(&format!("/t/{OTHER}/{path}")).await;
+        assert_eq!(r.code, 404, "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_that_is_refused_is_not_repeated() {
+    let b = Bridge::on().await;
+    let long = format!("example://a-secret-name/{}", "x".repeat(2100));
+    for (link, code, word) in [
+        ("example://a-secret-name", 400, "link"),
+        ("example://a-secret-name/../b", 400, "link"),
+        ("example://a-secret-name/b%2", 400, "link"),
+        (&long[..], 400, "link"),
+        ("other://a-secret-name/b", 404, "no-driver"),
+        ("example://example-owner/b", 409, "own"),
+    ] {
+        for (path, body) in [
+            ("/net/link", json!({ "link": link })),
+            ("/net/browse", json!({ "link": link, "first": "pressed" })),
+        ] {
+            let r = b.own("POST", path, &body.to_string()).await;
+            assert_eq!(r.no(), (code, word.into()), "{path}");
+            assert_eq!(r.json(), json!({ "error": word }));
+        }
+    }
+    let r = b.own("POST", "/net/link", r#"{"link":"example://a/b","for":"x"}"#);
+    assert_eq!(r.await.no(), (400, "key".into()));
+    let big = json!({ "link": "x".repeat(20_000) }).to_string();
+    assert_eq!(b.own("POST", "/net/link", &big).await.code, 413);
+    assert_eq!(b.fake.count("list"), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

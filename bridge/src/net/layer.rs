@@ -1752,6 +1752,17 @@ impl Net {
         x.me.as_ref().is_some_and(same)
     }
 
+    /// Is it the name of a login here, one the network took or any other in the record? While the record cannot be read nobody can tell.
+    pub(super) fn is_account(&self, n: usize, source: &str) -> Result<bool, No> {
+        let st = self.st();
+        let x = &st.nets[n];
+        if x.unread {
+            return Err(No::new(500, "not-saved"));
+        }
+        let same = |u: &str| self.slots[n].driver.same_source(u, source);
+        Ok(self.mine(x, n, source) || x.who.users().any(same))
+    }
+
     fn found(&self, sid: &str, who: &Asker, mut f: Found, audio: bool) -> Push {
         let now = self.ms();
         let mut st = self.st();
@@ -1979,6 +1990,19 @@ impl Net {
                 (t.net, place)
             }
         };
+        self.browse_at(who, n, place, after, None).await
+    }
+
+    /// `linked`: a link leads there, and to the file of this name if it says one.
+    pub(super) async fn browse_at(
+        self: &Arc<Self>,
+        who: Asker,
+        n: usize,
+        place: Place,
+        after: Option<&str>,
+        linked: Option<Option<String>>,
+    ) -> Result<Value, No> {
+        let unknown = No::new(404, "unknown");
         let gate = self.ready(n)?;
         let (list, from) = match after {
             Some(c) => {
@@ -2029,11 +2053,19 @@ impl Net {
             })
             .collect();
         let of = source.cloned().unwrap_or_default();
-        Ok(json!({
+        let mut v = json!({
             "folder": give(What::Folder { source: of.clone(), folder: folder.cloned().unwrap_or_default() }),
             "from": give(What::Source(of.clone())), "fromName": of, "name": name, "path": parts,
             "files": files, "folders": folders, "next": next, "cut": list.cut,
-        }))
+        });
+        if let Some(name) = linked {
+            // it may stand on a later page
+            let its =
+                |f: &&Found| Some(&f.file.name) == name.as_ref() && Some(&f.file.folder) == folder;
+            let f = list.files.iter().find(its);
+            v["linked"] = f.map_or(Value::Null, |f| self.row(&mut st.handles, n, &who, f, now));
+        }
+        Ok(v)
     }
 
     // ---- items ----

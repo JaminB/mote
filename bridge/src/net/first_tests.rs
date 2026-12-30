@@ -10,7 +10,7 @@ use crate::egress::{Gate, Never};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 
-async fn kit() -> Kit {
+pub(super) async fn kit() -> Kit {
     kit_behind(None, true).await
 }
 
@@ -21,7 +21,7 @@ async fn kit_behind(gate: Option<Gate>, data: bool) -> Kit {
     k
 }
 
-fn restart(k: &mut Kit) {
+pub(super) fn restart(k: &mut Kit) {
     restart_with(k, true);
 }
 
@@ -59,7 +59,7 @@ fn is(k: &Kit, on: bool, state: &str, why: Option<&str>) {
 }
 
 /// The names that said hello, in order.
-fn names(k: &Kit) -> Vec<String> {
+pub(super) fn names(k: &Kit) -> Vec<String> {
     let all = k.fake.asked.lock().unwrap();
     let hellos = all.iter().filter(|v| v["do"] == "hello");
     hellos.map(|v| v["user"].as_str().unwrap().into()).collect()
@@ -584,7 +584,7 @@ async fn what_the_bridge_looks_for_by_itself_makes_no_name() {
 }
 
 /// The record is there and cannot be read, neither at the start nor when the network is turned on.
-async fn read_late(record: Value) -> Kit {
+pub(super) async fn read_late(record: Value) -> Kit {
     let mut k = kit().await;
     let p = k.dir.join("data/net-example.json");
     std::fs::write(&p, record.to_string()).unwrap();

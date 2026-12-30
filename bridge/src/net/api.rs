@@ -33,7 +33,7 @@ pub(super) type S = State<Arc<App>>;
 /// How often the names of what is gone are looked for.
 const TIDY: Duration = Duration::from_secs(60);
 const SMALL: usize = 4096;
-/// A song in words, however they are escaped.
+/// A song in words, or a link, however they are escaped.
 const WANT_BODY: usize = 16 * 1024;
 const ITEMS_BODY: usize = 128 * 1024;
 const ITEM_FILES: usize = 200;
@@ -55,10 +55,12 @@ pub fn join(to: Router<Arc<App>>, app: &Arc<App>) -> Router<Arc<App>> {
     };
     // an item that a network left is still an item
     to.route("/{token}/t/{hash}/{idx}/copy", any(no_item))
+        .route("/{token}/t/{hash}/link", any(no_item))
+        .route("/{token}/t/{hash}/{idx}/link", any(no_item))
         .layer(from_fn_with_state(app.clone(), of_item))
 }
 
-/// A torrent has no other copies.
+/// A torrent has no other copies, and no link of a network.
 async fn no_item() -> Response {
     err(StatusCode::NOT_FOUND, "unknown")
 }
@@ -94,7 +96,14 @@ fn work(to: Router<Arc<App>>) -> Router<Arc<App>> {
             "/{token}/net/find",
             post(find).layer(DefaultBodyLimit::max(WANT_BODY)),
         )
-        .route("/{token}/net/browse", post(browse).layer(small()))
+        .route(
+            "/{token}/net/link",
+            post(link_says).layer(DefaultBodyLimit::max(WANT_BODY)),
+        )
+        .route(
+            "/{token}/net/browse",
+            post(browse).layer(DefaultBodyLimit::max(WANT_BODY)),
+        )
         .route(
             "/{token}/net/items",
             post(items).layer(DefaultBodyLimit::max(ITEMS_BODY)),
@@ -559,9 +568,47 @@ async fn look_no_more(
     }
 }
 
-async fn browse(State(app): S, b: Bytes) -> Response {
+/// For the page alone: a link names a person, so no plugin has a way here.
+async fn link_says(State(app): S, b: Bytes) -> Response {
+    match body(&b, &["link"]).and_then(|o| app.net.link_says(text(&o, "link")?)) {
+        Ok(v) => Json(v).into_response(),
+        Err(n) => n.into_response(),
+    }
+}
+
+/// What a link leads to. That asks its network and a person there, so only a page on this bridge's own computer may, and it says when the
+/// owner pressed for that network.
+async fn browse_link(app: &Arc<App>, own: bool, o: &Map<String, Value>) -> Result<Value, No> {
+    for k in ["at", "network", "after", "for"] {
+        if o.contains_key(k) {
+            return Err(no(k));
+        }
+    }
+    let first = match o.get("first").map(Value::as_str) {
+        None => false,
+        Some(Some("pressed")) => true,
+        _ => return Err(no("first")),
+    };
+    let link = text(o, "link")?;
+    here(own)?;
+    let (n, ..) = app.net.link_place(link)?;
+    if first {
+        let a = app.clone();
+        let never = move || own_places(&a);
+        app.net.connect_first(n, own, never).await?;
+    }
+    app.net.browse_link(link).await
+}
+
+async fn browse(State(app): S, Own(own): Own, b: Bytes) -> Response {
     let go = async {
-        let o = body(&b, &["at", "network", "after", "for"])?;
+        let o = body(&b, &["at", "network", "after", "for", "link", "first"])?;
+        if o.contains_key("link") {
+            return browse_link(&app, own, &o).await;
+        }
+        if o.contains_key("first") {
+            return Err(no("first"));
+        }
         let at = match (o.get("at"), o.get("network")) {
             (Some(_), None) => Ok(text(&o, "at")?),
             (None, Some(_)) => {
@@ -752,6 +799,10 @@ async fn of_item(State(app): S, req: Request, next: Next) -> Response {
                 Err(n) => n.into_response(),
             }
         }
+        (Method::GET, ["link"], i) => match net.link_of(&h, i) {
+            Ok(v) => Json(v).into_response(),
+            Err(n) => n.into_response(),
+        },
         (Method::GET, ["copy"], Some(i)) => done(net.copy_of(&h, i)),
         (Method::GET, ["have"], Some(i)) => done(net.have(&h, i)),
         (Method::DELETE, ["kept"], Some(i)) => done(net.delete_kept(&h, i).map(|_| Value::Null)),

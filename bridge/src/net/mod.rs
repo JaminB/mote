@@ -15,6 +15,7 @@ mod handles;
 mod id;
 mod item;
 mod layer;
+mod link;
 mod ranges;
 mod registry;
 mod rules;
@@ -29,6 +30,8 @@ mod account_tests;
 mod again_tests;
 #[cfg(test)]
 mod first_tests;
+#[cfg(test)]
+mod link_tests;
 #[cfg(test)]
 mod none_tests;
 #[cfg(all(test, not(windows)))]

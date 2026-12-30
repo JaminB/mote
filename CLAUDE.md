@@ -725,7 +725,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 lists, items, the one place that fetches their files, waiting reads), first.rs the login the bridge makes at the first press, api.rs the routes and where the rest of the bridge asks
                 it, driver.rs the trait and all that a driver gets, facts.rs what a network is and which endings may be fetched, rules.rs the limits on what strangers send,
                 again.rs (is a row another copy of a song? pure, a table of cases), copies.rs (the layer: binding a file to another copy, finding one, what is looked for each hour),
-                handles.rs, id.rs, item.rs (`<cache>/<id>/item.json`), ranges.rs, account.rs (whose login a sign-in uses, names made from words.txt and their
+                link.rs (a network's own link: which schemes, its limits, what it leads to; the driver reads and writes it), handles.rs, id.rs, item.rs (`<cache>/<id>/item.json`), ranges.rs, account.rs (whose login a sign-in uses, names made from words.txt and their
                 limits; given_names.txt is for its test), settings.rs (`<data>/net-<id>.json`), share.rs (what of
                 the music here others may see, by which names, and what is left out: `net-names.json`, `net-left.json`), send.rs (who
                 waits for which of it, whose turn it is, and the bytes that go out: a driver has only its `Shelf`), shared.rs (its routes, and what the store
