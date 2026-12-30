@@ -21,6 +21,22 @@ Home shows your library as soon as you add something. Without the bridge, one li
 
 On iPhone and iPad there is no bridge (iOS does not let a page reach a program on the device), so the page says so and works with WebRTC peers only.
 
+## The Android app
+
+Mote for Android is for phones with Android 8 or newer and a 64-bit ARM processor. None is released yet. From the first release on, [Obtainium](https://github.com/ImranR98/Obtainium) can install it from GitHub and tell you about new versions:
+
+1. Install Obtainium on the phone.
+2. Press **add app** in Obtainium and give it `https://github.com/JaminB/mote`, or open [this link](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/JaminB/mote) on the phone. Leave the settings as they are.
+3. Press **install**. The first time, Android asks you to allow installs from Obtainium.
+
+To check what you installed, compare the SHA-256 of the certificate it is signed with (Obtainium and apps such as AppVerifier can show it):
+
+```
+87:64:5C:4C:91:48:8E:DD:C0:9E:7D:34:D1:F3:68:89:E7:0C:A2:F2:D6:80:AF:32:30:EC:BC:A5:3E:19:A1:3D
+```
+
+The app also looks for new versions itself; both give you the same file signed with the same key, so either may do it.
+
 ## Add a torrent
 
 Any of these opens a torrent and adds it to your library:

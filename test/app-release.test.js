@@ -66,6 +66,16 @@ describe('scripts/app-release.mjs', () => {
     const lines = read('android/release-keys.txt').split('\n').filter(l => l && !l.startsWith('#'))
     expect(keysOf(read('android/release-keys.txt'))).toHaveLength(lines.length)
   })
+  it('the certificate, once there is one, stands in the docs for people to compare', () => {
+    const shown = read('docs/getting-started.md').replace(/:/g, '').toLowerCase() // written with colons, as phones show it
+    for (const cert of keysOf(read('android/release-cert.txt'))) expect(shown).toContain(cert)
+  })
+  it('the app has the bridge\'s version; a fix of the app alone may be ahead in the last number', () => {
+    const app = versionOf(read('android/app/build.gradle.kts')).split('.').map(Number)
+    const bridge = /^version = "([^"]+)"$/m.exec(read('bridge/Cargo.toml').replace(/\r/g, ''))[1].split('.').map(Number)
+    expect(app.slice(0, 2)).toEqual(bridge.slice(0, 2))
+    expect(app[2]).toBeGreaterThanOrEqual(bridge[2])
+  })
   it('the workflow gives the keys to the last job alone, and never takes the place of the bridge\'s newest release', () => {
     const w = read('.github/workflows/android-release.yml')
     const [before, publish] = w.split('\n  publish:\n')
