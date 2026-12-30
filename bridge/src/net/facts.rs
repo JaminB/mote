@@ -61,6 +61,21 @@ pub struct NameForm {
     pub chars: Chars,
 }
 
+/// What a link of the network says: where something is there, or which file it is, whoever has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Says {
+    Where,
+    What,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LinkFacts {
+    /// Before `://`, in lower case. `link.rs` says which there may be.
+    pub scheme: &'static str,
+    pub says: Says,
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Seen {
     pub operator: &'static [&'static str],
@@ -117,6 +132,8 @@ pub struct Facts {
     pub sharers_first: bool,
     pub seen: Seen,
     pub limits: Limits,
+    /// The network's own links, when it has some (`Driver::read_link`).
+    pub link: Option<LinkFacts>,
     /// The only names the driver dials by itself.
     pub hosts: &'static [&'static str],
     pub talk: TalkFacts,

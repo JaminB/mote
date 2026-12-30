@@ -4,7 +4,8 @@
 use crate::egress::Dest;
 use crate::net::driver::*;
 use crate::net::facts::*;
-use crate::net::rules::Audio;
+use crate::net::link::{escape, unescape, Linked};
+use crate::net::rules::{name_ok, Audio};
 use crate::net::send::{Deny, Shelf, Taker};
 use crate::net::Remote;
 use serde_json::{json, Value};
@@ -54,6 +55,10 @@ const FACTS: Facts = Facts {
         sign_ins_a_day: None,
         same_address: None,
     },
+    link: Some(LinkFacts {
+        scheme: "example",
+        says: Says::Where,
+    }),
     hosts: &["server.example.org"],
     talk: TalkFacts {
         direct: false,
@@ -287,6 +292,39 @@ impl Example {
 impl Driver for Example {
     fn facts(&self) -> &'static Facts {
         self.facts
+    }
+
+    /// `<person>/<folder>/…/<file>`, a folder with a `/` at its end.
+    fn read_link(&self, rest: &str) -> Option<Linked> {
+        let (source, path) = rest.split_once('/')?;
+        let dir = path.strip_suffix('/');
+        let parts = dir.unwrap_or(path).split('/').map(unescape);
+        let mut parts = parts.collect::<Option<Vec<_>>>()?;
+        if !parts.iter().all(|p| name_ok(p)) {
+            return None;
+        }
+        let name = if dir.is_none() { parts.pop() } else { None };
+        Some(Linked::Where {
+            source: unescape(source)?,
+            folder: parts.join("\\"),
+            name,
+        })
+    }
+
+    fn write_link(&self, what: &Linked) -> Option<String> {
+        let Linked::Where {
+            source,
+            folder,
+            name,
+        } = what
+        else {
+            return None;
+        };
+        let mut out = format!("{}/", escape(source));
+        for p in self.parts(folder) {
+            out += &format!("{}/", escape(&p));
+        }
+        Some(out + &name.as_deref().map_or(String::new(), escape))
     }
 
     fn share(&self, shelf: Shelf) {

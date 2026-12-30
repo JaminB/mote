@@ -1,6 +1,6 @@
 // A network that asks nobody to sign in (`Facts::makes_name`): the one place where the bridge makes a login by itself. Only what
-// the owner pressed for that network, on this computer, comes here (`api.rs`), and nothing does at a start or from a timer. Today that
-// is a search; whoever calls says what else has to hold for it, before.
+// the owner pressed for that network, on this computer, comes here (`api.rs`), and nothing does at a start or from a timer. That is a
+// search or a link of the network; whoever calls says what else has to hold for it, before.
 
 use super::account::{name, password, Account, Kind, Past, Told, Who};
 use super::driver::Login;

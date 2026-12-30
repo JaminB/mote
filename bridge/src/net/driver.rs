@@ -2,6 +2,7 @@
 // tell how it goes. A driver opens no socket, looks up no name and touches no disk by itself (a test over its sources).
 
 use super::facts::{Facts, Sources};
+use super::link::Linked;
 use super::rules::Audio;
 use super::send::Shelf;
 use super::Remote;
@@ -225,6 +226,18 @@ pub trait Driver: Send + Sync + 'static {
             .filter(|p| !p.is_empty())
             .map(str::to_string)
             .collect()
+    }
+
+    /// What a link of this network says, from what stands behind `scheme://`. Pure, as `write_link`: nobody is asked. The layer has
+    /// checked its length and that nothing hidden is in it, and checks what is said; that no part of a path has a separator in it is
+    /// the driver's to see.
+    fn read_link(&self, _rest: &str) -> Option<Linked> {
+        None
+    }
+
+    /// The same the other way round: one form for one thing, in ASCII.
+    fn write_link(&self, _what: &Linked) -> Option<String> {
+        None
     }
 
     /// Two names of one source?

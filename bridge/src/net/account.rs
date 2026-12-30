@@ -224,6 +224,13 @@ impl Who {
         last.or(self.account.as_ref())
     }
 
+    /// The names of every login in the record, those too that wait for an answer.
+    pub fn users(&self) -> impl Iterator<Item = &str> {
+        let next = self.next.iter().map(|t| &t.account);
+        let all = next.chain(&self.account);
+        all.filter_map(|a| a.login.as_ref().map(Login::user))
+    }
+
     /// May the owner's music be shared there? Only with an account, and only as he said at the sign-in or since.
     pub fn shares(&self) -> bool {
         self.current().is_some_and(|a| a.share)
