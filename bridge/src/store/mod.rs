@@ -588,6 +588,23 @@ impl Store {
         self.dirs.data.join("torrents").join(format!("{hex}.info"))
     }
 
+    fn less_path(&self, hex: &str) -> PathBuf {
+        self.info_path(hex).with_extension("less")
+    }
+
+    /// Not all trackers of this torrent are known (`Origin::all` is `false`). Kept beside its info dict too, so that it is still known
+    /// when the index is lost.
+    fn less(&self, hex: &str) {
+        if let Err(e) = std::fs::write(self.less_path(hex), b"") {
+            elogln!("cache: {hex}: {}", crate::log::no_paths(&e.to_string()));
+        }
+    }
+
+    /// In doubt it is so.
+    fn is_less(&self, hex: &str) -> bool {
+        !matches!(self.less_path(hex).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+
     /// Is the torrent's info dict on disk (one metadata call, nothing read)? A torn one is.
     fn has_info(&self, hex: &str) -> bool {
         std::fs::metadata(self.info_path(hex)).is_ok()
@@ -980,11 +997,13 @@ fn store_info(store: &Store, h: &str, info: &[u8], id: Id20) -> Result<(), Fail>
 }
 
 /// Record a torrent (verified info dict + trackers) in the index and load it. `told`: are these all its trackers (`Origin::all`)?
+/// `again`: it was here, and its entry is lost, so nobody can tell who asked for its files.
 async fn register(
     app: &App,
     info: Vec<u8>,
     trackers: Vec<String>,
     told: Option<bool>,
+    again: bool,
     peers: Vec<SocketAddr>,
 ) -> Result<String, Fail> {
     let meta = parse_info(&info).map_err(Fail::BadRequest)?;
@@ -997,6 +1016,10 @@ async fn register(
     let h = hex(meta.hash);
     app.store.note_private(meta.hash, meta.private);
     store_info(&app.store, &h, &info, meta.hash)?;
+    if told == Some(false) {
+        app.store.less(&h);
+    }
+    let less = app.store.is_less(&h);
     {
         let mut idx = app.store.index.lock().unwrap();
         let t = now();
@@ -1024,10 +1047,10 @@ async fn register(
                 added: t,
                 cached: false,
                 seen: None,
-                origin: Some(Origin::default()),
+                origin: (!again).then(Origin::default),
             });
         e.trackers = crate::trackers::merge(&e.trackers, &trackers);
-        e.tell(told);
+        e.tell(if less { Some(false) } else { told });
         e.magnet = e.public_magnet(&h);
         e.last_used = t;
     }
@@ -1201,7 +1224,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     }
     let a = app.clone();
     to_end(g, async move {
-        let h = register(&a, info, trackers, told, peers).await?;
+        let h = register(&a, info, trackers, told, false, peers).await?;
         asked::taken_over(&a, &h, None);
         let e = a
             .store
@@ -1264,6 +1287,9 @@ pub async fn add_trackers(app: &Arc<App>, body: &[u8]) -> Result<Value, Fail> {
     let less = all_stored(checked.over, magnet_told(text)) == Some(false);
     with_ops(app, move |a| async move {
         let app = &*a;
+        if less {
+            app.store.less(&h);
+        }
         let e = {
             let mut idx = app.store.index.lock().unwrap();
             let e = idx
@@ -1658,6 +1684,7 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
 fn forget_entry(app: &App, hx: &str) -> Result<(), Fail> {
     app.store.index.lock().unwrap().torrents.remove(hx);
     let _ = std::fs::remove_file(app.store.info_path(hx));
+    let _ = std::fs::remove_file(app.store.less_path(hx));
     let id = Id20::from_str(hx).map_err(fail_internal)?;
     app.store.forget_runtime(id, Gone::Torrent);
     app.store.mark_dirty();
@@ -2341,7 +2368,7 @@ pub async fn reconcile(app: &App) -> Recheck {
         .keep;
         match info {
             Some(info) => {
-                if let Err(e) = register(app, info, trackers, None, vec![]).await {
+                if let Err(e) = register(app, info, trackers, None, true, vec![]).await {
                     elogln!("cache: recovering {hx}: {}", e.logged());
                 }
             }

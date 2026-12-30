@@ -126,10 +126,11 @@ pub struct Named {
 }
 
 impl Named {
-    /// The artist of one file: its own, or its item's.
-    fn artist(&self, i: u32) -> Option<&str> {
+    /// Whose one file is: its own artist, then its item's. Others see the first, and it is left out with either: a song with a guest on
+    /// the album of somebody who was left out must not go out for its other name.
+    fn artists(&self, i: u32) -> impl Iterator<Item = &str> {
         let own = self.files.get(&i).and_then(|s| s.of.artist.as_deref());
-        own.or(self.of.artist.as_deref())
+        own.into_iter().chain(self.of.artist.as_deref())
     }
 }
 
@@ -404,8 +405,10 @@ impl Left {
         self.entry(t, file).is_some_and(|e| self.all.contains(&e))
     }
 
-    fn artist(&self, artist: Option<&str>) -> bool {
-        artist.is_some_and(|a| self.all.contains(&Entry::Artist(same_form(a))))
+    /// Is one of these artists left out?
+    fn artist<'a>(&self, artists: impl IntoIterator<Item = &'a str>) -> bool {
+        let mut all = artists.into_iter();
+        all.any(|a| self.all.contains(&Entry::Artist(same_form(a))))
     }
 
     /// Leaves an item or its file out, or puts it back.
@@ -503,8 +506,7 @@ pub struct Its {
     /// Where all of it is, when it is whole.
     pub at: Option<PathBuf>,
     pub asked: bool,
-    /// Nobody can tell whether it was.
-    pub before: bool,
+    pub untold: bool,
 }
 
 /// An item of this bridge that holds music by its endings.
@@ -514,7 +516,6 @@ pub struct Holding {
     pub from: From,
     pub private: bool,
     pub tracker: bool,
-    pub untold: bool,
     pub files: Vec<Its>,
 }
 
@@ -544,8 +545,10 @@ pub struct List {
 /// What would be shared too if the owner vouched for it.
 #[derive(Debug, Default)]
 struct Untold {
-    items: BTreeSet<String>,
-    songs: Vec<(String, u32)>,
+    items: BTreeMap<String, Vec<u32>>,
+    /// As their mark is made: which, and the names they would have.
+    said: String,
+    songs: usize,
     folders: usize,
     bytes: u64,
 }
@@ -567,16 +570,16 @@ impl List {
             for (i, f) in t.files.iter().enumerate().filter(|f| music(&f.1.name)) {
                 let i = i as u32;
                 let song = n.and_then(|n| n.files.get(&i));
-                let artist = n.and_then(|n| n.artist(i));
+                let artists = || n.into_iter().flat_map(|n| n.artists(i));
                 let mut is = Is {
                     private: t.private,
                     tracker: t.tracker,
-                    untold: t.untold || f.before,
+                    untold: f.untold,
                     music: song.is_some(),
                     whole: f.at.is_some(),
                     fits: true,
                     asked: f.asked,
-                    left: out || left.is_some_and(|l| l.has(t, Some(i)) || l.artist(artist)),
+                    left: out || left.is_some_and(|l| l.has(t, Some(i)) || l.artist(artists())),
                     unsure: left.is_none(),
                 };
                 // only of a file that is shared but for these the disk is asked
@@ -596,7 +599,8 @@ impl List {
                     if let Some(y) = of.year.or(n.of.year) {
                         album = format!("{} ({y})", cut(&album, NAME_BYTES - 7));
                     }
-                    let folder = format!("Music\\{}\\{album}", artist.unwrap_or(NO_ARTIST));
+                    let folder =
+                        format!("Music\\{}\\{album}", artists().next().unwrap_or(NO_ARTIST));
                     let e = ending(&f.name);
                     let title = match &title[..] {
                         "" => format!("Track {}", i + 1),
@@ -620,10 +624,11 @@ impl List {
                     folders.insert(folder.clone());
                     l.bytes += f.length;
                 }
-                if let (Err(Why::Untold), Some((folder, _))) = (state, &name) {
+                if let (Err(Why::Untold), Some((folder, name))) = (state, &name) {
                     untold.insert(folder.clone());
-                    l.untold.items.insert(t.h.clone());
-                    l.untold.songs.push((t.h.clone(), i));
+                    l.untold.items.entry(t.h.clone()).or_default().push(i);
+                    l.untold.said += &format!("{}:{i}:{name}\n", t.h);
+                    l.untold.songs += 1;
                     l.untold.bytes += f.length;
                 }
                 l.left += usize::from(state == Err(Why::Left));
@@ -641,11 +646,16 @@ impl List {
         l
     }
 
-    /// What the owner can vouch for, and what stands for exactly these songs: with one more, or one less, it is another.
-    pub fn untold(&self) -> (&BTreeSet<String>, String) {
-        let one = |(h, i): &(String, u32)| format!("{h}:{i}\n");
-        let all: String = self.untold.songs.iter().map(one).collect();
-        (&self.untold.items, hex(&mac(&[0; 32], all.as_bytes())))
+    /// What the owner can vouch for, and what stands for exactly these songs: with one more, one less or another name, it is
+    /// another.
+    pub fn untold(&self) -> (&BTreeMap<String, Vec<u32>>, String) {
+        let said = self.untold.said.as_bytes();
+        (&self.untold.items, hex(&mac(&[0; 32], said)))
+    }
+
+    /// Songs that would be shared, or could be vouched for, had the owner not left them out.
+    pub fn left(&self) -> usize {
+        self.left
     }
 
     /// The file behind a name, compared as a whole. It gives no leave: `shareable` is asked again for whoever wants it.
@@ -955,8 +965,8 @@ impl Sharing {
             let artists = l.all.iter().any(|e| matches!(e, Entry::Artist(_)));
             for (h, x, y) in moved.into_iter().filter(|_| artists) {
                 let lost = |i: u32| {
-                    let (from, to) = (x.artist(i), y.and_then(|y| y.artist(i)));
-                    from != to && l.artist(from) && !l.artist(to)
+                    let to = y.into_iter().flat_map(|y| y.artists(i));
+                    l.artist(x.artists(i)) && !l.artist(to)
                 };
                 let Some(t) = of(h) else {
                     // gone: for when it comes back
@@ -1074,7 +1084,7 @@ impl Sharing {
             }
         };
         self.leave(|l| {
-            let artist = |i: u32| l.artist(named.as_ref().and_then(|n| n.artist(i)));
+            let artist = |i: u32| l.artist(named.iter().flat_map(|n| n.artists(i)));
             let mut songs = (0..).zip(&t.files).filter(|(_, f)| music(&f.name));
             // an item goes back but for the songs of such an artist, when it has others
             let out = match file {
@@ -1198,7 +1208,7 @@ impl Sharing {
 
     pub fn summary(&self, l: &List) -> Value {
         let (u, (items, all)) = (&l.untold, l.untold());
-        let untold = json!({ "items": items.len(), "albums": u.folders, "songs": u.songs.len(), "bytes": u.bytes, "all": all });
+        let untold = json!({ "items": items.len(), "albums": u.folders, "songs": u.songs, "bytes": u.bytes, "all": all });
         json!({ "albums": l.folders, "songs": l.names.len(), "bytes": l.bytes, "left": l.left, "untold": untold, "why": self.why() })
     }
 }

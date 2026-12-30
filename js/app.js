@@ -124,7 +124,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, providerRound, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, providerRound, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, pluginTold, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -335,11 +335,15 @@ function magnetOf (hash) {
   const why = netOf(hash) && (notFetched(hash) || NET_TEXT.state)
   if (why) throw Object.assign(new Error(why), { held: true })
   const e = lib.get(hash)
-  return sourceOf({ h: hash, n: e?.n, tr: e?.tr, told: TOLD.get(hash) }).magnet
+  return sourceOf({ h: hash, n: e?.n, tr: e?.tr, told: e?.tp ? 'part' : TOLD.get(hash) }).magnet
 }
 // What the links opened in this visit said about their trackers (codec.js trackersTold). The bridge remembers it; not told, it shares nothing.
+// 'part' stays with the item (`tp`): the page may be loaded again before the bridge gets it.
 const TOLD = new Map()
-const noteTold = (hash, told) => { if (told && TOLD.get(hash) !== 'part') TOLD.set(hash, told) }
+const noteTold = (hash, told) => {
+  if (told && TOLD.get(hash) !== 'part') TOLD.set(hash, told)
+  if (told === 'part' && lib.has(hash) && !netOf(hash) && !lib.get(hash).tp) lib.upsert(hash, { tp: 1 })
+}
 
 // bg: the background peek queue (the bridge then makes it wait while a stream plays). handles.js decides
 // who gets which object: a background add the user now wants becomes theirs (a stream elsewhere no longer
@@ -8354,7 +8358,7 @@ function pluginDeps () {
         if (lib.has(m.hash)) return { h: m.hash, added: false } // never touched: no trackers merged in
         if (refusedNew(m.hash)) throw new Error(NET_TEXT.state)
         lib.upsert(m.hash, { n: name || m.name, tr: libraryTrackers([], m.trackers), by: pid })
-        noteTold(m.hash, trackersTold(m))
+        noteTold(m.hash, pluginTold(m))
         keepSupplied(m.hash, pid, fields)
         return { h: m.hash, added: true }
       },
@@ -8427,7 +8431,7 @@ async function openFromPlugin (link, pid, fields = null) {
   const r = await reduceLink(link, rulesOf(pid))
   if (!r) return false
   if (refusedNew(r.hash)) return null // said already
-  if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); noteTold(r.hash, trackersTold(r)); keepSupplied(r.hash, pid, fields) }
+  if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); noteTold(r.hash, pluginTold(r)); keepSupplied(r.hash, pid, fields) }
   // opened from a shelf: the torrent's page, which says when nobody is there, leads back to it
   const at = pageRoute()
   S.shelf = at.view === 'plugin' ? { hash: r.hash, from: pageHash(), label: PL.contrib.tabs.find(t => t.pid === at.pid && t.id === at.tab)?.label || 'back' } : null
@@ -12411,10 +12415,10 @@ function remoteTile (e, held, shape) {
 // (until the torrent's own metadata replaces it) the file list. Nothing else crosses over.
 function openFromRemote (e) {
   const cur = lib.get(e.h)
-  noteTold(e.h, e.told)
   if (cur?.net) return // no torrent here, whatever the other bridge took it for
   // a list cut short (cut) is never stored as the file list: the torrent's own metadata brings it
   lib.upsert(e.h, { n: cur?.n || e.n, tr: libraryTrackers(cur?.tr, e.tr), ...(cur?.files || e.cut ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })
+  noteTold(e.h, e.told)
 }
 
 function showPlugins ({ quiet = false } = {}) {

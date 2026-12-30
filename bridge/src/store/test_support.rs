@@ -118,7 +118,7 @@ pub(super) fn test_store(d: &Path) -> Store {
 /// looked up (a load only notes what `tracker_upkeep` should ask).
 #[cfg(not(windows))]
 pub(crate) async fn test_register(app: &App, info: &[u8]) -> Handle {
-    let hx = register(app, info.to_vec(), vec![], Some(true), vec![]).await;
+    let hx = register(app, info.to_vec(), vec![], Some(true), false, vec![]).await;
     let hx = hx.unwrap_or_else(|e| panic!("{}", e.logged()));
     let id = Id20::from_str(&hx).unwrap();
     app.session.get(TorrentIdOrHash::Hash(id)).unwrap()

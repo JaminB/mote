@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
-import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, itemActions, panelArgs, readImage, providerPageDone, providerRound, AGAIN, providerPageFailed, PROVIDER_ROWS, settingInput, pictureStore, pictureAnswer, PICTURE_PAUSE, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { readFileSync } from 'node:fs'
+import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, itemActions, panelArgs, readImage, providerPageDone, providerRound, AGAIN, providerPageFailed, PROVIDER_ROWS, settingInput, pictureStore, pictureAnswer, PICTURE_PAUSE, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, pluginTold, carriesOwn, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -291,6 +292,14 @@ describe('plugin-page: links from plugins are reduced to hash, name and known tr
     expect(r.magnet).not.toMatch(/evil|192\.168|10\.0\.0|ws=|xs=|as=|x\.pe|mt=/)
     expect(parseMagnet(r.magnet)).toEqual({ hash: HX, name: 'Name thing', trackers: [KNOWN_TRACKERS[5], KNOWN_TRACKERS[0]], webseeds: [], part: true }) // some were left out
     expect(reduceMagnet(r.magnet)).toMatchObject({ part: true }) // and that is not lost on the way
+    expect(pluginTold(r)).toBe('part')
+    // that it names public ones only says nothing: it may have put them there itself
+    const known = 'magnet:?xt=urn:btih:' + HX + '&tr=' + encodeURIComponent(KNOWN_TRACKERS[0])
+    for (const m of [known, known + '&x.mote=all', HX]) expect(pluginTold(reduceMagnet(m))).toBe('')
+    const own = reduceMagnet('magnet:?xt=urn:btih:' + HX + '&tr=' + encodeURIComponent('https://tracker.example.org/announce'), { hosts: ['tracker.example.org'], trackers: true })
+    expect([carriesOwn(own), own.part, pluginTold(own)]).toEqual([true, undefined, 'part'])
+    const app = readFileSync('js/app.js', 'utf8')
+    expect(app.match(/noteTold\([^;\n]*pluginTold\(/g)).toHaveLength(2) // added, and opened
     expect(reduceMagnet('magnet:?xt=urn:btih:' + HX + '&tr=' + encodeURIComponent(KNOWN_TRACKERS[0]))).not.toHaveProperty('part')
   })
   it('caps the name and accepts a bare info-hash; refuses anything else', () => {
