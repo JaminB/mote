@@ -1,0 +1,453 @@
+// Another copy of a file, over real streams: what the owner chooses, what the bridge does by itself, and when it asks nobody.
+
+use super::again::{Want, LOOKING};
+use super::handles::{random, Asker};
+use super::item::Item;
+use super::layer::*;
+use super::tests::*;
+use crate::cache::Mode;
+use crate::testnet::flac;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use tokio::io::AsyncReadExt;
+
+const OTHER: &str = "example-friend";
+const THERE: &str = "Shared\\Example Artist";
+/// Another length than the album's file has.
+const SIZE: usize = MB + 777;
+
+fn song(title: &str) -> Want {
+    let v = json!({ "artist": "Example Artist", "title": title, "duration": 10, "q": "full" });
+    Want::parse(&v).unwrap()
+}
+
+impl Kit {
+    fn copy(&self, name: &str) -> Vec<u8> {
+        let b = flac(SIZE, 99);
+        self.fake.share(OTHER, THERE, name, b.clone());
+        b
+    }
+
+    fn leaves(&self, source: &str) {
+        self.fake
+            .files
+            .lock()
+            .unwrap()
+            .retain(|f| f.source != source);
+    }
+
+    /// The first song as an item that knows what song it is.
+    async fn wanted(&self, mode: Mode) -> String {
+        let r = self.find("01 first").await;
+        let ask = Ask::Handles {
+            who: Asker::default(),
+            folder: None,
+            files: vec![r["items"][0]["file"].as_str().unwrap().into()],
+            count: 1,
+            size: r["items"][0]["size"].as_u64().unwrap(),
+        };
+        let wants = vec![Some(song("First"))];
+        let v = self.net.make_with(ask, mode, u64::MAX, wants).await;
+        v.unwrap()["infoHash"].as_str().unwrap().into()
+    }
+
+    /// The rows of `POST /net/find` for a file: the one of `source`.
+    async fn found(&self, h: &str, source: &str) -> Value {
+        let v = self.net.find(Some((h.into(), 0)), None).unwrap();
+        let sid = v["searches"][0]["search"].as_str().unwrap();
+        let v = self.all(sid).await;
+        let mut all = v["items"].as_array().unwrap().iter();
+        all.find(|r| r["fromName"] == source).unwrap().clone()
+    }
+
+    fn use_it(&self, h: &str, row: &Value) -> Result<Value, No> {
+        let row = row["file"].as_str().unwrap();
+        self.net.use_copy(h, 0, row, u64::MAX)
+    }
+
+    async fn whole(&self, h: &str) -> Vec<u8> {
+        until("whole", || self.file(h, 0)["complete"] == true).await;
+        let (mut r, mut b) = (self.net.read(h, 0, 0, true).unwrap(), Vec::new());
+        r.read_to_end(&mut b).await.unwrap();
+        b
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.dir.join("data").join("net-example.json")
+    }
+
+    /// What is looked for is due now: the hour is counted by the clock on the wall.
+    fn an_hour_later(&self) {
+        let v = std::fs::read(self.settings()).unwrap();
+        let mut v: Value = serde_json::from_slice(&v).unwrap();
+        for l in v["looking"].as_array_mut().unwrap() {
+            l["next"] = json!(1);
+        }
+        std::fs::write(self.settings(), v.to_string()).unwrap();
+    }
+
+    /// The bridge starts again.
+    async fn restart(&mut self) {
+        self.beat.abort();
+        self.net.stop();
+        self.net = bridge(&self.fake, &self.gate, &self.dir, true);
+        self.beat = beating(&self.net, &self.starved);
+        self.state("ready").await;
+    }
+}
+
+#[tokio::test]
+async fn the_owner_takes_another_copy_and_no_byte_of_the_first_stays() {
+    let mut k = Kit::on().await;
+    let theirs = k.copy("First.flac");
+    k.fake.script(|s| s.until = Some(300_000));
+    let h = k.wanted(Mode::Warm).await;
+    let mut r = k.net.read(&h, 0, 0, true).unwrap();
+    let mut b = vec![0; 300_000];
+    r.read_exact(&mut b).await.unwrap();
+    let row = k.found(&h, OTHER).await;
+    assert_eq!(row["fit"], "song");
+    assert_eq!(k.found(&h, WHO).await["fit"], "size");
+
+    let tag = k.net.tag(&h, 0);
+    let c = k.use_it(&h, &row).unwrap();
+    assert_eq!(
+        c["copy"],
+        json!(["example", OTHER, THERE, "First.flac", SIZE])
+    );
+    assert_eq!(c["want"], song("First").to_json());
+    assert_ne!(k.net.tag(&h, 0), tag);
+    // who read the first one hears that it is over
+    assert!(r.read_u8().await.is_err());
+    assert!(r.is_old(MB as u64));
+    let f = k.file(&h, 0);
+    assert_eq!((&f["length"], &f["moved"]), (&json!(SIZE), &json!(true)));
+    // a new read from the middle gets theirs
+    let mut r = k.net.read(&h, 0, 200_000, true).unwrap();
+    let mut b = vec![0; 1000];
+    r.read_exact(&mut b).await.unwrap();
+    assert!(b == theirs[200_000..201_000]);
+    k.fake.script(|s| s.until = None);
+    assert!(k.whole(&h).await == theirs);
+    let asked = k.fake.asked.lock().unwrap().clone();
+    let last = asked.iter().rfind(|v| v["do"] == "get").unwrap();
+    assert_eq!((&last["source"], &last["at"]), (&json!(OTHER), &json!(0)));
+    // the bridge did nothing by itself
+    assert_eq!(k.net.told(), (json!([]), json!([])));
+
+    k.restart().await;
+    assert_eq!(k.net.copy_of(&h, 0), Ok(c));
+    assert!(k.whole(&h).await == theirs);
+    // back to where it was listed first
+    let row = k.found(&h, WHO).await;
+    let c = k.use_it(&h, &row).unwrap();
+    assert_eq!(
+        (&c["copy"], k.file(&h, 0)["moved"] == false),
+        (&Value::Null, true)
+    );
+    assert!(k.whole(&h).await == flac(MB, 0));
+    // and kept it is one file, which no copy takes the place of
+    k.net.set_mode(&h, Some(0), Mode::Keep, u64::MAX).unwrap();
+    until("kept", || k.file(&h, 0)["localPath"].is_string()).await;
+    let row = k.found(&h, OTHER).await;
+    until("moved", || k.file(&h, 0)["copying"] == false).await;
+    assert_eq!(k.use_it(&h, &row).unwrap_err().1, "kept");
+}
+
+#[tokio::test]
+async fn what_is_no_copy_for_the_owner() {
+    let k = Kit::on().await;
+    k.copy("First.flac");
+    let h = k.wanted(Mode::Warm).await;
+    k.whole(&h).await;
+    let before = k.net.item_json(&h);
+    let no = |i: usize, row: &str, limit: u64| {
+        let e = k.net.use_copy(&h, i, row, limit).unwrap_err();
+        (e.0, e.1)
+    };
+    let row = k.found(&h, OTHER).await["file"].clone();
+    let row = row.as_str().unwrap();
+    assert_eq!(no(0, "nf_none", u64::MAX), (404, "unknown"));
+    assert_eq!(no(9, row, u64::MAX).0, 404);
+    assert_eq!(no(0, row, 1000), (409, "too-large"));
+    // a picture is no song
+    let v = k.find("cover").await;
+    let cover = v["items"][0]["file"].as_str().unwrap();
+    assert_eq!(no(0, cover, u64::MAX), (409, "kind"));
+    // a handle that a plugin was given is the plugin's
+    let plugin = Asker::parse(Some(&random())).unwrap();
+    let sid = k.net.search(0, plugin, "friend first".into(), true);
+    assert!(sid.is_ok());
+    let plugin = Asker::parse(Some(&random())).unwrap();
+    let sid = k.net.search(0, plugin, "shared first".into(), true);
+    let v = k.all(&sid.unwrap()).await;
+    let theirs = v["items"][0]["file"].as_str().unwrap();
+    assert_eq!(no(0, theirs, u64::MAX), (404, "unknown"));
+    // signed out nobody is asked, and the bytes stay
+    k.net.turn(0, false);
+    assert_eq!(no(0, row, u64::MAX).0, 404, "its handles are gone");
+    assert_eq!(k.net.item_json(&h), before);
+}
+
+#[tokio::test]
+async fn a_source_that_leaves_in_the_middle_is_followed_by_another_copy() {
+    let k = Kit::on().await;
+    let theirs = k.copy("01 First.flac");
+    k.fake.script(|s| s.breaks = Some(400_000));
+    let h = k.wanted(Mode::Warm).await;
+    until("broken off", || k.row(&h)["status"] == "waiting").await;
+    // what is here is worth another try or two
+    some().await;
+    assert_eq!(k.fake.count("search"), 1);
+    k.leaves(WHO);
+    k.fake.script(|s| s.breaks = None);
+    k.later(60_000);
+    assert!(k.whole(&h).await == theirs);
+    let (moved, arrived) = k.net.told();
+    let one = &moved[0];
+    assert_eq!(
+        (&one["h"], &one["i"], &arrived),
+        (&json!(h), &json!(0), &json!([]))
+    );
+    assert_eq!(one.as_object().unwrap().len(), 3, "it names nobody");
+    assert!(one["at"].as_u64().unwrap() > 1_000_000_000_000);
+    // that one leaves too: who failed before is not asked again
+    k.net.drop_cache(&h).unwrap();
+    k.leaves(OTHER);
+    k.fake.share(WHO, DIR, "01 First.flac", flac(MB, 0));
+    k.net.set_mode(&h, Some(0), Mode::Warm, u64::MAX).unwrap();
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    k.later(3_600_000);
+    until("searched", || k.fake.count("search") == 3).await;
+    some().await;
+    assert_eq!(k.row(&h)["status"], "failed");
+}
+
+#[tokio::test]
+async fn a_lesser_copy_is_left_to_the_owner() {
+    let k = Kit::on().await;
+    let h = k.wanted(Mode::Stream).await;
+    k.leaves(WHO);
+    let mp3 = b"ID3".repeat(1000);
+    k.fake.share(OTHER, THERE, "First.mp3", mp3.clone());
+    k.net.set_mode(&h, Some(0), Mode::Warm, u64::MAX).unwrap();
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    until("searched", || k.fake.count("search") == 2).await;
+    k.later(120_000);
+    some().await;
+    assert_eq!(k.fake.count("search"), 2, "once an hour");
+    assert_eq!(k.row(&h)["why"], "gone");
+    assert_eq!(k.file(&h, 0)["moved"], false);
+
+    let row = k.found(&h, OTHER).await;
+    assert_eq!(row["fit"], "lesser");
+    k.use_it(&h, &row).unwrap();
+    assert!(k.whole(&h).await == mp3);
+    let path = k.file(&h, 0)["path"].as_str().unwrap().to_string();
+    assert!(path.ends_with("01 First.mp3"), "{path}");
+}
+
+#[tokio::test]
+async fn nobody_is_asked_without_a_press_or_a_way_out() {
+    // no press: nobody said what song it is
+    let k = Kit::on().await;
+    k.copy("First.flac");
+    k.leaves(WHO);
+    k.fake.share(WHO, DIR, "01 First.flac", flac(MB, 0));
+    k.fake.script(|s| s.no = Some("gone"));
+    let (h, _) = k.fetch(Mode::Warm).await;
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    some().await;
+    assert_eq!(k.fake.count("search"), 1);
+    let no = k.net.find(Some((h.clone(), 0)), None).unwrap_err();
+    assert_eq!((no.0, no.1), (400, "want"));
+
+    // "stop all", then the gate, then turned off
+    k.beat.abort();
+    let tick = |quiet| {
+        let watched = |_: &str, _| false;
+        k.net.tick(&Around {
+            starved: false,
+            quiet,
+            limit: u64::MAX,
+            watched: &watched,
+            own: &Default::default,
+        })
+    };
+    let said = Some(song("First"));
+    let v = k.net.find(Some((h.clone(), 0)), said.clone()).unwrap();
+    k.all(v["searches"][0]["search"].as_str().unwrap()).await;
+    k.net
+        .look_for(0, None, Some(song("Nothing")))
+        .await
+        .unwrap();
+    k.later(3_600_000);
+    let had = k.fake.count("search");
+    tick(true);
+    some().await;
+    assert_eq!(k.fake.count("search"), had);
+    k.gate.stop(true);
+    tick(false);
+    some().await;
+    assert_eq!(k.net.find(None, said.clone()).unwrap_err().1, "stopped");
+    k.gate.stop(false);
+    k.net.turn(0, false);
+    tick(false);
+    some().await;
+    assert_eq!(k.net.find(None, said).unwrap_err().1, "off");
+    assert_eq!(k.fake.count("search"), had);
+    // and with a way out it is
+    k.net.turn(0, true);
+    tick(false);
+    k.state("ready").await;
+    tick(false);
+    until("asked", || k.fake.count("search") == had + 1).await;
+}
+
+#[tokio::test]
+async fn what_is_looked_for_is_asked_once_an_hour_until_it_is_there() {
+    let mut k = Kit::on().await;
+    let new = k.net.look_for(0, None, Some(song("Late Song"))).await;
+    let new = new.unwrap();
+    assert_eq!(new["last"], Value::Null);
+    until("asked", || k.fake.count("search") == 1).await;
+    let same = k.net.look_for(0, None, Some(song("Late Song"))).await;
+    assert_eq!(same.unwrap()["id"], new["id"]);
+    let v = k.net.looking(0);
+    assert_eq!((&v["max"], &v["every"]), (&json!(LOOKING), &json!(3600)));
+    let l = &v["items"][0];
+    assert_eq!(l["next"].as_u64(), l["last"].as_u64().map(|t| t + 3600));
+    // neither time nor a new start of the bridge makes it more
+    k.later(1_000_000);
+    k.restart().await;
+    some().await;
+    assert_eq!(k.fake.count("search"), 1);
+    assert_eq!(k.net.looking(0)["items"][0]["id"], new["id"]);
+
+    let late = flac(MB + 5, 42);
+    k.fake.share(OTHER, THERE, "Late Song.flac", late.clone());
+    k.an_hour_later();
+    k.restart().await;
+    until("found", || k.net.told().1 != json!([])).await;
+    let (moved, arrived) = k.net.told();
+    assert_eq!((&moved, &arrived[0]["id"]), (&json!([]), &new["id"]));
+    let h = arrived[0]["h"].as_str().unwrap().to_string();
+    assert!(k.whole(&h).await == late);
+    assert_eq!(k.file(&h, 0)["mode"], "warm");
+    assert_eq!(
+        k.net.copy_of(&h, 0).unwrap()["want"],
+        song("Late Song").to_json()
+    );
+    k.restart().await;
+    assert_eq!(k.net.looking(0)["items"], json!([]));
+}
+
+#[tokio::test]
+async fn a_file_that_is_looked_for_goes_on_from_there() {
+    let mut k = Kit::on().await;
+    let h = k.wanted(Mode::Stream).await;
+    k.leaves(WHO);
+    let l = k.net.look_for(0, Some((h.clone(), 0)), None).await;
+    assert_eq!(l.unwrap()["h"], h);
+    until("asked", || k.fake.count("search") == 2).await;
+    let theirs = k.copy("First.flac");
+    k.an_hour_later();
+    k.restart().await;
+    until("moved", || k.net.told().0 != json!([])).await;
+    assert!(k.whole(&h).await == theirs);
+    assert_eq!(k.net.told().1[0]["h"], h);
+    until("off the list", || k.net.looking(0)["items"] == json!([])).await;
+}
+
+#[tokio::test]
+async fn the_list_of_what_is_looked_for_has_its_limits() {
+    let k = Kit::on().await;
+    k.beat.abort();
+    let look = |t: String| k.net.look_for(0, None, Some(song(&t)));
+    for n in 0..LOOKING {
+        look(format!("Song {n}")).await.unwrap();
+    }
+    assert_eq!(look("One More".into()).await.unwrap_err().1, "too-many");
+    assert_eq!(
+        look("Song 3".into()).await.unwrap()["want"]["title"],
+        "Song 3"
+    );
+    let id = k.net.looking(0)["items"][3]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    k.net.look_no_more(0, &id).await.unwrap();
+    assert_eq!(k.net.look_no_more(0, &id).await.unwrap_err().0, 404);
+    // the login may be forgotten; what is looked for is not part of it
+    k.net.forget_account(0).await.unwrap();
+    assert_eq!(
+        k.net.looking(0)["items"].as_array().unwrap().len(),
+        LOOKING - 1
+    );
+
+    // what cannot be written down is not promised, and not asked
+    let k = Kit::on().await;
+    k.beat.abort();
+    k.net.look_for(0, None, Some(song("Song"))).await.unwrap();
+    std::fs::remove_file(k.settings()).unwrap();
+    std::fs::create_dir(k.settings()).unwrap();
+    let no = k.net.look_for(0, None, Some(song("More"))).await;
+    assert_eq!(no.unwrap_err().1, "not-saved");
+    assert_eq!(k.net.looking(0)["items"].as_array().unwrap().len(), 1);
+    let watched = |_: &str, _| false;
+    k.net.tick(&Around {
+        starved: k.starved.load(Ordering::Relaxed),
+        quiet: false,
+        limit: u64::MAX,
+        watched: &watched,
+        own: &Default::default,
+    });
+    some().await;
+    assert_eq!(k.fake.count("search"), 0);
+}
+
+#[tokio::test]
+async fn a_record_keeps_the_copy_and_none_that_was_tampered_with() {
+    let k = Kit::on().await;
+    k.copy("First.flac");
+    let h = k.wanted(Mode::Stream).await;
+    let at = k.dir.join("cache").join(&h).join("item.json");
+    let read = || serde_json::from_slice::<Value>(&std::fs::read(&at).unwrap()).unwrap();
+    until("written", || {
+        at.exists() && read()["files"][0]["want"].is_object()
+    })
+    .await;
+    assert!(read()["files"][0].get("copy").is_none());
+    assert!(read()["files"][1].get("want").is_none());
+    let row = k.found(&h, OTHER).await;
+    k.use_it(&h, &row).unwrap();
+    let good = read();
+    // the id is over what was listed first
+    assert_eq!(good["files"][0]["length"], MB);
+    assert_eq!(good["files"][0]["copy"]["size"], SIZE);
+    let item = Item::parse(good.to_string().as_bytes()).unwrap();
+    assert_eq!((item.files[0].length, item.id()), (SIZE as u64, h));
+    assert_eq!(item.to_json(), good);
+    for (k, bad) in [
+        ("folder", json!("a\nb")),
+        ("name", json!("a/b.flac")),
+        ("name", json!("a\nb.flac")),
+        ("source", json!("")),
+        ("size", json!(-1)),
+        ("size", json!(0)),
+        ("raw", json!("xx")),
+        ("check", json!("aa")),
+        ("net", Value::Null),
+    ] {
+        let mut v = good.clone();
+        v["files"][0]["copy"][k] = bad.clone();
+        assert!(
+            Item::parse(v.to_string().as_bytes()).is_none(),
+            "{k}: {bad}"
+        );
+    }
+    let mut v = good;
+    v["files"][0]["want"] = json!({ "artist": "", "title": "x", "q": "low" });
+    assert!(Item::parse(v.to_string().as_bytes()).is_none());
+}

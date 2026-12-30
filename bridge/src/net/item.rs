@@ -1,7 +1,8 @@
 // An item: a folder at a source as it was listed once, and what is here of its files. One small file beside the parts,
 // `<cache>/<id>/item.json`, not in the cache's index: a bridge from before drops keys it does not know there.
 
-use super::facts::{largest, Facts};
+use super::again::Want;
+use super::facts::{ending, largest, Facts};
 use super::id::{self, Listed};
 use super::ranges::Ranges;
 use super::rules::{folder_ok, name_ok, size_ok, source_ok, FOLDER_FILES, RAW_BYTES};
@@ -14,8 +15,18 @@ use std::path::{Path, PathBuf};
 pub const LIST_BYTES: usize = 128 * 1024;
 pub const FILE: &str = "item.json";
 
+/// Another copy that a file comes from now. The item, its id and the file's number stay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copy {
+    pub net: String,
+    pub at: Remote,
+    /// The length of the file as it was listed first, which is part of the id. `File::length` is the copy's.
+    pub listed: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
+    /// As it was listed first; `called` for what it is now.
     pub name: String,
     pub raw: Option<Vec<u8>>,
     pub check: Option<[u8; 32]>,
@@ -32,9 +43,27 @@ pub struct File {
     pub safe: Ranges,
     /// Its first bytes and its check value were looked at, over all of it.
     pub checked: bool,
+    pub copy: Option<Copy>,
+    /// What song it is, for finding it again. Only the owner's press puts it there, never a document.
+    pub want: Option<Want>,
 }
 
 impl File {
+    /// Its own name, with the ending of the copy it comes from.
+    pub fn called(&self) -> String {
+        let new = self.copy.as_ref().map(|c| ending(&c.at.name));
+        match new.filter(|e| *e != ending(&self.name)) {
+            Some(e) => format!(
+                "{}.{e}",
+                self.name.rsplit_once('.').map_or(&*self.name, |x| x.0)
+            ),
+            None => self.name.clone(),
+        }
+    }
+    pub fn listed(&self) -> u64 {
+        self.copy.as_ref().map_or(self.length, |c| c.listed)
+    }
+
     /// Every byte is here. Nothing says yet that they are the right ones.
     pub fn full(&self) -> bool {
         self.kept.is_some() || self.have.sum() >= self.length
@@ -95,6 +124,40 @@ fn path_of(v: &Value) -> Option<Option<PathBuf>> {
     }
     let parts: Option<PathBuf> = v.as_array()?.iter().map(Value::as_str).collect();
     parts.filter(|p| crate::paths::rel_inside(p)).map(Some)
+}
+
+fn bytes_of(v: &Value, k: &str) -> Option<Option<Vec<u8>>> {
+    match v.get(k)? {
+        Value::Null => Some(None),
+        x => hex_of(x.as_str()?).map(Some),
+    }
+}
+
+fn check_of(v: &Value) -> Option<Option<[u8; 32]>> {
+    match bytes_of(v, "check")? {
+        None => Some(None),
+        Some(c) => Some(Some(c.try_into().ok()?)),
+    }
+}
+
+/// The id says nothing about it, so its names pass the rules of a row again.
+fn copy_of(v: &Value, listed: u64) -> Option<Copy> {
+    let text = |k: &str| v.get(k)?.as_str().map(str::to_string);
+    let at = Remote {
+        source: text("source")?,
+        folder: text("folder")?,
+        name: text("name")?,
+        size: v.get("size")?.as_u64()?,
+        raw: bytes_of(v, "raw")?,
+        check: check_of(v)?,
+    };
+    let ok = source_ok(&at.source, None)
+        && folder_ok(&at.folder, &[])
+        && name_ok(&at.name)
+        && size_ok(at.size, None)
+        && at.raw.as_ref().is_none_or(|r| r.len() <= RAW_BYTES);
+    let net = text("net")?;
+    ok.then_some(Copy { net, at, listed })
 }
 
 /// What is wrong with a list, in the words of the route.
@@ -178,6 +241,8 @@ impl Item {
                     have: Ranges::default(),
                     safe: Ranges::default(),
                     checked: false,
+                    copy: None,
+                    want: None,
                 })
                 .collect(),
         };
@@ -195,7 +260,7 @@ impl Item {
     pub fn listed(&self) -> Vec<Listed> {
         let of = |f: &File| Listed {
             name: f.name.clone(),
-            size: f.length,
+            size: f.listed(),
             raw: f.raw.clone(),
         };
         self.files.iter().map(of).collect()
@@ -211,14 +276,39 @@ impl Item {
 
     pub fn remote(&self, i: usize) -> Option<Remote> {
         let f = self.files.get(i)?;
+        match &f.copy {
+            Some(c) => Some(c.at.clone()),
+            None => self.first(i),
+        }
+    }
+
+    /// As it was listed first.
+    fn first(&self, i: usize) -> Option<Remote> {
+        let f = self.files.get(i)?;
         Some(Remote {
             source: self.source.clone(),
             folder: self.folder.clone(),
             name: f.name.clone(),
-            size: f.length,
+            size: f.listed(),
             raw: f.raw.clone(),
             check: f.check,
         })
+    }
+
+    /// From now on a file comes from there. Its bytes are the caller's to throw away.
+    pub fn bind(&mut self, i: usize, net: &str, at: Remote) {
+        let back = self.net == net && self.first(i).as_ref() == Some(&at);
+        if let Some(f) = self.files.get_mut(i) {
+            let (listed, net) = (f.listed(), net.to_string());
+            f.length = at.size;
+            f.copy = (!back).then_some(Copy { net, at, listed });
+        }
+    }
+
+    /// The network a file comes from.
+    pub fn net_of(&self, i: usize) -> &str {
+        let copy = self.files.get(i).and_then(|f| f.copy.as_ref());
+        copy.map_or(&self.net, |c| &c.net)
     }
 
     pub fn to_json(&self) -> Value {
@@ -227,13 +317,23 @@ impl Item {
             .files
             .iter()
             .map(|f| {
-                json!({
+                let mut v = json!({
                     "name": f.name, "raw": f.raw.as_deref().map(hex), "check": f.check.as_ref().map(|c| hex(c)),
-                    "length": f.length, "mode": f.mode, "held": f.held, "have": f.safe,
+                    "length": f.listed(), "mode": f.mode, "held": f.held, "have": f.safe,
                     // over bytes that may be lost again it says nothing
                     "checked": f.checked && f.safe.sum() >= f.length,
                     "kept": path_json(&f.kept), "half": path_json(&f.half),
-                })
+                });
+                if let Some(Copy { net, at, .. }) = &f.copy {
+                    v["copy"] = json!({
+                        "net": net, "source": at.source, "folder": at.folder, "name": at.name, "size": at.size,
+                        "raw": at.raw.as_deref().map(hex), "check": at.check.as_ref().map(|c| hex(c)),
+                    });
+                }
+                if let Some(w) = &f.want {
+                    v["want"] = w.to_json();
+                }
+                v
             })
             .collect();
         json!({ "v": 1, "net": self.net, "source": self.source, "folder": self.folder, "k": id::text(&self.k),
@@ -247,19 +347,18 @@ impl Item {
         let text = |k: &str| v.get(k)?.as_str().map(str::to_string);
         let mut files = Vec::new();
         for f in v.get("files")?.as_array()? {
-            let length = f.get("length")?.as_u64()?;
-            let bytes = |k: &str| match f.get(k)? {
-                Value::Null => Some(None),
-                x => hex_of(x.as_str()?).map(Some),
+            let listed = f.get("length")?.as_u64()?;
+            let copy = match f.get("copy") {
+                None => None,
+                Some(c) => Some(copy_of(c, listed)?),
             };
+            let length = copy.as_ref().map_or(listed, |c| c.at.size);
+            let bytes = |k| bytes_of(f, k);
             let have = Ranges::parse(f.get("have")?, length)?;
             files.push(File {
                 name: f.get("name")?.as_str()?.into(),
                 raw: bytes("raw")?,
-                check: match bytes("check")? {
-                    None => None,
-                    Some(c) => Some(c.try_into().ok()?),
-                },
+                check: check_of(f)?,
                 length,
                 mode: Mode::parse(f.get("mode")?.as_str()?)?,
                 kept: path_of(f.get("kept")?)?,
@@ -268,6 +367,11 @@ impl Item {
                 safe: have.clone(),
                 have,
                 checked: f.get("checked")?.as_bool()?,
+                copy,
+                want: match f.get("want") {
+                    None => None,
+                    Some(w) => Some(Want::parse(w)?),
+                },
             });
         }
         Some(Item {

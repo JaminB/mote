@@ -704,6 +704,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 net/ networks beside BitTorrent (#293), the feature `networks`: layer.rs does the work for all of them (sign-in, searches,
                 lists, items, the one place that fetches their files, waiting reads), api.rs the routes and where the rest of the bridge asks
                 it, driver.rs the trait and all that a driver gets, facts.rs what a network is and which endings may be fetched, rules.rs the limits on what strangers send,
+                again.rs (is a row another copy of a song? pure, a table of cases), copies.rs (the layer: binding a file to another copy, finding one, what is looked for each hour),
                 handles.rs, id.rs, item.rs (`<cache>/<id>/item.json`), ranges.rs, account.rs (whose login a sign-in uses, names made from words.txt and their
                 limits; given_names.txt is for its test), settings.rs (`<data>/net-<id>.json`), registry.rs (one line each); drivers/ one
                 directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows

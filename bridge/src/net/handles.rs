@@ -47,6 +47,10 @@ impl Asker {
             Some(k) => id::bytes(k).map(|_| Asker(Some(k.into()))),
         }
     }
+    /// The bridge itself. No request can say that it is this one: `parse` takes no such key.
+    pub fn bridge() -> Asker {
+        Asker(Some(String::new()))
+    }
 }
 
 #[derive(Default)]
@@ -121,6 +125,10 @@ impl Handles {
     /// Every handle of a network, when it is turned off.
     pub fn forget(&mut self, net: usize) {
         self.keep(|t, _| t.net != net);
+    }
+
+    pub fn forget_asker(&mut self, who: &Asker) {
+        self.by.remove(who);
     }
 
     pub fn sweep(&mut self, now: u64) {

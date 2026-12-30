@@ -10,7 +10,7 @@ pub const SOURCE_CHARS: usize = 64;
 pub const FOLDER_FILES: usize = 2_000;
 
 /// Characters that nobody sees or that turn the text round. Names with one are not shown, so they are not taken.
-fn hidden(c: char) -> bool {
+pub(super) fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'

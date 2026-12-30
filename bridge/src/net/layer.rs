@@ -2,6 +2,8 @@
 // One lock over all of it, never held over an await.
 
 use super::account::{Account, After, Presses, Who};
+use super::again::Want;
+use super::copies::{For, Seeks};
 use super::driver::*;
 use super::facts::{ending, largest, sound, Can, Facts};
 use super::handles::{random, Asker, Handles, Thing, What};
@@ -79,15 +81,15 @@ const NEAR: u64 = 8 * 1024 * 1024;
 pub struct No(pub u16, pub &'static str, pub Option<u64>);
 
 impl No {
-    fn new(code: u16, word: &'static str) -> No {
+    pub(super) fn new(code: u16, word: &'static str) -> No {
         No(code, word, None)
     }
 }
 
 pub struct Net {
-    slots: Vec<Slot>,
+    pub(super) slots: Vec<Slot>,
     gate: Gate,
-    places: Places,
+    pub(super) places: Places,
     /// Taken before `now` when both are held, never after it.
     saves: [Mutex<()>; 16],
     now: Mutex<State>,
@@ -98,7 +100,7 @@ pub struct Net {
     /// `forget_all` is at work.
     forgets: std::sync::atomic::AtomicBool,
     one: Vec<One>,
-    poke: tokio::sync::Notify,
+    pub(super) poke: tokio::sync::Notify,
     clock: Instant,
     /// The same moment on the clock that goes on in a sleep.
     began: Option<clock::Moment>,
@@ -150,7 +152,7 @@ impl Drop for Counted {
 }
 
 /// Work on the disk: a sync takes half a minute while the disk is busy, and the requests of others do not wait for it.
-fn on_disk<T>(f: impl FnOnce() -> T) -> T {
+pub(super) fn on_disk<T>(f: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
     let many = |h: Handle| h.runtime_flavor() == RuntimeFlavor::MultiThread;
     match Handle::try_current().is_ok_and(many) {
@@ -160,7 +162,7 @@ fn on_disk<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// A number nothing had before in this run.
-fn fresh() -> u64 {
+pub(super) fn fresh() -> u64 {
     static N: AtomicU64 = AtomicU64::new(1);
     N.fetch_add(1, Ordering::Relaxed)
 }
@@ -180,17 +182,18 @@ pub struct Slot {
 }
 
 #[derive(Default)]
-struct State {
-    nets: Vec<Now>,
-    handles: Handles,
-    searches: HashMap<String, Search>,
+pub(super) struct State {
+    pub(super) nets: Vec<Now>,
+    pub(super) handles: Handles,
+    pub(super) searches: HashMap<String, Search>,
     lists: HashMap<String, (Arc<List>, usize, u64)>,
-    items: BTreeMap<String, Item>,
-    live: HashMap<(String, usize), Live>,
+    pub(super) items: BTreeMap<String, Item>,
+    pub(super) live: HashMap<(String, usize), Live>,
+    pub(super) seeks: Seeks,
 }
 
 #[derive(Default)]
-struct Now {
+pub(super) struct Now {
     on: bool,
     saved: bool,
     signed: Signed,
@@ -200,7 +203,7 @@ struct Now {
     me: Option<String>,
     run: Option<JoinHandle<()>>,
     gate: Option<NetGate>,
-    who: Who,
+    pub(super) who: Who,
     /// Its file could not be read (`settings::Loaded::unread`).
     unread: bool,
     /// "Off" is not in the file yet, and is written at this time of this run.
@@ -234,16 +237,17 @@ enum Signed {
     Refused(&'static str),
 }
 
-struct Search {
+pub(super) struct Search {
     net: usize,
+    pub(super) what: For,
     rows: Vec<Value>,
     bytes: Counted,
     from: HashMap<String, usize>,
     cut: usize,
     begun: u64,
     last: u64,
-    ended: Option<u64>,
-    says: watch::Sender<u64>,
+    pub(super) ended: Option<u64>,
+    pub(super) says: watch::Sender<u64>,
     run: Option<JoinHandle<()>>,
 }
 
@@ -258,7 +262,7 @@ pub struct List {
 }
 
 /// What this run knows of one file beside its record.
-struct Live {
+pub(super) struct Live {
     says: watch::Sender<u64>,
     /// Reads that are open: where, whether they wait, and whether it is a play and not a peek.
     reads: HashMap<u64, (u64, bool, bool)>,
@@ -267,25 +271,33 @@ struct Live {
     finish: bool,
     /// Paused while somebody read it: it waits with him. One paused before is fetched when it is played.
     stopped: bool,
-    jobs: Vec<Job>,
+    pub(super) jobs: Vec<Job>,
     /// Another one when its bytes went: who reads the part opens it again.
-    part: u64,
-    tries: u32,
-    try_at: u64,
-    failed: Option<&'static str>,
+    pub(super) part: u64,
+    pub(super) tries: u32,
+    pub(super) try_at: u64,
+    pub(super) failed: Option<&'static str>,
+    /// What went wrong last.
+    pub(super) why: &'static str,
+    /// Another one when it is bound to another copy with other bytes: who reads the old one ends.
+    pub(super) copy: u64,
+    /// The copies that were given up for another one, by network and source.
+    pub(super) tried: Vec<(usize, String)>,
+    /// When another copy was searched for last.
+    pub(super) sought: Option<u64>,
     /// Its check value or its first bytes were wrong, so often.
-    wrong: u32,
+    pub(super) wrong: u32,
     /// The number of the move into the keep directory that is under way, or 0.
-    busy: u64,
+    pub(super) busy: u64,
     /// Its part is being deleted: nothing is written there yet.
-    clearing: u32,
+    pub(super) clearing: u32,
     /// Its bytes went, and the record may still name them. Nothing is fetched until it was written: a new part that is long
     /// enough would make the next start believe them. 0: it was; else when `fetch` has it written, `u64::MAX` while that goes on.
-    unsaid: u64,
+    pub(super) unsaid: u64,
     rate: (u64, u64, u64), // bytes a second, since when, bytes at that time
 }
 
-struct Job {
+pub(super) struct Job {
     n: u64,
     at: u64,
     status: &'static str,
@@ -308,6 +320,10 @@ impl Default for Live {
             tries: 0,
             try_at: 0,
             failed: None,
+            why: "",
+            copy: 0,
+            tried: Vec::new(),
+            sought: None,
             wrong: 0,
             busy: 0,
             clearing: 0,
@@ -318,14 +334,14 @@ impl Default for Live {
 }
 
 impl Live {
-    fn played(&self) -> bool {
+    pub(super) fn played(&self) -> bool {
         self.reads.values().any(|r| r.2)
     }
-    fn tell(&self) {
+    pub(super) fn tell(&self) {
         self.says.send_modify(|n| *n += 1);
     }
     /// Its transfers.
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         self.jobs.retain(|j| {
             if !j.look {
                 j.run.abort();
@@ -335,14 +351,14 @@ impl Live {
         self.rate = (0, 0, 0);
     }
     /// All of it: its bytes go.
-    fn end(&mut self) {
+    pub(super) fn end(&mut self) {
         self.stop();
         for j in self.jobs.drain(..) {
             j.run.abort();
         }
     }
-    fn fail(&mut self, why: &'static str, now: u64) {
-        self.tries += 1;
+    pub(super) fn fail(&mut self, why: &'static str, now: u64) {
+        (self.tries, self.why) = (self.tries + 1, why);
         let minutes = RETRY_MINUTES.get(self.tries as usize - 1);
         self.try_at = now + minutes.copied().unwrap_or(60) * 60_000;
         if matches!(why, "refused" | "gone" | "changed") || self.tries > RETRIES {
@@ -357,6 +373,10 @@ pub type Watched<'a> = &'a dyn Fn(&str, usize) -> bool;
 /// What the rest of the bridge knows at a tick.
 pub struct Around<'a> {
     pub starved: bool,
+    /// "Stop all": nothing for later begins.
+    pub quiet: bool,
+    /// The cache's.
+    pub limit: u64,
     pub watched: Watched<'a>,
     /// This computer's own addresses and ports.
     pub own: &'a dyn Fn() -> Never,
@@ -382,7 +402,7 @@ pub enum Ask {
     },
 }
 
-fn unix() -> u64 {
+pub(super) fn unix() -> u64 {
     #[cfg(test)]
     return crate::api::now() - SET_BACK.with(|s| s.get());
     #[cfg(not(test))]
@@ -466,10 +486,10 @@ impl Net {
         })
     }
 
-    fn st(&self) -> MutexGuard<'_, State> {
+    pub(super) fn st(&self) -> MutexGuard<'_, State> {
         self.now.lock().unwrap()
     }
-    fn ms(&self) -> u64 {
+    pub(super) fn ms(&self) -> u64 {
         let ms = self.clock.elapsed().as_millis() as u64;
         #[cfg(test)]
         let ms = ms + self.ahead.load(Ordering::Relaxed);
@@ -529,7 +549,12 @@ impl Net {
 
     // ---- the networks ----
 
-    fn state_word(&self, n: usize, x: &Now, open: bool) -> (&'static str, Option<&'static str>) {
+    pub(super) fn state_word(
+        &self,
+        n: usize,
+        x: &Now,
+        open: bool,
+    ) -> (&'static str, Option<&'static str>) {
         if !x.on {
             return ("off", None);
         }
@@ -571,7 +596,7 @@ impl Net {
         json!({ "networks": nets })
     }
 
-    fn word(&self, st: &State, n: usize) -> &'static str {
+    pub(super) fn word(&self, st: &State, n: usize) -> &'static str {
         let (open, _) = self.gate.streams(Purpose::Net);
         self.state_word(n, &st.nets[n], open).0
     }
@@ -625,7 +650,7 @@ impl Net {
     }
 
     /// Writes down what holds now: of two changes at once the later one may be here first.
-    fn save_settings(&self, n: usize) -> bool {
+    pub(super) fn save_settings(&self, n: usize) -> bool {
         let _one = self.one[n].settings.lock().unwrap();
         if !self.have_read(n) {
             return false;
@@ -940,8 +965,8 @@ impl Net {
         if !st.nets[n].on {
             st.handles.forget(n);
         }
-        for ((h, _), l) in st.live.iter_mut() {
-            if st.items.get(h).is_some_and(|i| i.net == id) {
+        for ((h, i), l) in st.live.iter_mut() {
+            if st.items.get(h).is_some_and(|x| x.net_of(*i) == id) {
                 l.stop();
                 l.tell();
             }
@@ -1115,6 +1140,7 @@ impl Net {
             .retain(|_, s| s.ended.is_none_or(|e| now.saturating_sub(e) < SEARCH_KEPT));
         st.lists.retain(|_, l| now < l.2);
         self.fetch(&mut st, open, around);
+        self.seek(&mut st, open, around);
     }
 
     // ---- searches ----
@@ -1164,6 +1190,17 @@ impl Net {
         who: Asker,
         text: String,
         audio: bool,
+    ) -> Result<String, No> {
+        self.search_for(n, who, text, audio, For::Page)
+    }
+
+    pub(super) fn search_for(
+        self: &Arc<Self>,
+        n: usize,
+        who: Asker,
+        text: String,
+        audio: bool,
+        what: For,
     ) -> Result<String, No> {
         let f = self.facts(n);
         if !f.can(Can::Search) {
@@ -1236,6 +1273,7 @@ impl Net {
             sid.clone(),
             Search {
                 net: n,
+                what,
                 rows: Vec::new(),
                 bytes: self.counted(),
                 from: HashMap::new(),
@@ -1284,7 +1322,10 @@ impl Net {
             .searches
             .get(sid)
             .filter(|s| s.ended.is_none())
-            .map(|s| (s.net, s.rows.len() >= ROWS))
+            .map(|s| match &s.what {
+                For::Bridge(rows) => (s.net, rows.len() >= ROWS),
+                _ => (s.net, s.rows.len() >= ROWS),
+            })
         else {
             return Push::Closed;
         };
@@ -1308,7 +1349,22 @@ impl Net {
             return Push::Dropped;
         }
         *s.from.entry(f.file.source.clone()).or_default() += 1;
-        let row = self.row(&mut st.handles, n, who, &f, now);
+        if let For::Bridge(rows) = &mut s.what {
+            let r = &f.file;
+            s.bytes
+                .add(r.name.len() + r.folder.len() + r.source.len() + 200);
+            s.last = now;
+            rows.push(f);
+            return Push::Taken;
+        }
+        let fit = match &s.what {
+            For::Find(of) => Some(self.fits(n, &of.0, &f, of.1.as_ref()).word()),
+            _ => None,
+        };
+        let mut row = self.row(&mut st.handles, n, who, &f, now);
+        if let Some(fit) = fit {
+            row["fit"] = fit.into();
+        }
         let Some(s) = st.searches.get_mut(sid) else {
             return Push::Closed;
         };
@@ -1551,6 +1607,17 @@ impl Net {
 
     /// `limit`: the cache's; a list to keep there that is larger is refused.
     pub async fn make(self: &Arc<Self>, ask: Ask, mode: Mode, limit: u64) -> Result<Value, No> {
+        self.make_with(ask, mode, limit, Vec::new()).await
+    }
+
+    /// `wants`: what song each of the handles' files is, in their order.
+    pub async fn make_with(
+        self: &Arc<Self>,
+        ask: Ask,
+        mode: Mode,
+        limit: u64,
+        wants: Vec<Option<Want>>,
+    ) -> Result<Value, No> {
         let fits = |bytes: u64| match mode == Mode::Warm && bytes > limit {
             true => Err(No::new(409, "too-large")),
             false => Ok(()),
@@ -1598,10 +1665,13 @@ impl Net {
         };
         {
             let mut st = self.st();
-            for &i in &select {
+            for (at, &i) in select.iter().enumerate() {
                 let l = st.live.entry((h.clone(), i)).or_default();
-                (l.tries, l.try_at, l.failed, l.wrong) = (0, 0, None, 0);
+                l.again();
                 if let Some(f) = st.items.get_mut(&h).and_then(|x| x.files.get_mut(i)) {
+                    if let Some(Some(w)) = wants.get(at).filter(|_| sound(&f.name)) {
+                        f.want = Some(w.clone());
+                    }
                     f.held = false;
                     if mode != Mode::Stream {
                         f.mode = mode;
@@ -1738,11 +1808,11 @@ impl Net {
     }
 
     /// The numbers of these files in an item, if it has all of them as they are.
-    fn numbers(&self, h: &str, files: &[Remote]) -> Option<Vec<usize>> {
+    pub(super) fn numbers(&self, h: &str, files: &[Remote]) -> Option<Vec<usize>> {
         let st = self.st();
         let i = st.items.get(h)?;
         let of = |r: &Remote| {
-            let same = |f: &item::File| f.name == r.name && f.length == r.size && f.raw == r.raw;
+            let same = |f: &item::File| f.name == r.name && f.listed() == r.size && f.raw == r.raw;
             i.files.iter().position(same)
         };
         files.iter().map(of).collect()
@@ -1805,7 +1875,7 @@ impl Net {
 
     /// Who writes or deletes an item's record holds this from before he looks at the item, so that the last one to write knows
     /// the most. A few items share one.
-    fn save_lock(&self, h: &str) -> MutexGuard<'_, ()> {
+    pub(super) fn save_lock(&self, h: &str) -> MutexGuard<'_, ()> {
         let n = h
             .bytes()
             .fold(0, |n: usize, b| n * 31 % 65_521 + b as usize);
@@ -1815,7 +1885,7 @@ impl Net {
 
     /// The item's record. `sync`: what arrived since is first put on the disk for certain, and only then counts there; it can
     /// take seconds, so on a thread of its own (`written`).
-    fn save(&self, h: &str, sync: bool) {
+    pub(super) fn save(&self, h: &str, sync: bool) {
         on_disk(|| self.save_now(h, sync));
     }
 
@@ -1848,7 +1918,7 @@ impl Net {
     }
 
     /// Under the item's save lock. -> was the record written?
-    fn write(&self, h: &str, sync: bool) -> bool {
+    pub(super) fn write(&self, h: &str, sync: bool) -> bool {
         let (mut item, parts) = {
             let st = self.st();
             // forgotten meanwhile: nothing brings it back
@@ -1946,15 +2016,15 @@ impl Net {
         let _ = tokio::task::spawn_blocking(move || me.save(&h, true)).await;
     }
 
-    fn part(&self, h: &str, i: usize) -> PathBuf {
+    pub(super) fn part(&self, h: &str, i: usize) -> PathBuf {
         self.places.cache.join(h).join(format!("{i}.part"))
     }
 
     fn display(&self, item: &Item, i: usize) -> String {
         let name = self.item_name(item);
         match name.is_empty() {
-            true => item.files[i].name.clone(),
-            false => format!("{name}/{}", item.files[i].name),
+            true => item.files[i].called(),
+            false => format!("{name}/{}", item.files[i].called()),
         }
     }
 
@@ -1987,7 +2057,7 @@ impl Net {
                     "index": n, "path": self.display(i, n), "length": f.length, "mode": f.mode, "have": f.here(),
                     // not before it was looked at: its check value may be wrong
                     "complete": f.whole(), "held": f.held, "localPath": at.map(|p| p.display().to_string()),
-                    "copying": live(n).is_some_and(|l| l.busy != 0),
+                    "copying": live(n).is_some_and(|l| l.busy != 0), "moved": f.copy.is_some(),
                 })
             })
             .collect();
@@ -2013,10 +2083,8 @@ impl Net {
     pub fn coming(&self, watched: Watched) -> u64 {
         let st = self.st();
         let of = |(h, x): (&String, &Item)| {
-            if self.slot_of(&x.net).is_none() {
-                return 0;
-            }
             let all = x.files.iter().enumerate();
+            let all = all.filter(|(i, _)| self.slot_of(x.net_of(*i)).is_some());
             let wanted = all.filter(|(i, f)| f.mode != Mode::Stream || watched(h, *i));
             wanted
                 .map(|(_, f)| f.length.saturating_sub(f.here()))
@@ -2037,21 +2105,23 @@ impl Net {
     fn pinned(&self, st: &State, h: &str, item: &Item, watched: Watched) -> bool {
         // a closed gate opens again by itself, and what is here then is still wanted
         let on = |n: usize| self.state_word(n, &st.nets[n], true).0;
-        let goes = self.slot_of(&item.net).map(on);
-        let goes = matches!(goes, Some("ready" | "connecting"));
+        let goes = |i| {
+            let word = self.slot_of(item.net_of(i)).map(on);
+            matches!(word, Some("ready" | "connecting"))
+        };
         item.files.iter().enumerate().any(|(i, f)| {
             let l = st.live.get(&(h.to_string(), i));
             let used = l.is_some_and(|l| {
                 !l.reads.is_empty() || !l.jobs.is_empty() || l.busy != 0 || l.clearing > 0
             });
             let failed = l.is_some_and(|l| l.failed.is_some());
-            let owed = f.mode != Mode::Stream && !f.whole() && goes && !f.held && !failed;
+            let owed = f.mode != Mode::Stream && !f.whole() && !f.held && !failed && goes(i);
             let moves = f.mode == Mode::Keep && f.kept.is_none() && f.full();
             used || owed || moves || watched(h, i)
         })
     }
 
-    fn known(&self, h: &str, i: Option<usize>) -> Result<Vec<usize>, No> {
+    pub(super) fn known(&self, h: &str, i: Option<usize>) -> Result<Vec<usize>, No> {
         let st = self.st();
         let n = st.items.get(h).ok_or(No::new(404, "unknown"))?.files.len();
         match i {
@@ -2080,7 +2150,7 @@ impl Net {
                 let f = &mut item.files[i];
                 let l = live.entry((h.to_string(), i)).or_default();
                 (f.mode, f.held) = (mode, false);
-                (l.tries, l.try_at, l.failed, l.wrong) = (0, 0, None, 0);
+                l.again();
                 if mode == Mode::Stream {
                     // whoever turned it off does not want the rest of it either
                     l.finish = false;
@@ -2294,7 +2364,7 @@ impl Net {
     pub fn file(&self, h: &str, i: usize) -> Option<(String, u64, bool)> {
         let st = self.st();
         let f = st.items.get(h)?.files.get(i)?;
-        Some((f.name.clone(), f.length, f.whole()))
+        Some((f.called(), f.length, f.whole()))
     }
 
     pub fn is_here(&self, h: &str, i: usize, at: u64) -> bool {
@@ -2462,9 +2532,9 @@ impl Net {
         let mut of: HashMap<(usize, String), usize> = HashMap::new();
         for (k, l) in &st.live {
             let jobs = l.jobs.iter().filter(|j| !j.look).count();
-            if let Some(i) = st.items.get(&k.0).filter(|_| jobs > 0) {
-                if let Some(n) = self.slot_of(&i.net) {
-                    *of.entry((n, i.source.clone())).or_default() += jobs;
+            if let Some(x) = st.items.get(&k.0).filter(|_| jobs > 0) {
+                if let Some((n, r)) = self.slot_of(x.net_of(k.1)).zip(x.remote(k.1)) {
+                    *of.entry((n, r.source)).or_default() += jobs;
                 }
             }
         }
@@ -2490,6 +2560,8 @@ impl Net {
             let Some(item) = items.get_mut(&h) else {
                 continue;
             };
+            let (at, copy) = (self.slot_of(item.net_of(i)), item.files[i].copy.as_ref());
+            let source = copy.map_or(&item.source, |c| &c.at.source).clone();
             let f = &item.files[i];
             let l = live.entry((h.clone(), i)).or_default();
             // what is here needs no network to be looked at and moved
@@ -2526,11 +2598,10 @@ impl Net {
                 }
                 continue;
             }
-            let Some(n) = self.slot_of(&item.net) else {
+            let Some(n) = at else {
                 continue;
             };
             let ordered = self.facts(n).ordered;
-            let source = item.source.clone();
             // a look inside begins nothing that the owner paused, or that gives way to a stream
             let peeks = !f.held && !around.starved && !l.reads.is_empty();
             let reads = l.played() || peeks || (around.watched)(&h, i);
@@ -2848,7 +2919,7 @@ impl Net {
                 let st = self.st();
                 st.items
                     .get(&h)
-                    .map(|x| (self.item_name(x), x.files[i].name.clone()))
+                    .map(|x| (self.item_name(x), x.files[i].called()))
             };
             let Some((folder, name)) = at else { return };
             let (part, dir) = (self.part(&h, i), self.places.keep.clone());
@@ -2975,6 +3046,8 @@ pub struct Reader {
     play: bool,
     /// Which part `file` is, as `Live::part` numbers them.
     part: u64,
+    /// The copy it reads, as `Live::copy` numbers them.
+    copy: u64,
     file: Option<tokio::fs::File>,
     opening: Option<BoxFut<'static, std::io::Result<tokio::fs::File>>>,
     at: u64,
@@ -2992,7 +3065,7 @@ impl Net {
         if f.kept.is_some() || f.have.until(at) > at {
             return May::Read;
         }
-        let Some(n) = self.slot_of(&item.net) else {
+        let Some(n) = self.slot_of(item.net_of(i)) else {
             return May::Not("no-driver");
         };
         match self.word(&st, n) {
@@ -3040,7 +3113,7 @@ impl Net {
     /// played goes on then.
     fn no_more(&self, st: &State, (h, i): &(String, usize), play: bool) -> Option<&'static str> {
         let item = st.items.get(h)?;
-        let Some(n) = self.slot_of(&item.net) else {
+        let Some(n) = self.slot_of(item.net_of(*i)) else {
             return Some("no-driver");
         };
         match self.word(st, n) {
@@ -3055,7 +3128,7 @@ impl Net {
     /// `press`: a play, not a peek: what failed, or waits for its next try, is tried again at once.
     pub fn read(self: &Arc<Self>, h: &str, i: usize, at: u64, press: bool) -> Result<Reader, No> {
         self.known(h, Some(i))?;
-        let n = {
+        let (n, copy, len) = {
             let mut st = self.st();
             let State { items, live, .. } = &mut *st;
             let item = items.get_mut(h).ok_or(No::new(404, "unknown"))?;
@@ -3071,22 +3144,54 @@ impl Net {
                 }
                 (l.tries, l.try_at) = (0, 0);
             }
-            n
+            (n, l.copy, item.files[i].length)
         };
         self.poke.notify_one();
-        let len = self.st().items.get(h).map_or(0, |x| x.files[i].length);
         Ok(Reader {
             net: self.clone(),
             key: (h.into(), i),
             n,
             play: press,
             part: 0,
+            copy,
             file: None,
             opening: None,
             at,
             len,
             wait: None,
         })
+    }
+}
+
+impl Net {
+    /// Says which bytes a file has, for a player that asks for a part of what it began to read (`If-Range`).
+    pub fn tag(&self, h: &str, i: usize) -> Option<String> {
+        let st = self.st();
+        let x = st.items.get(h)?;
+        let f = x.files.get(i)?;
+        let r = x.remote(i)?;
+        let tag = match (&f.copy, r.check) {
+            (_, Some(c)) => crate::nearby::hex(&c),
+            (None, _) => format!("{h}-{i}"),
+            (Some(c), _) => {
+                let one = Listed {
+                    name: r.name,
+                    size: r.size,
+                    raw: r.raw,
+                };
+                super::id::id(&x.k, &c.net, &r.source, &r.folder, &[one])
+            }
+        };
+        Some(format!("\"{tag}\""))
+    }
+}
+
+impl Reader {
+    /// It was bound to another copy since, or this one is not as long as `len`.
+    pub fn is_old(&self, len: u64) -> bool {
+        let st = self.net.st();
+        let now = st.live.get(&self.key).map_or(0, |l| l.copy);
+        now != self.copy || self.len != len
     }
 }
 
@@ -3129,6 +3234,10 @@ impl tokio::io::AsyncRead for Reader {
                     return Poll::Ready(Err(Error::new(ErrorKind::NotFound, "it was removed")));
                 };
                 let l = live.entry(this.key.clone()).or_default();
+                if l.copy != this.copy {
+                    // what comes now is another file, and never follows the bytes that were given
+                    return Poll::Ready(Err(Error::other("another copy")));
+                }
                 let until = match f.kept {
                     Some(_) => this.len,
                     None => f.have.until(this.at),
