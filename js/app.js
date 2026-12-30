@@ -41,13 +41,13 @@ import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, 
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
 import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, backTries, sharers, headOf, placesOf, shareError, whyLine, tookOf, vouchOf, vouchCalls } from './sharing.js'
-import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, firstDue, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
+import { NETSET_TEXT, readNets, readSeen, netsOf, netRow, netMarkOf, firstDue, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
 import { driversOf, statesOf, lastOf, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, tellSearch, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { markDraw, marking, factsNamed, hashesOf, markNode } from './marks.js'
 import { createNetCard, noLinkWords, LINK_TEXT as NL_TEXT } from './netlink.js'
 import { netCardView, wayLine } from './netlink-view.js'
-import { createNetSearch, FIND_TEXT, begunOnMusic, sentFromMusic } from './netsearch.js'
+import { createNetSearch, FIND_TEXT } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
@@ -3834,13 +3834,14 @@ function deckTile (x, { sq = false } = {}) {
 // each keystroke is not a history entry); Enter on a magnet link or info-hash opens it instead.
 const qInput = $('#q')
 let searchTimer = null
-let musicSearch = false // the search on screen was begun on the music page
 // Only what is typed here may go out in a network's search: neither an address nor a remote's text (its event is the page's own).
 const TYPED = createTyped()
 qInput.addEventListener('input', ev => {
   if (ev.isTrusted) TYPED.said(qInput.value)
   clearTimeout(searchTimer)
   const link = linkIn(qInput.value)
+  // a network is asked by itself for what the owner typed, once it stands still (netsearch.js)
+  FIND.typed(ev.isTrusted && !link ? qInput.value : null)
   if (link) {
     // pasted: opened at once. Typed: Enter opens it, since more of it may follow
     const typed = !ev.inputType || (ev.inputType === 'insertText' && !(ev.data?.length > 1)) || ev.inputType.startsWith('delete')
@@ -3850,7 +3851,6 @@ qInput.addEventListener('input', ev => {
   searchTimer = setTimeout(() => {
     const v = qInput.value
     const target = href.search(v.trim() ? v : '')
-    musicSearch = begunOnMusic(parseRoute(location.hash).view, musicSearch)
     if (parseRoute(location.hash).view === 'search') { putPage(target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
   }, 120)
 })
@@ -3866,14 +3866,13 @@ qInput.addEventListener('keydown', ev => {
       return
     }
     if (ev.isTrusted) TYPED.said(v)
-    const music = sentFromMusic(ev.isTrusted, parseRoute(location.hash).view, musicSearch) // before the search leaves the page
-    musicSearch = begunOnMusic(parseRoute(location.hash).view, musicSearch) // Enter may come before the typing's timer
     searchNow(v)
-    // the music page's search, sent by the owner: a network that makes its name by the first search is asked at once
-    if (music) FIND.want(v)
+    // sent by the owner: a plugin's networks are asked at once
+    if (ev.isTrusted) FIND.want(v)
   } else if (ev.key === 'Escape') {
     ev.preventDefault()
     TYPED.said(null)
+    FIND.typed(null)
     clearTimeout(searchTimer) // a pending keystroke must not reopen the search after leaving it
     qInput.value = ''
     if (parseRoute(location.hash).view === 'search') history.back()
@@ -8479,7 +8478,7 @@ function pluginDeps () {
     // -> what hands it in, or null: a link this plugin cannot hand in
     netHand: (link, pid) => {
       const own = NETWORKS_OFFERED && netLink(link)
-      const nets = own && PL.host?.get(pid)?.rec.manifest.networks?.map(n => n.id)
+      const nets = own && netLink(own, netSchemes()) && PL.host?.get(pid)?.rec.manifest.networks?.map(n => n.id)
       return nets?.length ? () => { NETCARD.open(own, { nets }) } : null
     },
     open: async (magnet, pid) => { const ok = await openFromPlugin(magnet, pid); if (ok === null) throw new Error(NET_TEXT.state); return ok },
@@ -9429,10 +9428,10 @@ const FIND = createNetSearch({
   take: item => takeNetItem(item),
   play: (hh, i) => { playFile(hh, i) }, // the press was for this
   say: text => toast(text),
+  stands: () => { const r = pageRoute(); return r.view === 'search' && !r.query.n && TYPED.is(r.query.q) ? r.query.q : null },
   // for a network where Mote makes the name at the first search (netsearch.js)
   own: () => netAt().own,
   waiting: () => { const why = gateHere()?.why; return why === 'starting' || (why === 'choose' && gateHere().editable) ? why : null },
-  choose: () => openHow(),
   account: id => NS.states?.find(s => s.id === id)?.account || null,
   told: { count: () => netTold(), add: () => { try { localStorage.setItem(TOLD_KEY, String(netTold() + 1)) } catch { /* no storage: the line shows again */ } } },
   way: () => othersSee(gateHere())
@@ -9441,6 +9440,7 @@ const TOLD_KEY = 'mote.netmade' // how often the line about the made name was up
 const netTold = () => { try { return Number(localStorage.getItem(TOLD_KEY)) || 0 } catch { return 0 } }
 const FINDS = netViews(h, {
   search: () => FIND.search(qInput.value),
+  choose: () => openHow(),
   stop: () => FIND.stop(),
   more: what => FIND.more(what),
   fetch: (copy, mode) => FIND.fetch(copy, mode),
@@ -9450,6 +9450,7 @@ const FINDS = netViews(h, {
   mark: net => markNode(h, svgNode, marks().named(net)), // a find is from a network: marked whatever else is here
   get about () { return docsHref('bridge', 'on-without-a-sign-in') },
   off: id => netDo(id, 'off', () => engine.networks.off(id)),
+  person: who => NETCARD.person(who),
   back: () => history.back(),
   glyph: () => wayGlyph(),
   hold: ev => gateAct('vpn', ev),
@@ -9691,6 +9692,12 @@ async function offerPackage (pkg, source, opts = {}) {
       toast(err.message, 'bad')
     }
   }
+  // for a plugin with networks the long sentences stand in one fold, and in sight what decides it (networks.js)
+  const net = model.networks.length > 0
+  const inSight = model.permissions.filter(p => !net || p.id !== 'networks')
+  const perms = l => h('ul', { class: 'paccess' }, l.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))
+  const note = h('p', { class: 'small' }, model.note)
+  const way = h('div', {})
   confirmBox(model.title, [
     h('p', {}, model.description),
     h('dl', { class: 'pfacts' }, model.facts.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
@@ -9698,17 +9705,28 @@ async function offerPackage (pkg, source, opts = {}) {
     model.hint && h('p', { class: 'small', data: { k: 'pin-hint' } }, model.hint),
     model.nothing
       ? h('p', {}, 'It asks for no access.')
-      : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
+      : inSight.length > 0 && h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), perms(inSight)),
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
     ...netParts(model.networks),
-    h('p', { class: 'small' }, model.note),
+    model.networks.some(b => b.address) && way,
+    net ? netMore(model, perms(model.permissions.filter(p => p.id === 'networks')), note) : note,
     choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
     hand && h('label', { class: 'opt', for: 'pin-data' }, hand, model.dataChoice),
     hand && h('p', { class: 'small', id: 'pin-data-note' }, model.dataNote)
   ].filter(Boolean), [{ label: model.confirm, id: 'pin-go', padNo: true, run: go }])
   label()
-  if (model.networks.length) $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
+  if (!net) return
+  $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
+  // what others see of the address follows the way while this is open, as on a link's card
+  let went = null
+  const tell = () => {
+    const seen = othersSee(gateHere())
+    if (went !== JSON.stringify(seen)) { went = JSON.stringify(seen); way.replaceChildren(wayLine(h, seen, { glyph: wayGlyph, hold: ev => gateAct('vpn', ev) })) }
+  }
+  tell()
+  NS.sheet = tell
+  $('#modal').firstElementChild.addEventListener('closed', () => { if (NS.sheet === tell) NS.sheet = null })
 }
 
 /* ---- the card of a network's own link (netlink.js decides and words, netlink-view.js draws) ---- */
@@ -9741,6 +9759,7 @@ const cardDraw = netCardView(h, {
     NETCARD.fetch(id === 'play' ? 'warm' : 'keep')
   },
   into: folder => NETCARD.into(folder),
+  back: () => NETCARD.back(),
   more: () => NETCARD.more(),
   pick: (file, on) => NETCARD.pick(file, on),
   look: words => NETCARD.look(words),
@@ -9801,12 +9820,12 @@ async function netFacts () {
 /* ---- networks in the settings: their rows under "this mote", the sign-in, the account, the mark (netsettings.js decides and words) ---- */
 // states: the bridge's last word (each message of the stream has it); drivers, speaks: asked once for a connection, and only when a plugin
 // names a network or one is on; busy: ids whose press the bridge has not answered; sheet: draws the open sheet anew
-const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map(), allowed: new Set(), offered: NETWORKS_OFFERED }
+const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map(), allowed: new Set(), seen: {}, seenAsked: '', offered: NETWORKS_OFFERED }
 // a network the bridge shows something of, though no plugin here names it: a login there, on, or shared
 const keptThere = n => !!(n.on || n.account || n.shares)
 // and, once networks are offered, one the bridge keeps something of; until then only what a plugin names, or what is shared
 const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length) || (NETWORKS_OFFERED && !!NS.states?.some(keptThere))
-function resetNets () { resetShared(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false }); lookNets() }
+function resetNets () { resetShared(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false, seen: {}, seenAsked: '' }); lookNets() }
 function heardNets (v) {
   // back again, perhaps as a newer one: what it knows is asked anew, and what is shown stays until it has answered
   if (v === null) { NS.bridge = ''; SH.sent.clear(); SH.told = false } else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
@@ -9827,14 +9846,25 @@ async function askNets () {
   drawNets()
 }
 /** What a press or a sheet has to know at once, not a second later. -> the states, or null */
-async function readNetsNow () { const mine = NS.turn; const v = await engine.networks.get().then(readNets, () => null); if (v && mine === NS.turn) { NS.states = v; drawNets() } return v }
+async function readNetsNow () { const mine = NS.turn; const raw = await engine.networks.get().catch(() => null); const v = readNets(raw); if (v && mine === NS.turn) { NS.states = v; NS.seen = readSeen(raw); drawNets() } return v }
 // own: null while the bridge has not said whether this is its own computer
-const netAt = () => ({ gate: gateHere(), own: ownPage() || (!gateHere() || gateHere().brief ? null : false), alive: engine.alive(), bridge: NS.bridge, speaks: NS.speaks, now: Date.now() / 1000 })
+const netAt = () => ({ gate: gateHere(), own: ownPage() || (!gateHere() || gateHere().brief ? null : false), alive: engine.alive(), bridge: NS.bridge, speaks: NS.speaks, seen: NS.seen, now: Date.now() / 1000 })
 const netList = () => engine.mode === 'bridge' && PL.host && (namesNets() || NS.states?.some(n => n.shares)) ? netsOf(PL.host.list(), NS) : []
 const netNow = id => netList().find(n => n.id === id)
+// the schemes of this bridge's drivers, or null while they were not asked for (codec.js netLink)
+const netSchemes = () => NS.drivers.length ? NS.drivers.map(d => d.link?.scheme).filter(Boolean) : null
 const netName = r => r.said ? quoted(r.name) : r.name
+// The address a network sees is only in GET /net: asked once for each sign-in, on the bridge's own computer, while its row shows
+function askSeen () {
+  const key = netAt().own === true ? (NS.states || []).filter(n => n.state === 'ready').map(n => [n.id, n.since, n.via].join()).join('|') : ''
+  if (!key || key === NS.seenAsked) return
+  NS.seenAsked = key
+  const mine = NS.turn
+  engine.networks.get().then(raw => { if (mine === NS.turn) { NS.seen = readSeen(raw); drawNets() } }, () => { NS.seenAsked = '' })
+}
 /** The section under the uses; nothing while no network appears. */
 function netSection () {
+  askSeen()
   const rows = netList().map(n => netRow(n, netAt()))
   return rows.length > 0 && h('section', { class: 'nets', id: 'nets', tabindex: '-1', 'aria-labelledby': 'nets-h', data: { pad: 'no' } }, h('h2', { class: 'bh', id: 'nets-h' }, NETSET_TEXT.head),
     h('div', { class: 'uses' }, rows.map(r => h('div', { class: 'use', data: { net: r.id } }, h('div', {}, h('b', { dir: 'auto' }, netName(r)), netState(r),
@@ -10264,17 +10294,23 @@ $('#net-mark').onclick = () => {
       m.stop.length > 0 && h('button', { class: 'btn sm', type: 'button', onclick: () => { close(); for (const id of m.stop) netDo(id, 'unshare', () => engine.networks.share(id, false)) } }, NETSET_TEXT.unshare)))))
 }
 
-const netParts = blocks => blocks.length
-  ? [h('p', {}, NETWORK_TEXT.lead), ...blocks.map(b => h('section', { class: 'pnet', 'aria-label': b.title, data: { pnet: b.id } },
-      h('h4', {}, b.title, b.added && h('span', { class: 'chip' }, 'new'), b.changed && h('span', { class: 'chip' }, 'changed')),
-      h('p', { class: 'small' }, NETWORK_TEXT.says + ' ' + b.about),
-      h('p', { class: 'small' }, NETWORK_TEXT.may),
-      h('ul', { class: 'paccess' }, b.uses.map(u => h('li', {}, u.text, u.added && !b.added && h('span', { class: 'chip' }, 'new')))),
-      b.now && h('p', { class: 'notice' }, b.now),
-      b.facts.length > 0 && h('p', { class: 'small' }, NETWORK_TEXT.knows),
-      b.facts.length > 0 && h('ul', { class: 'paccess' }, b.facts.map(t => h('li', {}, t))),
-      b.end && h('p', { class: 'notice' }, b.end)))]
-  : []
+const netParts = blocks => blocks.map(b => h('section', { class: 'pnet', 'aria-label': b.title, data: { pnet: b.id } },
+  h('h4', {}, b.title, b.added && h('span', { class: 'chip' }, 'new'), b.changed && h('span', { class: 'chip' }, 'changed')),
+  h('p', {}, b.may, b.mayNew && h('span', { class: 'chip' }, 'new')),
+  b.now && h('p', { class: 'notice' }, b.now),
+  b.points.length > 0 && h('ul', { class: 'paccess' }, b.points.map(p => h('li', {}, p.text))),
+  b.end && h('p', { class: 'notice' }, b.end)))
+/** Everything else of an install dialog with networks, word for word. */
+const netMore = (model, permission, note) => h('details', { class: 'pmore' }, h('summary', {}, NETWORK_TEXT.more),
+  h('p', {}, NETWORK_TEXT.lead), permission,
+  model.networks.map(b => h('div', {},
+    model.networks.length > 1 && h('p', {}, b.title),
+    h('p', { class: 'small' }, NETWORK_TEXT.says + ' ' + b.about),
+    h('p', { class: 'small' }, NETWORK_TEXT.may),
+    h('ul', { class: 'paccess' }, b.uses.map(u => h('li', {}, u.text, u.added && !b.added && h('span', { class: 'chip' }, 'new')))),
+    b.facts.length > 0 && h('p', { class: 'small' }, NETWORK_TEXT.knows),
+    b.facts.length > 0 && h('ul', { class: 'paccess' }, b.facts.map(t => h('li', {}, t))))),
+  note)
 const storedPlugins = () => storedNow(() => PL.store.list(), () => PL.host.list())
 /**
  * A plugin goes, is turned off, or is replaced (next: the networks the new version names). Called before, for what it takes

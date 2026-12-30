@@ -160,7 +160,7 @@ describe('a search', () => {
 
 describe('the states', () => {
   it.each([
-    ['connecting', 'checking…', 'Signing in to Example. What it has comes when that is done.', undefined],
+    ['connecting', 'checking…', 'Signing in to Example. Press Enter when that is done.', undefined],
     ['stopped', 'stopped', 'Your proxy is not answering.', true],
     ['signed-out', 'signed out', 'You are not signed in to Example.', true],
     ['refused', 'signed out', 'Example refused the sign-in.', true],
@@ -189,14 +189,24 @@ describe('the states', () => {
     x.find.more('albums'); x.find.stop()
   })
   it.each([
-    [{ status: 429, error: '', retry: 20 }, 'wait a moment', 'Example takes only so many searches a minute. Try again in 20 seconds.'],
-    [{ status: 429, error: '' }, 'wait a moment', 'Example takes only so many searches a minute.'],
     [{ status: 503, error: 'busy' }, 'not answering', 'Example does not answer.']
   ])('a search refused: %o', async (fail, word, text) => {
     const x = make({ plugins: plugin(['example']) })
     x.find.model('paper'); await x.settle()
     x.bridge.fail = fail
     x.find.search('paper'); await x.settle()
+    expect(x.find.model('paper').lines).toEqual([{ id: 'example', word, text }])
+  })
+  it.each([
+    [{ status: 429, error: '', retry: 20 }, 'wait a moment', 'Example takes only so many searches a minute. Try again in 20 seconds.'],
+    [{ status: 429, error: '' }, 'wait a moment', 'Example takes only so many searches a minute.']
+  ])('over the limit twice: %o', async (fail, word, text) => {
+    const x = make({ plugins: plugin(['example']) })
+    x.find.model('paper'); await x.settle()
+    const real = x.bridge.request.bind(x.bridge)
+    x.bridge.request = (method, path, body) => { if (method === 'POST' && path.endsWith('/search')) x.bridge.fail = fail; return real(method, path, body) }
+    x.find.search('paper'); await x.settle()
+    expect(posts(x.bridge)).toHaveLength(2)
     expect(x.find.model('paper').lines).toEqual([{ id: 'example', word, text }])
   })
 })
@@ -383,5 +393,28 @@ describe('words, pages and pages left', () => {
     x.bridge.fail = fail
     x.find.search('paper'); await x.settle()
     expect(x.find.model('paper').lines[0]).toMatchObject({ word, text })
+  })
+})
+
+describe('the name in a result', () => {
+  const found = async (over = {}) => {
+    const bridge = createNetworkBridge({ sources: SOURCES, drivers: [{ ...EXAMPLE, ...over.facts }] })
+    const timers = []
+    const find = createNetSearch({ bridge: bridge.networks, facts: async () => ({ bridge: 'ok', drivers: [{ ...EXAMPLE, ...over.facts }], states: statesOf(bridge.net()) }), plugins: () => plugin(['example']), stopped: () => '', own: () => over.own !== false, timers: { setTimeout: f => timers.push(f), clearTimeout () {} }, changed () {}, take () {}, play () {}, say () {} })
+    find.want('paper')
+    for (let i = 0; i < 20; i++) { await new Promise(resolve => setTimeout(resolve, 0)); timers.splice(0).forEach(f => f()) }
+    return find.model('paper').albums[0]
+  }
+  it('can be pressed for that person’s list, by the handle in the row', async () => {
+    const a = await found()
+    expect(a.person).toMatchObject({ net: 'example', name: a.copy.fromName, at: a.copy.from })
+    expect(a.lead + ' · from ' + a.person.name).toBe(a.line)
+  })
+  it.each([
+    ['another device', { own: false }],
+    ['a network that lists nobody', { facts: { can: ['search'], shares: [] } }],
+    ['a server', { facts: { sources: 'servers' } }]
+  ])('is plain words on %s', async (what, over) => {
+    expect((await found(over)).person).toBeUndefined()
   })
 })

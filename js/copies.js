@@ -312,7 +312,7 @@ export const songsWords = (n, of) => n < of ? `${n} of ${of} songs` : of > 1 ? `
 export function startWords (c) {
   if (!c.lines) return 'starts at once'
   if (c.free === true) return 'can start now'
-  return c.queue != null ? `${ordinal(c.queue + 1)} in line` : ''
+  return c.queue == null ? '' : c.queue ? `${ordinal(c.queue + 1)} in line` : 'next in line'
 }
 
 /** Why this copy, in the order of the line under an album: sound, songs, start, check. */

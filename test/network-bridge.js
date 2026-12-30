@@ -154,7 +154,8 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         if (!at) return no(404, 'unknown')
         const [net, where] = at
         if (open(net)) return open(net)
-        const all = sources[net]
+        // a source's handle: that person's folders alone
+        const all = typeof where === 'string' ? sources[net].filter(x => x.who === where) : sources[net]
         const inside = Array.isArray(where) ? all.filter(s => s.path.join('/') === where.join('/')) : []
         const s = inside[0] || all[0]
         const list = { folder: give(body.for, 'd', [net, inside.length ? where : ['']]), from: give(body.for, 'p', [net, s.who]), fromName: s.who, name: inside.length ? s.path.at(-1) : b.topName || '', path: inside.length ? s.path.slice(0, -1) : [], next: null, folders: [] }

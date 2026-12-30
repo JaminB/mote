@@ -2,7 +2,7 @@
 // a stranger's and goes in as text, with its own direction. h makes an element (ui.js), so this is tested without a page.
 import { FIND_TEXT as T, MEANINGS } from './netsearch.js'
 import { plural } from './format.js'
-import { secondClick } from './gate.js'
+import { secondClick, GATE_TEXT } from './gate.js'
 import { wayLine } from './netlink-view.js'
 
 /**
@@ -11,12 +11,12 @@ import { wayLine } from './netlink-view.js'
  */
 export function refocus (keys, at) {
   if (keys.includes(at)) return at
-  const row = /^(n\d+):(?:play|keep):/.exec(at)?.[1]
-  const to = row || (/^(?:npage|nuse):/.test(at) ? 'nback' : null)
+  const row = /^(n\d+):(?:play|keep|from):/.exec(at)?.[1]
+  const to = row || (/^(?:npage|nuse|nfrom):/.test(at) ? 'nback' : null)
   return keys.includes(to) ? to : null
 }
 
-/** on: { glyph() and hold(ev) for netlink-view.js wayLine(); mark?(net) -> an element or null: where a find came from, stop(), more(what), fetch(copy, mode), use(id, key), href(id), back(), settings, about, off(id) } */
+/** on: { glyph() and hold(ev) for netlink-view.js wayLine(); mark?(net) -> an element or null: where a find came from, stop(), search() again, choose(), more(what), fetch(copy, mode), use(id, key), person({ net, at, name }), href(id), back(), settings, about, off(id) } */
 export function netViews (h, on) {
   const button = (k, label, run, cls = 'btn sm sec', name = null) => h('button', { class: cls, type: 'button', data: { k }, 'aria-label': name, onclick: run }, label)
   // key: the row or page; no: the copy's number; the artist tells two songs of one title apart
@@ -27,11 +27,14 @@ export function netViews (h, on) {
       button(`${k}:keep:${no}`, T.keep, () => on.fetch(copy, 'keep'), 'btn sm sec', `${T.keep}: ${named}`)
     ]
   }
+  // a person's name, pressed for their whole list; a remote is refused it, as every press of a link's card
+  const name = (k, person) => h('button', { class: 'link nperson', type: 'button', dir: 'auto', data: { k, pad: 'no' }, 'aria-label': T.listOf(person.name), onclick: ev => { if (!secondClick(ev)) on.person(person) } }, person.name)
   // the words about the copy, and after whose it is the mark of its network: in the line, so it is no third button beside them
   const lineOf = c => {
     const mark = on.mark?.(c.copy.net)
-    if (!mark) return h('div', { class: 'rs', dir: 'auto' }, [c.line, c.others].filter(Boolean).join(' · '))
-    return h('div', { class: 'rs nline', dir: 'auto' }, c.line, c.line && ' · ', mark, c.others && ' · ' + c.others)
+    if (!mark && !c.person) return h('div', { class: 'rs', dir: 'auto' }, [c.line, c.others].filter(Boolean).join(' · '))
+    const words = c.person ? [c.lead && c.lead + ' · ', 'from ', name(`n${c.id}:from:${c.copyId}`, c.person), c.tail && ' · ' + c.tail] : [c.line]
+    return h('div', { class: 'rs nline', dir: 'auto' }, ...words, mark && c.line && ' · ', mark, c.others && ' · ' + c.others)
   }
   const row = c => h('div', { class: 'row nrow' },
     h('div', { class: 'ficon audio', 'aria-hidden': 'true' }),
@@ -43,7 +46,8 @@ export function netViews (h, on) {
   const words = () => h('details', { class: 'nwords' }, h('summary', { data: { k: 'nwords' } }, T.words),
     h('dl', {}, MEANINGS.map(([word, text]) => [h('dt', {}, word), h('dd', {}, text)])))
   const state = l => h('p', { class: 'quietline nstate', dir: 'auto' }, l.word && h('b', {}, l.word + ' '), l.text,
-    l.link && [' ', h('a', { class: 'link', href: on.settings, data: { k: 'nset:' + l.id } }, T.settings)])
+    l.link && [' ', h('a', { class: 'link', href: on.settings, data: { k: 'nset:' + l.id } }, T.settings)],
+    l.choose && [' ', h('button', { class: 'link', type: 'button', data: { k: 'nchoose', pad: 'no' }, onclick: ev => { if (!secondClick(ev)) on.choose() } }, GATE_TEXT.chooseHow)])
 
   /** The children of the section, for netsearch.model(). */
   function section (m) {
@@ -54,7 +58,8 @@ export function netViews (h, on) {
     ]
     // two keys, and the second click of a double press does nothing: else it would stop what the first began
     const once = run => ev => { if (!secondClick(ev)) run() }
-    const act = m.listening ? button('nstop', T.stop, once(on.stop)) : m.can && button('ngo', m.searched ? T.again : m.search || T.search, once(on.search))
+    // the search goes out by itself: what stands here is only how to end it, or to ask once more
+    const act = m.listening ? button('nstop', T.stop, once(on.stop)) : m.can && m.searched && button('ngo', T.again, once(on.search))
     return [
       h('div', { class: 'sec-h' }, h('h2', {}, T.head), h('span', { class: 'n', role: 'status' }, m.head), h('span', { class: 'more' }, act)),
       m.about && h('p', { class: 'quietline', dir: 'auto' }, m.about, ' · ', h('a', { class: 'link', href: on.about, target: '_blank', rel: 'noopener', data: { k: 'nabout', pad: 'no' } }, T.about)),
@@ -83,7 +88,7 @@ export function netViews (h, on) {
       h('ol', { class: 'list nsongs' }, p.songs.map(s => h('li', {}, h('span', { class: 'num' }, String(s.no)), h('span', { dir: 'auto' }, s.title), h('span', { class: 'small' }, s.time)))),
       h('h3', { class: 'nsub' }, plural(p.copies.length + p.more, 'copy', 'copies')),
       h('div', { class: 'list' }, p.copies.map(c => h('div', { class: 'row nrow ncopy' },
-        h('div', { class: 'rmain' }, h('div', { class: 'rt', dir: 'auto' }, c.who), h('div', { class: 'rs' }, c.line)),
+        h('div', { class: 'rmain' }, h('div', { class: 'rt', dir: 'auto' }, c.person ? [name('nfrom:' + c.id, c.person), c.tail && ' · ' + c.tail].filter(Boolean) : c.who), h('div', { class: 'rs' }, c.line)),
         h('div', { class: 'ract' }, c.picked ? h('span', { class: 'small' }, T.picked) : button('nuse:' + c.id, T.use, () => on.use(p.id, c.key), 'btn sm sec', `${T.use}: ${c.who}`))))),
       p.more > 0 && h('p', { class: 'quietline' }, button('nmore:copies', `${T.more} (${p.more})`, () => on.more('copies'), 'link')),
       h('p', { class: 'quietline' }, T.rule),

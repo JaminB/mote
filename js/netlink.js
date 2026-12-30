@@ -1,7 +1,7 @@
 // A network's own link on the page: its card, what a press on it does, and the words of every refusal. The bridge alone reads a
 // link (bridge/API.md, "A network's own link"); this asks it and says what it said, and nothing goes to a network before a
 // press. Pure; netlink-view.js draws it. Every name in an answer is a stranger's text. Names no network.
-import { quoted } from './networks.js'
+import { quoted, sentencesAt } from './networks.js'
 import { networksOf } from './netitem.js'
 import { kindOf } from './infer.js'
 import { fmtBytes, plural } from './format.js'
@@ -33,7 +33,9 @@ export const LINK_TEXT = {
   words: 'words to look for',
   copy: name => `Copy ${name} link`,
   copied: 'Link copied',
-  names: who => `This link names ${quoted(who)} and their folder.`
+  names: who => `This link names ${quoted(who)} and their folder.`,
+  shares: (who, name) => `What ${quoted(who)} shares on ${name}.`,
+  up: 'back'
 }
 const T = LINK_TEXT
 
@@ -133,7 +135,7 @@ export function createNetCard (deps) {
   /** The card of a link. Nothing is asked of a network: only the bridge reads it. nets: it came from a plugin, which names these. */
   function open (link, { nets } = {}) {
     const mine = ++turn
-    S = { link, info: null, facts: null, account: false, list: null, linked: null, picks: new Set(), problem: null, busy: 'reading', hidden: !!nets }
+    S = { link, info: null, facts: null, account: false, list: null, linked: null, picks: new Set(), up: [], problem: null, busy: 'reading', hidden: !!nets }
     if (!nets) show()
     return read(mine, nets).then(() => { if (!stale(mine) && S.hidden) { S.hidden = false; show() } })
   }
@@ -149,14 +151,40 @@ export function createNetCard (deps) {
     show()
   }
 
+  /**
+   * The list of one person that a search found, in the same card: the press on their name is the owner's press, so it is asked
+   * at once, and on the bridge's own computer alone. at: the source's handle in the row. No plugin comes this way.
+   */
+  async function person (who) {
+    if (deps.own() !== true) return
+    const mine = ++turn
+    const { net, at, name } = who
+    S = { person: who, link: null, info: { network: net, from: name, name, folder: true }, facts: null, account: true, list: null, linked: null, picks: new Set(), up: [], problem: null, busy: 'reading', hidden: false }
+    show()
+    const f = await deps.facts()
+    if (stale(mine)) return
+    S.busy = null
+    S.facts = f.drivers?.find(d => d.id === net) || null
+    if (!S.facts) { S.problem = { text: T.silent, retry: true }; return show() }
+    return whole(at)
+  }
+  const whole = at => ask('opening', () => deps.browse({ at }), r => {
+    deps.pressed()
+    S.top = r?.folder
+    listed(r, null)
+  })
+
   async function ask (busy, call, done) {
-    if (!S || S.busy || !S.info || deps.own() !== true) return
+    if (!S || S.busy || !S.info || !S.facts || deps.own() !== true) return
     const mine = turn
     S.busy = busy; S.problem = null; show()
     let r
     try { r = await call() } catch (err) {
       if (stale(mine)) return
-      S.busy = null; S.problem = linkRefusal(err, { name: S.facts.name, who: S.info.from }); return show()
+      S.busy = null; S.problem = linkRefusal(err, { name: S.facts.name, who: S.info.from })
+      // there is no link to open again: the handle came from a search
+      if (S.person) S.problem = { ...S.problem, text: S.problem.text.replace('Open the link again.', 'Search again.') }
+      return show()
     }
     if (stale(mine)) return
     S.busy = null
@@ -167,8 +195,9 @@ export function createNetCard (deps) {
     const files = Array.isArray(r?.files) ? r.files : []
     S.list = { ...r, files, folders: Array.isArray(r?.folders) ? r.folders : [] }
     S.linked = linked || null
-    // a link to a file means that file, a link to a folder all of it
-    S.picks = new Set(S.info.folder || S.list.folder !== S.top ? files.map(f => f.file) : linked ? [linked.file] : [])
+    // a link to a file means that file, a link to a folder all of it; of a person's whole list nothing is ticked at first
+    const all = S.list.folder !== S.top || (S.info.folder && !S.person)
+    S.picks = new Set(all ? files.map(f => f.file) : linked ? [linked.file] : [])
     if (!S.info.folder && !linked && S.list.folder === S.top) S.problem = { text: T.gone, away: true }
     show()
   }
@@ -185,8 +214,14 @@ export function createNetCard (deps) {
     })
   }
   /** "try again": the press once more, or the reading where there was nothing to press. */
-  const again = () => S?.info ? press() : S && open(S.link)
-  const into = folder => ask('opening', () => deps.browse({ at: folder }), r => listed(r, null))
+  const again = () => S?.person ? (S.facts ? whole(S.person.at) : person(S.person)) : S?.info ? press() : S && open(S.link)
+  const into = folder => ask('opening', () => deps.browse({ at: folder }), r => { S.up.push({ list: S.list, linked: S.linked, picks: S.picks }); listed(r, null) })
+  /** Back to the list that was there before: nothing is asked. */
+  function back () {
+    if (!S?.up.length || S.busy) return
+    Object.assign(S, S.up.pop(), { problem: null })
+    show()
+  }
   function more () {
     if (!S?.list?.next) return
     return ask('opening', () => deps.browse({ at: S.list.folder, after: S.list.next }), r => {
@@ -235,20 +270,24 @@ export function createNetCard (deps) {
     if (!S || S.hidden) return null
     const { info, facts, problem, list } = S
     const own = deps.own()
-    const m = { title: info?.name || T.title, lines: [], busy: S.busy ? T[S.busy] : null, problem: problem?.text || null, files: null, folders: [], more: false, elsewhere: null, way: null, acts: [] }
+    const m = { title: info?.name || T.title, lines: [], busy: S.busy ? T[S.busy] : null, problem: problem?.text || null, files: null, folders: [], more: false, up: !!list && S.up.length > 0, elsewhere: null, way: null, acts: [] }
     const act = (id, label, main) => m.acts.push({ id, label, main: !!main })
     act('cancel', problem && !problem.retry && !list ? T.close : T.cancel)
     if (!info) {
       if (problem?.retry) act('again', T.again, true)
       return m
     }
+    if (!facts) { if (problem?.retry) act('again', T.again, true); return m }
     const name = facts.name
     const what = info.says === 'what'
-    m.lines.push(what ? `A file on ${name}.` : `A ${info.folder ? 'folder' : 'file'} of ${quoted(info.from)} on ${name}.`)
+    if (S.person) m.lines.push(T.shares(info.from, name), ...sentencesAt('list', facts, { who: quoted(info.from), you: 'you' }))
+    else m.lines.push(what ? `A file on ${name}.` : `A ${info.folder ? 'folder' : 'file'} of ${quoted(info.from)} on ${name}.`)
     if (what) { m.problem = T.kind; m.acts[0].label = T.close; return m }
     if (own === false) { m.problem = T.there; m.acts[0].label = T.close; return m }
     m.way = deps.way() // the address they see, said above the buttons and nowhere else on the card
-    if (!list) {
+    if (!list && S.person) {
+      if (problem?.retry) act('again', T.again, true)
+    } else if (!list) {
       const whom = facts.sources === 'persons' ? 'that person' : 'that server'
       m.lines.push(`Opening it connects to ${whom}; they and ${name} see your name there.${facts.makesName && !S.account ? T.makes : ''}`)
       if (own !== true) m.busy = T.reading
@@ -263,9 +302,9 @@ export function createNetCard (deps) {
       if (some.length) act('keep', T.keep, !some.some(playable))
       if (some.some(playable)) act('play', T.play, true)
     }
-    if (problem?.away && facts.can.includes('search') && deps.named(info.network)) m.elsewhere = elsewhereWords(info, list)
+    if (problem?.away && !S.person && facts.can.includes('search') && deps.named(info.network)) m.elsewhere = elsewhereWords(info, list)
     return m
   }
 
-  return { open, close, press, again, into, more, pick, fetch, look, poke, model, get shown () { return !!S && !S.hidden } }
+  return { open, person, close, press, again, back, into, more, pick, fetch, look, poke, model, get shown () { return !!S && !S.hidden } }
 }
