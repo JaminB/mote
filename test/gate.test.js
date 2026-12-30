@@ -110,7 +110,7 @@ describe('the words', () => {
     for (const s of said) expect(s).not.toMatch(/\b(safe|safely|protect\w*|anonym\w*|secure\w*|private(ly)?|hidden|hides?|invisible)\b/i)
   })
   it('of a hold', () => {
-    expect(markOf(gate({ way: 'vpn', hold: VPN }))).toMatchObject({ word: 'VPN', stopped: false, text: expect.stringMatching('only through Tunnel One. Mote cannot check') })
+    expect(markOf(gate({ way: 'vpn', hold: VPN }))).toMatchObject({ word: 'VPN', icon: 'vpn', stopped: false, text: expect.stringMatching('only through Tunnel One. Mote cannot check') })
     const none = gate({ way: 'vpn', hold: VPN, names: 'none' }); for (const t of [markOf(none).text, row(none, 'hold').text]) expect(t).toMatch('no name server through Tunnel One'); expect(markOf(gate({ way: 'vpn', hold: VPN, names: 'adapter' })).text).not.toMatch('name server')
     expect(markOf(gate({ way: 'vpn', hold: { ...VPN, v6: false } })).text).toMatch(GATE_TEXT.noV6); expect(markOf(gate({ way: 'vpn' })).text).toMatch('your VPN')
     for (const kind of ['wired', 'wifi']) expect(offerWords(kind)).toBe(GATE_TEXT.ordinary)
@@ -122,11 +122,11 @@ describe('the words', () => {
     expect(says()).toMatch('at proxy.example.org. Not caught tampering (checked 5 min ago).')
     expect(says({ checkedAgo: null })).toMatch('Not caught tampering.'); expect(says({ check: 'never', checkedAgo: null })).toMatch('Not checked')
     expect(says({ check: 'unknown' })).toMatch('could not be checked for tampering; the last check that passed was 5 min ago.'); expect(says({ check: 'unknown', checkedAgo: null })).toMatch(/could not be checked for tampering\.$/)
-    expect(markOf(gate({ way: 'proxy' })).text).toMatch('through the proxy. Not checked')
+    expect(markOf(gate({ way: 'proxy' })).text).toMatch('through the proxy. Not checked'); expect(markOf(gate({ way: 'proxy' })).icon).toBe('proxy'); expect(markOf(closed('proxy-down')).icon).toBeUndefined()
   })
   it('of a VPN that was only seen, and of none', () => {
     expect(markOf(gate())).toBeNull()
-    expect(markOf(gate({ vpn: 'likely' }))).toMatchObject({ word: 'VPN, probably', acts: [{ id: 'vpn', label: 'hold to it' }] })
+    expect(markOf(gate({ vpn: 'likely' }))).toMatchObject({ word: 'VPN, probably', icon: 'likely', acts: [{ id: 'vpn', label: 'hold to it' }] })
     expect(markOf(gate({ vpn: 'likely', can: { stop: true } })).acts).toEqual([])
   })
 })
@@ -174,7 +174,7 @@ describe('what may be pressed', () => {
   it('must 1: a key held down presses nothing, and the choice does not begin on a connection', () => {
     for (const key of ['Enter', ' ']) { expect(heldKey({ key, repeat: true })).toBe(true); expect(heldKey({ key, repeat: false })).toBe(false) }
     for (const key of ['Tab', 'a', 'ArrowDown']) expect(heldKey({ key, repeat: true })).toBe(false)
-    const app = APP; expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect, \.waitchoose'\)\) \{ ev\.preventDefault\(\)/)
+    const app = APP; expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect, \.waitchoose, #net-mark, #nets'\)\) \{ ev\.preventDefault\(\)/)
     expect(app.match(/class: 'gate-sheet'/g)).toHaveLength(3) // the sheets, the proxy's form, and the question about one a plugin suggested
     expect(app).toMatch("querySelector('.gate-sheet [data-k=gate-close]')?.focus()")
   })

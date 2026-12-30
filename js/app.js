@@ -1,6 +1,7 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
+import { parseMagnet, trackersTold, copyOf, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS, sourceOfMagnet, contentMagnet, contentShort } from './codec.js'
+import { CARD_TEXT, markedHash, searchWords, cardModel, cardView, shareContent, shareWords, whyNoLink } from './linkcard.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
@@ -40,8 +41,12 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
+import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, backTries, sharers, headOf, placesOf, shareError, whyLine, tookOf, vouchOf, vouchCalls } from './sharing.js'
+import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
 import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
+import { createNetSearch, FIND_TEXT } from './netsearch.js'
+import { netViews, refocus } from './netsearch-view.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
@@ -122,7 +127,7 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, providerRound, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, providerRound, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, pluginTold, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -280,7 +285,7 @@ function attach (t) {
     // keep or warm asked for them: that says so itself, in its own words
     // and the next song's was opened early: its own turn says so
     if (t.__failed && early === hash && !inUse(hash)) return
-    if (!(t.__failed && DISK.asks.running(hash) && !S.saving.has(hash))) toast(gateClosed()?.text ?? 'Torrent error: ' + (e.message || e), 'bad')
+    if (!(t.__failed && DISK.asks.running(hash) && !S.saving.has(hash))) toast(gateClosed()?.text ?? 'Torrent error: ' + bridgeMessage(e.message || e), 'bad')
   })
   t.on('close', () => { if (S.live.get(hash) === t) S.live.delete(hash) })
   t.__t0 = Date.now()
@@ -289,6 +294,11 @@ function attach (t) {
 
 // An item that is no torrent (netitem.js), by the library or by the bridge: nothing may ask for its id as if it were an info-hash.
 const netOf = hash => lib.netOf(hash) || cacheTorrent(hash)?.net || null
+// A content link's hash (codec.js) is no info-hash: until the owner has pressed "open as a torrent" (`ot`), or unless the bridge
+// already holds it as a torrent, it is asked of nobody, and what it stands for is the card (showLinkCard).
+const heldAsTorrent = hash => { const t = engine.mode === 'bridge' && cacheTorrent(hash); return !!t && !t.net }
+const unopened = hash => markedHash(hash) && !netOf(hash) && lib.get(hash)?.ot !== 1 && !heldAsTorrent(hash)
+const openedAsTorrent = hash => markedHash(hash) && lib.get(hash)?.ot === 1
 const NW = { list: undefined, asking: null } // the networks this connection's bridge speaks, asked where an item first needs it
 function askNetworks () {
   if (engine.mode !== 'bridge' || NW.list !== undefined || NW.asking) return
@@ -330,10 +340,17 @@ function refusedNew (hash) {
 const paintNets = () => { for (const el of view.querySelectorAll('[data-net]')) setText(el, notFetched(el.dataset.net) || '') }
 // held, as a bridge that holds back: said where it is pressed, never as an error of its own. The one way to a magnet of an item.
 function magnetOf (hash) {
-  const why = netOf(hash) && (notFetched(hash) || NET_TEXT.state)
+  const why = unopened(hash) ? CARD_TEXT.held : netOf(hash) && (notFetched(hash) || NET_TEXT.state)
   if (why) throw Object.assign(new Error(why), { held: true })
   const e = lib.get(hash)
-  return sourceOf({ h: hash, n: e?.n, tr: e?.tr }).magnet
+  return sourceOf({ h: hash, n: e?.n, tr: e?.tr, told: e?.tp ? 'part' : TOLD.get(hash) }).magnet
+}
+// What the links opened in this visit said about their trackers (codec.js trackersTold). The bridge remembers it; not told, it shares nothing.
+// 'part' stays with the item (`tp`): the page may be loaded again before the bridge gets it.
+const TOLD = new Map()
+const noteTold = (hash, told) => {
+  if (told && TOLD.get(hash) !== 'part') TOLD.set(hash, told)
+  if (told === 'part' && lib.has(hash) && !netOf(hash) && !lib.get(hash).tp) lib.upsert(hash, { tp: 1 })
 }
 
 // bg: the background peek queue (the bridge then makes it wait while a stream plays). handles.js decides
@@ -344,7 +361,7 @@ const connectTorrent = createConnector({
   live: S.live,
   connecting: S.connecting,
   find: hash => engine.find(hash),
-  add: (hash, bg) => heldNet(hash) ? engine.holdItem(cacheTorrent(hash), i => mayRead(hash, i)) : engine.add(magnetOf(hash), { bg }),
+  add: (hash, bg) => heldNet(hash) ? engine.holdItem(cacheTorrent(hash), i => mayRead(hash, i)) : engine.add(magnetOf(hash), { bg, torrent: openedAsTorrent(hash) }),
   attach
 })
 const connect = async (hash, how) => { if (!heldNet(hash)) magnetOf(hash); return connectTorrent(hash, how) }
@@ -572,7 +589,7 @@ function drawNow () {
 }
 
 function nowPanel () {
-  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked) })
+  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked), netName: id => FIND.label(id) })
   const btn = (act, label, extra = '') => {
     const busy = DL.busy.has(act)
     return h('button', { class: 'btn sm sec ' + extra, type: 'button', data: { act }, disabled: busy || null, onclick: () => runAct(act) }, label)
@@ -1074,7 +1091,7 @@ async function fileDetails (hash) {
       const stale = !over() && !fileStates(hash) && (t.__failed || t.ready)
       // one that failed, or is left from before the bridge forgot the torrent, asks nothing more: another takes its
       // place, unless something reads through it, which then goes on with it
-      if (stale && t.ready && inHand(hash) && !netOf(hash)) await engine.fetchDetails(magnetOf(hash), AbortSignal.timeout(DETAILS_MS))
+      if (stale && t.ready && inHand(hash) && !netOf(hash)) await engine.fetchDetails(magnetOf(hash), AbortSignal.timeout(DETAILS_MS), openedAsTorrent(hash))
       else if (stale) {
         S.live.delete(hash); engine.destroy(t); t = await connect(hash)
       }
@@ -1125,6 +1142,7 @@ function header (what) {
       if (x.title != null && el.title !== x.title) el.title = x.title
       if (x.href && el.tagName === 'A' && el.getAttribute('href') !== x.href) el.setAttribute('href', x.href)
       if (x.is != null && (el.dataset.is || '') !== x.is) el.dataset.is = x.is
+      if (x.icon != null && (el.dataset.icon || '') !== x.icon) el.dataset.icon = x.icon
       if (x.live != null) el.querySelector('.dot, .mring').classList.toggle('live', x.live)
     }
   }
@@ -1818,6 +1836,8 @@ function watchTiles () {
 const HL = { cache: createHealthCache(), me: null, on: null, incoming: null, fromMotes: false, probing: null, seen: createSightings(), els: new Set(), sweepAt: 3000, rerun: null, ranAt: 0 }
 // one bridge answer in: checked (an unreadable one is an error), this connection's facts kept, each torrent's cached
 async function healthAsk (list, deep = false) {
+  list = list.filter(hh => !unopened(hh)) // a content link's hash is asked of no tracker
+  if (!list.length) return {}
   const j = checkFacts(await engine.health(list, deep), list)
   if (!j) throw new Error('unreadable answer')
   if (j.me) HL.me = j.me
@@ -1951,7 +1971,7 @@ function healthBars (lit, dash = false) {
  */
 function healthMark (hh, { need = 0, num = false, share = false, onDisk = false, own = false, asked = false } = {}) {
   // a library item is checked whatever trackers it names: the bridge reads its private flag and asks nothing then
-  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, own, inLib: lib.has(hh), asked, net: netOf(hh) })) return null
+  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, own, inLib: lib.has(hh), asked, net: netOf(hh) }) || unopened(hh)) return null
   healthProbe()
   const el = h('span', { class: 'hm', 'aria-hidden': 'true', data: { hh, ...(need ? { need: String(Math.round(need)) } : {}), ...(num ? { num: '1' } : {}), ...(share ? { share: '1' } : {}) } })
   paintHealth(el)
@@ -2223,7 +2243,7 @@ function recheckBridge (ms, may, said = () => toast(recheckMessage(true))) {
     if (!found) return false
     const again = moveOver()
     renderMode()
-    healthReset(); NW.list = undefined; NW.asking = null; NETS.reset(); PROXIES.reset() // another bridge, or this one again: ask what it checks
+    healthReset(); NW.list = undefined; NW.asking = null; NETS.reset(); FIND.reset(); PROXIES.reset(); resetNets() // another bridge, or this one again: ask what it checks
     said()
     linkAfterBridge()
     // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
@@ -2561,7 +2581,7 @@ function goWithout (what) {
 const GT = { busy: 0, stopping: false, said: null, sheet: null, read: false, trying: false, calledOff: false } // busy: how many changes the bridge has not answered yet; sheet: draws the open sheet anew; read: which VPNs there are was asked for; trying: a proxy, to use it; calledOff: and that was called off
 const gateHere = () => { const g = engine.mode === 'bridge' ? shownGate(engine.gateNow(), engine.alive()) : null; return g && (GT.trying || g.trying) ? { ...g, trying: true, calledOff: GT.calledOff } : g }
 // A key held down presses no button that has come under it: a sheet opens with the focus on its first one.
-document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closest?.('#gate-group, #gate-mark, #gate-note, .nowgate, .gate-sheet, .howconnect, .waitchoose')) { ev.preventDefault(); ev.stopPropagation() } }, true)
+document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closest?.('#gate-group, #gate-mark, #gate-note, .nowgate, .gate-sheet, .howconnect, .waitchoose, #net-mark, #nets')) { ev.preventDefault(); ev.stopPropagation() } }, true)
 /** What had the focus went with a press: the group has it then, not the page. */
 const gateFocus = () => { if (document.activeElement === document.body && $('#modal').hidden) (document.getElementById('gate-group') || document.querySelector('.nowgate button'))?.focus({ preventScroll: true }) }
 const gateClosed = () => closedNow(gateHere())
@@ -2898,7 +2918,7 @@ const openMark = () => gateSheet(() => markOf(gateHere()), close => {
 function drawGate () {
   if (!gateHere()?.trying) GT.calledOff = false
   header({ gate: markOf(gateHere()) }); GT.sheet?.()
-  choiceMoved()
+  choiceMoved(); drawNets()
   drawGateNote(); drawNow()
   const was = document.getElementById('gate-group'); const now = pageRoute().view === 'network' && gateGroup()
   if (was && now) {
@@ -3057,6 +3077,7 @@ function codeBlock (code) {
 async function handleShare (str, v) {
   let s
   try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); putPage(''); return showSection(parseRoute('')) }
+  if (!netOf(s.hash) && sourceOfMagnet(s, lib, { indexed: heldAsTorrent(s.hash) }).content) return showLinkCard(s)
   const cur = lib.get(s.hash)
   if (!netOf(s.hash)) lib.upsert(s.hash, { n: cur?.n || s.name, tr: libraryTrackers(cur?.tr, s.trackers) })
   if (s.time && s.file != null) S.start.set(key(s.hash, s.file), s.time)
@@ -3068,8 +3089,16 @@ async function handleShare (str, v) {
 async function openMagnet (uri) {
   const m = parseMagnet(uri)
   if (!m) return toast('Not a magnet link.', 'bad')
+  if (!netOf(m.hash) && sourceOfMagnet(uri, lib, { indexed: heldAsTorrent(m.hash) }).content) {
+    // the card stands at the link's own address, so a reload finds its words again
+    const at = parseRoute(location.hash)
+    if (at.view === 'magnet' && at.uri === uri.trim()) return showLinkCard(uri)
+    location.hash = '#magnet:' + encodeURIComponent(uri.trim().slice(7))
+    return
+  }
   const cur = lib.get(m.hash)
   if (!netOf(m.hash)) lib.upsert(m.hash, { n: cur?.n || m.name, tr: libraryTrackers(cur?.tr, m.trackers) })
+  noteTold(m.hash, trackersTold(m))
   lib.touch(m.hash)
   const target = '#/t/' + m.hash
   if (location.hash === target) { PT.arrived = true; return route() }
@@ -3827,6 +3856,8 @@ function searchView (text) {
   const hint = h('p', { class: 'qhint', id: 'q-hint' }, HINT)
   const { q, hits } = lib.search(text, { disk: refMark, health: hh => healthScore(hh) })
   if (emptyQuery(q)) return [h('h1', { class: 'sr' }, 'search'), hint]
+  const n = pageRoute().query.n
+  if (n) return [h('h1', { class: 'sr' }, 'search'), netFindSection(text, n)]
   const providers = providerSections(text) // plugins' own sections: filled in as they answer, never waited for
   // other bridges' lists answer too; an entry outside the filter is no hit (byHash: what the merge shows)
   const m = merged()
@@ -3837,7 +3868,8 @@ function searchView (text) {
   // a search by health on a fresh load: most items have no score yet (only tiles seen on screen are asked about)
   const unscoredText = usesHealth(q) && healthHere() && unscoredWords(lib.all().filter(e => isHash(e.h) && healthScore(e.h) == null && HL.cache.get(e.h)?.facts.state !== 'private' && !onDiskByChoice(e.h)).length)
   const unscored = unscoredText && h('p', { class: 'quietline', data: { k: 'unscored' } }, unscoredText)
-  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, unscored, empty('Nothing in the library matches.'), ...providers, hint].filter(Boolean)
+  const found = netFindSection(text)
+  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, unscored, empty('Nothing in the library matches.'), found, ...providers, hint].filter(Boolean)
   const more = n => n > 0 && h('p', { class: 'quietline' }, `${n} more: narrow the search to see them`)
   const sec = (label, list, body) => {
     const c = cap(list)
@@ -3857,7 +3889,7 @@ function searchView (text) {
   if (g.music.length) out.push(sec('music', g.music, rows => tilesThenRows(rows, it => albumTile(it), it => it.tracks.length, trackRow, true)))
   if (g.books.length) out.push(sec('audiobooks', g.books, rows => tilesThenRows(rows, it => bookTile(it), it => Math.max(...it.versions.map(v => v.chapters.length)), foundChapter, true)))
   if (g.files.length) out.push(sec('files', g.files, rows => h('div', { class: 'list' }, rows.map(searchFileRow))))
-  out.push(...providers, hint)
+  out.push(found, ...providers, hint)
   return out
 }
 
@@ -4330,11 +4362,12 @@ function musicView (c, query) {
   const st = listState('music', query)
   const look = mediaLook('music')
   const nf = noDetails('music')
-  const tabs = st.tabs.filter(t => t === st.tab || (t === 'look' ? look.length : t === 'nf' ? nf.length : true))
-  listNav('music', { ...st, tabs, sorts: st.tab === 'look' || st.tab === 'nf' || st.tab === 'playlists' ? [] : st.sorts }, { look: lookTab(look), nf: missingTab(nf.length) })
+  const tabs = st.tabs.filter(t => t === st.tab || (t === 'look' ? look.length : t === 'nf' ? nf.length : t === 'share' ? sharers(netList()).length : true))
+  listNav('music', { ...st, tabs, sorts: ['look', 'nf', 'playlists', 'share'].includes(st.tab) ? [] : st.sorts }, { share: SHARING_TEXT.tab, look: lookTab(look), nf: missingTab(nf.length) })
   if (st.tab === 'look') return lookList(look)
   if (st.tab === 'nf') return noDetailsList('music', nf)
   if (st.tab === 'playlists') return playlistsView()
+  if (st.tab === 'share') return shareView()
   if (st.tab === 'albums') {
     const list = sortItems(c.albums, st.sort)
     return [heading('albums', list.length, shuffleAll()), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
@@ -4955,6 +4988,7 @@ function identify (ref, parts = null, then = null) {
 
 function showTorrent (hash, idx) {
   if (refusedNew(hash)) return location.replace('#/')
+  if (unopened(hash)) return cardOfItem(hash)
   renderTabs({ view: 'torrent' })
   const same = V.hash === hash && S.cur === hash
   S.cur = hash
@@ -8227,7 +8261,7 @@ async function saveAll (hash) {
 /* -------------------------------------------------------------------- share */
 
 async function openShare (hash, idx, time = 0) {
-  if (netOf(hash)) return toast(NET_TEXT.share)
+  if (netOf(hash)) return shareFind(hash, idx)
   const e = lib.get(hash) || {}
   const state = { play: idx != null || (e.files || []).some(f => f.m.kind === 'video' || f.m.kind === 'audio'), time: time > 0 }
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
@@ -8245,9 +8279,24 @@ async function openShare (hash, idx, time = 0) {
     time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
     e.n && opt('Include the name', 'longer link; the name loads from peers anyway', 'name'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
-      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, tr: shareTrackers(e.tr) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
+      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, ...copyOf(e.tr, cacheTorrent(hash)?.magnet) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
   await refresh()
+  url.focus(); url.select()
+}
+
+// A song or an album that came from a network has no torrent to link to: its link says what it is, never where it was.
+function shareFind (hash, idx) {
+  const c = shareContent(lib.get(hash), idx)
+  const magnet = c && contentMagnet(c)
+  if (!magnet) return toast(whyNoLink(lib.get(hash), idx))
+  const url = h('input', { class: 'url', readonly: true, value: magnet, onfocus: ev => ev.target.select() })
+  const base = (HOST ? linkBase(location, C.state?.site) : location.href).split('#')[0].replace(/index\.html$/, '')
+  const copy = async text => { await navigator.clipboard.writeText(text); toast(CARD_TEXT.copied); close() }
+  const close = modal(h('h3', {}, 'Share'), h('p', { dir: 'auto' }, CARD_TEXT.says + shareWords(c) + (c.fromName ? CARD_TEXT.fromName : '')), url,
+    h('div', { class: 'foot' }, h('span', {}), h('div', { class: 'ract' },
+      h('button', { class: 'btn sec sm', type: 'button', onclick: () => copy(magnet) }, 'Copy magnet'),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => copy(base + '#' + contentShort(c)) }, CARD_TEXT.copyTitle))))
   url.focus(); url.select()
 }
 
@@ -8345,8 +8394,10 @@ function pluginDeps () {
         const m = parseMagnet(magnet)
         if (!m) return null
         if (lib.has(m.hash)) return { h: m.hash, added: false } // never touched: no trackers merged in
+        if (unopened(m.hash)) throw new Error(CARD_TEXT.held)
         if (refusedNew(m.hash)) throw new Error(NET_TEXT.state)
         lib.upsert(m.hash, { n: name || m.name, tr: libraryTrackers([], m.trackers), by: pid })
+        noteTold(m.hash, pluginTold(m))
         keepSupplied(m.hash, pid, fields)
         return { h: m.hash, added: true }
       },
@@ -8419,7 +8470,13 @@ async function openFromPlugin (link, pid, fields = null) {
   const r = await reduceLink(link, rulesOf(pid))
   if (!r) return false
   if (refusedNew(r.hash)) return null // said already
-  if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); keepSupplied(r.hash, pid, fields) }
+  if (!netOf(r.hash) && sourceOfMagnet(r, lib, { indexed: heldAsTorrent(r.hash) }).content) {
+    // the plugin's link as it was reduced, with the size where the original said one
+    const size = /[?&]xl=([1-9]\d{0,11})(?=&|$)/.exec(link)?.[1]
+    location.hash = '#magnet:' + encodeURIComponent((r.magnet + (size ? '&xl=' + size : '')).slice(7))
+    return true
+  }
+  if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); noteTold(r.hash, pluginTold(r)); keepSupplied(r.hash, pid, fields) }
   // opened from a shelf: the torrent's page, which says when nobody is there, leads back to it
   const at = pageRoute()
   S.shelf = at.view === 'plugin' ? { hash: r.hash, from: pageHash(), label: PL.contrib.tabs.find(t => t.pid === at.pid && t.id === at.tab)?.label || 'back' } : null
@@ -8853,7 +8910,7 @@ function pluginsChanged () {
   const next = contributions(PL.host.list())
   if (JSON.stringify(next) !== JSON.stringify(PL.contrib)) { PL.contrib = next; PL.rev++; if (tv) drawPlayerActions(tv) }
   tv?.tracks.prune(subtitlePlugins(PL.host.list()))
-  takeScenes()
+  takeScenes(); lookNets()
   if (PL.panel && !next.actions.some(a => a.pid === PL.panel.pid && a.id === PL.panel.id)) closePanel()
   clearTimeout(pluginsTimer)
   pluginsTimer = setTimeout(() => {
@@ -9137,7 +9194,7 @@ function providerRow (s, x, n, allowed = false) {
   return h('div', { class: 'row' },
     h('div', { class: 'ficon' }, pic),
     h('div', { class: 'rmain' },
-      x.hash ? h('a', { class: 'rt', href: href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openFromPlugin(x.magnet, s.pid, x.fields) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title)
+      x.hash ? h('a', { class: 'rt', href: unopened(x.hash) ? '#magnet:' + encodeURIComponent(x.magnet.slice(7)) : href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openFromPlugin(x.magnet, s.pid, x.fields) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title)
         : x.net ? h('button', { class: 'rt', type: 'button', 'aria-haspopup': 'dialog', data: { k: 'pn:' + s.pid + ':' + x.net, pad: 'no' }, onclick: () => openNet(s.pid, x.net) }, x.title)
           : h('span', { class: 'rt' }, x.title),
       h('div', { class: 'rs' }, x.subtitle && h('span', {}, x.subtitle), x.year && h('span', {}, String(x.year)), x.size != null && h('span', {}, fmtBytes(x.size)),
@@ -9146,7 +9203,7 @@ function providerRow (s, x, n, allowed = false) {
         x.link && h('a', { class: 'link', href: x.link, target: '_blank', rel: 'noopener noreferrer' }, 'page'),
         badgesRow(x, inLib, allowed) && healthMark(x.hash, { need: inLib ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, onDisk: inLib && onDiskByChoice(x.hash), asked: true }))),
     h('div', { class: 'ract' },
-      x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library'); meetsAdd() } }, inLib ? 'in library' : 'add'),
+      x.hash && !unopened(x.hash) && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library'); meetsAdd() } }, inLib ? 'in library' : 'add'),
       x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid, x.fields) }, 'open'),
       // a result whose info-hash is on its detail page or in its .torrent file: fetched on the press
       x.resolvable && h('button', { class: 'btn sm sec', type: 'button', onclick: ev => resolvedAction(ev, s, x, 'add') }, 'add'),
@@ -9283,6 +9340,107 @@ function refused (title, errors) {
   toast(`${title} was not installed: it failed the checks.`, 'bad')
 }
 
+/* ---- the owner's search on the networks (netsearch.js decides, netsearch-view.js draws) ---- */
+const FIND = createNetSearch({
+  bridge: engine.networks,
+  facts: netFacts,
+  plugins: () => engine.mode === 'bridge' && PL.host ? PL.host.list() : [],
+  stopped: () => stoppedWords(gateHere()),
+  timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: t => clearTimeout(t) },
+  changed: () => drawFinds(),
+  take: item => takeNetItem(item),
+  play: (hh, i) => { playFile(hh, i) }, // the press was for this
+  say: text => toast(text)
+})
+const FINDS = netViews(h, {
+  search: () => FIND.search(findWords()),
+  stop: () => FIND.stop(),
+  more: what => FIND.more(what),
+  fetch: (copy, mode) => FIND.fetch(copy, mode),
+  // the button he pressed becomes "picked": on to the play of what he chose
+  use: (n, k) => { FIND.use(n, k); document.querySelector('#netfind [data-k^="npage:play:"]')?.focus() },
+  href: n => href.search(findWords().trim(), n),
+  back: () => history.back(),
+  get settings () { return href.mote() }
+})
+/** The section under a search, or the page of one find (n). It is there also while it shows nothing, to be filled when the bridge has answered. */
+function netFindSection (text, n = null) {
+  const el = h('section', { class: 'shelf netfind', id: 'netfind', 'aria-label': FIND_TEXT.head, data: n ? { q: text, n } : { q: text } })
+  fillFinds(el)
+  return el
+}
+function fillFinds (el) {
+  if (el.dataset.card != null) return fillCard(el)
+  const { q, n } = el.dataset
+  FIND.at(q)
+  const m = FIND.model(q)
+  el.hidden = !m
+  el.replaceChildren(...(!m ? [] : n ? FINDS.page(FIND.page(Number(n), q)) : FINDS.section(m)))
+}
+/* ---- the card of a content link (linkcard.js decides and draws) ---- */
+const CARD = { torrent: null, content: null, looked: false }
+/** The words "from networks" stands under: the card's while it is on screen, else the field's. */
+const findWords = () => document.getElementById('netfind')?.dataset.card != null ? searchWords(CARD.content) : qInput.value
+/** magnet: its text, or { hash, name, trackers } of a short link or of a library item. Nothing is added and nothing asked. */
+function showLinkCard (magnet) {
+  const hash = typeof magnet === 'string' ? parseMagnet(magnet).hash : magnet.hash
+  // what the bridge holds as a torrent is one: heard before the card is shown
+  if (engine.mode === 'bridge' && !C.state && !C.failed) return refreshCache().then(st => { if (!st) C.failed = true; route() })
+  const s = sourceOfMagnet(magnet, lib, { indexed: heldAsTorrent(hash) })
+  if (CARD.torrent?.hash !== hash) CARD.looked = false
+  Object.assign(CARD, { torrent: s.torrent, content: s.content })
+  S.cur = null; V.hash = null; S.from = S.fromKey = null
+  closeTheater(false)
+  gc()
+  renderTabs({ view: 'torrent' })
+  const el = h('section', { class: 'shelf netfind', id: 'netfind', 'aria-label': CARD_TEXT.head, data: { card: '' } })
+  fillCard(el)
+  view.replaceChildren(el)
+}
+/** A library item whose hash carries the mark and that was never opened as a torrent: whatever put it there, the card. */
+function cardOfItem (hash) {
+  const e = lib.get(hash)
+  return showLinkCard({ hash, name: e?.n || '', trackers: e?.tr || [] })
+}
+function openAsTorrent () {
+  const { hash, name, trackers = [] } = CARD.torrent
+  const cur = lib.get(hash)
+  lib.upsert(hash, { ot: 1, n: cur?.n || name, tr: libraryTrackers(cur?.tr, trackers) })
+  lib.touch(hash)
+  PT.arrived = true
+  if (location.hash === href.torrent(hash)) route(); else location.hash = href.torrent(hash)
+}
+function fillCard (el) {
+  const words = searchWords(CARD.content)
+  FIND.at(CARD.looked ? words : '')
+  const bridge = engine.mode === 'bridge'
+  const m = cardModel(CARD.content, { bridge, who: bridge ? FIND.who() : null, stopped: stoppedWords(gateHere()), looked: CARD.looked })
+  const found = CARD.looked ? FIND.model(words) : null
+  const { size } = CARD.content
+  el.replaceChildren(...cardView(h, m, {
+    look: () => { CARD.looked = true; FIND.search(words); drawFinds() },
+    torrent: openAsTorrent,
+    href: to => to === 'bridge' ? href.bridge() : to === 'plugins' ? href.plugins() : href.mote()
+  }), ...(found ? [h('p', { class: 'quietline' }, CARD_TEXT.unsure), ...FINDS.section(found, c => size && c.copy.size === size ? CARD_TEXT.like : '')] : []))
+}
+
+// filled again in place; the button that had the focus keeps it, so rows that arrive do not move a remote or the keyboard away
+function drawFinds () {
+  const el = document.getElementById('netfind')
+  if (!el) return
+  const at = el.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  const open = el.querySelector('.nwords')?.open
+  fillFinds(el)
+  if (open) { const w = el.querySelector('.nwords'); if (w) w.open = true }
+  if (!at) return
+  const to = refocus([...el.querySelectorAll('[data-k]')].map(b => b.dataset.k), at)
+  if (to) el.querySelector(`[data-k="${CSS.escape(to)}"]`).focus()
+  else { el.tabIndex = -1; el.focus({ preventScroll: true }) }
+}
+// leaving the search ends what is being listened for at the bridge
+addEventListener('hashchange', () => { const r = pageRoute(); FIND.at(r.view === 'search' ? r.query.q : '') })
+addEventListener('pagehide', () => FIND.stop())
+
 /* ---- networks beside torrents for plugins (plugin-networks.js decides): what the page does for it, in one place ---- */
 const mayFetchNets = m => m.permissions.includes('networks') && m.networks.some(n => n.use.includes('fetch'))
 const NETS = createPluginNetworks({
@@ -9303,7 +9461,7 @@ const NETS = createPluginNetworks({
   size: fmtBytes,
   changed: () => drawSearches()
 })
-engine.onNet(v => v === null ? NETS.tell() : NETS.states(v))
+engine.onNet(v => { if (v === null) NETS.tell(); else NETS.states(v); heardNets(v); FIND.states(statesOf(v)) })
 engine.onDownloads(raw => NETS.downloads(raw))
 function hadFile (hh, i) { const fs = fileCache(hh, i); return fs && { whole: fs.ready, mode: fs.mode } }
 /** What the bridge made of a fetch: its state here, and the library's item with where it came from (`nw`). Never one without: that would be a torrent. */
@@ -9516,10 +9674,409 @@ async function netFacts () {
   try {
     const speaks = networksOf(await engine.bridgeInfo().catch(e => { if (e.status === 404) return null; throw e })) || []
     if (!speaks.length) return { bridge: 'ok', speaks, drivers: [], states: [] }
-    const [drivers, states] = await Promise.all([engine.networks.drivers(), engine.networks.get().then(statesOf, () => null)])
-    return { bridge: 'ok', speaks, drivers: driversOf(drivers), states }
+    const [drivers, states] = await Promise.all([engine.networks.drivers(), engine.networks.get().catch(() => null)])
+    return { bridge: 'ok', speaks, drivers: driversOf(drivers), states: statesOf(states), raw: states }
   } catch { return { bridge: 'silent', speaks: [] } }
 }
+/* ---- networks in the settings: their rows under "this mote", the sign-in, the account, the mark (netsettings.js decides and words) ---- */
+// states: the bridge's last word (each message of the stream has it); drivers, speaks: asked once for a connection, and only when a plugin
+// names a network or one is on; busy: ids whose press the bridge has not answered; sheet: draws the open sheet anew
+const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map() }
+const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length)
+function resetNets () { resetShared(); NS.older.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false }); lookNets() }
+function heardNets (v) {
+  // back again, perhaps as a newer one: what it knows is asked anew, and what is shown stays until it has answered
+  if (v === null) { NS.bridge = ''; SH.sent.clear(); SH.told = false } else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
+  if (v === null) return lookNets()
+  NS.states = readNets(v) || NS.states
+  for (const n of NS.states || []) if (n.state === 'ready' || !n.account) NS.older.delete(n.id)
+  lookNets()
+}
+function lookNets () {
+  if (engine.mode === 'bridge' && engine.alive() && !NS.bridge && !NS.asking && (namesNets() || NS.states?.some(n => n.shares))) askNets()
+  drawNets()
+}
+async function askNets () {
+  const mine = NS.turn; NS.asking = true
+  const f = await netFacts()
+  if (mine !== NS.turn) return
+  Object.assign(NS, { at: Date.now(), asking: false, bridge: f.bridge, speaks: f.speaks, drivers: f.drivers || [], states: NS.states || readNets(f.raw) })
+  drawNets()
+}
+/** What a press or a sheet has to know at once, not a second later. -> the states, or null */
+async function readNetsNow () { const mine = NS.turn; const v = await engine.networks.get().then(readNets, () => null); if (v && mine === NS.turn) { NS.states = v; drawNets() } return v }
+// own: null while the bridge has not said whether this is its own computer
+const netAt = () => ({ gate: gateHere(), own: ownPage() || (!gateHere() || gateHere().brief ? null : false), alive: engine.alive(), bridge: NS.bridge, speaks: NS.speaks, now: Date.now() / 1000 })
+const netList = () => engine.mode === 'bridge' && PL.host && (namesNets() || NS.states?.some(n => n.shares)) ? netsOf(PL.host.list(), NS) : []
+const netNow = id => netList().find(n => n.id === id)
+const netName = r => r.said ? quoted(r.name) : r.name
+/** The section under the uses; nothing while no network appears. */
+function netSection () {
+  const rows = netList().filter(n => !n.only).map(n => netRow(n, netAt()))
+  return rows.length > 0 && h('section', { class: 'nets', id: 'nets', tabindex: '-1', 'aria-labelledby': 'nets-h', data: { pad: 'no' } }, h('h2', { class: 'bh', id: 'nets-h' }, NETSET_TEXT.head),
+    h('div', { class: 'uses' }, rows.map(r => h('div', { class: 'use', data: { net: r.id } }, h('div', {}, h('b', { dir: 'auto' }, netName(r)), netState(r),
+      r.acts.length > 0 && h('p', { class: 'uact' }, r.acts.map((a, i) => h('button', { class: i ? 'link' : 'btn sm sec', type: 'button', 'aria-disabled': NS.busy.has(r.id) ? 'true' : null, 'aria-label': `${a.label}: ${netName(r)}`, data: { k: `net:${r.id}:${a.id}` }, onclick: ev => netAct(r.id, a.id, ev) }, a.label))))))))
+}
+const netState = r => h('p', { class: 'ustate ' + r.state, dir: 'auto' }, h('span', { class: 'dot ' + ({ works: 'live', off: 'none' }[r.state] ?? 'warn'), 'aria-hidden': 'true' }), h('b', {}, r.label), ' ', r.words)
+function drawNets () {
+  header({ net: netMarkOf(netList(), { alive: engine.alive(), gate: gateHere() }) })
+  NS.sheet?.()
+  sharingNow()
+  const was = document.getElementById('nets')
+  if (pageRoute().view !== 'mote' || !UC.read) return
+  const now = netSection() || null
+  if (!was || !now) { if (!was !== !now && $('#modal').hidden && !UC.busy) { UC.sig = ''; showMote({ quiet: true }) } return }
+  // the buttons stay while they are the same ones: words that change with the time never take a press away
+  const shape = el => [...el.querySelectorAll('[data-net]')].map(x => [x.dataset.net, x.querySelector('b').textContent, ...[...x.querySelectorAll('button')].map(b => b.dataset.k + b.textContent + b.getAttribute('aria-disabled'))].join()).join('|')
+  if (shape(was) === shape(now)) {
+    for (const el of was.querySelectorAll('[data-net]')) { const a = el.querySelector('.ustate'); const b = now.querySelector(`[data-net="${el.dataset.net}"] .ustate`); if (a.outerHTML !== b.outerHTML) a.replaceWith(b) }
+    return
+  }
+  const inIt = was.contains(document.activeElement); const fk = inIt && focusKeyOf(document.activeElement)
+  was.replaceWith(now)
+  if (inIt) ((fk && byFocusKey(fk)) || now).focus({ preventScroll: true })
+}
+function netAct (id, what, ev) {
+  if (secondClick(ev) || NS.busy.has(id)) return
+  const n = netNow(id); if (!n) return
+  if (what === 'signin') return netSignIn(id)
+  if (what === 'account') return netAccount(id)
+  if (what === 'choose') return gateAct('choose', ev)
+  if (what === 'gate') return gateAct('more', ev)
+  if (what === 'bridge') { location.hash = href.bridge(); return }
+  if (what === 'forget') return netForget(id, true)
+  if (what === 'delete') return netForget(id, 'left')
+  if (what === 'again' && n.now?.state === 'off') what = 'on' // a login that waits is tried again so, too
+  const ask = { // without a login there is none to try again: it is turned off and on
+    anew: async () => { await engine.networks.off(id); await engine.networks.on(id, true) },
+    on: () => engine.networks.on(id), off: () => engine.networks.off(id), again: () => engine.networks.again(id),
+    share: () => engine.networks.share(id, true), unshare: () => engine.networks.share(id, false), looked: engine.networks.looked }[what === 'again' && n.facts?.account === 'none' ? 'anew' : what]
+  return netDo(id, what, ask)
+}
+/** Asks the bridge for one change of a network. -> null when it is done, else why not (netError) */
+async function netDo (id, what, ask, quiet = false) {
+  const n = netNow(id)
+  NS.busy.add(id); drawNets()
+  let no = null
+  try { await ask() } catch (err) { no = netError(err, n, { what, gate: gateHere() }) }
+  await readNetsNow()
+  NS.busy.delete(id); drawNets()
+  if (quiet) return no
+  if (no) toast(no.text, 'bad'); else if (what === 'off' && n.now?.account) toast(NETSET_TEXT.out(n.name))
+  return no
+}
+/* ---- what I share: one list for all networks (sharing.js decides and words) ---- */
+// rows: the bridge's list; open: albums whose songs are shown; sent: what the bridge was told of names, told: since it answers; sig: what of the networks is drawn;
+// deaf: an older bridge that takes no names; full: it had no room for all of them
+const SH = { turn: 0, rows: null, sum: null, made: null, loading: false, stale: false, failed: false, open: new Set(), as: false, sent: new Map(), told: false, telling: null, timer: null, deaf: false, full: false, sig: '', files: null, busy: false, leaving: null }
+function resetShared () { clearTimeout(SH.timer); SH.sent.clear(); Object.assign(SH, { turn: SH.turn + 1, rows: null, sum: null, made: null, loading: false, stale: false, failed: false, told: false, telling: null, deaf: false, full: false, sig: '', files: null, busy: false, leaving: null }) }
+const onShared = () => { const r = pageRoute(); return r.view === 'music' && r.query?.f === 'share' }
+const drawShared = () => { if (onShared()) refreshSection(true) }
+/** The networks changed: their part of the page is drawn anew when it says something else, the list is read again when its length did. */
+function sharingNow () {
+  const can = sharers(netList())
+  const sig = engine.alive() + JSON.stringify(can.map(n => [n.id, n.now.on, n.now.state, n.now.shares, n.now.share?.why, !!n.now.account])); const files = can.map(n => n.now.share?.songs).join()
+  if (can.length && !SH.told) { SH.told = true; tellSoon(0) }
+  const moved = sig !== SH.sig; const grew = files !== SH.files
+  Object.assign(SH, { sig, files })
+  if (!onShared()) { if (grew) SH.rows = null; return }
+  if (grew && can.length) readShared(); else if (moved) drawShared()
+}
+function tellSoon (ms = 3000) { clearTimeout(SH.timer); SH.timer = setTimeout(tellNames, ms) }
+/** Tells the bridge what of the library is music and how it is called: all of it once for a connection, then what changed. -> does it know all of them? */
+function tellNames () {
+  const mine = SH.turn
+  SH.telling ||= tellThem(mine).finally(() => { if (mine === SH.turn) SH.telling = null })
+  return SH.telling
+}
+async function tellThem (mine) {
+  if (SH.deaf) return true
+  if (!engine.alive() || !sharers(netList()).length) return false
+  let any = false; let all = true
+  try {
+    for (const c of nameCalls(namesOf(localCat()), SH.sent)) {
+      await engine.networks.names(c.body); if (mine !== SH.turn) return false
+      for (const [hh, text] of c.told) SH.sent.set(hh, text)
+      any = true; SH.full = false
+    }
+  } catch (err) {
+    if (mine !== SH.turn) return false
+    all = err?.status === 404
+    if (all) SH.deaf = true; else if (err?.message === 'names-full') SH.full = true; else tellSoon(30000)
+  }
+  if (any && onShared()) readShared()
+  return all
+}
+/** Before an artist is left out: a name that was just corrected is told first. false: the bridge did not take it in time. */
+function namesTold (ms = 5000) {
+  const now = async () => { await SH.telling; return tellNames() }
+  return Promise.race([now(), new Promise(resolve => setTimeout(resolve, ms, false))])
+}
+lib.onChange(() => { if (SH.told) tellSoon() })
+async function readShared () {
+  const id = sharers(netList())[0]?.id; if (!id) return
+  if (SH.loading) { SH.stale = true; return }
+  const mine = SH.turn; SH.loading = true; SH.stale = false
+  const rows = []
+  try {
+    const sum = await engine.networks.sum(id); if (mine !== SH.turn) return
+    for (let after = ''; after !== null && rows.length < 400000;) { const v = await engine.networks.shared(id, after); if (mine !== SH.turn) return; rows.push(...v.items); after = v.items.length ? v.next : null }
+    Object.assign(SH, { rows, sum, failed: false })
+  } catch { if (mine !== SH.turn) return; SH.failed = true }
+  SH.loading = false
+  if (SH.stale) return readShared() // something changed while it was read
+  drawShared()
+}
+function sharedList () {
+  if (!SH.rows) return null
+  const c = localCat()
+  if (SH.made?.rows !== SH.rows || SH.made.c !== c) SH.made = { rows: SH.rows, c, list: shareList(c, SH.rows) }
+  return SH.made.list
+}
+/** Leaves songs out, or shares them again. what: as sharing.js callsFor and backTries have it, name: whose, for the words; k: the button's key */
+async function shareSet (what, share, ev, k) {
+  if (SH.busy || secondClick(ev)) return
+  SH.busy = true
+  let sure = true
+  if (what.artists && !share) { SH.leaving = k; drawShared(); sure = await namesTold() }
+  let saved = true; const done = []; const rows = SH.rows; const names = namesOf(localCat())
+  const run = async calls => { for (const call of calls) { const answer = call.artist ? await engine.networks.leaveArtist(call.artist, call.share) : await engine.networks.leave(call.at, call.share); done.push({ call, answer }); if (answer?.saved === false) saved = false } }
+  try {
+    let back = null
+    try { await run(callsFor(what, share, rows, { names, sure })) } catch (err) {
+      if (err?.message !== 'artist-left') throw err
+      const tries = backTries(what, rows, names)
+      for (back of tries) try { await run(back); break } catch (err) { if (err?.message !== 'artist-left' || back === tries.at(-1)) throw err }
+    }
+    const n = !what.artists || share ? 0 : sure ? tookOf(done, rows) : what.songs.filter(s => s.state === 'shared' || s.state === 'untold').length; const again = (back || []).filter(c => c.artist).map(c => c.artist)
+    if (!saved) toast(share ? SHARING_TEXT.unsavedAgain : SHARING_TEXT.unsaved, 'bad'); else if (!sure) toast(SHARING_TEXT.artistOutHere(n, what.name), 'bad'); else if (again.length) toast(SHARING_TEXT.artistBack(again)); else if (n) toast(SHARING_TEXT.artistOut(n, what.name))
+  } catch (err) { toast(shareError(err), 'bad') }
+  SH.busy = false; SH.leaving = null
+  await readShared(); readNetsNow()
+}
+/** whats: all that the sum spoke of, or the songs of one album. */
+async function shareVouch (whats, ev) {
+  if (SH.busy || secondClick(ev)) return
+  SH.busy = true
+  try { for (const what of whats) await engine.networks.vouch(what) } catch (err) { toast(shareError(err), 'bad') }
+  SH.busy = false
+  await readShared(); readNetsNow()
+}
+function shareView () {
+  const nets = netList(); const own = netAt().own === true; const at = { alive: engine.alive(), gate: gateHere(), own }
+  if (!SH.rows && !SH.loading && !SH.failed) readShared()
+  const list = sharedList(); const head = headOf(nets, list, at); const places = placesOf(nets, own); const vouch = list && vouchOf(SH.sum, own)
+  const go = (a, ev) => { if (secondClick(ev)) return; for (const id of a.ids) netAct(id, a.id) }
+  const press = (what, songs, k, name) => { const p = pressOf(songs, own); return p && h('button', { class: 'link', type: 'button', data: { k: 'sh:' + k }, 'aria-label': `${SHARING_TEXT[p]}: ${name}`, onclick: ev => shareSet(what, p === 'again', ev, k) }, SHARING_TEXT[SH.leaving === k ? 'leaving' : p]) }
+  const asRead = () => SH.as ? list.list.join('\n') : '' // thousands of lines, made only for who looks at them
+  const song = (a, all, b, s) => h('li', {}, h('span', { dir: 'auto' }, s.title), s.state !== 'shared' && b.songs.some(x => x.state !== s.state) && h('small', {}, whyLine([s])), press({ songs: [s], by: a.names, all }, { songs: [s], shared: +(s.state === 'shared'), left: +(s.state === 'left') }, `${s.h}:${s.i}`, s.title))
+  const album = (a, all, b) => {
+    const open = SH.open.has(b.key)
+    return h('div', { class: 'sh-album' + (b.shared ? '' : ' none') },
+      h('div', { class: 'sh-row' }, h('div', { class: 'rmain' }, b.id ? h('a', { class: 'sh-t', href: href.album(b.artistId, b.id), dir: 'auto' }, b.title) : h('span', { class: 'sh-t', dir: 'auto' }, b.title), b.year && h('span', { class: 'n' }, ' ' + b.year), h('p', { class: 'small' }, b.line)),
+        h('p', { class: 'uact' }, h('button', { class: 'link', type: 'button', data: { k: 'shs:' + b.key }, 'aria-expanded': String(open), 'aria-label': `${SHARING_TEXT.songs}: ${b.title}`, onclick: () => { if (open) SH.open.delete(b.key); else SH.open.add(b.key); drawShared() } }, SHARING_TEXT.songs),
+          own && b.songs.some(s => s.state === 'untold') && h('button', { class: 'link', type: 'button', data: { k: 'shv:' + b.key }, 'aria-label': `${SHARING_TEXT.vouchOne}: ${b.title}`, onclick: ev => shareVouch(vouchCalls(b.songs), ev) }, SHARING_TEXT.vouchOne),
+          press({ songs: b.songs, by: a.names, all }, b, b.key, b.title))),
+      open && h('ul', { class: 'sh-songs' }, b.songs.map(s => song(a, all, b, s))))
+  }
+  return [h('section', { class: 'shared', data: { pad: 'no' } },
+    h('div', { class: 'sec-h' }, h('h2', {}, SHARING_TEXT.head)),
+    h('p', { class: 'ustate ' + head.is, role: 'status', dir: 'auto' }, h('span', { class: 'dot ' + ({ sharing: 'live', stopped: 'warn', waits: 'warn' }[head.is] || 'none'), 'aria-hidden': 'true' }), h('b', {}, head.word), ' ', head.text),
+    h('p', { class: 'uact' }, head.act && h('button', { class: 'btn sm sec', type: 'button', data: { k: 'sh-head' }, onclick: ev => go(head.act, ev) }, head.act.label), h('a', { class: 'link', href: href.mote() }, SHARING_TEXT.toSettings)),
+    places.length > 0 && [h('p', { class: 'small' }, SHARING_TEXT.later),
+      SH.full && h('p', { class: 'notice' }, SHARING_TEXT.namesFull),
+      places.length > 1 && [h('h3', { class: 'bh' }, SHARING_TEXT.where), h('div', { class: 'uses' }, places.map(p => h('div', { class: 'use' }, h('div', {}, h('b', { dir: 'auto' }, netName(p)), h('p', { class: 'small' }, p.text), p.act && h('p', { class: 'uact' }, h('button', { class: 'link', type: 'button', 'aria-label': `${p.act.label}: ${netName(p)}`, data: { k: 'shp:' + p.id }, onclick: ev => netAct(p.id, p.act.id, ev) }, p.act.label))))))],
+      SH.failed && h('p', { class: list ? 'notice' : 'small', role: 'status' }, list ? SHARING_TEXT.failedOld : SHARING_TEXT.failed, ' ', h('button', { class: 'link', type: 'button', data: { k: 'sh-retry' }, onclick: () => { SH.failed = false; readShared(); drawShared() } }, SHARING_TEXT.retry)),
+      !list ? !SH.failed && h('p', { class: 'small', role: 'status' }, SHARING_TEXT.loading)
+        : [vouch && h('div', { class: 'notice' }, h('p', {}, vouch.text), h('p', { class: 'small' }, SHARING_TEXT.vouchWhy + ' ' + SHARING_TEXT.right), h('p', { class: 'uact' }, h('button', { class: 'btn sm sec', type: 'button', data: { k: 'sh-vouch' }, onclick: ev => shareVouch([{ all: vouch.all }], ev) }, SHARING_TEXT.vouch))),
+            !own && list.artists.some(a => a.left) && h('p', { class: 'small' }, SHARING_TEXT.elsewhere),
+            list.artists.map(a => { const all = a.albums.flatMap(b => b.songs); return h('section', { class: 'sh-artist' }, h('div', { class: 'sh-row' }, h('h3', { dir: 'auto' }, a.name), h('p', { class: 'uact' }, a.albums.length > 1 && press({ songs: all, artists: a.names, by: a.names, all, name: a.name }, { ...a, songs: all }, a.key, a.name))), a.albums.map(b => album(a, all, b))) }),
+            list.list.length > 0 && h('details', { class: 'sh-as', open: SH.as || null, ontoggle: ev => { SH.as = ev.currentTarget.open; ev.currentTarget.lastChild.textContent = asRead() } }, h('summary', { data: { k: 'sh-as' } }, SHARING_TEXT.asRead), h('p', { class: 'small' }, SHARING_TEXT.never), h('pre', { dir: 'ltr' }, asRead()))]])]
+}
+function netForget (id, all = false) {
+  const n = netNow(id); if (!n) return
+  const m = forgetModel(n, all)
+  confirmBox(m.title, m.lines.map(t => h('p', {}, t)), [{ label: m.yes, danger: true, padNo: true, run: async () => { if (!await netDo(id, 'forget', () => engine.networks.forget(id))) toast(m.done); netFocus(id) } }])
+  $('#modal').firstElementChild.addEventListener('closed', () => setTimeout(netFocus, 0, id))
+}
+/** A sheet about one network. It goes when the network does, or when this page may no longer change it. follow: draws what changed. login: it is about an account. */
+function netSheetOpen (id, box, { login, follow = () => {}, closed = () => {} }) {
+  const close = modal(box)
+  const look = () => {
+    const n = netNow(id); const g = gateHere()
+    if (!n?.facts || (login && g && !g.brief && !g.silent && !g.editable)) return close()
+    follow(n)
+  }
+  NS.sheet = look
+  box.closest('.dlg').addEventListener('closed', () => { if (NS.sheet === look) NS.sheet = null; closed(); setTimeout(netFocus, 0, id) })
+  return close
+}
+/** After a sheet: the row it was opened from may have been drawn anew under it, and the keyboard would be nowhere. */
+function netFocus (id) {
+  if (!$('#modal').hidden || (document.activeElement && document.activeElement !== document.body)) return
+  const at = document.getElementById('nets'); (at?.querySelector(`[data-net="${id}"] button`) || at)?.focus({ preventScroll: true })
+}
+/**
+ * The sign-in, or the screen before a network without an account is turned on. No <form>, and the hints of a new password: a browser has
+ * less reason to offer to save it. Whether one offers it all the same is the browser's to say. test/netsheet.test.js presses its buttons.
+ */
+function netSignIn (id) {
+  const n = netNow(id); if (!n?.facts) return
+  const m = signInModel(n); const f = n.facts
+  const first = m.kinds.length ? beginWith(n, NS.older.get(id)) : null
+  let kind = first && first.kind; let older = null
+  // sent: the kind that was sent and has no outcome yet, as: that login without its password; turn: a call that was called off says nothing any more
+  let busy = false; let open = true; let floor = null; let sent = null; let as = null; let typed = false; let naming = false; let turn = 0; let asked = null; let pinning = false
+  const field = (label, name, more) => { const el = h('input', { name, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', data: { pad: 'no' }, ...more }); return [el, h('label', { class: 'field' }, h('span', {}, label), el)] }
+  const [user, userRow] = field(NETSET_TEXT.name, 'net-user', { maxlength: f.nameForm?.max ?? 255, oninput: () => { typed = true } })
+  if (first?.user) { user.value = first.user; typed = true }
+  const [pass, passRow] = field(NETSET_TEXT.pass, 'net-pass', { type: 'password', autocomplete: 'new-password' })
+  const msg = h('p', { class: 'small gate-msg', role: 'status' }); const ways = h('p', { class: 'uact' }); const notes = h('div', {}); const its = h('ul', {})
+  const other = h('button', { class: 'link', type: 'button', onclick: () => propose(true) }, NETSET_TEXT.otherName)
+  const line = t => h('p', { class: 'small' }, t); const fold = (more, ul = h('ul', {})) => { ul.replaceChildren(...more.lines.map(t => h('li', {}, t))); return h('details', {}, h('summary', {}, more.label), ul) }
+  const choices = m.kinds.length > 1 && h('fieldset', { class: 'ways', 'aria-label': NETSET_TEXT.account }, m.kinds.map(k => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'net-kind', value: k.id, checked: k.id === kind || null, onchange: () => choose(k.id) }), h('span', {}, k.label, k.text && h('small', {}, k.text)))))
+  const press = h('button', { class: 'btn sm', type: 'button', data: { k: 'net-go' }, onclick: ev => go(ev) }, m.press)
+  const say = (text, bad = false, acts = []) => {
+    msg.classList.toggle('bad', bad); setText(msg, text)
+    ways.replaceChildren(...acts.map(a => h('button', { class: 'btn sm sec', type: 'button', data: { k: 'net-' + a.id }, onclick: ev => { if (secondClick(ev)) return; if (a.id === 'cancel') return cancel(); if (busy) return; if (a.id === 'again') { close(); netAct(id, 'again', ev) } else netAct(id, a.id, ev) } }, a.label)))
+    if (text) msg.scrollIntoView({ block: 'nearest' })
+  }
+  const give = m.share && h('input', { type: 'checkbox', id: 'net-share', checked: m.share.on || null, 'aria-describedby': 'net-share-n', onchange: () => named() })
+  const named = () => { setText(press, !m.share || give.checked ? m.press : m.pressNot) }
+  const sum = h('p', { class: 'small' })
+  // what was sent stays as it is while it is asked, so nothing else can look chosen; cancel is the way out
+  const wait = on => { busy = on; if (choices) choices.disabled = on; if (give) give.disabled = on; user.readOnly = pass.readOnly = on; if (on) press.setAttribute('aria-disabled', 'true'); else press.removeAttribute('aria-disabled') }
+  const waiting = text => { if (msg.textContent !== text || !ways.children.length) say(text, false, [{ id: 'cancel', label: NETSET_TEXT.cancel }]) }
+  async function propose (asked = false) {
+    if (naming || busy) return
+    naming = true
+    const got = await engine.networks.name(id).then(r => typeof r?.user === 'string' ? { user: r.user } : { text: NETSET_TEXT.typeName }, err => netError(err, n, { what: 'name', gate: gateHere() }))
+    naming = false
+    if (!open || kind !== 'kept' || sent) return
+    if (got.user) { if (asked || !typed) { user.value = got.user; typed = false } } else say(got.text, asked)
+  }
+  function draw () {
+    userRow.hidden = !kind || kind === 'fresh'; passRow.hidden = kind !== 'own'
+    if (kind !== 'own') pass.value = ''
+    const k = m.kinds.find(k => k.id === kind); if (!k) return
+    const said = k.notes.map(line)
+    if (kind === 'kept') { if (!said.length) said.push(line('')); said[0].append(' ', other) }
+    notes.replaceChildren(...said)
+    its.replaceChildren(...[...k.more, ...m.more.lines].map(t => h('li', {}, t)))
+  }
+  function choose (k) {
+    if (busy) return
+    kind = k; sent = null; say('')
+    if (k === 'kept' && !typed) { user.value = ''; propose() }
+    if (k === 'own' && !typed) user.value = ''
+    draw()
+  }
+  async function go (ev) {
+    if (busy || (ev && secondClick(ev))) return
+    const { body, error, field: at } = kind ? loginBody(kind, { user: user.value, pass: pass.value }, f, !!give?.checked) : {}
+    if (error) { say(error, true); return (at === 'pass' ? pass : user).focus() }
+    pass.value = ''; wait(true); sent = null; as = kind && { kind, user: body.user }; older = as && (olderOf(netNow(id), as) || NS.older.get(id) || null); waiting(NETSET_TEXT.asking)
+    const mine = ++turn
+    let no = null
+    try { await (asked = kind ? engine.networks.account(id, body) : engine.networks.on(id, true)) } catch (err) { no = netError(err, netNow(id) || n, { what: kind ? 'signin' : 'on', gate: gateHere() }) }
+    if (body?.pass) body.pass = ''
+    if (mine !== turn) return
+    if (no) {
+      wait(false); readNetsNow()
+      return open ? say(no.text + (kind === 'own' ? ' ' + NETSET_TEXT.passAgain : ''), true, no.acts) : toast(no.text, 'bad')
+    }
+    floor = null; sent = kind || 'on'
+    await pin()
+  }
+  // from which `since` on the bridge speaks of what was sent: asked until it says so
+  async function pin () {
+    if (pinning) return
+    const mine = turn
+    pinning = true
+    const now = (await readNetsNow())?.find(x => x.id === id)
+    pinning = false
+    if (mine !== turn || !now) return
+    floor = now.since ?? 0
+    if (open) follow(netNow(id))
+  }
+  /** Ends the waiting: the bridge stops too, or it would sign in behind the back of who called it off. */
+  async function cancel () {
+    if (!busy) return
+    turn++; sent = null; say(NETSET_TEXT.cancelling); press.focus()
+    // "off" after the login, never before it. A bridge that refused the login sent nothing and stays as it was, so then there is no "off"
+    const refused = await Promise.resolve(asked).then(() => false, err => err?.status >= 400)
+    let text = refused ? NETSET_TEXT.notSent(n.name) : kind ? NETSET_TEXT.cancelled(n.name, older?.on && older.user) : NETSET_TEXT.cancelledOn(n.name)
+    if (!refused) try { await engine.networks.off(id); if (kind === 'kept' && older) NS.older.set(id, older) } catch { text = NETSET_TEXT.notCancelled(n.name) }
+    readNetsNow(); wait(false)
+    if (open) say(text); else toast(text)
+  }
+  function follow (now) {
+    if (!sent || !now) return
+    if (floor === null) return pin()
+    const o = outcomeOf(now, floor, netAt(), as)
+    if (o.is === 'ready') return done(o.text)
+    if (o.is === 'other') { sent = null; return close() } // its row says how it stands
+    wait(o.is === 'wait')
+    if (o.is === 'no') sent = null // from here on it stands in the row; typed anew it is another sign-in
+    if (o.is === 'wait') waiting(o.text); else say(o.text + (o.is === 'no' && kind === 'own' ? ' ' + NETSET_TEXT.passAgain : ''), true)
+  }
+  function done (text) {
+    const made = sent === 'kept'; sent = null
+    if (!made) { close(); return toast(`${n.name}: ${text}`) }
+    box.replaceChildren(h('h3', { id: 'net-sheet-h' }, m.title), h('p', { role: 'status' }, text), h('p', {}, NETSET_TEXT.made),
+      h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), h('button', { class: 'btn sm', type: 'button', onclick: () => netAccount(id) }, NETSET_TEXT.see))))
+    box.querySelector('button').focus()
+  }
+  const box = h('div', { class: 'gate-sheet netform', data: { pad: 'no' }, onkeydown: ev => { if (ev.key === 'Enter' && !ev.repeat && !ev.isComposing && ev.target.matches('input:not([type=radio])')) { ev.preventDefault(); go() } } },
+    h('h3', { id: 'net-sheet-h' }, m.title), m.lead.map(line),
+    choices,
+    kind && [userRow, passRow], msg, ways, notes,
+    m.share && h('div', { class: 'give' }, h('label', { class: 'opt', for: 'net-share' }, give, m.share.label), h('div', { id: 'net-share-n' }, sum, m.share.lines.map(line), line(m.share.right)), fold(m.share.more)),
+    [...m.near, m.nothing].filter(Boolean).map(line),
+    m.more && fold(m.more, its),
+    h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), press)))
+  draw()
+  const close = netSheetOpen(id, box, { login: !!kind, follow, closed: () => { open = false; pass.value = '' } })
+  if (kind) (choices?.querySelector(`[value="${kind}"]`) || user).focus(); else press.focus()
+  if (kind === 'kept') propose()
+  if (m.share) { named(); engine.networks.sum(id).then(v => { if (open) setText(sum, sumWords(v)) }, () => {}) }
+}
+/** The account that is there: its name, the password on a press, another one, or none any more. */
+function netAccount (id) {
+  const n = netNow(id); const m = accountModel(n); if (!m) return
+  const code = h('code', { class: 'mono shown', hidden: true }); const note = h('p', { class: 'small gate-msg', role: 'status' })
+  let timer = null; let open = true; let asking = false
+  const hide = () => { clearTimeout(timer); code.textContent = ''; code.hidden = true; setText(note, ''); if (m.mayShow) show.textContent = NETSET_TEXT.show }
+  const away = () => { if (document.hidden) hide() }
+  const show = h('button', { class: 'btn sm', type: 'button', data: { k: 'net-show' }, onclick: async ev => {
+    if (asking || secondClick(ev)) return
+    if (!code.hidden) return hide()
+    asking = true
+    try {
+      const { pass } = await engine.networks.show(id)
+      if (!open || document.hidden) return
+      code.textContent = pass; code.hidden = false; show.textContent = NETSET_TEXT.hide; setText(note, NETSET_TEXT.hides)
+      timer = setTimeout(hide, 30000)
+    } catch (err) { if (open) setText(note, netError(err, n, { what: 'show' }).text) } finally { asking = false }
+  } }, NETSET_TEXT.show)
+  const box = h('div', { class: 'gate-sheet netform', data: { pad: 'no' } }, h('h3', { id: 'net-sheet-h' }, m.title), m.user && h('p', {}, h('b', { dir: 'auto' }, m.user)), h('p', { class: 'small' }, m.text), code, note,
+    h('p', { class: 'uact' }, h('button', { class: 'link', type: 'button', onclick: () => netSignIn(id) }, NETSET_TEXT.other), h('button', { class: 'link danger', type: 'button', onclick: () => netForget(id) }, NETSET_TEXT.forget)),
+    h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), m.mayShow && show)))
+  document.addEventListener('visibilitychange', away)
+  const close = netSheetOpen(id, box, {
+    login: true,
+    // another account by now: what is shown is not its password
+    follow: now => { const a = accountModel(now); if (!a || a.user !== m.user || a.mayShow !== m.mayShow) close() },
+    closed: () => { open = false; hide(); document.removeEventListener('visibilitychange', away) }
+  })
+}
+$('#net-mark').onclick = () => {
+  const m = netMarkOf(netList(), { alive: engine.alive(), gate: gateHere() }); if (!m) return
+  const close = modal(h('div', { class: 'gate-sheet netform', data: { pad: 'no' } }, h('h3', {}, m.word), h('p', { role: 'status' }, m.text), m.lines.map(t => h('p', { class: 'small' }, t)),
+    h('div', { class: 'foot wraps' }, h('a', { class: 'link', href: href.list('music', { f: 'share' }), onclick: () => close() }, SHARING_TEXT.tab), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'),
+      m.stop.length > 0 && h('button', { class: 'btn sm', type: 'button', onclick: () => { close(); for (const id of m.stop) netDo(id, 'unshare', () => engine.networks.share(id, false)) } }, NETSET_TEXT.unshare)))))
+}
+
 const netParts = blocks => blocks.length
   ? [h('p', {}, NETWORK_TEXT.lead), ...blocks.map(b => h('section', { class: 'pnet', 'aria-label': b.title, data: { pnet: b.id } },
       h('h4', {}, b.title, b.added && h('span', { class: 'chip' }, 'new'), b.changed && h('span', { class: 'chip' }, 'changed')),
@@ -10081,9 +10638,10 @@ function showMote ({ quiet = false } = {}) {
     const swap = (was, now) => { if (was && was.outerHTML !== now.outerHTML) was.replaceWith(now) }
     for (const x of m.rows) swap(view.querySelector(`[data-use="${x.key}"] .ustate`), useState(x))
     for (const d of devs) swap(byFocusKey('k:ud:' + d.k)?.previousElementSibling, deviceWords(d))
+    drawNets()
     return
   }
-  if (quiet && !$('#modal').hidden) return // drawn once the dialog is closed, so that the keyboard goes back to what opened it
+  if (quiet && !$('#modal').hidden) return drawNets() // drawn once the dialog is closed, so that the keyboard goes back to what opened it
   UC.sig = sig
   const fk = focusKeyOf(document.activeElement); const y = scrollY
   view.replaceChildren(head, ...(bridgeAway() || [bridgeBar(BR.info), h('div', { class: 'ucols', data: { pad: 'no' } },
@@ -10091,7 +10649,8 @@ function showMote ({ quiet = false } = {}) {
       h('h2', { class: 'bh', id: 'uses-h' }, UTEXT.tab),
       h('div', { class: 'uses', onkeydown: useKeys }, m.rows.map(x => useRow(x, m.ready && !UC.busy, asked))),
       m.fewer && h('p', { class: 'small' }, UTEXT.fewer),
-      h('p', { class: 'small' }, UTEXT.under[0], h('a', { class: 'link', href: href.network(), data: { k: 'us-net' } }, UTEXT.under[1]), UTEXT.under[2])),
+      h('p', { class: 'small' }, UTEXT.under[0], h('a', { class: 'link', href: href.network(), data: { k: 'us-net' } }, UTEXT.under[1]), UTEXT.under[2]),
+      netSection()),
     h('section', { class: 'upanel', 'aria-labelledby': 'udevs-h' },
       h('h2', { class: 'bh', id: 'udevs-h' }, UTEXT.devices),
       devs.length ? h('ul', { class: 'udevs' }, devs.map(d => h('li', {},
@@ -12025,6 +12584,7 @@ function openFromRemote (e) {
   if (cur?.net) return // no torrent here, whatever the other bridge took it for
   // a list cut short (cut) is never stored as the file list: the torrent's own metadata brings it
   lib.upsert(e.h, { n: cur?.n || e.n, tr: libraryTrackers(cur?.tr, e.tr), ...(cur?.files || e.cut ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })
+  noteTold(e.h, e.told)
 }
 
 function showPlugins ({ quiet = false } = {}) {

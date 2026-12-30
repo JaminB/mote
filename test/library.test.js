@@ -1419,6 +1419,20 @@ describe('snapshot and applyImport', () => {
     expect(await lib.thumb(H(1))).toBe(null)
   })
 
+  it('does not let a file press "open as a torrent"; an undo puts the owner\u2019s own press back', async () => {
+    await seed()
+    const one = (await lib.snapshot({ only: [H(1)] })).items[0]
+    await lib.applyImport({ put: [{ ...one, ot: 1 }] })
+    expect(lib.get(H(1)).ot).toBeUndefined()
+    lib.upsert(H(1), { ot: 1 })
+    await lib.applyImport({ put: [one] })
+    expect(lib.get(H(1)).ot).toBe(1)
+    await lib.applyImport({ put: [{ ...one, ot: 1 }] }, { exactArt: true })
+    expect(lib.get(H(1)).ot).toBe(1)
+    await reload()
+    expect(lib.get(H(1)).ot).toBe(1) // it is saved, and so synced
+  })
+
   it('keeps the backed-up mark when the file list is the one already here', async () => {
     await seed()
     lib.markBackedUp(H(2)); await lib.flush()
@@ -1789,5 +1803,13 @@ describe('library: the source an item uses, and which pictures are covers', () =
     expect(ov[1]).toEqual({ type: 'episode', show: 'Night Harbor' })
     expect(ov[2]).toEqual({ type: 'episode', show: 'Night Harbor', use: 'looked' })
     expect(lib.get(H(3)).files[0].m).toMatchObject({ show: 'Night Harbor', season: 2, episode: 5 })
+  })
+  it('keeps that some trackers may be missing, and nothing else under that key', async () => {
+    lib.upsert(H(4), { n: 'x', tp: 1 })
+    const doc = lib.wireDoc(H(4))
+    expect(doc.tp).toBe(1)
+    await lib.applyImport({ put: [{ ...doc, h: H(5) }, { ...doc, h: H(6), tp: 'all' }] })
+    expect(lib.get(H(5)).tp).toBe(1)
+    expect(lib.get(H(6))).not.toHaveProperty('tp')
   })
 })

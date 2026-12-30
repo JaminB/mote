@@ -111,7 +111,7 @@ export const SENTENCES = [
 
   { id: 'more', at: ['install', 'signin'], when: f => f.more === true, say: w => `Your bridge says more about ${w.name} than this page can show. Reload the page to see it.` },
 
-  { id: 'rules', at: ['signin'], when: f => f.foreign, say: w => `${w.name} is not part of Mote and has rules of its own${w.rules ? `: ${w.rules}` : ''}. Those who run it can refuse Mote.` },
+  { id: 'rules', at: ['signin'], when: f => f.foreign, say: w => `${w.name} is not part of Mote. It has rules of its own${w.rules ? ` (${w.rules})` : ''} and can refuse Mote.` },
   { id: 'newName', at: ['signin'], when: f => f.firstSignInMakesAccount, say: () => 'If nobody has this name yet, it is yours from the first sign-in.' },
   { id: 'newNameTyped', at: ['typed'], when: f => f.firstSignInMakesAccount, say: () => 'If this name is new, it is made now.' },
   { id: 'password', at: ['signin'], when: f => f.clearLogin, say: w => `The password goes to ${w.name} unencrypted: never one you use anywhere else.` },
@@ -120,7 +120,7 @@ export const SENTENCES = [
   { id: 'addressSeen', at: ['signin', 'share'], when: others('address'), say: () => 'They also see the address you come from: your proxy’s, your VPN’s, or this computer’s.' },
   { id: 'searchesSeen', at: ['signin'], when: others('searches'), say: w => `Whoever is on ${w.name}, the maker of a plugin included, can see your name there beside what is searched.` },
   { id: 'sharersFirst', at: ['signin'], when: f => f.sharersFirst, say: () => 'Some people there give only to those who share.' },
-  { id: 'shareNow', at: ['signin'], when: shares, say: w => `From the moment you sign in, anyone on ${w.name} can see a list of your ${w.kinds} under your name, and fetch whole files from this computer.` },
+  { id: 'shareNow', at: ['signin'], when: shares, say: w => `Anyone on ${w.name} can then see the list and fetch the files.` },
   { id: 'madeUp', at: ['fresh'], when: f => f.madeUpNames === 'against', say: w => `${w.name}’s own rules do not allow made-up names. They may close such a name or refuse this address.` },
   { id: 'unused', at: ['signin'], when: f => f.unusedNameDays !== null, say: (w, f) => `A name that is not used for ${f.unusedNameDays} ${f.unusedNameDays === 1 ? 'day' : 'days'} is given up there.` },
   { id: 'wayReads', at: ['signin'], when: f => f.clearData, say: () => 'Whoever carries your connection can read your searches and change files on the way.' },
@@ -135,9 +135,11 @@ export const SENTENCES = [
  * start) · share (what I share) · elsewhere (thrown out by another program) · list (someone's list) · offer (a file) ·
  * proxy (one a plugin found) · budget. more: what only that moment knows ({ who, you } or { n }).
  */
-export function sentencesAt (at, f, more = {}) {
+export const sentencesAt = (at, f, more) => saidAt(at, f, more).map(s => s.text)
+/** The same with each sentence's id, for a screen that puts them in different places. -> [{ id, text }] */
+export function saidAt (at, f, more = {}) {
   const w = { ...more, name: f.name, source: f.sources === 'persons' ? 'person' : 'server', kinds: and(f.shares.map(k => KIND_WORDS[k])), rules: f.rules }
-  return SENTENCES.filter(s => s.at.includes(at) && s.when(f)).map(s => s.say(w, f))
+  return SENTENCES.filter(s => s.at.includes(at) && s.when(f)).map(s => ({ id: s.id, text: s.say(w, f) }))
 }
 
 /* ---- the install dialog ---- */

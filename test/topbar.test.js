@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { headerModel, bridgeMark, remoteMark, NARROW } from '../js/topbar.js'
+import { headerModel, gateMark, bridgeMark, remoteMark, NARROW } from '../js/topbar.js'
 import { parseDocument, selectAll } from '../js/source-dom.js'
 
 const read = f => readFileSync(new URL('../' + f, import.meta.url), 'utf8')
@@ -17,7 +17,7 @@ describe('the mark for what the bridge holds back', () => {
   it('stands with its word, before the bridge’s mark; on a narrow screen in the second line, first', () => {
     const wide = headerModel({ ...ALL_ON, gate: VPN }); expect(shown(wide.groups.status)).toEqual(['update', 'fetching', 'gate-mark', 'mode', 'remote-mark'])
     expect(item(wide, 'gate-mark')).toMatchObject({ text: 'VPN', title: 'Through a VPN.', is: '' })
-    const narrow = headerModel({ ...ALL_ON, gate: STOPPED, narrow: true }); expect(narrow.groups.late[0]).toMatchObject({ id: 'gate-mark', text: 'stopped', is: 'stopped' }); expect(ids(narrow.groups.status)).toEqual(['mode', 'remote-mark'])
+    const narrow = headerModel({ ...ALL_ON, gate: STOPPED, narrow: true }); expect(narrow.groups.late[0]).toMatchObject({ id: 'gate-mark', text: 'stopped', is: 'stopped' }); expect(ids(narrow.groups.status)).toEqual(['mode', 'net-mark', 'remote-mark'])
   })
   it('while it is stopped the header does not say that something is fetched', () => {
     for (const narrow of [true, false]) { expect(item(headerModel({ ...ALL_ON, gate: STOPPED, narrow }), 'fetching').shown).toBe(false); expect(item(headerModel({ ...ALL_ON, gate: VPN, narrow }), 'fetching').shown).toBe(true) }
@@ -26,6 +26,14 @@ describe('the mark for what the bridge holds back', () => {
     const el = selectAll(parseDocument(read('index.html')), '#gate-mark')[0]
     expect(el.attrs).toMatchObject({ 'data-pad': 'no', type: 'button', 'aria-haspopup': 'dialog' }); expect(el.attrs).toHaveProperty('hidden')
     expect(selectAll(el, '.gglyph')[0].attrs).toMatchObject({ 'aria-hidden': 'true' })
+  })
+  it('a VPN and a proxy have a drawing each, one that is only likely the tunnel without its mote, all else the square', () => {
+    const icon = mark => gateMark(mark).icon
+    expect(icon({ ...VPN, icon: 'vpn' })).toBe('vpn'); expect(icon(STOPPED)).toBe(''); expect(icon(null)).toBe('')
+    const el = selectAll(parseDocument(read('index.html')), '#gate-mark')[0]; const css = read('style.css')
+    for (const c of ['gvpn', 'gproxy']) expect(selectAll(el, '.gglyph .' + c), c).toHaveLength(1)
+    for (const i of ['vpn', 'likely', 'proxy']) expect(css, i).toContain(`.gmark[data-icon="${i}"]`.replace('.gmark', ''))
+    expect(css).toContain('.gmark[data-icon="likely"] .gmote { display: none; }')
   })
 })
 describe('headerModel', () => {
@@ -118,5 +126,19 @@ describe('index.html and style.css', () => {
   })
   it('style.css breaks the header into two lines at the same width', () => {
     expect(read('style.css')).toMatch(new RegExp(`@media \\(max-width: ${NARROW}px\\) \\{\\s*\\.bar1 \\{ flex-wrap: wrap`))
+  })
+})
+
+describe('the mark for all networks together', () => {
+  it('is there only when it has something to say, beside the bridge\u2019s mark at any width', () => {
+    for (const narrow of [true, false]) {
+      expect(item(headerModel({ bridge: true, narrow }), 'net-mark')).toMatchObject({ shown: false, text: '' })
+      const m = headerModel({ ...ALL_ON, narrow, net: { word: 'sharing', is: 'on', text: 'Others can fetch what you share.' } })
+      expect(item(m, 'net-mark')).toMatchObject({ shown: true, text: 'sharing', title: 'Others can fetch what you share.', is: 'on' }); expect(ids(m.groups.status)).toContain('net-mark')
+    }
+  })
+  it('is drawn as the marks beside it, and is no remote\u2019s to press', () => {
+    const el = selectAll(parseDocument(read('index.html')), '#net-mark')[0]
+    expect(el.attrs['data-pad']).toBe('no'); expect(el.attrs.class.split(' ')).toContain('mark')
   })
 })

@@ -61,7 +61,10 @@ export function remoteMark ({ remotes = [], control = null } = {}) {
  * The mark for what the bridge holds back (gate.js markOf): it opens its sheet. Always with its word, also on a narrow
  * screen, where it stands with what comes and goes: a glyph alone would not say that nothing is fetched.
  */
-export const gateMark = mark => ({ id: 'gate-mark', shown: !!mark, text: mark?.word ?? '', title: mark?.text ?? '', is: mark?.stopped ? 'stopped' : '' })
+export const gateMark = mark => ({ id: 'gate-mark', shown: !!mark, text: mark?.word ?? '', title: mark?.text ?? '', is: mark?.stopped ? 'stopped' : '', icon: mark?.icon ?? '' })
+
+/** The mark for all networks together (netsettings.js netMarkOf): it opens its sheet. Drawn as the marks beside it: on a phone the triangle alone. */
+export const netMark = mark => ({ id: 'net-mark', shown: !!mark, text: mark?.word ?? '', title: mark?.text ?? '', is: mark?.is ?? '' })
 
 /**
  * facts: {
@@ -70,6 +73,7 @@ export const gateMark = mark => ({ id: 'gate-mark', shown: !!mark, text: mark?.w
  *   looking:       a paired page without its bridge is looking for it
  *   fetching:      fetchingWord() of disk.js, '' when nothing is fetched
  *   gate:          what the bridge holds back, as gate.js markOf has it, or null
+ *   net:           is anything offered on a network, as netsettings.js netMarkOf has it, or null
  *   remotes:       names of the phones connected to this Mote
  *   control:       the Mote this device is a remote of, { name, live }, or null
  *   update:        a new version waits for a reload and may say so
@@ -81,12 +85,12 @@ export const gateMark = mark => ({ id: 'gate-mark', shown: !!mark, text: mark?.w
  *    text and title only where they are not fixed in index.html).
  */
 export function headerModel (facts = {}) {
-  const { fetching = '', gate = null, update = false, install = false, narrow = false } = facts
+  const { fetching = '', gate = null, net = null, update = false, install = false, narrow = false } = facts
   const updated = { id: 'update', shown: !!update, text: UPDATE_TEXT.button, title: UPDATE_TEXT.title }
   const fetch = { id: 'fetching', shown: !!fetching && !gate?.stopped, text: fetching, title: FETCH_TITLE, href: href.bridge() }
   const installs = { id: 'install', shown: !!install, text: INSTALL_TEXT.button, title: INSTALL_TEXT.title }
   // until the page has asked for the bridge nothing is said about it: another fact may come first
-  const marks = [{ ...bridgeMark(facts), shown: facts.bridge !== undefined }, remoteMark(facts)]
+  const marks = [{ ...bridgeMark(facts), shown: facts.bridge !== undefined }, netMark(net), remoteMark(facts)]
   const held = gateMark(gate)
   const words = ['btn-open', 'settings-link', 'help-link'].map(id => ({ id, shown: true }))
   return narrow

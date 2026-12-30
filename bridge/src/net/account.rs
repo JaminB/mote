@@ -1,6 +1,7 @@
 // Whose name a network knows this bridge by: what the owner chose, what was made up for him, and how often. Pure: `layer.rs` signs in
 // with it and `settings.rs` writes it down. Which of the three kinds it is no driver learns, and no plugin.
 
+use super::again::{Looking, LOOKING};
 use super::driver::{Login, NetErr};
 use super::facts::{AccountKind, Facts, NameForm};
 use super::rules::source_ok;
@@ -132,6 +133,8 @@ pub struct Who {
     thrown: bool,
     /// The name that was refused last, when nothing follows by itself.
     denied: Option<String>,
+    /// What is searched for there again and again. It is no part of the login, and stays when that is forgotten.
+    pub looking: Vec<Looking>,
 }
 
 impl Who {
@@ -139,6 +142,17 @@ impl Who {
     pub fn current(&self) -> Option<&Account> {
         let last = self.next.last().map(|t| &t.account);
         last.or(self.account.as_ref())
+    }
+
+    /// May the owner's music be shared there? Only with an account, and only as he said at the sign-in or since.
+    pub fn shares(&self) -> bool {
+        self.current().is_some_and(|a| a.share)
+    }
+
+    /// For the account that is there and each that waits. `false`: there is none.
+    pub fn set_share(&mut self, on: bool) -> bool {
+        let next = self.next.iter_mut().map(|t| &mut t.account);
+        next.chain(&mut self.account).map(|a| a.share = on).count() > 0
     }
 
     /// The login to use now. `None`: a name has to be made (`make`).
@@ -201,6 +215,9 @@ impl Who {
         self.made.sort_unstable();
         let old = self.made.len().saturating_sub(DAY.0);
         self.made.drain(..old);
+        let new = std::mem::replace(&mut self.looking, was.looking);
+        self.looking.extend(new);
+        self.looking.truncate(LOOKING);
     }
 
     /// The name that `why` speaks of.
@@ -208,11 +225,13 @@ impl Who {
         self.denied.as_deref()
     }
 
-    /// All but the times, which hold the limit.
+    /// All but the times, which hold the limit, and what is looked for.
     pub fn forget(&mut self) {
         let made = std::mem::take(&mut self.made);
+        let looking = std::mem::take(&mut self.looking);
         *self = Who {
             made,
+            looking,
             ..Who::default()
         };
     }
@@ -311,12 +330,18 @@ impl Who {
     pub fn file(&self, on: bool) -> Value {
         let next = self.next.iter().filter(|t| t.made);
         let next: Vec<Value> = next.map(|t| t.account.file()).collect();
-        json!({ "v": 1, "on": on, "account": self.account.as_ref().map(Account::file), "next": next, "made": self.made })
+        let mut v = json!({ "v": 1, "on": on, "account": self.account.as_ref().map(Account::file), "next": next, "made": self.made });
+        if !self.looking.is_empty() {
+            v["looking"] = self.looking.iter().map(Looking::to_json).collect();
+        }
+        v
     }
 
     /// Exactly what `file` writes.
     pub fn parse(v: &Value, f: &Facts) -> Option<(bool, Who)> {
-        let o = v.as_object().filter(|o| o.len() == 5)?;
+        let looking = v.get("looking");
+        let keys = 5 + usize::from(looking.is_some());
+        let o = v.as_object().filter(|o| o.len() == keys)?;
         if o.get("v") != Some(&json!(1)) {
             return None;
         }
@@ -336,8 +361,15 @@ impl Who {
         let next: Option<Vec<Try>> = next.iter().map(one).collect();
         let made = o.get("made")?.as_array().filter(|m| m.len() <= DAY.0)?;
         let made: Option<Vec<u64>> = made.iter().map(Value::as_u64).collect();
+        let looking: Option<Vec<Looking>> = match looking {
+            None => Some(Vec::new()),
+            Some(l) => (l.as_array().filter(|l| l.len() <= LOOKING)?.iter())
+                .map(Looking::parse)
+                .collect(),
+        };
         let who = Who {
             account,
+            looking: looking?,
             next: next?,
             made: made?,
             ..Who::default()

@@ -4,7 +4,9 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 mod account;
+mod again;
 pub mod api;
+mod copies;
 mod driver;
 mod drivers;
 mod facts;
@@ -16,13 +18,19 @@ mod ranges;
 mod registry;
 mod rules;
 mod settings;
+mod share;
+mod shared;
 
 #[cfg(test)]
 mod account_tests;
 #[cfg(test)]
+mod again_tests;
+#[cfg(test)]
 mod none_tests;
 #[cfg(all(test, not(windows)))]
 mod route_tests;
+#[cfg(test)]
+mod share_tests;
 #[cfg(test)]
 mod source_tests;
 #[cfg(test)]

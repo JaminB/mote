@@ -183,10 +183,23 @@ pub fn largest(kinds: &[Kind], name: &str) -> Option<u64> {
         .max()
 }
 
+/// A song by its ending.
+pub fn music(name: &str) -> bool {
+    table(Kind::Music)[0].0.contains(&ending(name).as_str())
+}
+
 /// A sound file by its ending, of whatever kind.
 pub fn sound(name: &str) -> bool {
     let e = ending(name);
     table(Kind::Music)[0].0.contains(&e.as_str()) || table(Kind::Book)[0].0.contains(&e.as_str())
+}
+
+/// May a file with the one name take the place of one with the other? Both sound, or both of one row of the table.
+pub fn alike(a: &str, b: &str) -> bool {
+    let (x, y) = (ending(a), ending(b));
+    let both = |all: &[&str]| all.contains(&x.as_str()) && all.contains(&y.as_str());
+    let rows = [Kind::Music, Kind::Film, Kind::Book];
+    sound(a) && sound(b) || rows.iter().flat_map(|k| table(*k)).any(|r| both(r.0))
 }
 
 #[cfg(test)]
@@ -231,6 +244,24 @@ mod tests {
         }
         // of several kinds the largest
         assert_eq!(largest(&[Music, Book], "a.mp3"), Some(4 * GIB));
+        for (a, b) in [
+            ("a.flac", "b.MP3"),
+            ("a.m4b", "b.wv"),
+            ("a.jpg", "b.png"),
+            ("a.mkv", "b.mp4"),
+        ] {
+            assert!(alike(a, b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("a.flac", "b.jpg"),
+            ("a.mkv", "b.mp3"),
+            ("a.mkv", "b.srt"),
+            ("a", "b"),
+            ("a.exe", "b.exe"),
+        ] {
+            assert!(!alike(a, b), "{a} {b}");
+        }
+        assert!(music("a.WV") && !music("a.m4b") && !music("a.jpg") && !music("a"));
         assert!(sound("a.m4b") && sound("a.wv") && !sound("a.jpg") && !sound("a.mp4"));
     }
 }

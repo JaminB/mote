@@ -89,6 +89,9 @@ remove it.
 
 ### `POST /{token}/t`
 
+From 0.11 a magnet may say `&x.mote=all`: nothing was left out of its trackers, as the page takes it of a link from the user, and another Mote of one it was told so. Of a plugin's link the page never says it: a plugin often puts public trackers on a bare id. Only then, with the bytes or the address of a
+`.torrent`, or when the owner vouches for it, may its music ever be shared over a network (**Sharing** under Networks). `&x.mote=part`, from another Mote, says that some are held back or that it cannot tell, and that stays.
+
 Body: a magnet link, an `http(s)://` URL of a `.torrent`, or raw `.torrent` bytes.
 
 `?bg=1` (0.6): a background resolve (the page's peek queue). For a magnet whose metadata the bridge does
@@ -100,7 +103,7 @@ are never refused.
 
 Returns the metadata (same shape as before, plus `magnet` and, from 0.7.3, `original`). If the
 bridge already knows the torrent (in the index), no peers are needed for metadata, even after
-eviction. `magnet` carries only the shareable trackers (see **Shareable** below); `original` and
+eviction. `magnet` carries only the shareable trackers (see **Shareable** below), and from 0.11 at its end `&x.mote=all`, or `&x.mote=part` when others are held back or the bridge cannot tell whether there are any, never which; `original` and
 `announce` carry every stored tracker as given, for the owner's page only.
 
 ```json
@@ -1305,7 +1308,7 @@ every other route under `/net/` answers `404` `no-driver`. What a bridge with a 
 
 Everything goes out through [the gate](#the-gate) and by no other way. While it is closed nothing is opened, streams that were open end at
 once, and the gate's change wakes a network, never a timer. A network cannot go through a proxy yet, nor be tied to a VPN: with either set it stays `stopped`.
-Nobody can connect to the bridge from a network (`listen`), and nothing is shared there (`share`).
+Nobody can connect to the bridge from a network (`listen`). What of the music here would be shared is worked out and listed (**Sharing**, below), and nothing of it is sent yet.
 
 An error is `{ "error": word }` with a fixed word, never text or a name from the other side. `400` names what is wrong (`key`: a key the route does not know).
 
@@ -1313,7 +1316,7 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | --- | --- |
 | `GET /{token}/net/drivers` | `{ "drivers": [facts] }`: what each network is, fixed in the driver's code. The only source for what the page says about its risks |
 | `GET /{token}/net` | `{ "networks": [state] }` |
-| `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` and `listen` may only be `false`. `404` `no-driver` |
+| `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` turns sharing on or off for the account there: for `true` `409` `signed-out` without one, `400` `share` where the driver cannot share, `403` `not-this-computer` for `true` from another device. `"on": false` holds also when `share` beside it fails. `listen` may only be `false`. `404` `no-driver` |
 | `PUT /{token}/net/{id}/account` | sets the login, turns the network on and signs in: below. `202` `{ "state": "connecting" }` |
 | `DELETE /{token}/net/{id}/account` | signs out, turns it off and forgets the login: at once in the memory, then in every file. `204`; `500` `not-saved` when the disk refused, so that it is still in a file there. An empty `<data>/net-<id>.forget` then keeps later starts from using it, and they try again to delete it |
 | `POST /{token}/net/{id}/account/name` | `{ "user" }`: a made-up name to begin with. Nothing is sent anywhere. 10 in a minute. `400` `kind` where a sign-in makes no account |
@@ -1324,12 +1327,15 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `DELETE /{token}/net/search/{sid}` | `204` |
 | `POST /{token}/net/browse` | `{ "at": "nd_…" or "np_…" }` or `{ "network": id }`, with `after` (the `next` of the page before) and `for` → a folder's list, 500 files a page. `400` `no-top`, `404`, `502` `unreachable`, `504` `no-answer` after 30 s. One list at a time for a network: the next waits, `503` `busy` after 30 s |
 | `POST /{token}/net/items` | makes an item and begins to fetch: below |
+| `POST /{token}/net/find` | searches every ready network with music for a song: [another copy](#another-copy), below |
+| `GET /{token}/t/{h}/{i}/copy`, `PUT` | where a file comes from now; binds it to another copy: below |
+| `GET /{token}/net/{id}/looking`, `POST`, `DELETE …/{lid}` | songs that are searched for again and again: below |
 
 State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null`, `via` (`direct`, `vpn`, `proxy`, `closed`) and
 `account` (`null`, or `kind`, `user` and `accepted`: did the network take it yet), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
 `null`. `whyUser` is the name that was refused or got no answer, or `null`: after a new login was refused, `account` is the one before it again.
-`share.saved` is `false` while the settings could not be read or written. "Off" that could not be saved is
-tried again every 10 s; a bridge that ends before that signs in again at its next start. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
+`share.saved` is `false` while the settings (the login, on or off, and whether it shares) could not be read or written, and `share.leftSaved` while the list of what was left out could not. "Off" that could not be saved is
+tried again every 10 s, also for `share`; a bridge that ends before that signs in, or shares, again at its next start. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
 `no-name` (no made-up name was taken, or its time could not be written down) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`; the others wait for somebody to press.
 
 **The login.** Only a page on the bridge's own computer sets, shows or forgets one, as with [the gate](#the-gate): `403` `not-this-computer` for any other. The body has always `kind` and `share`
@@ -1354,6 +1360,42 @@ The login is in `<data>/net-<id>.json` and nowhere else, as plain text, because 
 the data directory, as `pairing.json` has: whoever may read that directory can read it. Any program that runs as the owner can read it everywhere.
 Of a `fresh` name only the times are written. Nothing of a login is in the log, the library, its copy, or what another Mote gets.
 
+**Sharing.** Music that is here, kept or only cached (also a song that was tried once), and only through an account whose `share` is on. One rule decides for each file, `shareable` in `net/share.rs`. `state`
+in a row is `shared`, or the first of these that holds:
+
+| `state` | |
+| --- | --- |
+| `private` | of a private torrent, or the bridge cannot tell |
+| `tracker` | its torrent has or had a tracker that is not on Mote's public list: a stored one, one that was too long or too many to store, or one that another Mote held back or could not tell of |
+| `other` | no page named it as music, its ending is none of music, or its first bytes do not fit its ending |
+| `part` | not all of it is here and checked |
+| `asked` | it is here because another Mote asked for it, and the owner has neither played nor kept it since. To make it warm, or to add its torrent, is not enough. While the book of requests cannot be read, every file |
+| `left` | the owner left it out: the file, its item, or its artist |
+| `unsure` | what was left out cannot be read, so nothing is shared |
+| `untold` | nothing above, but nobody can tell whether its torrent has such a tracker, or who asked for the file: it was added by its id alone, an older bridge added it, or a Mote before 0.11 gave it. The owner may vouch for it (below) |
+
+| Route | |
+| --- | --- |
+| `PUT /{token}/net/shared/names` | how the page says what is music: `{ "<h>": { "kind": "music", "artist", "album", "year", "files": { "<i>": "01 Title" } } }`, or for a file with an album, a year or an artist of its own, as in a discography, `"<i>": { "title", "album", "year", "artist" }`, where the item says what is missing; `"artistShown": false` beside an `artist`, of the item or in a file's object, when the page knows that artist only from where nothing may go out, as a torrent's name (below); or `{ "kind": null }` (or another word) for what is none. At most 256 KiB, more in more calls. `200` `{ "taken", "saved" }`: private torrents, what is not here and what has no file of music are not taken. An album or a title that is the torrent's own name, a path in it or one of its file names with the ending is dropped. When a file loses an artist who was left out, the file itself is left out in the same step. An unknown artist, album or year is `null` or left out. `409` `names-full` over 20,000 items or 16 MiB, `left-full`; `500` `not-saved` while what was left out cannot be read |
+| `GET /{token}/net/{id}/shared?after=&limit=` | `{ "items": [{ "h", "i", "as", "artist", "artistShown", "length", "state" }], "next" }`: every file here with an ending of music, at most 500. `as` is the name others would see, `null` when there is none. `artist` is for the owner: the file's own or its item's, `null` when no page gave one, and `artistShown` is `false` when others are not told |
+| `GET /{token}/net/{id}/shared/summary` | `{ "albums", "songs", "bytes", "left", "untold", "why" }`, also signed out, so that the sign-in can say it before. `untold` is what would be shared too if the owner vouched for it: `{ "items", "albums", "songs", "bytes", "all" }`, where `all` stands for exactly these songs. Nobody is contacted |
+| `POST /{token}/net/shared/vouch` | the owner says that others may have what nobody can tell of: `{ "h" }` for one item, with `"files": [i]` for only these of it (each must be `untold` now, else `409` `changed` and none is taken), or `{ "all" }`, as the summary gave it, for all that they saw there. It holds for exactly the songs that are `untold` at this press: what was not whole, left out or without a name then stays as it is. `{ "items", "songs" }`: how many it changed. `409` `changed` when these are not the same songs under the same names any more: ask again and show it again. Never for one of a private torrent (`409` `private`), or known to have or have had a tracker off the public list (`tracker`); a file that another Mote is known to have asked for stays `asked`, and when every song of the item is, `409` `asked`. A later `&x.mote=part` takes the word back. What was left out stays out |
+| `PUT /{token}/net/shared/{h}`, `…/{h}/{i}` | `{ "share": bool }`: leaves an item or a file out of every network's sharing, or puts it back. `{ "saved" }`: it holds at once, and `false` says that it is not on the disk yet. `409` `left-full` over 10,000, `artist-left`, `left-unreadable`; `500` `not-saved` |
+| `PUT /{token}/net/shared/artist` | `{ "artist", "share" }`: the same with everything by an artist, also what comes later: every file whose own artist or whose item's artist it is, so also a song with a guest on their album, and one by somebody else on it. The answer to `false` is `{ "saved", "took" }`: how many songs this press left out that would have been shared or could be vouched for, but for those left out already. They are left out at once, also when nobody waits for the answer; the count comes after. Capitals, spaces beside each other and the Unicode form of a letter do not matter. `409` `no-artist` for "Unknown Artist", the name shown for what has none: leave out the items |
+| `POST /{token}/net/shared/gone` | takes everything off the list of what was left out that is not here any more: `{ "dropped", "saved" }`. Artists stay. One torrent that is gone can be put back by its id too. What a network brought is out again only when the owner says so, once it is fetched anew; what is then looked for and found may be shared as well |
+| `POST /{token}/net/shared/looked` | the owner has seen that what they had left out is lost: `204`, that file is set aside, and sharing goes on |
+
+`true` in these, `vouch`, `gone` and `looked` are only for a page on the bridge's own computer (`403` `not-this-computer`); to share less, any page may ask. `share` in a network's state is `on`, `why` (`null`, `unnamed`: no page has said what
+is music yet; `left-unread`: the file cannot be read for now; `left-unreadable`: it makes no sense, and the owner has to look), `saved` and `leftSaved` (above), and the numbers of the last list that was made (0 while `why` begins with `left`).
+
+A name is `Music\<artist>\<album> (<year>)\<title>.<ending>` and made of what the page gave alone. The bridge never puts a torrent's name, a path in it or a source's folder there; the page must not give them either.
+`\`, `/`, `:`, `<`, `>`, `|`, `?`, `*`, `"` and control characters become `-`, characters nobody sees go, and each part has at most 255 bytes. A part with an id in it, as 40 hex digits or a word of 32 letters, also with signs between them, is dropped.
+A name that Windows keeps for a device gets a `-`: `CON-`. Names of what is gone are forgotten within a minute. While `net-names.json` makes no sense no item has a name, so nothing is shared until the page has sent them again.
+
+**An artist others are not told.** With `"artistShown": false` (only `true` or `false`, else `400` `artistShown`; left out is `true`) others get "Unknown Artist" for that file, or for every file of the item without an artist of its own. Neither that artist nor the item's hidden one is in any part of the file's name: an artist, an album or a title with either in it, as whole words, becomes "Unknown Artist", "Unknown Album" or "Track 3", also for a song by a guest and whatever the song says itself. The bridge still goes by the name when an artist is left out, for `took`, and when a name is corrected, and tells it to the owner's page alone.
+
+Known limits. A pasted magnet with a tracker counts as complete, and one with `x.mote=all` and none as having none, whoever wrote it: one copied out of a Mote before 0.11 may lack a tracker without saying so. And when `net-names.json` was damaged, an artist who was left out is only known by the name it had then: under a corrected name their songs are shared again.
+
 **Handles.** `nf_…` (a file), `nd_…` (a folder) and `np_…` (a source) are random and say nothing. One is good only for the `for` it was
 given to (22 characters of base64url, which the page makes anew for each plugin at each start; left out for the owner's own screens), for 2 hours
 unused, and until the network is turned off or the bridge ends. `fromName` in a row is the source's name there: the page never gives it to a plugin.
@@ -1361,7 +1403,7 @@ unused, and until the network is turned off or the bridge ends. `fromName` in a 
 **`POST /{token}/net/items`** has two bodies, of at most 128 KiB:
 
 - `{ "folder": "nd_…" }` or `{ "files": ["nf_…"] }` (1 to 200 of one folder), with `count` and `size` (what the user agreed to; `409` `changed` when it is
-  something else now), `mode` (`warm` when left out), `for` and `by` (a plugin's id);
+  something else now), `mode` (`warm` when left out), `for` and `by` (a plugin's id); with `files` also `want`: for each of them, in their order, the song it is (below) or `null`;
 - out of a library document: `{ "h", "nw": { "n", "s", "d", "k" }, "list": [[name, size]], "select": [i], "mode" }`. Everything is checked as a row of the network is, and
   then `h` must be the id of exactly that: `400` `id`. So no document can put other files behind an id. A third element of a list's entry is the name's own bytes in hex, when they were not UTF-8.
 
@@ -1377,15 +1419,44 @@ fetched from this network).
   `refused`, `stopped` (the gate is closed), `no-driver` (this bridge does not know the network), or `connecting` with `Retry-After` when its server does not answer. Bytes that are here are
   always given, and a read that waits past them ends when its network is turned off, signed out or refused; while the gate is closed it waits. An answer that needs the source begins with its first
   word, or after 5 s. `?peek=1` never fetches what is paused: it ends after the bytes that are here. A play asks the source again at once, whenever its next try was due.
-- `/downloads`: an item has `net`; a file's `status` may also be `asking`, `queued` (with `place`), `stopped` or `failed` (with `why`: `offline`, `refused`, `full`, `gone`, `unreachable`, `changed`, `slow`, `cut`, `limit`, `disk`). `moved` is an empty list for now.
+- `/downloads`: an item has `net`; a file's `status` may also be `asking`, `queued` (with `place`), `stopped` or `failed` (with `why`: `offline`, `refused`, `full`, `gone`, `unreachable`, `changed`, `slow`, `cut`, `limit`, `disk`). `moved` and `arrived`: [another copy](#another-copy).
 - What does not arrive is asked for again after 1, 5, 15 and 60 minutes, then each hour for a day. A file of another size than the list said, or with other first bytes than its ending has, or with a wrong check value, is `changed`.
   A file is `complete`, and is kept, only after that look over all of it, also when the bridge ended or the network was turned off in the middle; until then `GET …/have` says `checking`.
 - A source that takes the connection and says nothing about the file for a minute (unless the file waits in a line there), or stops in the middle of it for two, is given up as `slow` and asked again as above.
 - Turned off, or stopped by the gate, a network ends its searches, lists and transfers at once: a request that waits for a list gets `409` with the state's word, and makes no item.
 - An unfinished `warm` or `keep` file holds its place in the cache only while it can go on: not while it is paused or failed, nor while its network is off, signed out, refused or not in this bridge.
 - `POST /downloads/stop` with `{"except":"watched"}` counts an item's files in `paused` and `pausedLater` like a torrent's.
+- `GET /t/{h}/{i}` has an `ETag`, which is another one when the file comes from another copy. `If-Range` with one that no longer holds gets the whole of the file that is there now.
 - A kept file that is gone from the keep directory at a start, or has another length, is no longer kept: its mode is `stream` again.
 - `PUT /t/{h}/{i}/mode` with `stream` stops the fetch of a file that nobody reads.
+
+#### Another copy
+
+A song (`want`) is `{ "artist", "title", "album", "no", "duration", "q" }`: what the page read in the song's tags. `album`, `no` and `duration` (seconds) may be left out or `null`; `q` is the lowest quality that will do:
+`full` (without loss), `high` (from 256 kbit/s), `good` (from 160) or `low`. Texts of at most 200 characters, no other key: `400` `want`. It is never taken out of a library document, which has no key for it.
+What lets the bridge act by itself is pressed on its own computer, as with a login: `403` `not-this-computer` for `find` with a file, `PUT …/copy`, `POST` and `DELETE …/looking`, and a `want` in `/net/items` from any other. Reading, and `find` with a song alone, are for every page with the token.
+
+**`POST /net/find`** takes `{ "h", "i" }` for a file of an item, `{ "h", "i", "want" }`, or `{ "want" }` alone, and searches each network that is ready, has search and carries music, for artist and title:
+`{ "searches": [{ "net", "search" }] }`. The rows come as those of any search (`GET /net/search/{sid}`), in the order in which they arrive, and each has `fit`: `same` (the check value says that it is the same file), `size` (the song, and as many bytes as the file has), `song`, `lesser` (the song in a
+lower quality, or one that nobody can tell) or `null`. The page sorts them. With `h` and `i` the song is noted with the file. That is the press which allows the bridge to go on with another copy of it by itself. `400` `want` when nobody said what song it is; `400` `no-search` when no network can.
+
+A row is the song only when nothing speaks against it: its name is the title, beside it only the artist, the album, a number in front, guests (`feat.`) and words about the file; the artist is a folder, a part of its name, or a part of the file's name; words such as `live`, `remix`, `cover`, `instrumental` or `edit` stand in the file's name, also among the guests, only when they are the title's, the artist's or the album's, and in a folder only when that folder, or a part of its name, is one of these three; an album with such a word is in the path;
+and the lengths are known and at most 2 s apart, or size and ending are those of the file. When in doubt it is not.
+
+**`PUT /t/{h}/{i}/copy`** `{ "file": "nf_…" }` binds a file to a row that the owner's own screen was given in this run; a plugin's handle is `404` `unknown`. The item, its id and the file's number stay. Bytes of two people are never mixed: unless it is the copy the file has already, or both have the same size and the same check value, what is
+here is deleted, the file begins anew with the new length, and a read that was under way ends with an error. An answer that had not begun is `503` with `x-mote-status: changed` and `Retry-After`. With the same check value the bytes stay and a read goes on.
+`404` `unknown`; `409` the word of that network's state, `kept` (a kept file stays what it is), `busy` (it is being moved or deleted), `kind` (sound for sound, film for film…), `too-large`; `507` `disk` when the old bytes could not be deleted: then the file stays with the old copy; `500` `not-saved` when it was left out of sharing and that cannot be noted for the new copy: the same.
+The answer, also of `GET`: `{ "copy", "want" }`; `copy` is `[network, source, folder, name, size]`, or `null` while it is the one that was listed first. A file's name has the new copy's ending. A file in `GET /state` has `moved`.
+The mode stays: a file in mode `stream` that nobody plays is bound and not fetched, so a page that wants it here sets its mode too. A player that asks again with `Range` alone, without `If-Range`, as most televisions do, gets the new copy's bytes at that place, and the bridge cannot tell; a page loads the file anew when it sees it in `_dl.moved`.
+
+**By itself** the bridge goes on with another copy only for a file that has a `want`, that somebody plays or that is `warm` or `keep`, that is not paused, and whose source failed: for good, once with nothing of it here, or four times in a row with something here.
+It takes only `same`, `size` or `song`, never a source it gave up for that file before; when there is only a `lesser` one, the file stays failed with its reason and the owner decides. Nor one that is too large for the length its row says (1.2 MB a second without loss, else 80 KB, and 32 MiB for pictures). In one run of the bridge it is one such search a minute in all and one an hour for a file, within the network's 20 searches a minute. Nobody is asked while the gate is closed, the network is off or signed out, or after "stop all" (then only for what somebody plays).
+`_dl.moved` lists the last 20 as `{ "h", "i", "at" }` (ms), until the bridge ends. It names nobody; `GET /t/{h}/{i}/copy` does, for the owner's own screen.
+
+**Looking.** `POST /net/{id}/looking` takes the same body as `/net/find` and answers the entry `{ "id", "want", "last", "next" }` (with `h` and `i` when it is for a file; times in Unix seconds). The network is asked at once and then once an hour, also over a restart: the time is written down before it is asked, and what cannot be written is not asked.
+`GET` → `{ "items", "max": 10, "every": 3600 }`. The same song again is the entry that is there. `409` `too-many` for an eleventh, `409` `cache-off`, `400` `no-search`, `500` `not-saved` (then it is not on the list; after a `DELETE` it is only still in the file). What fits is fetched as `warm`: as the file's other copy, or as an item of its own, whose `h` and `i` the entry then has. A file in mode `stream` becomes `warm` with this press (`409` `too-large` when it is larger than the cache's limit): its own source is asked first, and another copy takes its place only after that one failed. One that waits, or that was set back to `stream` since and has not failed, stays. A file that is in an item already is only marked `warm`; one that is paused or failed there, or that comes from another copy, stays as it is, and the entry too. What is here of a `warm` or `keep` file is given up only after its source failed for good or four times in a row.
+**Left out of sharing** stays out: a file that was left out is so with every copy it comes from, and the place it comes from now is left out too, as an item of its own, also when the owner leaves it out only then; to share it again takes back both. Whether a song that is looked for without a file is one that was left out, nobody can tell once it comes from elsewhere: while any single song or album is on the list of what was left out (an artist alone is told by the names), what is found is `left` too, until the owner shares it (`PUT /net/shared/{h}/{i}`).
+The entry leaves the list when the file is whole and was looked at, and `_dl.arrived` has `{ "id", "h", "i", "at" }`, the last 20; or when the file is deleted. One that turns out to be another file is looked for again after the hour. What is found after the entry was deleted, or after "stop all", begins nothing. To forget the login does not end it, but nobody is asked while signed out.
 
 The most the bridge takes from strangers: 2,000 rows for a search, 100 of one source and 500 sources; 2,000 files in a folder; names of 255 bytes, paths of 16 parts; 64 MiB of
 memory for all of it (32 on Android), also for a list that still arrives, which is then `cut`; the oldest list kept for its next page goes first. A name reaches the disk in the keep folder only, cleaned as a torrent's.
@@ -2137,7 +2208,7 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 - `name`: the computer's name (`COMPUTERNAME` / `HOSTNAME`, else the system's host name on macOS and
   Linux; `localhost` counts as none), at most 32 characters, without control, zero-width and
   text-direction characters.
-- `magnet`: the magnet link with the shareable trackers only (0.7.3; see **Shareable** under
+- `magnet`: the magnet link with the shareable trackers only (0.7.3, from 0.11 also `&x.mote=all` or `=part`; see **Shareable** under
   `POST /t`). The trackers as stored (`original`) never leave the owner: a private tracker's passkey,
   credentials or an address on the owner's network are not in this list.
 - `addrs`: this machine's addresses now, Tailscale first; `bid` (0.10): its install id, the one its answer to a search
@@ -2875,7 +2946,9 @@ one (a restart from the page starts the program it ran from, which may be anothe
 ## On disk
 
 ```
-<data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.11 a file may hold "watched" (when it
+<data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.11 a torrent has "origin": {"all","asked","before","vouched"}: are its stored trackers
+                               all it has (null: nobody can tell), which files another Mote asked for that the owner neither played nor kept, of which nobody can tell, and for which the owner vouched.
+                               `torrents/<hash>.less`, empty, says that it has a tracker off the public list or that some are not known, also when the index is lost. From 0.11 a file may hold "watched" (when it
                                was watched to its end, unix seconds), and the index "marks" (since when the bridge keeps that)
                                and "marks_id" (what names them); an older bridge drops all three on its next save. From 0.8.0 it may hold
                                "parts": the keep directory's part files the bridge is copying (below), recorded
@@ -2889,11 +2962,15 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
 <data>/bridge.pid              the process id of the bridge holding the data directory
 <data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
-<data>/net-<id>.json           a network (0.11): {"v":1,"on","account","next","made"}: is it on, the login as plain text, those with a made password that
+<data>/net-<id>.json           a network (0.11): {"v":1,"on","account","next","made","looking"}: what is looked for there, if anything; is it on, the login as plain text, those with a made password that
                                the network has not answered yet (at most 8), and when names were made up. Owner-only (on Windows with the
                                directory's rights); written to net-<id>.json.tmp then renamed. One that makes no sense is renamed
                                net-<id>.json.unusable-<time> and the network is off; one that cannot be read stays, and is read again before
                                anything is written
+<data>/net-names.json          what the page said is music (0.11): {"v":1,"items":{"<h>":{"kind","artist","album","year","files"}}}, only of what is here. Owner-only
+<data>/net-left.json           what the owner left out of sharing, for all networks (0.11): {"v":1,"key","left"}: ids of torrents, `<h>:<i>`, artists, and for
+                               what a network brought marks (HMAC-SHA-256 under `key`, which never leaves the bridge). Owner-only. While it cannot be read, or makes
+                               no sense, nothing is shared and nothing is written over it; set aside as .unusable-<time> only when the owner has looked
 <data>/net-<id>.forget         empty: the login in the file beside it was forgotten and could not be deleted. It is not used
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <data>/share.json              sharing: on/off, its port, the links (keys), whether a first link is made by itself (0.11) (written to share.json.tmp then renamed)
@@ -2982,7 +3059,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <install dir>/mote-bridge.old[.exe]      transient (Windows): the program set aside by a swap; deleted at the next start
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)
 <cache>/<id>/item.json         an item of a network (0.11): where it comes from, its files, what of each is on the disk for
-                               certain, whether it was looked at, and a copy into the keep directory that is under way (written
+                               certain, whether it was looked at, and a copy into the keep directory that is under way; for a file
+                               also "want" (what song it is) and "copy" (whose copy it comes from now), if any (written
                                to item.tmp, synced, then renamed). One that cannot be read is renamed item.json.unusable-<time>
 <cache>/<id>/<i>.part          the bytes of its file i. No name from a network is in the cache directory
 <cache>/.session/              librqbit's session (fastresume): session.json (the torrent list), <hash>.bitv (each

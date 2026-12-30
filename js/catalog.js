@@ -13,7 +13,8 @@ export const UNKNOWN_SHOW = 'Unknown show'
 export const UNKNOWN_ARTIST = 'Unknown artist'
 export const VARIOUS = 'Various Artists'
 
-export const natural = (a, b) => String(a ?? '').localeCompare(String(b ?? ''), undefined, { numeric: true, sensitivity: 'base' })
+const ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }) // made once: a list of thousands is sorted with it
+export const natural = (a, b) => ORDER.compare(String(a ?? ''), String(b ?? ''))
 const resN = r => parseInt(r, 10) || 0
 const push = (map, k, v) => { if (!map.has(k)) map.set(k, []); map.get(k).push(v) }
 const refKey = (h, i) => h + ':' + i

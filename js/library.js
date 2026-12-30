@@ -16,6 +16,7 @@
 //   tc   [...file indexes whose picture is the file's own cover (embedded, attached, a poster.jpg beside it)],
 //        sorted: local to this browser. Absent: not known, taken for a frame captured while it played
 //   fb   the full file list is backed up to the bridge (sync.js): local to this browser
+//   tp   1: the trackers in tr may not be all of them (codec.js trackersTold 'part')
 //   nw   { n, s, d, k }: the item is no torrent (netitem.js), `h` only looks like an info-hash. In memory `net` is its network
 //   pos[idx] = [t, d, at]  resume point   w[idx] = at  watched   ov[idx] = manual identify
 //   ov[idx].use  'own' | 'looked': which side's picture and words go first (a choice, not an identify:
@@ -173,6 +174,7 @@ function entryOf (e, v1) {
   for (const k of ['w', 'ov']) if (!isObj(out[k])) delete out[k]
   if ('pa' in out) { const pa = annotationsOf(out.pa); if (pa) out.pa = pa; else delete out.pa }
   if ('by' in out && !(typeof out.by === 'string' && out.by.length <= 64 && PLUGIN_ID.test(out.by))) delete out.by
+  if ('tp' in out && out.tp !== 1) delete out.tp
   return out
 }
 
@@ -1345,6 +1347,8 @@ export async function applyImport ({ put = [], remove: gone = [], cols: nextCols
     const { e, files, art } = got
     delete e.u // stamped when saved: importing is a change made here
     const cur = items.get(e.h) // read now: a document that arrived from the bridge meanwhile is the one replaced
+    // ot, "opened as a torrent", is the owner's own press (codec.js, content links): a file does not press it
+    if (!exactArt) { delete e.ot; if (cur?.ot === 1) e.ot = 1 }
     if (files) {
       const had = detail.cachedFiles(e.h)
       if (had && D.canon(had) === D.canon(files)) { if (cur?.fb) e.fb = cur.fb } else detail.putFiles(e.h, files)

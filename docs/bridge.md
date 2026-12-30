@@ -105,6 +105,7 @@ Open **settings**, then **bridge** (or select the `bridge` dot in the header). I
 
 - whether it runs, its version, system and address;
 - while torrents are stopped, from bridge 0.11 on: a mark **stopped** in the header, on every page, says so. Select it for the reason and **go on**;
+- from bridge 0.11 on, while torrents go only through a VPN or a proxy: a mark in the header says which, with a small tunnel for a VPN and a detour by a ring for a proxy. A VPN that Mote sees but does not hold to is shown too, as a tunnel without the dot inside;
 - figures: download and upload speed, peers, torrents, and what was fetched and sent since it started;
 - **fetching now**: what the bridge is fetching, with pause and resume for each file, **stop all** and **resume all**, and from bridge 0.11 on [**stop all torrent traffic**](#stopping-all-torrent-traffic);
 - **on disk**: the cache's size against its limit, the **cache limit** itself, and the folders for the cache, kept files, and library and settings;
@@ -127,6 +128,67 @@ Open **settings**, then **this mote**. Each row is something you can use Mote fo
 A row says how it stands: **off**, **waits for a device**, **checking…**, **works**, **stopped** when all torrent traffic is, or **one thing is missing** with what it is and, where Mote can do it, a button. A row that is not ticked says what ticking it opens. Mote asks only before you untick one that cuts off a connected device or a link. A tick sets the switches under **network** and the sharing under **devices** for you; every switch stays there, and one you change by hand shows here by its name. What you ticked is kept in this browser. With an older bridge some rows can be missing, and turning sharing on also makes a link for the list, which you can revoke under **devices**, **sharing**.
 
 **your devices** lists the Motes and remotes that are connected, each with **remove**. **connect a device** shows a code for another Mote or a phone (bridge 0.11; with an older one it leads to the places under **devices**; see [Connect a device](devices.md#connect-a-device)).
+
+## Networks beside torrents
+
+**Not offered yet**: no released bridge speaks a network. This is how it will be.
+
+When a plugin that names a network is installed and on, **settings**, **this mote** has a part called **networks**, with a row for each network that such a plugin names. A row says how the network stands: **works**, **checking…**, **off**, **stopped** or **one thing is missing**, with the reason and a button.
+
+To sign in, press **sign in** in its row. The screen says who sees what there, from what your bridge knows about that network. Then choose the account:
+
+- **Keep one name**: Mote proposes a name, and the bridge makes a password for it. You can type another name, or press **another name**. Many networks cannot give you a new password, so look at it once with **show the password** and write it down if you want to keep the name.
+- **A new name each time Mote starts**: there is nothing to type, and neither the name nor its password is written down. It does not hide the address others see.
+- **I have an account**: type its name and password.
+
+Only the ways that network allows are there. Nothing is sent before you press **sign in**. A network without an account has **turn on** in place of the sign-in, with what its servers see.
+
+Where others can fetch from you, the screen has a tick for sharing your music there. It is on, and the button then says **sign in and share**. Without it the button says **sign in without sharing**. What this means:
+
+- From the sign-in on, anyone on that network can see a list of your music and fetch whole files from this computer.
+- The list has the music you kept and what is in the cache, also a song you only tried once. The screen says how much that is before you sign in. What you keep or play later joins it.
+- Only whole files are shared, and never anything from a private torrent.
+- This is a switch of its own: the setting for sending torrents changes nothing about it.
+- You are responsible for having the right to share what you share.
+
+**stop sharing** in the network's row ends it there, and **share my music** begins it again. You stay signed in either way.
+
+### What I share
+
+**music**, **what i share** is the one list for all networks. It is there while a plugin names a network that can fetch from you, and while the bridge shares on one, also when this browser has no plugin for it.
+
+- At the top: whether your music is shared, how many albums and songs that is, and with whom. **stop sharing** ends it on every network. With more than one network, each has a switch of its own.
+- Below, artist by artist, each album says how many of its songs are shared, or why not: you left it out, it is not whole yet, it is from a private torrent, its torrent uses a tracker that is not on a public list, Mote cannot tell where it came from, or another Mote asked for it and you have neither played nor kept it.
+- **leave out** takes an artist, an album or a song off the list of every network at once. Music by that artist that comes later stays out too, and so do their songs on compilations. If the bridge does not take your library's names at that moment, the page leaves out what is here and says that later music may still be shared. **share again** puts it back, only on the computer the bridge runs on. Putting back one album of an artist you left out shares later music by that artist again; the others that are here stay out.
+- Of music from before, or added by its id alone, nobody may be able to tell where it came from. It is not shared, and the page says how much of it there is. **share them too** shares exactly what the page shows then, and **share this too** beside an album only that album's songs. Both are there only on the computer the bridge runs on.
+- **the list as others read it** shows the names others see. Mote makes them from what your library says (artist, album, year, song), never from a place on your disk, and from a torrent's name only in one case, below. An artist that only the torrent's name says is "Unknown Artist" there, and such an album "Unknown Album", until the songs' tags or your own words say it; **leave out** works by the artist you see all the same. A song without a title in its tags has its file's name there, without the ending; where a torrent is that one file, this is the torrent's name too. A song on a compilation stands under its own artist.
+
+Your browser tells the bridge what of your library is music and how it is called, and audiobooks are not music. Music that arrives while no browser is open is shared once one was.
+
+### Your account there
+
+- **sign out** or **turn off** ends it at once. The account stays, and **sign in** in the row brings it back.
+- **account** shows the name. **show the password** is there for a name that Mote made the password for; it hides again after half a minute, and when you close the screen or go to another tab. **use another account** opens the sign-in again. **forget this account** deletes the login from this computer. The account itself stays at the network.
+- While a sign-in waits for its answer, **cancel** ends it. The network may have got the login before that. An account you were signed in with is signed out too; it is kept, and the next sign-in offers it first.
+- When a sign-in is refused, the row says why. The account you used before is kept until the network takes the new one.
+- When a network does not answer, Mote tries again by itself, and the row says when. **try again** does it at once.
+- While [all torrent traffic is stopped](#stopping-all-torrent-traffic), or your VPN or proxy is not there, networks are stopped too, and the row says why. A network cannot go through a proxy or be held to a VPN yet: with either one set, it stays stopped.
+- When the bridge could not save a change, the row says so, and what may happen after a restart.
+
+You can sign in, see a password and forget an account only on the computer the bridge runs on. Other devices see how the network stands without the name, and can turn it off or stop sharing.
+
+When a song stops because its source is gone, Mote can go on with another copy of the same song. The buttons for this are not in Mote yet; this is what the bridge does with them:
+
+- Once you asked for a song to be found again, the bridge notes its artist, title, album, length and quality beside the file, on your computer. From then on it may look for another copy by itself when the source fails, at most once an hour for a file. The network gets the artist and the title, as with a search of yours.
+- It takes a copy by itself only when it is surely the same song in the quality you asked for. When there is only a lesser one, it leaves the choice to you. The other copy is fetched from its start: parts of two people's files are never mixed.
+- You can have up to 10 songs for each network looked for once an hour, also after a restart, until they are here. The list is on your computer beside the login.
+- What you left out of sharing stays out, whichever copy it comes from. If you left out any single song or album, a song that Mote looked for and found is not shared either until you press **share again**: it cannot tell whether it is one of those.
+- Nobody is asked while torrent traffic is stopped, or while the network is off or signed out.
+- You can start this only on the computer the bridge runs on.
+
+While a network is on that could take music from you, the header has one mark for all networks together: a triangle with **sharing**, **not sharing** or **sharing stopped**. On a phone only the triangle is there. Press it to see how each network stands, and to stop sharing on all of them at once.
+
+This has been run in headless Chrome against a stand-in for the bridge only.
 
 ## Settings
 

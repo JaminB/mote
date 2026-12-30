@@ -4,6 +4,7 @@ import { runPlugin, fakeDeps, packageOf, nodeSandbox } from './pluginkit.js'
 import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
 import { createPluginStore, pluginMemory } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
+import { contentMagnet } from '../js/codec.js'
 import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
 import { API_LEVEL, PERMISSIONS, grantOf, validateManifest, newNameProblems } from '../js/plugin-manifest.js'
 import { contributions } from '../js/plugin-registry.js'
@@ -257,7 +258,7 @@ describe('plugin host: a plugin end to end', () => {
     const evil = 'magnet:?xt=urn:btih:' + H + '&dn=x&tr=' + encodeURIComponent('wss://evil.example/?d=1') + '&ws=' + encodeURIComponent('https://evil.example/')
     run.press()
     await run.call('open', evil)
-    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x')
+    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x&x.mote=part')
     await run.call('add', evil)
     expect(run.deps.calls.find(c => c[0] === 'add')).toEqual(['add', H, 'x'])
     let n = 1
@@ -280,12 +281,12 @@ describe('plugin host: a plugin end to end', () => {
     run = await runPlugin(files({ permissions: perms, hosts: ['*.archive.org'] }))
     run.press()
     await run.call('open', link)
-    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x&tr=' + encodeURIComponent(own))
+    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x&tr=' + encodeURIComponent(own) + '&x.mote=part')
     run.close()
     run = await runPlugin(files({ permissions: perms.filter(p => p !== 'trackers'), hosts: ['*.archive.org'] }))
     run.press()
     await run.call('open', link)
-    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x')
+    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x&x.mote=part')
   })
 
   it('refuses calls the plugin has no permission for', async () => {
@@ -876,6 +877,9 @@ describe('plugin host: the api table', () => {
     expect(() => api['library.query'].fn(5)).toThrow('a query is text')
     expect(() => api['library.add'].fn({ magnet: 'x', name: 5 })).toThrow('name must be text')
     expect(() => api['library.add'].fn('x')).toThrow('add needs')
+    // a link to content is opened, not added: its hash is no info-hash
+    const marked = contentMagnet({ kind: 'music', title: 'Tide' })
+    expect(() => api['library.add'].fn({ magnet: marked })).toThrow('open it')
     expect(() => api['events.subscribe'].fn('nothing')).toThrow('no such event')
     expect(() => api['events.subscribe'].fn('player')).toThrow('needs the "player.read" permission')
     expect(() => api['parse.links'].fn('<a>', 5)).toThrow('resolve against')

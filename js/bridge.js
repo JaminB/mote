@@ -367,7 +367,9 @@ async function post (body, bg = false, query = bg ? '?bg=1' : '', signal = undef
 // .torrent bytes -> resolves once the bridge has parsed them (info-hash is unknown until then)
 // bg: a background read (the peek queue). While a stream plays the bridge answers 503; the torrent then
 // closes quietly with `deferred` set, instead of an error the user would see (unless promoted: peek.js).
-export async function add (source, { bg = false } = {}) {
+// torrent: the owner opened this marked hash as a torrent (codec.js, content links). A bridge that does not know the word ignores it.
+const asked = (bg, torrent) => { const q = [bg && 'bg=1', torrent && 'torrent=1'].filter(Boolean).join('&'); return q && '?' + q }
+export async function add (source, { bg = false, torrent = false } = {}) {
   if (typeof source === 'string') {
     const m = parseMagnet(source)
     if (!m) throw new Error('Not a magnet link')
@@ -376,7 +378,7 @@ export async function add (source, { bg = false } = {}) {
     t._ctl = new AbortController()
     t._job = sharedResolve({
       bg,
-      post: bg => post(source, bg, undefined, t._ctl.signal),
+      post: bg => post(source, bg, asked(bg, torrent), t._ctl.signal),
       fill: info => t.fill(info),
       defer: () => { t.deferred = true; t.destroy() },
       fail: e => t.emit('error', e),
@@ -403,7 +405,7 @@ export function holdItem (info, may = () => false) {
   return t
 }
 // The bridge gets a magnet's file details (again) while the page goes on with the object it has.
-export const details = (source, signal) => post(source, false, undefined, signal)
+export const details = (source, signal, torrent = false) => post(source, false, asked(false, torrent), signal)
 export const find = hash => torrents.get(hash) || null
 // Does the events stream still update this object? (Not once it was let go of or replaced.)
 export const tracks = t => !!t && torrents.get(t.infoHash) === t
@@ -657,6 +659,24 @@ export const networks = {
   drivers: () => pcall('/net/drivers'),
   get: () => pcall('/net'),
   off: id => pcall(`/net/${id}`, jbody('PUT', { on: false })),
+  // seen: the page showed what the bridge says of it (needed where there is no account)
+  on: (id, seen) => pcall(`/net/${id}`, jbody('PUT', { on: true, ...(seen && { seen: true }) })),
+  // the login (js/netsettings.js), only from the bridge's own computer. An error names none of it: it is one of the bridge's fixed words
+  account: (id, body) => pcall(`/net/${id}/account`, jbody('PUT', body)),
+  name: id => pcall(`/net/${id}/account/name`, { method: 'POST' }),
+  show: id => pcall(`/net/${id}/account/show`, { method: 'POST' }),
+  again: id => pcall(`/net/${id}/signin`, { method: 'POST' }),
+  // what is offered there (js/netsettings.js); the sum contacts nobody
+  share: (id, on) => pcall(`/net/${id}`, jbody('PUT', { share: on })),
+  sum: id => pcall(`/net/${id}/shared/summary`),
+  looked: () => pcall('/net/shared/looked', { method: 'POST' }),
+  // what I share (js/sharing.js): every file of music here with why it is shared or not; an item [h], a file [h, i] or an artist left out or put back
+  shared: (id, after = '', limit = 500) => pcall(`/net/${id}/shared?after=${encodeURIComponent(after)}&limit=${limit}`),
+  leave: (at, share) => pcall('/net/shared/' + at.join('/'), jbody('PUT', { share })),
+  leaveArtist: (artist, share) => pcall('/net/shared/artist', jbody('PUT', { artist, share })),
+  // what: { h, files } for these of one item, or { all } for exactly the songs that the sum said nobody can tell of
+  vouch: what => pcall('/net/shared/vouch', jbody('POST', what)),
+  names: body => pcall('/net/shared/names', jbody('PUT', body)),
   forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' }),
   // for: the key of the plugin whose handles they are (js/plugin-networks.js); left out for the owner's own screens
   search: (id, body) => pcall(`/net/${id}/search`, jbody('POST', body)),

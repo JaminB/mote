@@ -7,7 +7,7 @@
 import { isPlaylistId } from './docs.js'
 
 const HEX40 = /^[0-9a-f]{40}$/i
-const QUERY_KEYS = ['sort', 'f', 'q']
+const QUERY_KEYS = ['sort', 'f', 'q', 'n']
 
 // The top-level sections, in display order.
 export const PIVOTS = [
@@ -283,7 +283,8 @@ export const href = {
   playlist: id => '#/playlist/' + id,
   book: id => '#/audiobooks/' + enc(id),
   disk: () => '#/files/disk',
-  search: q => '#/search' + qs({ q }),
+  // n: which find of the networks is open (netsearch.js)
+  search: (q, n) => '#/search' + qs({ q, n }),
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : ''),
   settings: () => '#/settings',
   mote: () => '#/settings/mote', // what this Mote is for (uses.js)
