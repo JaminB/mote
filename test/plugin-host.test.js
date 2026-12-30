@@ -4,6 +4,7 @@ import { runPlugin, fakeDeps, packageOf, nodeSandbox } from './pluginkit.js'
 import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
 import { createPluginStore, pluginMemory } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
+import { contentMagnet } from '../js/codec.js'
 import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
 import { API_LEVEL, PERMISSIONS, grantOf, validateManifest, newNameProblems } from '../js/plugin-manifest.js'
 import { contributions } from '../js/plugin-registry.js'
@@ -876,6 +877,9 @@ describe('plugin host: the api table', () => {
     expect(() => api['library.query'].fn(5)).toThrow('a query is text')
     expect(() => api['library.add'].fn({ magnet: 'x', name: 5 })).toThrow('name must be text')
     expect(() => api['library.add'].fn('x')).toThrow('add needs')
+    // a link to content is opened, not added: its hash is no info-hash
+    const marked = contentMagnet({ kind: 'music', title: 'Tide' })
+    expect(() => api['library.add'].fn({ magnet: marked })).toThrow('open it')
     expect(() => api['events.subscribe'].fn('nothing')).toThrow('no such event')
     expect(() => api['events.subscribe'].fn('player')).toThrow('needs the "player.read" permission')
     expect(() => api['parse.links'].fn('<a>', 5)).toThrow('resolve against')
