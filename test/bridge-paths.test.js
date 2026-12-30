@@ -1,7 +1,7 @@
 // scripts/bridge-paths.mjs: the release builds' flags, the check of the built program, and that the workflow uses both.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { buildEnv, named } from '../scripts/bridge-paths.mjs'
+import { buildEnv, named, privateDirs } from '../scripts/bridge-paths.mjs'
 
 const yml = readFileSync(new URL('../.github/workflows/bridge-release.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
@@ -24,6 +24,12 @@ describe('buildEnv', () => {
     const same = buildEnv('x86_64-pc-windows-msvc', { home: win, sep: '\\', registries: [long], shorts: [long] })
     expect(same.CFLAGS_x86_64_pc_windows_msvc).toBe(`-d1trimfile:${long}\\`)
   })
+  it('gives the standard library\'s sources a short name, for a program built with them', () => {
+    const sysroot = '/home/ci/.rustup/toolchains/1'
+    expect(buildEnv('x86_64-unknown-linux-musl', { home, sep: '/', registries, sysroot }).RUSTFLAGS)
+      .toContain(` --remap-path-prefix=${sysroot}/lib/rustlib/src/rust=s `)
+    expect(() => buildEnv('x', { home, sep: '/', registries, sysroot: '/a b' })).toThrow('space')
+  })
   it('refuses to go on without sources, or with a directory the flags cannot carry', () => {
     expect(() => buildEnv('x', { home, sep: '/', registries: [] })).toThrow('cargo fetch')
     expect(() => buildEnv('x', { home: '/a b', sep: '/', registries: ['/a b/r'] })).toThrow('space')
@@ -38,9 +44,16 @@ describe('named', () => {
   })
 })
 
+describe('privateDirs', () => {
+  it('looks for cargo\'s directory, the toolchain\'s and the workspace, under both names', () => {
+    expect(privateDirs({ home: 'c', sysroot: 't' })).toEqual(['c', 't'])
+    expect(privateDirs({ home: 'c', sysroot: 't', workspace: 'w', short: d => d + '~1' })).toEqual(['c', 'c~1', 't', 't~1', 'w'])
+  })
+})
+
 describe('bridge-release.yml', () => {
   it('makes the flags once, before every build, and checks what was built', () => {
-    const flags = yml.indexOf('node ../scripts/bridge-paths.mjs env ${{ matrix.target }} | tee -a "$GITHUB_ENV"')
+    const flags = yml.indexOf('node ../scripts/bridge-paths.mjs env ${{ matrix.target }} --program | tee -a "$GITHUB_ENV"')
     const builds = [...yml.matchAll(/^ +cargo (?:ndk .*)?build --release --locked/gm)].map(m => m.index)
     const check = yml.indexOf('node ../scripts/bridge-paths.mjs check')
     expect(yml.indexOf('cargo fetch --locked')).toBeGreaterThan(0)
@@ -51,6 +64,15 @@ describe('bridge-release.yml', () => {
       expect(b).toBeLessThan(check)
     }
     expect(check).toBeLessThan(yml.indexOf('actions/upload-artifact'))
+  })
+  it('builds every released file with a standard library of its own, on one named compiler', () => {
+    expect(yml).toMatch(/^ {2}RUST: '\d+\.\d+\.\d+'$/m)
+    expect(yml).not.toContain('rust-toolchain@stable')
+    expect([...yml.matchAll(/toolchain: \$\{\{ env\.RUST \}\}/g)].length).toBeGreaterThanOrEqual(2)
+    const builds = yml.match(/^ +cargo (?:ndk .*)?build .*$/gm)
+    for (const b of builds) expect(b).toMatch(/-Zbuild-std=std,.*-Zbuild-std-features=optimize_for_size/)
+    // Android unwinds (CARGO_PROFILE_RELEASE_PANIC), the others do not carry the code for it
+    for (const b of builds) expect(b.includes('panic_unwind')).toBe(b.includes('cargo ndk'))
   })
   it('sets RUSTFLAGS in no step: that would replace the ones made', () => {
     expect(yml).not.toMatch(/^\s*(?:CARGO_ENCODED_)?RUSTFLAGS\s*:/m)

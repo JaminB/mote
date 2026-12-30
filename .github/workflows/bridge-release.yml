@@ -23,6 +23,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # The compiler of every released file, named: the builds compile the standard library themselves for size
+  # (-Zbuild-std), an unstable feature of cargo that this compiler takes only with RUSTC_BOOTSTRAP=1. Raise it in a
+  # pull request of its own. If -Zbuild-std ever fails with a new version, take the two -Z options out and raise the
+  # budgets; do not hold a release for it.
+  RUST: '1.101.0'
   # MOTE_SITE: the page the bridge opens, names and accepts requests from. MOTE_SITE_ALSO: a second address of the
   # same page, only accepted: Mote's first one, which people still have open. Forks: set a repository variable
   # MOTE_SITE; their bridge then accepts that one alone.
@@ -49,8 +54,10 @@ jobs:
         working-directory: bridge
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST }}
+          components: rust-src
           targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -62,12 +69,14 @@ jobs:
       - name: Short source paths
         run: |
           cargo fetch --locked
-          node ../scripts/bridge-paths.mjs env ${{ matrix.target }} | tee -a "$GITHUB_ENV"
+          node ../scripts/bridge-paths.mjs env ${{ matrix.target }} --program | tee -a "$GITHUB_ENV"
 
       - name: Build (Windows)
         if: matrix.target == 'x86_64-pc-windows-msvc'
+        env:
+          RUSTC_BOOTSTRAP: '1'
         run: |
-          cargo build --release --locked --target ${{ matrix.target }}
+          cargo build --release --locked --target ${{ matrix.target }} -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size
           cp target/${{ matrix.target }}/release/mote-bridge.exe "$GITHUB_WORKSPACE/${{ matrix.out }}"
 
       # bridge/build.rs, read back by Windows itself
@@ -117,9 +126,10 @@ jobs:
         if: matrix.target == 'universal-apple-darwin'
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
+          RUSTC_BOOTSTRAP: '1'
         run: |
-          cargo build --release --locked --target aarch64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size
+          cargo build --release --locked --target x86_64-apple-darwin -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size
           lipo -create -output mote-bridge target/aarch64-apple-darwin/release/mote-bridge target/x86_64-apple-darwin/release/mote-bridge
           lipo -info mote-bridge
           ./mote-bridge --version
@@ -140,9 +150,11 @@ jobs:
 
       - name: Build (Linux, static)
         if: endsWith(matrix.target, '-linux-musl')
+        env:
+          RUSTC_BOOTSTRAP: '1'
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q musl-tools
-          cargo build --release --locked --target ${{ matrix.target }}
+          cargo build --release --locked --target ${{ matrix.target }} -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size
           cp target/${{ matrix.target }}/release/mote-bridge .
           file mote-bridge
           ./mote-bridge --version
@@ -158,10 +170,12 @@ jobs:
           # A program outside an app has no Java runtime, so https certificate checks cannot work and
           # would panic. Unwinding keeps that to the one failed tracker request instead of the process.
           CARGO_PROFILE_RELEASE_PANIC: unwind
+          RUSTC_BOOTSTRAP: '1'
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cargo install cargo-ndk --version 4.1.2 --locked
-          cargo ndk --target arm64-v8a --platform 24 build --release --locked
+          # for this machine, not the phone: without the program's flags
+          env -u RUSTFLAGS -u RUSTC_BOOTSTRAP cargo install cargo-ndk --version 4.1.2 --locked
+          cargo ndk --target arm64-v8a --platform 24 build --release --locked -Zbuild-std=std,panic_unwind,panic_abort -Zbuild-std-features=optimize_for_size,panic-unwind
           cp target/${{ matrix.target }}/release/mote-bridge .
           file mote-bridge
           tar --format=ustar -czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
@@ -199,7 +213,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
     defaults:
       run:
         shell: bash
@@ -208,12 +224,20 @@ jobs:
       CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST }}
+          components: rust-src
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bridge
           key: tests-release
-      - run: cargo test --release --locked
+      # with the standard library as the released files have it: its size-optimised algorithms are tested too
+      - env:
+          RUSTC_BOOTSTRAP: '1'
+        run: >-
+          cargo test --release --locked --target ${{ matrix.target }}
+          -Zbuild-std=std,panic_unwind,panic_abort,test -Zbuild-std-features=optimize_for_size,panic-unwind
 
   # One table for all five files, also when a build failed. `release` must not wait for this job: the size was
   # settled in the pull request, and a compiler update since then must not hold back an approved tag.

@@ -496,8 +496,10 @@ Build machine paths: `scripts/bridge-paths.mjs env <target>` gives the release b
 `--remap-path-prefix` writes `r` for the registry's directory and `g` for the git checkouts, so the program names no directory of the
 machine that built it and is smaller. `RUSTFLAGS` replaces, never adds: Windows' `+crt-static` is made there too, and no build step may set its own.
 On Windows the universal C runtime is the system's (`ucrt.lib`), and the job fails when the program imports a file that is not on its list.
+The released files are built by one named compiler (`RUST` in `bridge-release.yml`), which compiles the standard library for size
+(`-Zbuild-std`, `RUSTC_BOOTSTRAP=1`, in the build steps only); `--program` gives its sources the name `s`. A plain `cargo build` is as before.
 aws-lc's C files need the compiler's own flag on Windows (`/d1trimfile`, undocumented, once per spelling of the directory). `check <program>`
-then fails a pull request whose program still names cargo's directory (a warning on a tag). The standard library's `/rustc/<hash>/…` stays: it is prebuilt.
+then fails a pull request whose program still names cargo's directory or the toolchain's (a warning on a tag). The compiler's own `/rustc/<hash>/…` may stay.
 A build by hand has the whole paths; `log::src_tail` makes both read the same in `bridge.log`.
 
 Run it locally: `python -m http.server 8137 --bind 127.0.0.1`, then

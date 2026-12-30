@@ -1,11 +1,14 @@
 // Keeps the build machine's directories out of the released bridge. No dependencies.
 //
-//   node scripts/bridge-paths.mjs env <target> >> "$GITHUB_ENV"     after `cargo fetch`: the build's RUSTFLAGS
-//   node scripts/bridge-paths.mjs check <program> [--warn]          exits 1 when the program names cargo's directory or the workspace
+//   node scripts/bridge-paths.mjs env <target> [--program] >> "$GITHUB_ENV"   after `cargo fetch`: the build's RUSTFLAGS
+//   node scripts/bridge-paths.mjs check <program> [--warn]   exits 1 when the program names cargo's directory, the toolchain's or the workspace
+//
+// --program: a released program, not the library in the Android app. Those builds compile the standard library
+// themselves, from the toolchain's own directory, which gets a short name too.
 //
 // The compiler writes a crate's source path into the program at every place that can panic or log, each with cargo's
 // whole directory in front. `r` stands for the registry's directory, `g` for the git checkouts. log.rs `src_tail` keeps
-// such a path from its last `src` on, so bridge.log reads the same.
+// such a path from its last `src` on, so bridge.log reads the same. `s` stands for the standard library's sources.
 import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -19,16 +22,19 @@ const WINDOWS = 'x86_64-pc-windows-msvc'
 const WINDOWS_RUNTIME = ['-C target-feature=+crt-static', '-C link-arg=/NODEFAULTLIB:libucrt.lib', '-C link-arg=/DEFAULTLIB:ucrt.lib']
 
 // home: cargo's directory; registries: the directories the crates' sources are in; shorts: those by their Windows
-// short names -> { name: value } for the environment. RUSTFLAGS set here replaces any other, so all of it is here.
-export function buildEnv (target, { home, sep, registries, shorts = [] }) {
+// short names; sysroot: the toolchain's directory, for a released program only -> { name: value } for the environment.
+// RUSTFLAGS set here replaces any other, so all of it is here.
+export function buildEnv (target, { home, sep, registries, shorts = [], sysroot }) {
   if (!registries.length) throw new Error('no registry sources: run cargo fetch first')
-  const all = [home, ...registries, ...shorts]
+  const std = sysroot ? [[sysroot, 'lib', 'rustlib', 'src', 'rust'].join(sep)] : []
+  const all = [home, ...registries, ...shorts, ...std]
   if (all.some(d => /[\s=]/.test(d))) throw new Error('a space or = in cargo\'s directory: RUSTFLAGS cannot carry it')
   const win = target === WINDOWS
   const env = {
     RUSTFLAGS: [
       ...(win ? WINDOWS_RUNTIME : []),
       ...registries.map(d => `--remap-path-prefix=${d}=r`),
+      ...std.map(d => `--remap-path-prefix=${d}=s`),
       `--remap-path-prefix=${[home, 'git', 'checkouts'].join(sep)}=g`
     ].join(' ')
   }
@@ -56,23 +62,31 @@ function shortName (dir) {
   return execFileSync('cmd.exe', ['/d', '/c', line], { encoding: 'utf8', windowsVerbatimArguments: true }).trim()
 }
 
+const toolchain = () => execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).trim()
+
+// The directories of this machine that no released program may name
+export function privateDirs ({ home, sysroot, workspace, short = d => d }) {
+  return [...new Set([home, short(home), sysroot, short(sysroot), ...(workspace ? [workspace] : [])])]
+}
+
 function main ([what, arg, flag, ...rest]) {
   const home = cargoHome()
-  if (what === 'env' && arg && !flag) {
+  if (what === 'env' && arg && (!flag || flag === '--program') && !rest.length) {
     const src = join(home, 'registry', 'src')
     const registries = readdirSync(src).map(n => join(src, n))
     const shorts = process.platform === 'win32' ? registries.map(shortName) : []
-    const env = buildEnv(arg, { home, sep: process.platform === 'win32' ? '\\' : '/', registries, shorts })
+    const env = buildEnv(arg, { home, sep: process.platform === 'win32' ? '\\' : '/', registries, shorts, sysroot: flag ? toolchain() : undefined })
     for (const [k, v] of Object.entries(env)) console.log(`${k}=${v}`)
     return 0
   }
   if (what === 'check' && arg && (!flag || flag === '--warn') && !rest.length) {
-    const found = named(readFileSync(arg), [home, ...(process.platform === 'win32' ? [shortName(home)] : []), ...(process.env.GITHUB_WORKSPACE ? [process.env.GITHUB_WORKSPACE] : [])])
+    const dirs = privateDirs({ home, sysroot: toolchain(), workspace: process.env.GITHUB_WORKSPACE, short: process.platform === 'win32' ? shortName : undefined })
+    const found = named(readFileSync(arg), dirs)
     for (const [dir, n] of found) console.log(`::${flag ? 'warning' : 'error'}::${arg} names ${dir} ${n} times (scripts/bridge-paths.mjs)`)
-    if (!found.length) console.log(`${arg} names neither cargo's directory nor the workspace`)
+    if (!found.length) console.log(`${arg} names neither cargo's directory, the toolchain's nor the workspace`)
     return found.length && !flag ? 1 : 0
   }
-  console.error('usage: node scripts/bridge-paths.mjs env <target> | check <program> [--warn]')
+  console.error('usage: node scripts/bridge-paths.mjs env <target> [--program] | check <program> [--warn]')
   return 2
 }
 
