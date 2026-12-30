@@ -66,9 +66,9 @@ describe('the real budget', () => {
     expect([...workflow.matchAll(/\bout: (mote-bridge-[\w.-]+)/g)].map(m => m[1]).sort()).toEqual(names)
     expect([...read('js/platform.js').matchAll(/file: '([^']+)'/g)].map(m => m[1]).sort()).toEqual(names)
   })
-  it('does not hold back a release: publishing waits for the builds and the virus scan only', () => {
+  it('does not hold back a release: publishing waits for the builds, the virus scan and the unpacking only', () => {
     const release = workflow.slice(workflow.indexOf('\n  release:'))
-    expect(/^ {4}needs: (.*)$/m.exec(release)[1]).toBe('[build, defender]')
+    expect(/^ {4}needs: (.*)$/m.exec(release)[1]).toBe('[build, defender, archives]')
   })
 })
 

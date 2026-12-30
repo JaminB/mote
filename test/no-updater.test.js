@@ -37,7 +37,7 @@ describe('scripts/no-updater.mjs', () => {
     const w = read('.github/workflows/bridge-release.yml')
     const builds = w.match(/^ +cargo (?:ndk .*)?build .*$/gm)
     expect(builds.length).toBeGreaterThanOrEqual(5)
-    for (const b of builds) expect(b).not.toMatch(/features/)
+    for (const b of builds) expect(b).not.toMatch(/ (--(no-default-|all-)?features|-F)\b/) // -Zbuild-std-features are the standard library's
     const look = w.indexOf('node ../scripts/no-updater.mjs --must-have')
     expect(look).toBeGreaterThan(w.lastIndexOf(builds.at(-1)))
     expect(look).toBeLessThan(w.indexOf('uses: actions/upload-artifact'))

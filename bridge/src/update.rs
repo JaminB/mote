@@ -675,6 +675,27 @@ pub mod tests {
         assert!(unpack("x.zip", b"PK").is_err());
     }
 
+    /// `bridge-release.yml`'s "The archives unpack": each built archive in `MOTE_ARCHIVES`, and beside it as
+    /// `<name>.prog` what `tar` took out of it.
+    #[test]
+    #[ignore = "needs the built archives (MOTE_ARCHIVES)"]
+    fn unpack_the_built_archives() {
+        let dir =
+            std::path::PathBuf::from(std::env::var_os("MOTE_ARCHIVES").expect("MOTE_ARCHIVES"));
+        let mut read = 0;
+        for f in std::fs::read_dir(&dir).unwrap() {
+            let name = f.unwrap().file_name().into_string().unwrap();
+            if !name.ends_with(".tar.gz") {
+                continue;
+            }
+            let program = unpack(&name, &std::fs::read(dir.join(&name)).unwrap()).unwrap();
+            let tar = std::fs::read(dir.join(format!("{name}.prog"))).unwrap();
+            assert!(program == tar, "{name}: not the bytes tar takes out");
+            read += 1;
+        }
+        assert!(read > 0, "no archive in {}", dir.display());
+    }
+
     #[test]
     fn unpack_refuses_hostile_archives() {
         let p = b"program".to_vec();

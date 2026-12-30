@@ -482,6 +482,11 @@ on a user's computer and is clean there). Never change the program only to get p
 A wrong find holds back the files for the other systems too, by choice. The way past it is a pull request that changes the workflow, with
 the reason in it and the user's own yes; never a job skipped by hand. `release` publishes only the very file that was scanned (SHA-256).
 
+A built bridge is tried: `scripts/bridge-proof.mjs <program>` starts the released file in an empty directory, has it answer on
+loopback, fetch one https page, check a made torrent's pieces and quit, and reads its log. `bridge-release.yml` runs it on every
+file a runner can run (not Android's), and on a tag or a run by hand runs the unit tests once more on a release build
+(`tests-release`, which publishing does not wait for).
+
 Bridge size: `bridge/size-budget.txt` holds the most bytes each released file may have, as downloaded. After the
 builds, the `Size budget` job of `bridge-release.yml` runs `node scripts/bridge-size.mjs <dir>` and puts one table in
 the run's summary. A pull request with a file over budget, missing or not listed fails. Raise a number (the
@@ -491,8 +496,13 @@ request shrinks the build. On a tag, over budget is a warning, and publishing ne
 Build machine paths: `scripts/bridge-paths.mjs env <target>` gives the release builds their `RUSTFLAGS` (after `cargo fetch`):
 `--remap-path-prefix` writes `r` for the registry's directory and `g` for the git checkouts, so the program names no directory of the
 machine that built it and is smaller. `RUSTFLAGS` replaces, never adds: Windows' `+crt-static` is made there too, and no build step may set its own.
+On Windows the universal C runtime is the system's (`ucrt.lib`), and the job fails when the program imports a file that is not on its list.
+The released files are built by one named compiler (`RUST` in `bridge-release.yml`), which compiles the standard library for size
+(`-Zbuild-std`, `RUSTC_BOOTSTRAP=1`, in the build steps only); `--program` gives its sources the name `s`. A plain `cargo build` is as before.
+The same `--program` also gives the linker options that only the released programs get (packed relocations, identical code kept
+once, no unwind tables on Linux); the script says which per target.
 aws-lc's C files need the compiler's own flag on Windows (`/d1trimfile`, undocumented, once per spelling of the directory). `check <program>`
-then fails a pull request whose program still names cargo's directory (a warning on a tag). The standard library's `/rustc/<hash>/…` stays: it is prebuilt.
+then fails a pull request whose program still names cargo's directory or the toolchain's (a warning on a tag). The compiler's own `/rustc/<hash>/…` may stay.
 A build by hand has the whole paths; `log::src_tail` makes both read the same in `bridge.log`.
 
 Run it locally: `python -m http.server 8137 --bind 127.0.0.1`, then
@@ -836,6 +846,7 @@ android/bridge-jni/  the bridge as the library in Mote's Android app: five funct
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/speed-file.mjs  the site's speed-1.bin, always the same bytes: released bridges know its hash (tested; ci.yml, never in an app)
 scripts/elf-align.mjs  that an Android library loads with 16 KB pages (CI)
+scripts/bridge-proof.mjs  a built bridge still works: state, https, piece check, quit (CI, see Commands)
 scripts/bridge-paths.mjs  the release builds' RUSTFLAGS, and that no build machine path is in the program (CI, see Commands)
 scripts/app-release.mjs   the app's version code and the signed note about its newest version (tested; android-release.yml)
 scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)
