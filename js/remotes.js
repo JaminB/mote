@@ -6,6 +6,7 @@
 // this bridge, like any magnet, and from the other bridge only where its owner allowed that (docs/motes.md). A join link is attacker-controllable text and another bridge's list is a stranger's
 // data: both are parsed strictly here and walked with caps before anything reads them.
 import { APP_ORIGIN, PUBLIC_PAGE } from './host.js'
+import { onStep } from './otherstep.js'
 import { parseMagnet, trackersTold } from './codec.js'
 import { SHARED_MAX } from './routes.js'
 import { plural, fmtBytes } from './format.js'
@@ -103,7 +104,7 @@ export function addrLines (share) {
 
 /** Under them, while a VPN seems to carry this computer's traffic (`vpn`, bridge 0.10.1); else ''. */
 export function vpnNote (share) {
-  if (share?.addrVpn === true) return 'This computer is on no home network now, only on a VPN. Devices on the same VPN may reach it there.'
+  if (share?.addrVpn === true) return 'This computer is on no home network now, only on a VPN. Devices on the same VPN may still reach it.'
   if (share?.vpn !== true) return ''
   const at = share.vpnAddr && share.port
     ? ` For devices on the same VPN this computer is at ${share.vpnAddr}:${share.port}.`
@@ -349,13 +350,18 @@ export const TEXT = {
   revokeAsk: 'revoke this link?',
   revokeBody: 'The bridge that uses it loses access at once. Other links keep working.',
   connectPlaceholder: 'Link from the other bridge',
-  noneYet: 'None yet. On the other computer open devices, then sharing, choose “share this bridge’s list” and copy the link.',
+  noneYet: 'None yet.',
+  noneStep: onStep('', 'devices, sharing', 'press “share this bridge’s list”, then “copy link”', 'the other computer'),
   connectAsk: 'connect to this bridge?',
   connectBody: 'You will be able to browse the torrents it knows. Opening one adds it to your library and this computer fetches it from peers itself; no files come from the other bridge. It sees this computer’s address and when it asks.',
   namePlaceholder: 'name, e.g. desk-pc',
   needsBridge: 'Connecting to another bridge goes through the bridge on this computer: a web page cannot reach other computers on your network itself.',
   phoneAsk: 'this code is for another device',
-  phoneBody: 'It is for another device that runs the bridge. To use this phone with the computer that showed it, make it a remote: on that computer open devices, then remotes, press “pair a remote”, and scan the code it shows.',
+  phoneBody: 'It is for another device that runs the bridge. To use this phone with the computer that showed the code, make the phone its remote.',
+  phoneSteps: [
+    onStep('', 'devices, remotes', 'press “pair a remote”', 'that computer'),
+    onStep('', '', 'scan that code with the camera', 'this phone')
+  ],
   phoneRemote: 'A remote moves around and plays things on that computer. It does not show its library here.',
   phoneAndroid: 'This phone can run the bridge too, in Termux. With it running, open this link again.',
   tooOld: 'Sharing and connecting need bridge 0.6.0 or newer.',
@@ -386,7 +392,7 @@ export const TEXT = {
  */
 export function joinOnPhone (platform) {
   if (platform !== 'ios' && platform !== 'android') return null
-  return { title: TEXT.phoneAsk, lines: [TEXT.phoneBody, TEXT.phoneRemote, ...(platform === 'android' ? [TEXT.phoneAndroid] : [])] }
+  return { title: TEXT.phoneAsk, lines: [TEXT.phoneBody, ...TEXT.phoneSteps, TEXT.phoneRemote, ...(platform === 'android' ? [TEXT.phoneAndroid] : [])] }
 }
 
 /** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count, via } */
@@ -396,8 +402,8 @@ export function stateWords (state, { name = '', addr = '', count = 0, via = 'lin
   switch (state) {
     case 'asking': return { row: 'asking…', view: `Asking ${name}…` }
     case 'online': return { row: count ? plural(count, 'torrent') : 'no torrents yet', view: count ? '' : `${name} has no torrents yet.` }
-    case 'offline': return { row: 'not answering', view: `${name} is not answering at ${addr}. It may be off, on another network, or have a new address.`, hint: 'If its address changed, make a new link there under devices, then sharing, and open it here.' }
-    case 'revoked': return { row: 'link revoked', view: `${name} no longer accepts this link. Ask for a new one.` }
+    case 'offline': return { row: 'not answering', view: `${name} is not answering at ${addr}. It may be off, on another network, or have a new address.`, hint: 'If its address changed, open a new link here.', steps: [onStep(name, 'devices, sharing', 'press “new link”, then “copy link”')] }
+    case 'revoked': return { row: 'link revoked', view: `${name} no longer accepts this link.`, steps: [onStep(name, 'devices, sharing', 'press “new link”, then “copy link”')] }
     case 'gone': return { row: 'not connected', view: TEXT.unknown }
     case 'nobridge': return { row: 'no bridge here', view: TEXT.needsBridge }
     default: return { row: 'unexpected answer', view: `${name} sent an answer this page cannot read.` }
@@ -413,7 +419,7 @@ export function joinError (status, error = '', addr = '') {
   if (status === 409 && /remembers|at most 8/.test(e)) return { tone: 'bad', text: 'This bridge already remembers 8 others. Remove one first.' }
   if (status === 409) return { tone: 'bad', text: TEXT.noData }
   if (status === 404) return { tone: 'bad', text: TEXT.tooOld }
-  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Check that sharing is on there and that both devices are on the same network, or both on Tailscale. If its address changed since the link was made, make a new link there.` }
+  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Both need one home network, or Tailscale on both.`, steps: [onStep('', 'devices, sharing', 'turn sharing on if off, and copy a new link', 'the other computer')] }
   if (status === 400) return { tone: 'bad', text: 'That is not a link from a bridge.' }
   return { tone: 'bad', text: `That bridge sent an answer this page cannot read${e ? ' (' + e + ')' : ''}.` }
 }

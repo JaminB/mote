@@ -5,6 +5,7 @@
 // made it (GET /share `pin`, bridge 0.11), without which no other direction is offered; remote: a pairing (pad-pair.js),
 // or nothing; name: the computer's own, base64url, only for the eye. Whoever opens it uses one half, and the maker drops
 // the other. It holds keys: motelink.js takes it out of the address, and it is never a search.
+import { onStep } from './otherstep.js'
 import { b64uDecode, b64uEncode } from './codec.js'
 import { cleanName, isPrivate, isTailscale, joinLink, parseJoin, shareChange, shareLink, shareState } from './remotes.js'
 import { pairLink, parsePair } from './pad-pair.js'
@@ -103,14 +104,15 @@ export const TEXT = {
   title: 'connect a device',
   help: 'how connecting works',
   starting: 'One moment…',
-  scan: 'Scan this with the other device’s camera.',
-  noCamera: ['No camera there? ', 'copy the link', ' and open it in Mote on that device.'],
+  scan: onStep('', 'camera', 'scan this code', 'your other device'),
+  noCamera: ['No camera? ', 'copy the link', ' for Mote on your other device.'],
   show: 'show the code',
   notEnded: 'The code before could not be ended. It works until its 10 minutes are over.',
   unread: 'The bridge did not say who else can read the list. Try again.',
   putOff: 'Somebody is asking right now. Sharing goes off once that is over, while this page stays open.',
   opens: name => `A link asks to connect ${name || 'another Mote'}.`,
-  finds: name => ['On the same Wi-Fi? Open Mote on the other computer and press “connect a device” there too. For 10 minutes it finds ', name || 'this one', ' by itself.'],
+  finds: name => ['Same Wi-Fi? For 10 minutes the other computer finds ', name || 'this one', ' by itself.'],
+  findsStep: onStep('', 'settings, this mote', 'press “connect a device”', 'the other computer'),
   notFound: 'This computer is on no home network now, so others do not find it by name.',
   noAsks: 'This Mote takes no requests from others now.',
   takeAsks: 'take requests',
@@ -134,14 +136,16 @@ export const TEXT = {
   noCode: 'The bridge made no code for another Mote.',
   askTurnsOn: '“connect” also turns on “play from your other Motes” here. Those Motes can then see what this one fetches from them.',
   notConnected: 'not connected',
-  typeThis: (name, at) => `Type this on ${name}${at ? ` (${at})` : ''}:`,
-  typeOld: name => `Does ${name} show a code itself? Then check that it is the same, and press “allow” there.`,
+  typeThis: (name, at) => onStep(name, '', `type this code${at ? ` (${at})` : ''}`),
+  typeOld: name => `Does ${name} show a code too?`,
+  typeOldStep: name => onStep(name, '', 'check that it matches and press “allow”'),
   waiting: name => `Waiting for ${name}`,
   second: name => `One step is left: the same the other way round. Then this Mote plays from ${name} too.`,
   turnsOn: 'This also turns on “play from your other Motes” here.',
   until: 'Until you remove it, on either device.',
   asRemote: 'use it as the remote',
-  self: 'This link is from this very Mote. Open it on the other device.',
+  self: 'This link is from this very Mote.',
+  selfStep: onStep('', '', 'open this link', 'your other device'),
   returns: name => `The other way round of what you just connected: ${name} then plays from this Mote too.`,
   returnsList: name => `The other way round of what you just connected: ${name} then sees this Mote’s list too.`,
   back: 'back',
@@ -221,7 +225,7 @@ export function remoteAsk ({ name, phone, android }) {
     title: `use this ${phone ? 'phone' : 'device'} as the remote for ${who}?`,
     lines: [`It moves around and plays things on ${who}. It does not show ${name ? name + '’s' : 'its'} library here.`],
     more: phone
-      ? android ? `To play ${who}’s films on this phone, get the Mote app for Android, copy the link and open it there.` : 'An iPhone or iPad can only be a remote.'
+      ? android ? `To play ${who}’s films on this phone, get the Mote app for Android, copy the link and open it in the app.` : 'An iPhone or iPad can only be a remote.'
       : `To play ${who}’s films here, this computer needs the bridge. With it running, open this link again.`
   }
 }
@@ -252,7 +256,7 @@ export function returning (p, asked, now, out = []) {
 
 /* ---- the answer ---- */
 
-const FIREWALL = name => `If ${name} asks whether the bridge may use the network, allow it on private networks. Then press “try again”.`
+const FIREWALL = name => onStep(name, 'if asked', 'let the bridge use private networks')
 const HERE = 'If this computer asks whether the bridge may use the network, allow it on private networks.'
 
 /**
@@ -262,21 +266,21 @@ const HERE = 'If this computer asks whether the bridge may use the network, allo
  *   asked yet) | 'mine' (its owner presses "it is mine" there) | 'card' (its digits come up here) | 'sharing' | 'allowed' |
  *   'full' (why it could not be noted) | null.
  */
-export function answer ({ name, takes, gives, reached = '' }) {
+export function answer ({ name, takes, gives, reached = '', mine = '' }) {
   const lines = []; let state = 'works'
   const worse = s => { const order = ['works', 'waits', 'missing']; if (order.indexOf(s) > order.indexOf(state)) state = s }
   if (takes === 'asking') return { state: 'asking', title: TEXT.connecting, lines: [TEXT.half], away: '' }
   if (takes === 'plays' && gives === 'plays') lines.push(`${name} and this Mote see each other’s lists and play from each other.`)
   else {
     if (takes === 'plays') lines.push(`This Mote plays from ${name}.`)
-    if (takes === 'list') lines.push(`This Mote sees ${name}’s list. ${name} does not let it play from there.`)
+    if (takes === 'list') lines.push(`This Mote sees ${name}’s list, but cannot play from ${name}.`)
     if (takes === 'off') { lines.push(`This Mote sees ${name}’s list, but “play from your other Motes” is off here, under settings, network.`); worse('missing') }
-    if (takes === 'offline') { lines.push(`This Mote does not reach ${name} yet.`, FIREWALL(name)); worse('missing') }
+    if (takes === 'offline') { lines.push(`This Mote does not reach ${name} yet.`, FIREWALL(name), 'Then press “try again”.'); worse('missing') }
     if (gives === 'plays') lines.push(`${name} plays from this Mote.`)
     if (gives === 'list') lines.push(`${name} sees this Mote’s list, and cannot play from it.`)
     if (gives === 'quiet') { lines.push(`${name} may play from this Mote, but has not reached it yet. ${HERE}`); worse('waits') }
-    if (gives === 'mine') { lines.push(`On ${name}, press “it is mine”. Then it plays from this Mote too.`); worse('waits') }
-    if (gives === 'card') { lines.push(`${name} may ask for the same the other way round. When its card comes up here, type the code ${name} shows.`); worse('waits') }
+    if (gives === 'mine') { lines.push(`${name} does not play from this Mote yet.`, onStep(name, ['on the card about ', { name: mine, else: 'this computer' }], 'press “it is mine”')); worse('waits') }
+    if (gives === 'card') { lines.push(`${name} may ask for the same the other way round. When ${name}’s card comes up here, type the code shown on ${name}.`); worse('waits') }
     if (gives === 'sharing') { lines.push(`${name} cannot play from this Mote: sharing could not start here.`); worse('missing') }
     if (gives === 'allowed') { lines.push(`${name} cannot play from this Mote: 16 devices are connected here already.`); worse('missing') }
     if (gives === 'full') { lines.push(`${name} cannot play from this Mote: it remembers 8 others already.`); worse('missing') }

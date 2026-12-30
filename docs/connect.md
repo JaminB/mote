@@ -5,6 +5,8 @@ Start here to use Mote on more than one device. This page says what you can ask 
 > [!NOTE]
 > Connecting a phone as the remote and to a shared computer has worked between real devices over Tailscale. Playing from another Mote, and the one code of 0.11.0, have not been confirmed there yet.
 
+When the next step is on another device, Mote puts it on a line of its own that starts with that device, such as **On study:**, followed by where to go there and what to press.
+
 ## What do you want to do?
 
 With the bridge running, open **settings**, then **this mote**. Tick what you want. Each line says what it opens before you tick it, and then whether it works.
