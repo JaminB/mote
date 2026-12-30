@@ -249,7 +249,7 @@ Who is connected is under **devices** (see [Other devices and sharing](devices.m
 
 ### Stopping all torrent traffic
 
-From bridge 0.11 on (not released yet), **stop all torrent traffic** is on the **network** tab under **torrent traffic**, and on the **bridge** tab under **fetching now**.
+From bridge 0.11 on, **stop all torrent traffic** is on the **network** tab under **torrent traffic**, and on the **bridge** tab under **fetching now**.
 
 - It stops everything torrents send and receive (peers, trackers, the DHT) and every request of a plugin, until you press **go on**. It stays stopped after a restart of the bridge or the computer.
 - Updates of Mote, and your other Motes, go on. What is already on your disk still plays.
@@ -265,11 +265,11 @@ From bridge 0.11 on (not released yet), **stop all torrent traffic** is on the *
 
 ### Before the first torrent
 
-A new installation of a bridge that asks this loads nothing from peers until you have said how torrents connect; no released bridge does yet. Peers and trackers can see the address of whoever loads a torrent. An installation that was there before is not asked.
+A new installation of bridge 0.11 or later loads nothing from peers until you have said how torrents connect. Peers and trackers can see the address of whoever loads a torrent. An installation that was there before is not asked.
 
 The choice comes when you start a torrent (play, open, warm, keep or add), or in the [first run](getting-started.md#open-mote) under **How torrents connect**, where nothing is picked for you:
 
-- **set up a VPN**: hold torrents to the VPN that is running, as under [Torrents only through a VPN](#torrents-only-through-a-vpn). If Mote sees none, it says so and looks again every few seconds. Wi-Fi or a cable is not taken for a VPN; if your VPN looks like one of those, or runs in your router, **choose a connection yourself** lists them. On Android, Mote cannot hold to one and says how Android does it itself.
+- **set up a VPN**: hold torrents to the VPN that is running, as under [Torrents only through a VPN](#torrents-only-through-a-vpn). If Mote sees none, it says so and looks again every few seconds. Wi-Fi or a cable is not taken for a VPN; if your VPN looks like one of those, or runs in your router, **choose a connection yourself** lists them. On macOS and Linux this is not offered yet. On Android, Mote cannot hold to one and says how Android does it itself.
 - **use a proxy**: the form of [Torrents through a proxy](#torrents-through-a-proxy).
 - **go on without**: torrents use this computer's normal connection.
 
@@ -281,11 +281,11 @@ While the choice is open, a browser that has heard of it starts no torrent and s
 
 ### The reminder
 
-If torrents go out on the computer's normal connection and Mote sees no VPN running, it reminds you from time to time, with a line at the top of the page: first a week after your choice (or after the update, on an installation that was there before), then about once a month. No released bridge does this yet.
+If torrents go out on the computer's normal connection and Mote sees no VPN running, it reminds you from time to time, with a line at the top of the page: first a week after your choice (or after the update, on an installation that was there before), then about once a month. This needs bridge 0.11.
 
 It comes only when you start a torrent yourself, on the bridge's own computer, and after the start is under way. It does not come while something plays, at a remote's press, or for a torrent that a plugin or another page started. It stops nothing and delays nothing. It is not shown while a film is open: it comes when the player is closed. A line you do not answer comes at most once a day in the same browser.
 
-- **what can be done** opens the same three choices as before the first torrent. Opening them counts as an answer, whether you choose one or not.
+- **what can be done** opens the same choices as before the first torrent. Opening them counts as an answer, whether you choose one or not.
 - **not now** puts it away until the next time.
 - **don't remind me** ends it. To undo that, press **remind me about a VPN or proxy** on the **network** tab.
 
@@ -293,7 +293,7 @@ Mote can miss a VPN, for example one that runs in your router. On Android it can
 
 ### Torrents only through a VPN
 
-On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it; no released bridge can yet.
+On the **network** tab under **torrent traffic**. It is there only beside a bridge that can do it: on Windows, from bridge 0.11 on. On macOS and Linux it is not there yet.
 
 - **only use torrents through my VPN**: connect your VPN in its own program, then turn this on. With one VPN connected Mote holds to it at once. With several, or when what is connected does not look like a VPN, it asks which connection you mean. Of some connections Mote cannot tell whether they are a VPN, such as the VPNs built into Windows; it says so and never takes one by itself.
 - Torrents and plugin requests then connect only through that connection. When it is off they stop, and go on by themselves when it is back. What is on your disk still plays.
@@ -313,12 +313,13 @@ Also under **torrent traffic**, and only beside a bridge that can do it. A VPN o
 - **set a proxy** takes the address and port of a SOCKS5 proxy, and a name and password if it wants a login. Where your provider gives a numeric address, use that: the name of a proxy is looked up over your normal connection.
 - **use it** tries the proxy first, which can take 45 seconds. It is used only if it answers, takes the login, and is not caught opening https connections. Closing the form does not end the try; the page says how it ended. **only test it** does the same and changes nothing.
 - For the check the bridge connects to `mote.watch` and `one.one.one.one` through the proxy. "Not caught tampering" is all that says: whoever runs the proxy still sees what passes, and SOCKS5 does not encrypt.
+- The bridge also tries whether the proxy leads to Mote's own trackers. If it says **Mote's own trackers can't be reached through this proxy**, the proxy lets the web through but not those trackers. Peers often use ports like theirs, so few torrents or none will start. You may still use it: plugin requests go through it. A torrent with trackers of its own on the web's ports may find peers. Once a peer came through the proxy, the page stops saying so. If the proxy connected Mote to nothing it tried, the page says that instead. The bridge's log has the proxy's answer for each address.
 - If a later check fails, torrents stop. **check again** asks once more; **choose another** and **turn off** are beside it. The cause may also be a network or a program on the way.
 - The bridge keeps the login and never gives it back. The page forgets the password as soon as it is sent, so type it again to try again or to change the proxy. After **turn off** the bridge no longer keeps the login.
 - With a proxy Mote finds peers through fewer ways, so fewer torrents start: a SOCKS5 proxy as Mote uses it carries no UDP, so there is no DHT, no `udp:` tracker, no local discovery, no incoming connection and no stream health.
 - When the proxy is off or refuses the login, torrents and plugin requests stop until it is back. They never go beside it. It can read and change what plain `http` trackers are asked and answer.
 - Updates, the public tracker list, your other Motes and devices at home do not use it.
-- It has been run only in tests so far, never with a real proxy.
+- It was tried with two real proxies so far. Through one, a torrent was loaded, but too slowly to play. The other was accepted, but none of Mote's own trackers was reached through it, and the torrent got no peers. The likely cause is that it does not let their ports through; that is not proven.
 
 Only a browser on the bridge's own computer can change either. Another device sees how it stands.
 
@@ -332,7 +333,7 @@ Only a browser on the bridge's own computer can change either. Another device se
 
 ### Holding to a VPN
 
-From bridge 0.11 (not released yet, and switched off until it was tried with a real VPN) the bridge can hold everything it sends for torrents and plugins to one connection, on Windows, macOS and Linux. When that VPN is not there, or the computer sends past it, all of it stops. It opens again a few seconds after the VPN is back; a tracker may be asked again only after a minute. It stays set after a restart and an update. Turning it on or off, or choosing another VPN, starts the bridge again by itself.
+From bridge 0.11 the bridge can hold everything it sends for torrents and plugins to one connection, on Windows. On macOS and Linux it is built but switched off, until it was tried there with a real VPN; what is said of them below is how it is meant to work. When that VPN is not there, or the computer sends past it, all of it stops. It opens again a few seconds after the VPN is back; a tracker may be asked again only after a minute. It stays set after a restart and an update. Turning it on or off, or choosing another VPN, starts the bridge again by itself.
 
 What to know:
 
@@ -346,7 +347,15 @@ What to know:
 - It is not on Android, where the system has its own setting ("block connections without VPN"), and not on a Linux older than 5.7.
 - Updates, the public tracker list, your other Motes and devices at home go on over your normal connection.
 
-It has been run only in tests, with adapters made for them: never with a real VPN program.
+It has been run by hand with one VPN program, on one computer: a commercial one, over OpenVPN, on Windows 11, with that program's own always-on kill switch off. A film loaded through the VPN. When the VPN was turned off in the middle, loading stopped and what was there played on. When it was back, loading went on by itself after some seconds. A bridge started again without the VPN stayed stopped, and went on by itself once the VPN was connected; one started again with the VPN on went on loading through it. When the computer slept and woke up, everything was stopped until the VPN was back, and then went on by itself.
+
+Never run:
+
+- loading over WireGuard (while the VPN program was switched to it, the bridge, which held to the OpenVPN connection, stayed stopped), and any other VPN program;
+- a VPN program that sends Mote past its tunnel;
+- macOS and Linux, except in tests with adapters made for them.
+
+The computer's network card was recorded twice on that evening, for an hour and for 23 minutes, in which the VPN went off several times, once while a film was loading, and the computer slept once. No packet of the bridge was found on it but its fetch of the public tracker list, which goes over the normal connection on purpose, and in the first hour, the one looked through for them, no name of a tracker from that list. That is what one evening showed, not a proof that none can get out.
 
 ### Sending and incoming
 

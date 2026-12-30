@@ -6,7 +6,7 @@ import { appearing, firstWord, isNamed } from './networks.js'
 import { fmtBytes, fmtTime, plural } from './format.js'
 import { NETSET_TEXT } from './netsettings.js'
 
-export const SEARCH_LIMITS = { rows: 10000, albums: 12, songs: 20, copies: 10, more: 30, query: 200, wait: 5000, page: 200, regroup: 700, idle: 500, silent: 10000 }
+export const SEARCH_LIMITS = { rows: 10000, albums: 12, songs: 20, copies: 10, more: 30, query: 200, wait: 5000, page: 200, regroup: 700, idle: 500, silent: 10000, connect: 60000 }
 
 export const FIND_TEXT = {
   head: 'from networks',
@@ -38,6 +38,8 @@ export const FIND_TEXT = {
   from: (name, kinds, persons) => `from ${name}${persons ? ` · people who share ${kinds} from their own computers` : ''}`,
   made: (name, address) => `Mote asks there as ${name}. They see that name, ${address} and what you search.`,
   lateWord: 'not yet',
+  notConnectedWord: 'not connected',
+  notConnected: name => `${name} did not connect, so nothing was searched there. Search again.`,
   late: 'Mote is still finding its way out.'
 }
 const T = FIND_TEXT
@@ -90,6 +92,7 @@ function searchLine (n, e, stopped) {
   }
   if (e?.status === 409 && ['connecting', 'stopped', 'signed-out', 'refused', 'off'].includes(word)) return stateLine(n, word, stopped)
   if (word === 'not-this-computer' || (e?.status === 409 && word === 'no-search')) return { word: '', text: NETSET_TEXT.searchThere }
+  if (e?.status === 409 && word === 'unchecked') return { word: FIND_TEXT.notConnectedWord, text: FIND_TEXT.notConnected(n.name) }
   if (word === 'no-driver') return { word: 'not answering', text: NETSET_TEXT.noDriver }
   if (word === 'no-search') return { word: '', text: `${n.name} cannot be searched.` }
   return { word: 'not answering', text: `${n.name} does not answer.` }
@@ -188,8 +191,11 @@ export function createNetSearch (deps) {
   function held (R, n, e) {
     const why = e?.status === 409 && n.facts.makesName ? e.message : null
     if ((why !== 'choose' && why !== 'connecting') || retried === R.q) return false
-    pending = { q: R.q, how: R.how, held: why }
+    const mine = pending = { q: R.q, how: R.how, held: why, id: n.id, run: R, seen: state(n.id)?.state === 'connecting' }
+    R.held = true
     if (why === 'choose') deps.choose()
+    // a sign-in can end without `ready`, and the end of it can be missed: then this gives up, unless it still signs in
+    else deps.timers.setTimeout(() => { if (pending === mine && state(mine.id)?.state !== 'connecting') giveUp() }, SEARCH_LIMITS.connect)
     return true
   }
   async function one (R, n) {
@@ -246,6 +252,14 @@ export function createNetSearch (deps) {
     if (!known) return learn()
     attempt()
   }
+  /** The sign-in that the words waited for ended without one: said, and the press is there again. Nothing is sent by itself. */
+  function giveUp () {
+    const { id, run: R } = pending
+    pending = null
+    const n = nets().find(x => x.id === id)
+    if (n) R.lines.push({ id, word: T.notConnectedWord, text: T.notConnected(n.name) })
+    deps.changed()
+  }
   function attempt () {
     if (!pending || !known) return
     const def = nets().filter(n => n.facts.makesName)
@@ -253,7 +267,13 @@ export function createNetSearch (deps) {
     const { q, how, held: why } = pending
     // after the choice, or once it is signed in: sent once more, never a second time
     if (why) {
-      if (why === 'choose' ? deps.waiting?.() === 'choose' || !def.some(open) : !def.some(n => n.state === 'ready')) return
+      if (why === 'connecting' && !def.some(n => n.state === 'ready')) {
+        // it need not become ready: back to `first-use` (or anything else) ends the wait
+        if (def.some(n => n.state === 'connecting')) pending.seen = true
+        else if (pending.seen) giveUp()
+        return
+      }
+      if (why === 'choose' && (deps.waiting?.() === 'choose' || !def.some(open))) return
       pending = null; retried = q; run = null
     }
     search(q, { how })
@@ -271,12 +291,12 @@ export function createNetSearch (deps) {
     deps.timers.setTimeout(() => { if (pending?.asked !== mine.q) return; pending = null; late = mine.q; deps.changed() }, SEARCH_LIMITS.wait)
   }
 
-  /** The press: nothing is asked without it. card: from a content link's card, which makes no name anywhere. */
-  function search (text, { card = false, how = card ? null : 'pressed' } = {}) {
+  /** The press: nothing is asked without it. */
+  function search (text, { how = 'pressed' } = {}) {
     const q = words(text)
-    const ready = nets().filter(n => (card && n.facts.makesName ? n.state === 'ready' : open(n)) && !elsewhere(n))
+    const ready = nets().filter(n => open(n) && !elsewhere(n))
     if (!q) return
-    if (!ready.length) return card ? undefined : wait(q, how)
+    if (!ready.length) return wait(q, how)
     pending = null; late = null
     if (run?.q === q && run.open.size) return
     stop()
@@ -368,16 +388,9 @@ export function createNetSearch (deps) {
     const persons = all.some(n => n.facts.sources === 'persons' && R.rows.has(n.id))
     if (!albums.length && !songs.length) {
       if (listening) lines.push({ word: '', text: T.asking })
-      else if (!R.lines.length && R.groups) lines.push({ word: 'none found', text: `No network has “${q}” now.${persons ? ' People come and go.' : ''}` })
+      else if (!R.lines.length && !R.held && R.groups) lines.push({ word: 'none found', text: `No network has “${q}” now.${persons ? ' People come and go.' : ''}` })
     } else out.foot = [persons ? T.persons : '', all.some(n => n.facts.checks && R.rows.has(n.id)) ? T.checks : ''].filter(Boolean).join(' ')
     return out
-  }
-
-  /** For a content link's card: whether a plugin declares a network, and which can be searched. nets null: not heard yet. */
-  function who () {
-    if (!declared()) return { declared: false, nets: [] }
-    if (!known) { learn(); return { declared: true, nets: null, silent: silent != null } }
-    return { declared: true, nets: nets().filter(n => !n.facts.makesName || n.state === 'ready').map(n => ({ name: n.name, state: n.state, kinds: n.facts.kinds || [] })) }
   }
 
   // the group of a number: where the copy picked by hand is now, else the same group, else where the copies it had went. Rows that
@@ -477,5 +490,5 @@ export function createNetSearch (deps) {
 
   /** A network's name for a row of "fetching now": only while there is more than one to tell apart. */
   const label = id => { if (!known) learn(); return several() ? netName(id) : '' }
-  return { model, who, page, search, want, poke: attempt, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
+  return { model, page, search, want, poke: attempt, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
 }

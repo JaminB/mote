@@ -41,7 +41,7 @@ async function world ({ says = () => ({ is: 'no-answer' }), gate = { can: { test
     test: async b => { w.calls.push(b); if (w.slow) await new Promise(resolve => { setTimeout(resolve, w.slow) }); return { results: b.list.map(a => w.says(b.step, a.host, a.port)) } },
     sheet: m => { w.asked.push(m); return { answer: Promise.resolve(answer), close () {} } }
   })
-  const r = await runPlugin(readPluginDir(DIR), { deps, level: 11 })
+  const r = await runPlugin(readPluginDir(DIR), { deps })
   w.text = async (path = '') => JSON.stringify(await r.call('view', { tab: 'find', path }))
   w.press = async (event, value) => { await r.call('event', { tab: 'find', path: '', event, value }); await turn() }
   w.close = () => r.close()

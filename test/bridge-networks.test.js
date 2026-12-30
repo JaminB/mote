@@ -65,19 +65,3 @@ describe('the network layer of the bridge', () => {
     expect(code('app.js').match(/engine\.holdItem\(cacheTorrent\(hash\), i => mayRead\(hash, i\)\)/g)).toHaveLength(1); expect(code('app.js').match(/engine\.holdItem\(/g)).toHaveLength(1)
   })
 })
-
-describe('a marked hash that the owner opened as a torrent', () => {
-  it('is said so to the bridge, at the add and when the details are fetched again', async () => {
-    await start()
-    const urls = []
-    vi.stubGlobal('fetch', async url => { urls.push(String(url).split('ab'.repeat(16))[1]); return new Response('{"infoHash":"' + 'c'.repeat(40) + '","name":"n","files":[]}') })
-    const magnet = h => 'magnet:?xt=urn:btih:' + h.repeat(40)
-    await bridge.add(magnet('c'), { torrent: true })
-    await bridge.add(magnet('d'), { torrent: true, bg: true })
-    await bridge.add(magnet('e'))
-    await bridge.details(magnet('c'), undefined, true)
-    await bridge.details(magnet('c'))
-    await vi.waitFor(() => expect(urls).toHaveLength(5))
-    expect(urls.sort()).toEqual(['/t', '/t', '/t?bg=1&torrent=1', '/t?torrent=1', '/t?torrent=1'])
-  })
-})

@@ -216,7 +216,7 @@ const declaring = plugins => plugins.filter(p => p.rec.enabled && p.state !== 'r
  * the words of the plugin whose id sorts first, and `said` says that they are a plugin's: drawn in quotation marks (quoted).
  * -> [{ id, name, said, about, plugins: [ids], facts, state }]
  */
-export function appearing (plugins, { drivers = [], states = [] } = {}) {
+export function appearing (plugins, { drivers = [], states = [], offered = true } = {}) {
   const out = new Map()
   const facts = id => drivers.find(d => d.id === id) || null
   const state = id => (facts(id) && states.find(s => s.id === id)?.state) || 'unavailable'
@@ -227,7 +227,7 @@ export function appearing (plugins, { drivers = [], states = [] } = {}) {
     }
   }
   // without a plugin a row needs the bridge's facts; sharing is said even without them
-  const kept = s => s.shares || (!!(s.account || s.on) && !!facts(s.id))
+  const kept = s => s.shares || (offered && !!(s.account || s.on) && !!facts(s.id))
   for (const s of states) if (!out.has(s.id) && kept(s)) out.set(s.id, { id: s.id, name: facts(s.id)?.name || s.id, said: false, about: null, plugins: [], facts: facts(s.id), state: s.state })
   return [...out.values()]
 }

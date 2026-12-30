@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 9, but for `networks` and `proxy` (below), which come with levels 10 and 11 and are not offered yet; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 11, but for `networks` (below, level 10), which is not offered yet; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -129,7 +129,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
 | `networks` | which networks beside torrents the plugin brings or uses, at most 4 ([Networks](#networks)). Needs the `networks` permission and `"api": 10`: not offered yet |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 9: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages, level 7 `show` of SOURCES.md, level 8 `visuals`, level 9 more than 4 of them; level 10, not offered yet, will add `networks`). An older page refuses a plugin that asks for more |
+| `api` | optional: the lowest API level it needs (this page is level 11: level 2 added `player.subtitles` and actions on the player, level 3 `health`, level 4 `secret` settings, level 5 what SOURCES.md says of `items`, `about`, `reuse`, `onPress` and `bridge`, and `health` without code, level 6 actions on film and show pages, level 7 `show` of SOURCES.md, level 8 `visuals`, level 9 more than 4 of them, level 10 `networks`, not offered yet, level 11 `proxy`). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -154,7 +154,7 @@ The install dialog shows each requested permission in these words.
 | `media` | Sort library items into a new kind, which then moves out of its usual section. |
 | `visuals` | Add pictures to the music player, drawn by Mote from shapes it describes. The pictures tell it nothing about what you play. Needs `"api": 8` |
 | `networks` | Use the networks listed below through your bridge, with the account you signed in to there. It never sees your login, your address, or who the other people are. Needs `"api": 10`: not offered yet |
-| `proxy` | Have your bridge try free proxies at addresses it names, which shows them your address and can tell them what the plugin knows, and suggest one. None is used before you agree. Needs `ui` and `"api": 11`: not offered yet ([Proxies](#proxies)) |
+| `proxy` | Have your bridge try free proxies at addresses it names, which shows them your address and can tell them what the plugin knows, and suggest one. None is used before you agree. Needs `ui` and `"api": 11` ([Proxies](#proxies)) |
 
 Parsing HTML and XML (`mote.parse`) needs no permission.
 
@@ -170,8 +170,8 @@ installed one. Nothing is ever installed or updated automatically.
 ## Networks
 
 A **network** is a way to get files that is not a torrent. The bridge has to speak it: a plugin names networks, it cannot
-bring the code for one. **`networks` comes with API level 10 and is not offered yet:** no released bridge speaks a network, and a plugin that
-names one is refused as needing a newer Mote. The page has the calls, and they are tested against a stand-in for the bridge only.
+bring the code for one. **`networks` belongs to API level 10 and is not offered yet,** though this page's level is higher: no released bridge speaks a
+network, and a plugin that names one is refused as needing a newer Mote (`NETWORKS_OFFERED` in `js/plugin-manifest.js`). The page has the calls, and they are tested against a stand-in for the bridge only.
 
 ```json
 "api": 10,
@@ -241,8 +241,8 @@ again after that time while the section is on screen, with `round` one higher, a
 ## Proxies
 
 A plugin with `proxy` can look for free SOCKS5 proxies for the user. It reads the lists itself (`net.fetch`); the bridge tries the
-addresses, and only Mote's own dialog puts one to use. **`proxy` comes with API level 11 and is not offered yet.** It works
-with a bridge that can do it, on the bridge's own computer; anywhere else both calls fail with `unavailable`.
+addresses, and only Mote's own dialog puts one to use. **`proxy` needs API level 11.** It works
+with a bridge that can do it (0.11), on the bridge's own computer; anywhere else both calls fail with `unavailable`.
 
 `proxy.test(step, [{ host, port }, …])` tries one step at each address and answers in the order of the list. `host` is an IPv4
 address in numbers, never a name, and `port` 1024 or above. The first call after the page was loaded, or the plugin started, needs a
@@ -351,7 +351,7 @@ The host API, on the global `mote` (every call returns a promise):
 | `storage.get/set/delete/keys/usage` | `storage` |
 | `ui.toast(text)`, `ui.refresh()`, `ui.navigate(path)` | `ui` |
 | `networks.list`, `search`, `results`, `close`, `browse`, `fetch`, `transfers`, `cancel` | `networks`; level 10, not offered yet ([The calls](#the-calls)) |
-| `proxy.test(step, list)`, `proxy.propose({ host, port })` | `proxy`; level 11, not offered yet ([Proxies](#proxies)) |
+| `proxy.test(step, list)`, `proxy.propose({ host, port })` | `proxy`; level 11 ([Proxies](#proxies)) |
 | `settings.get()` | none |
 | `on(name, fn)`: `library`, `player`, `route`, `settings`, `networks` | the read permission of that area |
 
@@ -544,7 +544,7 @@ Reference plugins:
   practice they play through the bridge, and only while somebody shares them. `health` tells how many share an open
   movie; the public trackers know nothing of torrents with trackers of their own, so of the others nothing is said.
 * `plugins/proxy-finder` (**Proxy Finder**): free SOCKS5 proxies from public lists, tried by the bridge at a press. How it chooses stands in one file,
-  `method.json`, that the code follows and its own page shows. Not in `mote-plugins.json` yet: it needs API level 11.
+  `method.json`, that the code follows and its own page shows.
 * `plugins/music-visualizer` (**Music Visualizer**): twelve music visualizations for the playing view, with **no code**. Its first id,
   `io.github.jaminb.visuals-example`, is retired as the one below.
 

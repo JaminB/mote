@@ -360,9 +360,16 @@ async fn the_whole_way_over_the_routes() {
     let part = format!("bytes={far}-");
     let r = b.range("GET", &path, "", Some(&part)).await;
     assert_eq!((r.code, r.body == want[far..]), (206, true));
-    assert_eq!(servers.reads(), [far as u64], "only what was asked for");
+    assert_eq!(servers.reads()[0], far as u64, "first what was asked for");
+    // for 30 s after a play the rest is fetched too, from the first gap on, and nothing twice
+    let start = 1 << 20;
+    until("the start", || {
+        b.app.net.item_json(&h).unwrap()["files"][0]["have"] == start + 1000
+    })
+    .await;
+    assert_eq!(servers.reads(), [far as u64, 0]);
     let v = b.ask("GET", &format!("{path}/have"), "").await.json();
-    assert_eq!(v["ranges"], json!([[far, SIZE]]));
+    assert_eq!(v["ranges"], json!([[0, start], [far, SIZE]]));
 
     servers.most.send_replace(usize::MAX);
     let keep = r#"{"mode":"keep"}"#;

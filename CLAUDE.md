@@ -33,7 +33,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
-   wiped on removal), added plugin repositories, the disk-copy bookkeeping and the networks left on at a bridge that did not answer (ids, under the sum of its token), and, in the store `books`, what was looked up
+   wiped on removal), added plugin repositories, the disk-copy bookkeeping and the networks whose last plugin left while the bridge did not answer (ids, under the sum of its token), and, in the store `books`, what was looked up
    about each audiobook (`bookinfo.js`: summary, author, dates, a small cover, the pick it answers; checked again when read, never
    synced or exported), and, in the store `info`, what was looked up about each film, show and album (`mediainfo.js`:
    summary, genre, year, a small picture or the checked address of a Cinemeta poster (exactly
@@ -391,11 +391,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    a view tree checked by `plugin-view.js` and drawn with Mote's own components, text as text. Every
    package passes `plugin-zip.js` / `plugin-package.js` / `plugin-manifest.js` before it is stored,
    whatever its source (zip, repository, bridge disk), and nothing is installed or updated without the
-   consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10, which `API_LEVEL` does not offer yet; it goes to 10 with the first released bridge that has the layer, that one number and the docs).
+   consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10, refused while `NETWORKS_OFFERED` in `plugin-manifest.js` is false, whatever `API_LEVEL` is; it goes to true with the first released bridge that has a driver, that one word and the docs; test/no-networks-yet.test.js).
    What a plugin does on a network goes through `plugin-networks.js` alone: each call for a declared network and use, a search
    only with typed words or after a press and then shown, a fetch only after Mote's own sheet. A plugin gets handles and cut
    paths (`forPlugin`, a list of allowed keys), never a user name, an address, the bridge's words or whether the name is a kept one.
-   Free proxies go through `plugin-proxy.js` alone (permission `proxy`, API level 11, offered with the first released bridge that has `can.test`): a test only on the bridge's own computer and the
+   Free proxies go through `plugin-proxy.js` alone (permission `proxy`, API level 11, with a bridge that has `can.test`, 0.11): a test only on the bridge's own computer and the
    first after a start only after a press, a proxy put to use only by a press in Mote's own dialog, stored as `plugin:<id>`. The plugin gets words and numbers about the addresses it named, never which proxy is in use or why none can be tried. Network access goes only to
    declared https hosts (`plugin-net.js`), without credentials or referrer; through the bridge only via
    `/fetch` with the plugin's declared `hosts` (checked on every redirect), which refuses private addresses.
@@ -498,8 +498,7 @@ sw.js           the one service worker: importScripts WebTorrent's sw.min.js (st
 js/swpolicy.js  the worker's decisions: which requests it handles, cache or network, what to store (tested;
                 a classic script and an ES module at once, see its header)
 js/pwa.js       installed app: install offer, update notice, launch entries (tested)
-js/codec.js     magnet parsing + share-link codec, and the content link: a magnet whose hash carries a mark (test/mark-vectors.json), what a magnet coming in is (tested)
-js/linkcard.js  the card of a content link, which hashes are held back until a press, the link of a song or an album from a network (tested; a test reads app.js for every way a magnet comes in)
+js/codec.js     magnet parsing + share-link codec            (tested)
 js/infer.js     media metadata from file paths                (tested)
 js/books.js     audiobooks: which audio is a book, author/series from names, one timeline over all
                 its files, chapters, progress, why a book may be filed wrongly (UNSURE) (tested)
@@ -712,7 +711,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 addresses a plugin found? what may be tried, how long each is left alone, the words; tested), sample_*.rs (the look itself, per system: the adapters,
                 which way a socket connected to `PROBES` would leave, and being told of a change; it sends nothing), tie.rs (a socket tied to an
                 adapter; tested on loopback), proxied.rs (the watch over the proxy: greetings, pauses, tampering checks; trying one out
-                before it is stored; tested against `testkit` in paused time), bound.rs (the watch over the chosen VPN, and the gate's own sockets tied to it), dns.rs (names under a
+                before it is stored; tested against `testkit` in paused time), reach.rs (where the proxy leads: a CONNECT to
+                the built-in trackers, the proxy's answers in words, one log line per change; a round is dropped and its answers are forgotten when the proxy is no longer open at that address; tested), bound.rs (the watch over the chosen VPN, and the gate's own sockets tied to it), dns.rs (names under a
                 VPN hold, asked through it and never of the system; tested)
                 net/ networks beside BitTorrent (#293), the feature `networks`: layer.rs does the work for all of them (sign-in, searches,
                 lists, items, the one place that fetches their files, waiting reads), api.rs the routes and where the rest of the bridge asks
@@ -844,7 +844,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `peersicon`, `gate`, `protect`, `motemark`, `linkcard`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `connect`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `playlists`, `playlist-store`, `late`, `listview`, `adding`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `playorder`, `queue`, `rowmenu`, `comeback`, `docksong`, `layers`, `playing`, `fades`, `fader`, `decks`, `spectrum`, `palette`, `soundtap`, `visuals`, `imagesize`, `fullcover`, `platform`, `onboard`, `front`, `stages`, `swarm`, `peersicon`, `gate`, `protect`, `motemark`, `handles`, `cache`, `disk`, `health`, `remotes`, `sources`, `nearby`, `connect`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -1003,20 +1003,23 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
 
-* **Held to a VPN** (`egress/bound.rs`, `dns.rs`, `gate.rs`): never run with a real VPN, and switched off on each system until it was tried there (`HOLD_WINDOWS`, `HOLD_LINUX`, `HOLD_MACOS`). Run in tests, and on a Linux
-  runner with an adapter where nobody answers, so open TCP connections at a drop were not. What cannot be closed: another program can turn a tied connection
+* **Held to a VPN** (`egress/bound.rs`, `dns.rs`, `gate.rs`): on for Windows only (`HOLD_WINDOWS`); `HOLD_LINUX` and `HOLD_MACOS` stay off until it was tried there with a real VPN. Tried by hand on 2026-12-29 on
+  one Windows 11 computer with one commercial VPN over OpenVPN, its own kill switch off: a drop while a film was loading, going on by itself, a start without the VPN, sleep. The recorded network card showed nothing of the bridge but its fetch of the public tracker list (`tracklist.rs`,
+  which goes the normal way). Never run: loading over WireGuard, any other VPN program, split tunnelling. The rest in tests, and on a Linux
+  runner with an adapter where nobody answers. What cannot be closed: another program can turn a tied connection
   round (split tunnelling by program). That is seen only once the connection, or a plugin's request, has gone out; then the gate stays closed until the VPN was gone and is back,
   the owner goes on or chooses it again, or the bridge starts anew; from the second time in a run on only the owner or a new start opens it. A plugin's request is
   compared only when an answer came, the engine's requests to `http` trackers never. What is a VPN is a guess: PPP, phone cards, and Ethernet or Wi-Fi adapters that
   Windows does not call hardware and whose description names no tunnel are "cannot tell".
-* **Torrents through a SOCKS5 proxy** (`egress/proxied.rs`, `gate.rs`): run in tests only, against the fake proxy of `socks.rs` on
-  127.0.0.1, with the engine and the real HTTP client; never against a real proxy, and whether the five built-in `http` trackers answer was not
-  tried. The page's form was not run against a bridge with a real proxy either. What cannot be closed: a proxy on this computer or in the home network looks names up from there,
+* **Torrents through a SOCKS5 proxy** (`egress/proxied.rs`, `gate.rs`): run in tests against the fake proxy of `socks.rs` on
+  127.0.0.1, with the engine and the real HTTP client, and with two real ones (2026-12-29). Through one, without a login, trackers and peers were reached and a torrent was loaded, at about 0.1 MB/s, too slow to play. The other was accepted, but did
+  not connect to any of the five built-in `http` trackers (ports 1337 and 6969), so no peer was ever tried. That it refuses the ports is likely, not proven; since then `reach.rs` says what a proxy answers, and no real proxy was run with it.
+  `reach` speaks for the built-in trackers only: a torrent's own trackers and peers can fare otherwise. What cannot be closed: a proxy on this computer or in the home network looks names up from there,
   so a torrent's tracker or a plugin's request with a name that looks public (or a redirect) and leads to a home address reaches it, which a direct run refuses; librqbit's
   tracker client follows redirects unchecked. A proxy that lets the two sites of the check alone, or answers them with silence, is not
   caught. Whoever answers for the proxy's name can move it, and gets the login in clear text. An index lost during a proxied run loses the torrents' own `udp:` trackers.
-* **The search for free proxies** (`egress/finder.rs`): run in tests only, against fake proxies on 127.0.0.1, never against a real one. Whether `mote.watch` and `one.one.one.one` answer
-  through free proxies was not measured. That a proxy passed twice says nothing about what it does later or writes down.
+* **The search for free proxies** (`egress/finder.rs`): run in tests against fake proxies on 127.0.0.1, and by hand once (2026-12-29, Windows): the plugin listed more than ten, and a film loaded through one of them, too slowly to play.
+  How often `mote.watch` and `one.one.one.one` answer through free proxies was not measured. That a proxy passed twice says nothing about what it does later or writes down.
 * **The bridge's link in a paired browser** (`pairlink.js`): what it decides is tested; that `app.js` asks, saves and connects by it was looked at in
   headless Chrome and Edge with two stand-in bridges, by hand, never with two real ones.
 * **Networks in the settings and what I share** (`netsettings.js`, `sharing.js`): decisions are tested; the rows, the sign-in, the account, the mark and the list were looked at in headless Chrome at 1280 and 390 px with a stand-in bridge (`test/network-bridge.js`) only,

@@ -37,8 +37,8 @@ export function readNets (answer) {
   }))
 }
 /** The networks that appear (networks.js), each with what the bridge says of it now (`now`, null: nothing). states: readNets() or null. */
-export function netsOf (plugins, { drivers = [], states = null } = {}) {
-  return appearing(plugins, { drivers, states: states || [] }).map(n => ({ ...n, now: states?.find(s => s.id === n.id) || null }))
+export function netsOf (plugins, { drivers = [], states = null, offered } = {}) {
+  return appearing(plugins, { drivers, states: states || [], offered }).map(n => ({ ...n, now: states?.find(s => s.id === n.id) || null }))
 }
 
 /* ---- words ---- */
