@@ -517,7 +517,7 @@ js/netsettings.js  networks in the settings: a row for each that appears (`netRo
                 it from the account before), the bridge's refusals in words and what leads on from each, the account's sheet, the one mark in the header. app.js draws it (`NS`, `netSection`, `netSignIn`, `netAccount`). A password is in the field, the
                 request's body and the element that shows it, and nowhere else (tested)
 js/sharing.js   what I share: the names the bridge is told of the library's music (`namesOf`, `nameCalls`), the list by artist and album with the reason
-                beside each (`shareList`), the calls for leaving out and sharing again (`callsFor`, `backCalls`), how it stands (`headOf`). app.js draws it (`SH`, `shareView`) (tested)
+                beside each (`shareList`), the calls for leaving out and sharing again (`callsFor`, `backTries`), how it stands (`headOf`). app.js draws it (`SH`, `shareView`) (tested)
 js/copies.js    the rows of a network search as albums and songs: which copy is which person's, its quality from the file's own facts, the order
                 they are picked in, the words for why (pure) (tested)
 js/netsearch.js  the owner's search over the networks: asked only at a press, stop, the words of each state, the page of a find, the

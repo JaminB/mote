@@ -43,7 +43,7 @@ function page ({ artist = 'Example Artist' } = {}) {
   Object.assign(s, new Function(...Object.keys(deps), SOURCE + '\nreturn { SH, sharingNow, shareView, tellNames }')(...Object.values(deps)))
   s.draw = () => make('div', {}, s.shareView())
   s.rename = artist => { cat = build([entry([artist + '/One Example (2001)/01 - A.mp3', artist + '/Two Example (2002)/01 - B.mp3'], { h: A, n: 'x' })]); s.changed() }
-  s.press = async words => { s.draw().querySelectorAll('button').find(x => x.textContent === words).dispatch('click', {}); await tick() }
+  s.press = async (words, n = 0) => { s.draw().querySelectorAll('button').filter(x => x.textContent === words)[n].dispatch('click', {}); s.atOnce = s.draw().textContent; await tick() }
   return s
 }
 
@@ -64,6 +64,16 @@ describe('what I share, pressed', () => {
     s.networks.shared = shared; await s.press(T.retry); text = s.draw().textContent
     expect(text).not.toContain(T.failedOld); expect(text).toContain('Not shared: you left it out.')
   })
+  it('one album of an artist who is left out comes back alone, and the page says what else does', async () => {
+    const s = page(); await s.tellNames(); s.draw(); await tick(); await s.press(T.leave); s.toasts.length = 0
+    await s.press(T.again, 1); expect(s.b.shared.map(r => r.state)).toEqual(['shared', 'left']); expect(s.toasts).toEqual([[T.artistBack(['Example Artist']), undefined]])
+  })
+  it('the other songs are not whole yet: the bridge refuses once more, and then they stay out', async () => {
+    const s = page(); await s.tellNames(); s.b.shared[1].state = 'part'; s.draw(); await tick(); await s.press(T.leave); s.toasts.length = 0
+    await s.press(T.again, 1)
+    expect(s.toasts).toEqual([[T.artistBack(['Example Artist']), undefined]]); expect(s.b.shared[0].state).toBe('shared')
+    expect(s.b.log.some(x => x.path === `/net/shared/${A}/1` && x.body.share === false)).toBe(true)
+  })
   it('a name that was just corrected is told before its artist is left out', async () => {
     const s = page({ artist: 'Exmple Artist' }); await s.tellNames(); s.draw(); await tick()
     s.rename('Example Artist'); await s.press(T.leave)
@@ -75,8 +85,8 @@ describe('what I share, pressed', () => {
     for (const names of [() => new Promise(() => {}), async () => { throw new Error('x') }]) {
       const s = page(); s.draw(); await tick(); s.networks.names = names
       s.b.shared.push(row(B, 0))
-      await s.press(T.leave); await vi.advanceTimersByTimeAsync(5000); await tick()
-      expect(s.b.shared.map(r => r.state)).toEqual(['left', 'left', 'shared']); expect(s.toasts).toEqual([[T.artistOutHere(2, 'Example Artist'), 'bad']])
+      await s.press(T.leave); expect(s.atOnce.split(T.leaving)).toHaveLength(2); await vi.advanceTimersByTimeAsync(5000); await tick()
+      expect(s.draw().textContent).not.toContain(T.leaving); expect(s.b.shared.map(r => r.state)).toEqual(['left', 'left', 'shared']); expect(s.toasts).toEqual([[T.artistOutHere(2, 'Example Artist'), 'bad']])
     }
   })
 })

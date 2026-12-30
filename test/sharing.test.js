@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
-import { SHARING_TEXT as T, namesOf, nameCalls, shareList, whyLine, pressOf, thingsOf, callsFor, sharers, headOf, placesOf, shareError, tookOf, backCalls, vouchOf, vouchCalls } from '../js/sharing.js'
+import { SHARING_TEXT as T, namesOf, nameCalls, shareList, whyLine, pressOf, thingsOf, callsFor, sharers, headOf, placesOf, shareError, tookOf, backTries, vouchOf, vouchCalls } from '../js/sharing.js'
 import { NETSET_TEXT, netsOf, readNets } from '../js/netsettings.js'
 import { entry } from './fixtures.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
@@ -136,24 +136,33 @@ describe('the list', () => {
     expect(b.shared.map(r => r.state)).toEqual(['left', 'left', 'left'])
     await expect(b.networks.leave([A], true)).rejects.toMatchObject({ message: 'artist-left' })
     const all = b.shared.map(({ h, i }) => ({ h, i }))
-    for (const c of backCalls({ songs: all.slice(0, 2), all, by: ['Example Artist'] }, b.shared)) await (c.artist ? b.networks.leaveArtist(c.artist, c.share) : b.networks.leave(c.at, c.share))
+    for (const c of backTries({ songs: all.slice(0, 2), all, by: ['Example Artist'] }, b.shared)[0]) await (c.artist ? b.networks.leaveArtist(c.artist, c.share) : b.networks.leave(c.at, c.share))
     expect(b.shared.map(r => r.state)).toEqual(['shared', 'shared', 'left'])
   })
   const press = async (b, calls) => { for (const c of calls) await (c.artist ? b.networks.leaveArtist(c.artist, c.share) : b.networks.leave(c.at, c.share)) }
   it('leaving out a singer takes their songs on compilations along, and one of these can come back alone', async () => {
     const x = n => ({ artist: 'Singer ' + n, albumArtist: 'Various Artists', album: 'Many Examples', title: 'Song ' + n, track: n, comp: true })
     const c = build([entry(['Singer 1/Own Example (2001)/01 - A.mp3'], { h: A }), entry(['Many/01.mp3', 'Many/02.mp3'], { h: B, x: { 0: x(1), 1: x(2) } })]); const names = namesOf(c)
-    const b = createNetworkBridge(); await b.networks.names(Object.fromEntries(names)); b.shared = [row(A, 0), row(B, 0), row(B, 1)]
+    const b = createNetworkBridge(); await b.networks.names(Object.fromEntries(names)); b.names[D] = { artist: 'Singer 1', files: {} }; const lost = { ...row(D, 0), artist: 'Singer 1' } // of a torrent that this library does not know
+    b.shared = [row(A, 0), row(B, 0), row(B, 1), lost]
     const states = () => b.shared.map(r => r.state); const heads = () => shareList(c, b.shared).artists; const songs = a => a.albums.flatMap(y => y.songs)
     const one = heads().find(a => a.name === 'Singer 1')
     const calls = callsFor({ songs: songs(one), artists: one.names }, false, b.shared, { names }); expect(calls).toEqual([{ artist: 'Singer 1', share: false }])
-    await press(b, calls); expect(states()).toEqual(['left', 'left', 'shared'])
+    await press(b, calls); expect(states()).toEqual(['left', 'left', 'shared', 'left'])
     // the song on the compilation: it is listed under Various Artists, who is not left out
     const va = heads().find(a => a.name === 'Various Artists'); const what = { songs: [songs(va)[0]], by: va.names, all: songs(va) }
     await expect(press(b, callsFor(what, true, b.shared, { names }))).rejects.toMatchObject({ message: 'artist-left' })
-    const back = backCalls(what, b.shared, names); expect(back).toEqual([{ at: [A], share: false }, { artist: 'Singer 1', share: true }, { at: [B, 0], share: true }])
-    await press(b, back); expect(states()).toEqual(['left', 'shared', 'shared']); expect(T.artistBack(['One', 'Two'])).toMatch(/One.* and .*Two.* is shared again/)
-    await press(b, callsFor({ songs: songs(va), artists: va.names }, false, b.shared, { names })); expect(states()).toEqual(['left', 'left', 'left'])
+    const [back] = backTries(what, b.shared, names); expect(back).toEqual([{ at: [A], share: false }, { at: [D], share: false }, { artist: 'Singer 1', share: true }, { at: [B, 0], share: true }])
+    await press(b, back); expect(states()).toEqual(['left', 'shared', 'shared', 'left']); expect(T.artistBack(['One', 'Two'])).toMatch(/One.* and .*Two.* is shared again/)
+    await press(b, callsFor({ songs: songs(va), artists: va.names }, false, b.shared, { names })); expect(states()).toEqual(['left', 'left', 'left', 'left'])
+  })
+  it('an artist whose other songs are not whole yet is taken for left out only when the bridge says so again', () => {
+    const names = new Map([[A, { artist: 'Various Artists', files: { 0: { artist: 'Singer 1' }, 1: { artist: 'Singer 2' } } }]])
+    const what = { songs: [{ h: A, i: 0 }], by: ['Various Artists'], all: [{ h: A, i: 0 }, { h: A, i: 1 }] }
+    for (const state of ['part', 'asked']) {
+      const tries = backTries(what, [row(A, 0, 'left'), row(A, 1, state)], names)
+      expect(tries).toEqual([[{ artist: 'Singer 1', share: true }, { at: [A, 0], share: true }], [{ at: [A, 1], share: false }, { artist: 'Singer 1', share: true }, { artist: 'Various Artists', share: true }, { at: [A, 0], share: true }]])
+    }
   })
   it('one call for each way an artist is written', async () => {
     const c = build([entry(['Exämple/One (2001)/01 - A.mp3'], { h: A }), entry(['Example/Two (2002)/01 - B.mp3'], { h: B })]); const names = namesOf(c)

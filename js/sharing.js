@@ -30,6 +30,7 @@ export const SHARING_TEXT = {
   asRead: 'the list as others read it',
   never: 'Never a place on your disk.',
   leave: 'leave out',
+  leaving: 'leaving out…',
   again: 'share again',
   songs: 'songs',
   vouch: 'share them too',
@@ -208,21 +209,30 @@ export function callsFor ({ songs, artists = [] }, share, rows, { names = new Ma
   return [...of.map(artist => ({ artist, share })), ...each(share || !sure ? songs : songs.filter(s => !toldOf(names, s).some(a => by.has(same(a)))))]
 }
 /**
- * The calls after the bridge said that whoever these songs are by is left out as a whole. What else is here of them is left out one by one
- * first, so that nothing but what was pressed is shared again. what: { songs, by, all }: by, all: the artist they are listed under, and
- * everything listed there. rows: the bridge's list; whoever has a song that is shared, or could be, is not left out.
+ * What to try after the bridge said that whoever these songs are by is left out as a whole. What else is here of them is left out one by
+ * one first, so that nothing but what was pressed is shared again. what: { songs, by, all }: by, all: the artist they are listed under, and
+ * everything listed there. rows: the bridge's list, which also knows music that this browser's library does not.
+ * Who has a song that is shared, or could be, is not left out. Of whom nothing else says it, as when the other songs are not whole yet,
+ * that is only tried when the bridge refuses again, one artist more each time: theirs are not left out for nothing. -> lists of calls
  */
-export function backCalls ({ songs, by = [], all = [] }, rows, names = new Map()) {
+export function backTries ({ songs, by = [], all = [] }, rows, names = new Map()) {
   const key = s => s.h + ':' + s.i; const mine = new Set(songs.map(key)); const heads = new Set(by.map(same)); const here = new Set(all.map(key))
-  const who = new Map(); for (const a of [...songs.flatMap(s => toldOf(names, s)), ...by]) if (isSomebody(a) && !who.has(same(a))) who.set(same(a), a)
+  const of = r => [...toldOf(names, r), r.artist].filter(isSomebody)
+  const who = new Map(); for (const a of [...rows.filter(r => mine.has(key(r))).flatMap(of), ...songs.flatMap(of), ...by.filter(isSomebody)]) if (!who.has(same(a))) who.set(same(a), a)
   const theirs = new Map([...who.keys()].map(a => [a, []]))
   for (const r of rows) {
-    const told = toldOf(names, r).map(same)
+    if (mine.has(key(r))) continue
+    const told = of(r).map(same)
     for (const [a, list] of theirs) if (told.includes(a) || (heads.has(a) && !told.length && here.has(key(r)))) list.push(r)
   }
-  const out = [...theirs].filter(([, list]) => !list.some(r => r.state === 'shared' || r.state === 'untold'))
-  const rest = new Map(out.flatMap(([, list]) => list).filter(r => !mine.has(key(r))).map(r => [key(r), r]))
-  return [...thingsOf([...rest.values()], rows).map(at => ({ at, share: false })), ...out.map(([a]) => ({ artist: who.get(a), share: true })), ...thingsOf(songs, rows).map(at => ({ at, share: true }))]
+  const may = [...theirs].filter(([, list]) => !list.some(r => r.state === 'shared' || r.state === 'untold'))
+  const sure = ([, list]) => !list.length || list.some(r => r.state === 'left')
+  const first = may.filter(sure); const more = may.filter(x => !sure(x))
+  const calls = out => {
+    const rest = new Map(out.flatMap(([, list]) => list).map(r => [key(r), r]))
+    return [...thingsOf([...rest.values()], rows).map(at => ({ at, share: false })), ...out.map(([a]) => ({ artist: who.get(a), share: true })), ...thingsOf(songs, rows).map(at => ({ at, share: true }))]
+  }
+  return Array.from({ length: more.length + 1 }, (_, n) => calls([...first, ...more.slice(0, n)]))
 }
 /** How many songs a press left out: what the bridge says of the artist, and those that went one by one. done: [{ call, answer }] */
 export function tookOf (done, rows) {
