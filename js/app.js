@@ -120,7 +120,7 @@ import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNamePro
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, gateKey, stillSaid, whyWords } from './gate.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, doneBut, unreached, gateKey, stillSaid, whyWords } from './gate.js'
 import { PROTECT_TEXT, choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, shownLately, atMost, HINT_MS, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
@@ -2585,6 +2585,8 @@ document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closes
 /** What had the focus went with a press: the group has it then, not the page. */
 const gateFocus = () => { if (document.activeElement === document.body && $('#modal').hidden) (document.getElementById('gate-group') || document.querySelector('.nowgate button'))?.focus({ preventScroll: true }) }
 const gateClosed = () => closedNow(gateHere())
+// not for a private torrent, where the page knows: Mote's own trackers are never asked for one
+const noTrackers = hh => [entryAt(hh), HL.cache.get(hh)].some(e => e?.facts?.state === 'private') ? '' : unreached(gateHere())
 const gateRow = k => gateModel(gateHere())?.rows.find(r => r.k === k)
 // stop and go on share a name, so the keyboard stays on the button when one takes the other's place; not `disabled` meanwhile, for the same reason
 const gateButtons = (acts, at) => acts.map((a, i) => {
@@ -2641,7 +2643,7 @@ async function askGate (kind, more, quiet = false) {
   drawGate(); if (!long) gateFocus()
   if (r.text) { if (!quiet) toast(r.text, 'bad') } else if (!['hint', 'never', 'again'].includes(kind)) { // the reminder's answers change nothing of the traffic
     if (gateDone(kind, r.gate) === checkingWords(r.gate)) PT.wait.sayOnce() // the answer says it: a press meanwhile does not say it again
-    toast(gateDone(kind, r.gate)) // of the answer itself: what is shown may still be the one before
+    toast([gateDone(kind, r.gate), doneBut(kind, r.gate)].filter(Boolean).join(' ')) // of the answer itself: what is shown may still be the one before
   }
   return r.text
 }
@@ -5809,6 +5811,7 @@ function factsOf (mine) {
     publicTrackers: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.publicTrackers === true,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
     closed: gateClosed(),
+    unreached: noTrackers(mine.hash),
     pieceWait: sv?.waited || 0,
     health: loaderHealth(mine.hash)
   }
@@ -6806,6 +6809,7 @@ function dockFacts () {
     local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
     closed: gateClosed(),
+    unreached: noTrackers(ref.h),
     ahead: m ? m.ahead : null,
     convert: dc && !o ? { ...dc.fx, want: convWant() } : null
   }
