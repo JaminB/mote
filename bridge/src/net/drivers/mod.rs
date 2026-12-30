@@ -4,3 +4,5 @@
 pub mod example;
 #[cfg(any(test, feature = "test-drivers"))]
 pub mod shelf;
+#[cfg(any(test, feature = "driver-soulseek"))]
+pub mod soulseek;
