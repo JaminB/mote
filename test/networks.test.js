@@ -61,7 +61,7 @@ describe('the sentences', () => {
       persons: { sources: 'servers' }, searches: { seen: SHELF.seen }, address: { seen: SHELF.seen }, listSeen: { listSeen: false }, clearLogin: { clearLogin: false }, clearData: { clearData: false },
       unchecked: { checks: true }, share: { can: [], shares: [] }, foreign: { foreign: false }, rules: { foreign: false }, newName: { firstSignInMakesAccount: false }, newNameTyped: { firstSignInMakesAccount: false },
       password: { clearLogin: false }, noReset: { passwordReset: true }, nameSeen: { seen: SHELF.seen }, addressSeen: { seen: SHELF.seen }, searchesSeen: { seen: SHELF.seen }, sharersFirst: { sharersFirst: false },
-      operatorSees: { seen: { ...EXAMPLE.seen, operator: [] } }, othersSee: { seen: { ...EXAMPLE.seen, others: ['name', 'address', 'searches'] } }, shareNow: { can: [], shares: [] }, unused: { unusedNameDays: null }, wayReads: { clearData: false }, elsewhere: { onePlace: false }, looked: { listSeen: false }, offered: { checks: true }, foundProxy: { clearLogin: false }
+      operatorSees: { seen: { ...EXAMPLE.seen, operator: [] } }, othersSee: { seen: { ...EXAMPLE.seen, others: ['name', 'address', 'searches'] } }, shareNow: { can: [], shares: [] }, unused: { unusedNameDays: null }, wayReads: { clearData: false }, elsewhere: { onePlace: false }, looked: { listSeen: false }, offered: { checks: true }, foundProxy: { clearLogin: false }, proxyReads: { clearLogin: false }
     }
     for (const [id, not] of Object.entries(flip)) { expect(at(EXAMPLE, id), id).toBe(true); expect(at({ ...EXAMPLE, ...not }, id), id).toBe(false) }
     const reverse = { checked: { checks: true }, madeUp: { madeUpNames: 'against' }, shareOpen: { account: 'none' }, more: { more: true }, made: { makesName: true } }
@@ -99,7 +99,7 @@ describe('the sentences', () => {
     expect(sentencesAt('fresh', { ...EXAMPLE, madeUpNames: 'against' })).toHaveLength(1)
     expect(sentencesAt('list', EXAMPLE, { who: 'somebody', you: 'myname' })).toEqual(['somebody can see that myname looked at this list.'])
     expect([1, 5].map(n => sentencesAt('budget', SHELF, { n })[0])).toEqual(['Mote sends only so many searches a minute. Try again in 1 second.', 'Mote sends only so many searches a minute. Try again in 5 seconds.'])
-    for (const w of ['share', 'elsewhere', 'offer', 'proxy']) { expect(sentencesAt(w, EXAMPLE), w).toHaveLength(1); expect(sentencesAt(w, SHELF), w).toEqual([]) }
+    for (const w of ['share', 'elsewhere', 'offer', 'proxy', 'ownproxy']) { expect(sentencesAt(w, EXAMPLE), w).toHaveLength(1); expect(sentencesAt(w, SHELF), w).toEqual([]) }
   })
 })
 

@@ -108,6 +108,9 @@ pub struct Watch {
     ended: u64,
     /// Somebody else caught it while it was down: both sites are due once it is back.
     doubted: bool,
+    /// Checked since it last rested or was gone, and not caught: "unknown" is a check too, as at the start. What sends a
+    /// login in clear text waits for this.
+    fresh: bool,
 }
 
 impl Watch {
@@ -133,6 +136,7 @@ impl Watch {
             sites: [None; 2],
             ended: 0,
             doubted: false,
+            fresh: false,
         }
     }
 
@@ -194,6 +198,18 @@ impl Watch {
         }
     }
 
+    /// Nothing goes through it: nobody looks at it, and what was found says less with each minute. Greeted and checked
+    /// anew once something does.
+    pub fn rest(&mut self) {
+        if self.state == State::Ok && self.due.is_empty() {
+            (self.fresh, self.greet_at) = (false, 0);
+        }
+    }
+
+    pub fn fresh(&self) -> bool {
+        self.fresh && self.state == State::Ok
+    }
+
     /// Until when the first checks may hold up the start.
     pub fn start_ends(&self) -> Option<u64> {
         let since = self.greeted.filter(|_| self.state == State::Starting)?;
@@ -229,6 +245,9 @@ impl Watch {
                         false => [self.turn].into(),
                     };
                 }
+                State::Ok if !self.fresh && self.due.is_empty() => {
+                    self.due = [self.turn].into();
+                }
                 _ => {}
             }
             return;
@@ -249,6 +268,7 @@ impl Watch {
             self.greet_at = now + ms(PROXY_GREET_EVERY);
             return;
         }
+        self.fresh = false;
         if was == State::Ok || was == State::Starting {
             self.greeted = None;
             self.due.clear();
@@ -292,6 +312,7 @@ impl Watch {
             State::Starting if o == Outcome::Pass || self.due.is_empty() => self.open(),
             _ => {}
         }
+        self.fresh = !failed && self.state == State::Ok;
         self.ended += u64::from(self.due.is_empty());
     }
 
@@ -306,7 +327,7 @@ impl Watch {
     /// A try caught it: both sites are asked now. One that is in its start or was caught is asked already.
     pub fn doubt(&mut self) {
         match self.state {
-            State::Ok => self.due = [0, 1].into(),
+            State::Ok => (self.fresh, self.due) = (false, [0, 1].into()),
             State::Down | State::Refused => self.doubted = true,
             _ => {}
         }
@@ -341,7 +362,7 @@ impl Watch {
 
     /// Its name leads to another computer now, which has to prove itself like a new one.
     fn moved(&mut self) {
-        self.begun = false;
+        (self.begun, self.fresh) = (false, false);
         // what was found of the old one says nothing about it
         (self.passed, self.unknown) = (None, 0);
         self.sites = [None; 2];
@@ -461,7 +482,7 @@ impl World for Here {
     }
 }
 
-fn as_sent(l: &Login) -> socks::Login<'_> {
+pub(super) fn as_sent(l: &Login) -> socks::Login<'_> {
     socks::Login {
         name: l.user(),
         password: l.pass(),
@@ -538,6 +559,8 @@ pub struct Told {
     pub checks: u64,
     /// What the last check of each site said.
     pub sites: Sites,
+    /// `Watch::fresh`.
+    pub fresh: bool,
 }
 
 impl Told {
@@ -549,6 +572,7 @@ impl Told {
         perhaps_the_login: false,
         checks: 0,
         sites: [None; 2],
+        fresh: false,
     };
 
     /// For the page: how it stands, what the checks said, and whether it may be the login that it does not take.
@@ -579,6 +603,7 @@ impl Told {
     pub fn now(now: ProxyNow) -> Told {
         Told {
             now,
+            fresh: matches!(now, ProxyNow::Ok(_)),
             ..Told::NOTHING
         }
     }
@@ -627,8 +652,11 @@ pub async fn run<W: World + Sync>(
             continue;
         };
         watch.tick(now);
-        tell(&ties.told, &watch, at);
         let running = *ties.running.borrow_and_update();
+        if !running {
+            watch.rest();
+        }
+        tell(&ties.told, &watch, at);
         match (watch.next(now, running), at) {
             (Next::Now(Step::Greet), _) => {
                 // where the session goes already. A name that gives one address at a time, in turn, would else lead
@@ -743,6 +771,7 @@ fn tell(to: &watch::Sender<Told>, w: &Watch, at: Option<SocketAddr>) {
         perhaps_the_login: w.perhaps_the_login(),
         checks: w.ended,
         sites: w.sites,
+        fresh: w.fresh(),
     };
     to.send_if_modified(|t| std::mem::replace(t, new) != new);
 }
@@ -795,6 +824,9 @@ pub async fn keep(app: Arc<crate::App>) {
             it.for_each(|(_, h)| runs |= !h.is_paused());
             runs
         });
+        // a network that is signed in may send at any time, and one that waits is woken by nothing but this watch
+        #[cfg(feature = "networks")]
+        let any = any || app.net.wants_out();
         // both are asked: the first forgets by being asked
         app.gate.used() | any
     };
@@ -1003,6 +1035,38 @@ mod tests {
         w.checked(0, 1, PASS, 0);
         assert_eq!(w.state(), State::Ok);
         w
+    }
+
+    #[test]
+    fn it_is_fresh_after_a_greeting_and_a_check_since_it_rested_or_was_gone() {
+        for (o, fresh) in [(PASS, true), (DULL, true), (FAIL, false)] {
+            // it rested
+            let mut w = open();
+            assert!(w.fresh());
+            w.rest();
+            assert!(!w.fresh() && w.next(S, false) == Next::Never);
+            assert_eq!(w.next(S, true), Next::Now(Step::Greet));
+            w.greeted(S, Heard::Took);
+            assert!(!w.fresh());
+            let Next::Now(Step::Check(t)) = w.next(S, true) else {
+                panic!("no check")
+            };
+            w.checked(S, t, o, 0);
+            assert_eq!(w.fresh(), fresh, "{o:?}");
+            // it was gone
+            let mut w = open();
+            for _ in 0..PROXY_MISSES {
+                w.greeted(S, Heard::Missed);
+            }
+            assert!(w.state() == State::Down && !w.fresh());
+            w.greeted(S, Heard::Took);
+            assert!(w.state() == State::Ok && !w.fresh());
+            let Next::Now(Step::Check(t)) = w.next(S, true) else {
+                panic!("no check")
+            };
+            w.checked(S, t, o, 0);
+            assert_eq!(w.fresh(), fresh, "{o:?}");
+        }
     }
 
     #[test]
@@ -1601,9 +1665,12 @@ mod tests {
         w.after(7200).await;
         assert_eq!(s.dialled.lock().unwrap().len(), before);
         assert_eq!(s.checked.lock().unwrap().len(), 2);
+        assert!(!w.told.borrow().fresh, "open, and nobody has looked");
         w.running.send(true).unwrap();
         w.after(1).await;
         assert_eq!(s.dialled.lock().unwrap().len(), before + 1, "at once");
+        assert_eq!(s.checked.lock().unwrap().len(), 3);
+        assert!(w.told.borrow().fresh);
     }
 
     /// One marked in the record is not even greeted before the owner asks.

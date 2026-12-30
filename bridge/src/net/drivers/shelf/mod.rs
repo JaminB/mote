@@ -25,6 +25,7 @@ static FACTS: Facts = Facts {
     sources: Sources::Servers,
     account: AccountKind::None,
     first_sign_in_makes_account: false,
+    makes_name: false,
     password_reset: false,
     one_place: false,
     one_answer: false,

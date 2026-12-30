@@ -4,6 +4,7 @@ use super::again::{Want, LOOKING};
 use super::handles::{random, Asker};
 use super::item::Item;
 use super::layer::*;
+use super::send::{Deny, Shelf, Taker};
 use super::share::{parse_names, Own};
 use super::tests::*;
 use crate::cache::Mode;
@@ -407,6 +408,38 @@ async fn it_leaves_the_list_only_once_it_was_looked_at() {
     assert_eq!(k.net.told().1, json!([]));
 }
 
+/// The last plugin that names the network is gone: what was agreed before is kept, and asks for nothing.
+#[tokio::test]
+async fn while_it_is_not_searched_neither_the_list_nor_a_lost_file_asks_for_another_copy() {
+    let k = Kit::on().await;
+    let theirs = k.copy("First.flac");
+    let h = k.wanted(Mode::Stream).await;
+    let look = k.net.look_for(0, None, Some(song("Late Song")), u64::MAX);
+    look.await.unwrap();
+    until("asked", || k.fake.count("search") == 2).await;
+    k.net.set_search(0, false);
+    k.leaves(WHO);
+    k.net.set_mode(&h, Some(0), Mode::Warm, u64::MAX).unwrap();
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    k.net.st().nets[0].who.looking[0].next = 1;
+    k.later(7_200_000);
+    some().await;
+    assert_eq!(k.fake.count("search"), 2);
+    assert_eq!(k.file(&h, 0)["moved"], false);
+    assert_eq!(k.net.looking(0)["items"].as_array().unwrap().len(), 1);
+    // nor is a song noted for later
+    let no = k.net.find(Some((h.clone(), 0)), Some(song("Late Song")));
+    assert_eq!(no.unwrap_err(), No(409, "no-search", None));
+    assert_eq!(k.net.copy_of(&h, 0).unwrap()["want"]["title"], "First");
+
+    k.net.set_search(0, true);
+    until("the list", || k.fake.count("search") == 3).await;
+    some().await;
+    k.later(120_000);
+    assert!(k.whole(&h).await == theirs);
+    assert_eq!(k.fake.count("search"), 4);
+}
+
 /// What is here of a file that is looked for stays until its source failed four times.
 #[tokio::test]
 async fn one_failure_gives_no_bytes_up_for_a_song_that_is_looked_for() {
@@ -548,7 +581,7 @@ impl Kit {
         let all = parse_names(v.as_object().unwrap()).unwrap();
         let may = |h: &str| Some((self.net.holding(h)?, Own::of([])));
         self.net.share.name(all, may, |_| true).unwrap();
-        let v = self.net.share.list(self.net.holdings());
+        let v = self.net.share.list(|| self.net.holdings());
         let v = v.page(None, 500).unwrap();
         let mut all = v["items"].as_array().unwrap().iter();
         let row = all.find(|r| r["h"] == h && r["i"] == 0);
@@ -601,6 +634,41 @@ async fn what_is_left_out_stays_out_wherever_it_goes_on() {
         assert_eq!(k.shared(&h)["state"], "shared", "{when}");
         assert_eq!(k.shared(other)["state"], "shared", "{when}");
     }
+}
+
+/// Somebody fetches it while the owner takes another copy: he gets no more, and then the new one under its name.
+#[tokio::test]
+async fn what_goes_out_ends_when_another_copy_takes_its_place() {
+    let k = Kit::on().await;
+    let theirs = k.copy("First.flac");
+    let h = k.wanted(Mode::Warm).await;
+    k.whole(&h).await;
+    k.shared(&h);
+    let here = super::send_tests::Mine(std::sync::Arc::downgrade(&k.net));
+    k.net.sends.open(std::sync::Arc::new(here));
+    k.net.set_share(0, true).await.unwrap();
+    let shelf = Shelf::new(&k.net, 0);
+    let name = "Music\\Example Artist\\Unknown Album\\First.flac";
+    let ask = async || {
+        let who = Taker {
+            name: "one".into(),
+            ip: None,
+        };
+        let t = shelf.ask(who, name.as_bytes()).await?;
+        t.send(0).await
+    };
+    let out = ask().await.unwrap();
+    assert_eq!(out.size, MB as u64);
+    let row = k.found(&h, OTHER).await;
+    assert!(k.net.sends.going(&h));
+    k.fake.script(|s| s.until = Some(100_000));
+    k.use_it(&h, &row).unwrap();
+    assert!(!k.net.sends.going(&h));
+    assert_eq!(ask().await.err(), Some(Deny::NotShared), "not whole yet");
+    k.fake.script(|s| s.until = None);
+    assert!(k.whole(&h).await == theirs);
+    drop(out);
+    assert_eq!(ask().await.unwrap().size, SIZE as u64);
 }
 
 /// What was left out is not on the disk for the new copy: the file stays where it was.

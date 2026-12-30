@@ -63,6 +63,14 @@ describe('the sign-in sheet, pressed', () => {
     await s.press(T.signInNot)
     expect(s.puts()).toEqual([{ kind: 'own', share: false, user: 'mine', pass: '' }]) // the word is wiped once sent
   })
+  it('says who reads the password as soon as it goes through the owner’s proxy', async () => {
+    const reads = 'Whoever runs your proxy can read the password.'
+    const s = sheet(); await tick(); expect(s.text()).not.toContain(reads)
+    const net = s.b.net
+    s.b.net = () => { const v = net(); return { networks: v.networks.map(n => ({ ...n, via: 'proxy' })) } }
+    await s.hear(); expect(s.text()).toContain(reads)
+    s.b.net = net; await s.hear(); expect(s.text()).not.toContain(reads)
+  })
   it('while it is asked no other kind can be marked, and what is marked is what the next press sends', async () => {
     const s = sheet(); await tick()
     await s.choose('fresh'); await s.press(T.signInShare)

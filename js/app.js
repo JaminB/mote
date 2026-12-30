@@ -33,7 +33,7 @@ import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable, doorModel, pairingPlan, pairingFailed, DOOR_LABEL, CLOSE_OUT } from './bridgeinfo.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updatePress, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable, doorModel, pairingPlan, pairingFailed, DOOR_LABEL, CLOSE_OUT } from './bridgeinfo.js'
 import { newClientId, leaseFor, dockFile, pausedFor, playerState, toldOf, createLeaseSender, streamingIncomplete, songNear } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
@@ -2560,7 +2560,7 @@ function drawGateNote () {
     ? [h('div', { class: 'in' },
         h('div', { class: 'say' }, h('p', {}, show === 'away' ? GATE_TEXT.silent : GATE_TEXT[show]), msg),
         h('div', { class: 'acts' },
-          show === 'older' ? h('a', { class: 'btn', href: href.bridge(), data: { k: 'gate-update' } }, GATE_TEXT.update) : show === 'unset' ? gateButtons(stop || [], 'note') : h('button', { class: 'btn', type: 'button', data: { k: 'gate-again' }, onclick: async ev => {
+          show === 'older' ? h('a', { class: 'btn', href: href.bridge(), data: { k: 'gate-update' }, onclick: pressUpdate }, GATE_TEXT.update) : show === 'unset' ? gateButtons(stop || [], 'note') : h('button', { class: 'btn', type: 'button', data: { k: 'gate-again' }, onclick: async ev => {
             const b = ev.currentTarget
             b.disabled = true; msg.textContent = 'Looking for the bridge…'
             if (!await recheckBridge() && gateBox.contains(b)) { b.disabled = false; msg.textContent = ''; setTimeout(() => { msg.textContent = 'The bridge has not answered yet. Check that it is running; Mote keeps looking.' }); if (document.activeElement === document.body) b.focus() }
@@ -9724,7 +9724,7 @@ function netAct (id, what, ev) {
   if (what === 'account') return netAccount(id)
   if (what === 'choose') return gateAct('choose', ev)
   if (what === 'gate') return gateAct('more', ev)
-  if (what === 'bridge') { location.hash = href.bridge(); return }
+  if (what === 'bridge') return pressUpdate()
   if (what === 'forget') return netForget(id, true)
   if (what === 'delete') return netForget(id, 'left')
   if (what === 'again' && n.now?.state === 'off') what = 'on' // a login that waits is tried again so, too
@@ -9916,6 +9916,10 @@ function netSignIn (id) {
   const other = h('button', { class: 'link', type: 'button', onclick: () => propose(true) }, NETSET_TEXT.otherName)
   const line = t => h('p', { class: 'small' }, t); const fold = (more, ul = h('ul', {})) => { ul.replaceChildren(...more.lines.map(t => h('li', {}, t))); return h('details', {}, h('summary', {}, more.label), ul) }
   const choices = m.kinds.length > 1 && h('fieldset', { class: 'ways', 'aria-label': NETSET_TEXT.account }, m.kinds.map(k => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'net-kind', value: k.id, checked: k.id === kind || null, onchange: () => choose(k.id) }), h('span', {}, k.label, k.text && h('small', {}, k.text)))))
+  // the way may change while this is open, and with it who reads the password
+  const near = h('div', {}); let told = null
+  const tell = now => { const all = signInModel(now).near; if (told !== all.join('\n')) { told = all.join('\n'); near.replaceChildren(...all.map(line)) } }
+  tell(n)
   const press = h('button', { class: 'btn sm', type: 'button', data: { k: 'net-go' }, onclick: ev => go(ev) }, m.press)
   const say = (text, bad = false, acts = []) => {
     msg.classList.toggle('bad', bad); setText(msg, text)
@@ -9992,6 +9996,7 @@ function netSignIn (id) {
     if (open) say(text); else toast(text)
   }
   function follow (now) {
+    if (now) tell(now)
     if (!sent || !now) return
     if (floor === null) return pin()
     const o = outcomeOf(now, floor, netAt(), as)
@@ -10013,7 +10018,7 @@ function netSignIn (id) {
     choices,
     kind && [userRow, passRow], msg, ways, notes,
     m.share && h('div', { class: 'give' }, h('label', { class: 'opt', for: 'net-share' }, give, m.share.label), h('div', { id: 'net-share-n' }, sum, m.share.lines.map(line), line(m.share.right)), fold(m.share.more)),
-    [...m.near, m.nothing].filter(Boolean).map(line),
+    near, m.nothing && line(m.nothing),
     m.more && fold(m.more, its),
     h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), press)))
   draw()
@@ -10832,7 +10837,7 @@ async function pressApp (call) {
 function hostUpdateRow () {
   const r = appUpdateRow(HOST, APP.state)
   return [
-    h('h3', { class: 'bh3' }, 'updates'),
+    updatesHead(),
     h('p', { class: 'small' }, r.line, r.link && [' ', extLink(r.link.href, r.link.text)]),
     APP.channel && r.button && h('div', { class: 'actions' },
       h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: r.busy || null, onclick: () => pressApp(r.button.call) }, r.button.label),
@@ -10845,11 +10850,14 @@ function hostUpdateRow () {
   ]
 }
 
+// where a press of "update the bridge" lands; data-k: the focus stays on it when the page is drawn anew
+const updatesHead = () => h('h3', { class: 'bh3', id: 'br-updates', tabindex: '-1', data: { k: 'br-updates' } }, 'updates')
+
 // Updating: the bridge updates itself (signed releases only) when it is installed; otherwise, and for
 // bridges before 0.6, the page only asks GitHub whether a newer one is out and links the release page.
 function bridgeUpdateRow (info, latest) {
   if (HOST) return hostUpdateRow()
-  if (ownedByApp(info)) return [h('h3', { class: 'bh3' }, 'updates'), h('p', { class: 'small' }, updateModel(info).text)]
+  if (ownedByApp(info)) return [updatesHead(), h('p', { class: 'small' }, updateModel(info).text)]
   const um = updateModel(info, { mem: BR.updated, latest: latest?.tag ? latest : null })
   const check = [
     h('button', { class: 'btn sec', type: 'button', data: { k: 'br-check' }, disabled: latest?.checking || null, onclick: () => checkBridgeUpdate() }, latest?.checking ? 'checking…' : 'check for a newer bridge'),
@@ -10857,14 +10865,14 @@ function bridgeUpdateRow (info, latest) {
   ]
   if (!um?.action) {
     return [
-      h('h3', { class: 'bh3' }, 'updates'),
+      updatesHead(),
       um?.text && h('p', { class: 'small' }, um.text),
       h('div', { class: 'actions' }, ...check),
       h('p', { class: 'small' }, 'The check asks GitHub, only when you press it.')
     ]
   }
   return [
-    h('h3', { class: 'bh3' }, 'updates'),
+    updatesHead(),
     h('div', { class: 'actions' },
       h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: um.busy || BR.restarting || null, onclick: () => um.action === 'now' ? startUpdate() : askUpdate() }, um.label),
       um.text && h('span', { class: 'small', role: 'status' }, um.text)),
@@ -10872,9 +10880,22 @@ function bridgeUpdateRow (info, latest) {
   ]
 }
 
-function askUpdate () {
+function askUpdate (then) {
   const c = updateConfirm()
-  confirmBox(c.title, [h('p', {}, c.body)], [{ label: 'update', run: () => startUpdate() }])
+  confirmBox(c.title, [h('p', {}, c.body)], [{ label: 'update', run: () => startUpdate().then(then) }])
+}
+function toUpdateRow () {
+  BR.focus = 'br-updates'
+  if (pageRoute().view === 'bridge') showBridge({ quiet: true }); else location.hash = href.bridge()
+}
+// An "update the bridge" button away from that row. A link still, so it opens in a new tab as one; a plain press reads
+// the bridge anew (BR.info may be of another one at the same address) and asks right there when it can update.
+async function pressUpdate (ev) {
+  if (ev?.ctrlKey || ev?.metaKey || ev?.shiftKey || ev?.altKey) return
+  ev?.preventDefault()
+  let info
+  try { info = await loadBridgeInfo() } catch (e) { return toast(bridgeError(e.status, e.message), 'bad') }
+  if (updatePress(BR.missing ? null : info, { app: !!HOST }) === 'ask') askUpdate(toUpdateRow); else toUpdateRow()
 }
 
 async function startUpdate () {
@@ -11224,7 +11245,7 @@ function librariesPane () {
     placesList(rows, add),
     !C.state.remotes.available && h('p', { class: 'quietline' }, BTEXT.noData),
     // a bridge before 0.7 cannot look nearby: the way to the update is said here, where the libraries are
-    !nearbyKnown() && h('p', { class: 'quietline' }, NTEXT.tooOld, ' ', h('a', { class: 'link', href: href.bridge() }, 'update')),
+    !nearbyKnown() && h('p', { class: 'quietline' }, NTEXT.tooOld, ' ', h('a', { class: 'link', href: href.bridge(), onclick: pressUpdate }, 'update')),
     C.state.remotes.available && h('section', { class: 'dsec' }, h('h2', {}, NTEXT.withLink),
       h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const i = ev.target.j; const j = parseJoin(i.value); if (!j) { toast(joinError(400).text, 'bad'); return } i.value = ''; askJoin(j) } },
         h('input', { name: 'j', id: 'join-q', placeholder: BTEXT.connectPlaceholder, 'aria-label': BTEXT.connectPlaceholder, autocomplete: 'off', spellcheck: 'false', data: { k: 'join-q' } }),
@@ -11237,7 +11258,7 @@ function librariesPane () {
 }
 
 function nearbyPane () {
-  if (!nearbyKnown()) return [h('p', { class: 'quietline' }, NTEXT.tooOld, ' ', h('a', { class: 'link', href: href.bridge() }, 'update'))]
+  if (!nearbyKnown()) return [h('p', { class: 'quietline' }, NTEXT.tooOld, ' ', h('a', { class: 'link', href: href.bridge(), onclick: pressUpdate }, 'update'))]
   if (!nearbyOn()) return [h('p', { class: 'quietline' }, BTEXT.noData)]
   return [h('section', { class: 'dsec' }, h('h2', {}, NTEXT.nearby), ...nearbyList())]
 }

@@ -348,6 +348,7 @@ async fn carry_out(app: &App, host: &Host) {
         if (saved || !u.remove)
             && !app.store.saves.begun(u.hash)
             && !app.store.any_readers(u.hash)
+            && !sending(app, &hex(u.hash))
             && undo(app, host, &u).await
         {
             host.must(&app.store, |w| w.undone(&u));
@@ -695,8 +696,8 @@ async fn clear_one(app: &App, host: &Host, go: &Go) -> bool {
         return !host.read(|w| w.pending().iter().any(|u| u.hash == id));
     }
     let brought = host.read(|w| w.asked_by(&id)).is_some_and(|(_, b)| b);
-    if app.store.saves.begun(id) || app.store.any_readers(id) || !(brought || his_watched(app, id))
-    {
+    let used = app.store.any_readers(id) || sending(app, &go.hash);
+    if app.store.saves.begun(id) || used || !(brought || his_watched(app, id)) {
         return false;
     }
     logln!(

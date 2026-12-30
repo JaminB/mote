@@ -30,7 +30,7 @@ fn start(k: &Kit) -> Arc<Net> {
         keep: k.dir.join("keep"),
         data: Some(k.dir.join("data")),
     };
-    Net::new(vec![slot], k.gate.clone(), places)
+    Net::new(vec![slot], k.gate.clone(), places).searchable()
 }
 
 fn restart(k: &mut Kit) {
@@ -48,13 +48,19 @@ fn with(kind: Kind, user: &str, pass: &str) -> Account {
     let facts = super::drivers::example::Example::new(([127, 0, 0, 1], 9).into());
     let login = login(super::driver::Driver::facts(&*facts), user, pass).ok();
     let share = false;
-    Account { kind, share, login }
+    Account {
+        kind,
+        share,
+        auto: false,
+        login,
+    }
 }
 
 fn fresh() -> Account {
     Account {
         kind: Kind::Fresh,
         share: false,
+        auto: false,
         login: None,
     }
 }
@@ -588,17 +594,17 @@ async fn a_login_that_cannot_be_taken_from_the_disk_is_not_used_again() {
 
 /// While this lives the file can be replaced or deleted, but not read.
 #[cfg(windows)]
-fn unreadable(p: &std::path::Path) -> std::fs::File {
+pub(super) fn unreadable(p: &std::path::Path) -> std::fs::File {
     use std::os::windows::fs::OpenOptionsExt;
     let mut o = std::fs::OpenOptions::new();
     o.read(true).share_mode(6).open(p).unwrap()
 }
 
 #[cfg(unix)]
-struct Unreadable(std::path::PathBuf);
+pub(super) struct Unreadable(std::path::PathBuf);
 
 #[cfg(unix)]
-fn unreadable(p: &std::path::Path) -> Unreadable {
+pub(super) fn unreadable(p: &std::path::Path) -> Unreadable {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
     Unreadable(p.into())
@@ -644,7 +650,10 @@ async fn a_file_that_could_not_be_read_is_read_before_anything_is_written() {
     k.net.turn(0, true);
     k.state("ready").await;
     assert_eq!(hellos(&k), [("example-name".into(), PASS.into())]);
-    assert_eq!((file(&k), &now(&k)["share"]["saved"]), (was, &json!(true)));
+    let mut then = was.clone();
+    // the kit says that it is searched
+    then["search"] = json!(true);
+    assert_eq!((file(&k), &now(&k)["share"]["saved"]), (then, &json!(true)));
     assert_eq!(k.net.show_password(0).as_deref(), Ok(PASS));
 
     // forgotten while it cannot be read: that is wanted, so it goes
@@ -848,7 +857,7 @@ async fn what_a_network_brought_is_shared_like_the_rest_once_it_is_whole() {
     let may = |h: &str| Some((k.net.holding(h)?, super::share::Own::of([])));
     k.net.share.name(named, may, |_| true).unwrap();
     let state = || {
-        let l = k.net.share.list(k.net.holdings());
+        let l = k.net.share.list(|| k.net.holdings());
         l.page(None, 1).unwrap()["items"][0].clone()
     };
     assert_eq!(state()["state"], "part");

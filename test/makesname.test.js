@@ -1,6 +1,5 @@
 // A network where the bridge makes the name at the owner's first search (facts.makesName, bridge/API.md "Without a sign-in"),
 // the page's side: it appears with its plugin only, the first search says so, one notice after the first song. Stand-in bridge.
-import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import { El } from './fakedom.js'
 import { createNetSearch, SEARCH_LIMITS, FIND_TEXT, TOLD, begunOnMusic, sentFromMusic } from '../js/netsearch.js'
@@ -217,6 +216,16 @@ describe('the search', () => {
     expect(x.find.model('paper').lines).toContainEqual(expect.objectContaining({ text: FIND_TEXT.notConnected('Example') }))
     expect(x.find.model('paper').can).toBe(true)
   })
+  it.each([
+    [429, 'too-many-names', 'as many new names as it may'],
+    [500, 'not-saved', 'could not write the new name down']
+  ])('has its own words for `%s %s` of a first search', async (status, error, says) => {
+    const x = make()
+    x.find.model('paper'); await x.settle()
+    x.bridge.fail = { status, error }
+    x.find.search('paper'); await x.settle()
+    expect(x.find.model('paper').lines.map(l => l.text).join(' ')).toContain(says)
+  })
   it('says `not yet` when there is no way out', async () => {
     const x = make({ waiting: 'starting' })
     x.bridge.turn('example', 'stopped')
@@ -395,14 +404,9 @@ describe('without a plugin that names it', () => {
 
 describe('while no network is offered', () => {
   const states = statesOf({ networks: [{ id: 'example', on: true, state: 'ready', account: { kind: 'kept', user: 'x' } }, { id: 'shelf', on: true, state: 'ready', account: null }] })
-  const app = readFileSync('js/app.js', 'utf8')
   it('a login, or being on, shows nothing: only a plugin that names it, or a share, would', () => {
     expect(appearing([], { drivers: [MADE, SHELF], states, offered: false })).toEqual([])
     expect(netsOf([], { drivers: [MADE, SHELF], states, offered: false })).toEqual([])
     expect(netsOf([], { drivers: [MADE, SHELF], states })).toHaveLength(2)
-  })
-  it('and the page says it is not offered to what draws them', () => {
-    expect(app).toContain('offered: NETWORKS_OFFERED }')
-    expect(app).toContain('(NETWORKS_OFFERED && !!NS.states?.some(keptThere))')
   })
 })

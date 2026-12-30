@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, meetNote, motesAvailable, motesNote, strangers, motesWhy, doorModel, pairingPlan, pairingFailed } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, pillTitle, installLine, updateModel, updatePress, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, meetNote, motesAvailable, motesNote, strangers, motesWhy, doorModel, pairingPlan, pairingFailed } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -339,6 +339,24 @@ describe('installLine', () => {
     expect(installLine(info())).toBe(null)
     expect(installLine(null)).toBe(null)
   })
+})
+
+describe('updatePress', () => {
+  const u = (o = {}) => ({ can: true, why: null, phase: 'idle', found: null, result: null, error: null, ...o })
+  it.each([
+    ['idle', info({ version: '0.10.2', update: u() }), undefined, 'ask'],
+    ['the latest', info({ update: u({ result: 'latest' }) }), undefined, 'ask'],
+    ['failed', info({ update: u({ phase: 'failed' }) }), undefined, 'ask'],
+    ['checking', info({ update: u({ phase: 'checking' }) }), undefined, 'row'],
+    ['downloading', info({ update: u({ phase: 'downloading', found: '0.11.0' }) }), undefined, 'row'],
+    ['ready', info({ update: u({ phase: 'ready', found: '0.11.0' }) }), undefined, 'row'],
+    ['restarting', info({ update: u({ phase: 'restarting' }) }), undefined, 'row'],
+    ['cannot update itself', info({ update: u({ can: false, why: 'not installed' }) }), undefined, 'row'],
+    ['before 0.6', info(), undefined, 'row'],
+    ['nothing said', null, undefined, 'row'],
+    ['part of the app', info({ install: { state: 'embedded' }, update: u() }), undefined, 'row'],
+    ['the page inside the app', info({ update: u() }), { app: true }, 'row']
+  ])('%s -> %s', (name, i, opts, out) => expect(updatePress(i, opts)).toBe(out))
 })
 
 describe('updateModel', () => {

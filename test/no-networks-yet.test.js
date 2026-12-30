@@ -2,10 +2,13 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { NETWORKS_OFFERED, NO_NETWORKS, PERMISSIONS } from '../js/plugin-manifest.js'
-import { readNets, netsOf, netMarkOf } from '../js/netsettings.js'
+import { readNets, netsOf, netMarkOf, firstDue } from '../js/netsettings.js'
 import { sharers } from '../js/sharing.js'
 import { createNetSearch } from '../js/netsearch.js'
 import { networksOf } from '../js/netitem.js'
+import { toAllow } from '../js/networks.js'
+import { EXAMPLE } from './network-facts.js'
+import { GATE_TEXT, whyWords } from '../js/gate.js'
 import { packageOf } from './pluginkit.js'
 
 // what a released bridge without a driver answers (none_tests.rs)
@@ -26,6 +29,23 @@ describe('no network is offered in this release', () => {
     const states = readNets(NET); const nets = netsOf(plugins(), { drivers: [], states })
     expect(networksOf({ networks: [] })).toEqual([]); expect(nets).toEqual([]); expect(sharers(nets)).toEqual([])
     expect(netMarkOf(nets, { alive: true })).toBeNull()
+  })
+  it('the words of a stop and of a VPN name none', () => {
+    const said = [...Object.values(GATE_TEXT).filter(x => typeof x === 'string'), whyWords({ way: 'closed', why: 'stopped' })]
+    expect(said.length).toBeGreaterThan(40); expect(said.at(-1)).toMatch(/^You stopped/)
+    for (const x of said) expect(x).not.toMatch(/\bnetworks\b/i)
+  })
+  it('a login there, or being on, shows nothing either: no row, no notice, no word to the bridge', () => {
+    const states = readNets({ networks: [{ id: 'example', on: true, state: 'ready', account: { kind: 'kept', user: 'x', auto: true }, first: true }] })
+    const nets = netsOf(plugins(), { drivers: [EXAMPLE], states, offered: NETWORKS_OFFERED })
+    expect(nets).toEqual([]); expect(netMarkOf(nets, { alive: true })).toBeNull(); expect(firstDue(nets)).toBeUndefined(); expect(toAllow(nets)).toEqual([])
+    expect(app).toContain('offered: NETWORKS_OFFERED }')
+    expect(app).toContain('(NETWORKS_OFFERED && !!NS.states?.some(keptThere))')
+  })
+  it('the music page’s Enter asks the bridge nothing', async () => {
+    let asked = 0
+    const f = createNetSearch({ bridge: {}, facts: async () => { asked++; return { bridge: 'ok', drivers: [], states: [] } }, plugins, stopped: () => '', timers: { setTimeout, clearTimeout }, changed () {}, take () {}, play () {}, say () {} })
+    f.want('paper lanterns'); f.poke(); await new Promise(resolve => setTimeout(resolve, 0)); expect(asked).toBe(0); expect(f.label('example')).toBe(''); expect(asked).toBe(0)
   })
   it('no part under a search, and the bridge is not even asked', async () => {
     let asked = 0
