@@ -37,6 +37,15 @@ export function readNets (answer) {
     shares: n.on && n.share?.on === true
   }))
 }
+/**
+ * The address each network sees (`seenAt` of GET /net, which the bridge gives to its own computer alone and never in the
+ * stream): { id: { ip, since } }. since: of the sign-in it was said for.
+ */
+export function readSeen (answer) {
+  const all = Array.isArray(answer?.networks) ? answer.networks : []
+  return Object.fromEntries(all.filter(n => isObj(n) && typeof n.id === 'string' && NET_ID.test(n.id) && typeof n.seenAt?.ip === 'string' && /^[0-9a-f.:]{2,45}$/i.test(n.seenAt.ip))
+    .map(n => [n.id, { ip: n.seenAt.ip, since: secs(n.since) }]))
+}
 /** The networks that appear (networks.js), each with what the bridge says of it now (`now`, null: nothing). states: readNets() or null. */
 export function netsOf (plugins, { drivers = [], states = null, offered } = {}) {
   return appearing(plugins, { drivers, states: states || [], offered }).map(n => ({ ...n, now: states?.find(s => s.id === n.id) || null }))
@@ -63,12 +72,15 @@ export const NETSET_TEXT = {
   noDriver: 'This bridge cannot speak to it. A newer one may.',
   unread: 'This page cannot read what your bridge says of it. Reload the page.',
   isOff: 'Nothing is asked there.',
-  notYet: 'Not connected yet. Your first search for music makes a name there. Nothing is shared until you say so.',
+  notYet: 'Your first search for music makes a name there. Nothing is shared until you say so.',
   searchThere: 'Search once on the computer Mote runs on.',
   refusesUs: name => `${name} does not take this Mote.`,
-  again2: name => `Not connected: your next search for music signs in there again as ${name}.`,
+  again2: name => `Your next search for music signs in there again as ${name}.`,
+  // the address the network said this sign-in comes from; via: the way it goes
+  seen: (ip, via) => `They see ${ip}${via === 'vpn' ? ', your VPN’s' : via === 'proxy' ? ', your proxy’s' : ''}.`,
   // without a plugin here: none of these words says more than the row can do
-  nameKept: 'Not connected. The name Mote made there is kept.',
+  nameKept: 'The name Mote made there is kept.',
+  unused: 'No plugin here uses it.',
   notKept: 'This bridge keeps nothing in this run, so it makes no name there.',
   ownAccount: 'use my own account',
   signedOut: 'You are signed out there.',
@@ -206,7 +218,8 @@ const beside = t => { const s = t.replace(/^Stopped: /, ''); return s[0].toUpper
 /* ---- the rows ---- */
 
 /**
- * One network's row. at: { gate, own, alive, bridge: 'ok' | 'silent' (its answer about its networks), speaks: [ids], now: seconds }
+ * One network's row. at: { gate, own, alive, bridge: 'ok' | 'silent' (its answer about its networks), speaks: [ids], now: seconds,
+ * seen: readSeen() }
  * own: is this page on the bridge's own computer; null: not known yet.
  * -> { id, name, said, state, label, words, acts: [{ id, label }] }. state: works · checking · off · stopped · missing, as in the rows above it (uses.js).
  */
@@ -236,7 +249,7 @@ export function netRow (n, at) {
   // where Mote makes the name: before the first search it is off, and not by the owner
   if (def && s.why === 'not-kept') return row('off', [T.notKept, saved], [sheet, account])
   if (def && s.why === 'first-use' && s.state === 'off') {
-    if (quiet) return row('off', [s.account ? T.nameKept : T.isOff, saved], [out, s.account ? account : sheet], T.on)
+    if (quiet) return row('off', [s.account ? T.nameKept : T.unused, saved], [out, s.account ? account : sheet], T.on)
     return s.account
       ? row('off', [T.again2(own && s.account.user ? isolate(s.account.user) : 'before'), saved], [out, account], T.on)
       : row('off', [T.notYet, own === false && T.searchThere, saved], [out, sheet], T.on)
@@ -256,7 +269,8 @@ export function netRow (n, at) {
   if (s.state === 'ready') {
     const as = made ? (own && s.account.user ? `Connected as ${isolate(s.account.user)}, a name Mote made.` : 'Connected.')
       : own && s.account?.user ? `Signed in as ${isolate(s.account.user)}${s.account.kind === 'fresh' ? ', a new name since the bridge started' : ''}.` : 'Signed in.'
-    return row(lost ? 'missing' : 'works', [login ? as : T.noAccount, shared, saved], [lost && own && act('looked', T.looked), out, share, account])
+    const seen = own && at.seen?.[n.id]
+    return row(lost ? 'missing' : 'works', [login ? as : T.noAccount, seen && seen.since === s.since && T.seen(seen.ip, s.via), shared, saved], [lost && own && act('looked', T.looked), out, share, account])
   }
   if (s.state === 'refused') {
     const mayTry = (s.account || !login) && !['too-many-names', 'denied'].includes(s.why)

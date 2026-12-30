@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, vpnTick, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, mergeListing, LIST_LIMITS, entryOf, shelves, statusOf,
@@ -384,7 +385,8 @@ describe('states and words', () => {
     expect(stateWords('online', { count: 42 }).row).toBe('42 torrents')
     expect(stateWords('online', { name: 'desk-pc' })).toEqual({ row: 'no torrents yet', view: 'desk-pc has no torrents yet.' })
     expect(stateWords('offline', { name: 'attic', addr: '10.0.0.4:6683' }).view).toBe('attic is not answering at 10.0.0.4:6683. It may be off, on another network, or have a new address.')
-    expect(stateWords('revoked', { name: 'x' }).view).toBe('x no longer accepts this link. Ask for a new one.')
+    expect(stateWords('revoked', { name: 'x' }).view).toBe('x no longer accepts this link.')
+    expect(stateWords('revoked', { name: 'x' }).steps.map(stepText)).toEqual(['On x: devices, sharing, press “new link”, then “copy link”.'])
     expect(stateWords('revoked', { name: 'x', via: 'nearby' }).view).toBe('x no longer allows this computer.')
     expect(stateWords('offline', { name: 'x', via: 'nearby' })).toMatchObject({ view: 'x is not answering. It may be off or on another network.', hint: 'If it has a new address on this network, open devices, then nearby: it is found again by itself.' })
     expect(remoteLine({ state: 'revoked', via: 'nearby', addr: '10.0.0.2:1' })).toBe('no longer allowed · 10.0.0.2')
@@ -600,7 +602,8 @@ describe('a join link where no bridge runs', () => {
     for (const p of ['ios', 'android']) {
       const { title, lines } = joinOnPhone(p)
       expect(title).toBe('this code is for another device')
-      expect(lines[0]).toMatch(/for another device that runs the bridge.*open devices, then remotes/)
+      expect(lines[0]).toMatch(/for another device that runs the bridge/)
+      expect(lines.slice(1, 3).map(stepText)).toEqual(['On that computer: devices, remotes, press “pair a remote”.', 'On this phone: scan that code with the camera.'])
       expect(lines.join(' ').includes('Termux')).toBe(p === 'android')
     }
   })
@@ -608,7 +611,8 @@ describe('a join link where no bridge runs', () => {
     for (const p of ['windows', 'macos', 'linux-x64', null]) expect(joinOnPhone(p)).toBeNull()
   })
   it('names a changed address as a possible reason for a dead link', () => {
-    expect(joinError(502, 'unreachable', '192.168.1.20:6683').text).toContain('If its address changed since the link was made, make a new link there.')
-    expect(stateWords('offline', { name: 'attic', addr: 'x' }).hint).toBe('If its address changed, make a new link there under devices, then sharing, and open it here.')
+    expect(joinError(502, 'unreachable', '192.168.1.20:6683').steps.map(stepText)).toEqual(['On the other computer: devices, sharing, turn sharing on if off, and copy a new link.'])
+    expect(stateWords('offline', { name: 'attic', addr: 'x' }).hint).toBe('If its address changed, open a new link here.')
+    expect(stateWords('offline', { name: 'attic', addr: 'x' }).steps.map(stepText)).toEqual(['On attic: devices, sharing, press “new link”, then “copy link”.'])
   })
 })

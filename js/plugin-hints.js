@@ -2,6 +2,7 @@
 // of a paired bridge's list, bridge 0.10.1, remotes.js checkPlugins) and the repository a library file names for a
 // plugin. Both are hints and nothing more: a plugin comes only from a repository the user added, through the
 // consent dialog, and never from the other Mote. Pure: app.js draws the rows and does the fetching.
+import { onStep } from './otherstep.js'
 import { retired, canonRepo, hostProblem } from './plugin-manifest.js'
 import { parseRepo } from './plugin-repo.js'
 import { cleanName } from './remotes.js'
@@ -25,7 +26,8 @@ export const HINT_TEXT = {
   unread: 'Not looked for yet: review reads your repositories.',
   again: 'try again',
   // the answer of a Mote that keeps it to itself, of an older bridge and of one without plugins look the same from here
-  silent: 'None of them names its plugins. Each does once “tell your other Motes your plugins” is on there, under settings, then network (bridge 0.10.1).',
+  silent: 'None of them names its plugins (that needs bridge 0.10.1).',
+  silentStep: name => onStep(name, 'settings, network', 'tick “tell your other Motes your plugins”'),
   gone: id => `${id}: your other Motes no longer name it.`,
   here: id => `${id} is installed here by now.`,
   nothing: 'You have every plugin they name.',
@@ -149,4 +151,10 @@ export const CLAIM_TEXT = {
     `The library file named ${address} for ${name}. Nobody checked that.`,
     'Adding it reads its list of plugins now, which shows it your address, and installs nothing. An update from it shows the usual dialog: it counts as another source, so a key you typed in and what the plugin stored do not go along by themselves.'
   ]
+}
+
+/** Beside HINT_TEXT.silent -> the step that would mend it, on the first of them whose list was read; else []. */
+export function hintsSteps (remotes, listings) {
+  const read = (remotes || []).map(r => ({ r, l: listings?.get(r.id) })).filter(x => x.l)
+  return hintsEmpty(remotes, listings) === HINT_TEXT.silent ? [HINT_TEXT.silentStep(read[0].r.name)] : []
 }

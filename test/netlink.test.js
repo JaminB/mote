@@ -261,3 +261,76 @@ describe('the card as it is drawn', () => {
     expect(by(box(draw(model({}))), 'nl-words')).toBeUndefined()
   })
 })
+
+describe('which schemes count', () => {
+  it.each([
+    // [text, the schemes of the drivers (null: not known), a network's link?]
+    ['example://a/b', null, true],
+    ['other://a/b', null, true],
+    ['example://a/b', ['example'], true],
+    ['other://a/b', ['example'], false],
+    ['example://a/b', [], false],
+    ['xhttps://h/#m=abc', null, false],
+    ['xmote://a', null, false],
+    ['xmagnet://a', null, false],
+    ['note://see https://h/#m=abc', null, false]
+  ])('%s with %o', (text, schemes, yes) => {
+    expect(netLink(text, schemes) !== null).toBe(yes)
+  })
+})
+
+describe('one person’s list, from a search result', () => {
+  const who = async (x, name = 'example-person') => {
+    const { items } = await (async () => {
+      const { search } = await x.net.networks.search('example', { q: 'example', kind: 'audio' })
+      return x.net.networks.results(search, { after: 0, limit: 200, wait: 0 })
+    })()
+    const row = items.find(r => r.fromName === name)
+    return { net: 'example', at: row.from, name }
+  }
+  it('opens at once in the same card, asks by the handle alone, and says they are told', async () => {
+    const x = card()
+    const p = await who(x)
+    await x.c.person(p)
+    expect(x.asked().map(l => l.body)).toEqual([{ at: p.at }])
+    const m = x.c.model()
+    expect(m.title).toBe('example-person')
+    expect(m.lines[0]).toBe('What “example-person” shares on Example.')
+    expect(m.lines.join()).toContain('can see that you looked at this list')
+    expect(m.way.text).toBe('way words')
+    expect(m.folders.length).toBeGreaterThan(0)
+    expect(acts(x.c)).toEqual(['cancel'])
+    await x.c.into(m.folders[0].folder)
+    expect(x.c.model().files.length).toBeGreaterThan(0)
+    expect(x.c.model().up).toBe(true)
+    expect(acts(x.c)).toContain('play')
+    const before = x.asked().length
+    x.c.back()
+    expect(x.c.model().folders.length).toBe(m.folders.length)
+    expect(x.c.model().up).toBe(false)
+    expect(x.asked()).toHaveLength(before)
+  })
+  it('ticks no more than 200 files, which is what one item takes', async () => {
+    const files = Array.from({ length: 210 }, (_, i) => ({ file: 'nf_' + i, name: i + '.flac', size: 1 }))
+    const net = createNetworkBridge({ drivers: [EXAMPLE] })
+    const x = card({ over: { browse: async body => body.at === 'np_x' ? { folder: 'nd_top', folders: [{ folder: 'nd_big', name: 'Big', files: 210 }], files: [] } : { folder: 'nd_big', folders: [], files, next: null }, items: net.networks.items } })
+    await x.c.person({ net: 'example', at: 'np_x', name: 'a' })
+    await x.c.into('nd_big')
+    const ticked = () => x.c.model().files.filter(f => f.picked).length
+    expect(ticked()).toBe(200)
+    expect(x.c.model().lines).toContain('At most 200 files at a time.')
+    x.c.pick('nf_205', true)
+    expect(ticked()).toBe(200)
+    x.c.pick('nf_0', false); x.c.pick('nf_205', true)
+    expect(ticked()).toBe(200)
+  })
+  it('is not there on another device, and says what went wrong in its own words', async () => {
+    const far = card({ over: { own: () => false } })
+    await far.c.person({ net: 'example', at: 'np_x', name: 'a' })
+    expect(far.c.model()).toBeNull(); expect(far.asked()).toEqual([])
+    const lost = card()
+    await lost.c.person({ net: 'example', at: 'np_' + 'x'.repeat(22), name: 'a' })
+    expect(lost.c.model().problem).toBe('The bridge no longer knows this folder. Search again.')
+    expect(lost.c.model().elsewhere).toBeNull()
+  })
+})

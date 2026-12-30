@@ -187,10 +187,10 @@ describe('which Motes can be asked', () => {
 
 describe('the choice', () => {
   it('starts at once, or asks its owner first', () => {
-    expect(thereLines([mote()], film)).toEqual([{ id: 'on:a', mote: 'a', label: 'download on Desk', detail: 'starts there at once', disabled: false }])
+    expect(thereLines([mote()], film)).toEqual([{ id: 'on:a', mote: 'a', label: 'download on Desk', detail: 'starts at once', disabled: false }])
     expect(thereLines([mote({ asks: true })], film)[0].detail).toBe('asks its owner first')
     expect(thereLines([mote({ book: null })], film)[0].detail).toBe('') // not known yet
-    expect(thereLines([mote({ room: { of: 2 ** 31, left: 2 ** 30 } })], film)[0].detail).toMatch(/^starts there at once · .* left$/)
+    expect(thereLines([mote({ room: { of: 2 ** 31, left: 2 ** 30 } })], film)[0].detail).toMatch(/^starts at once · .* left$/)
   })
   it('is there and cannot be pressed while the Mote is not reachable', () => {
     expect(thereLines([mote({ reach: false })], film)[0]).toMatchObject({ detail: 'Desk is not reachable now', disabled: true })

@@ -234,7 +234,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    reaches a path in the cache, where a file is its number; in the keep directory a name goes through `paths::keep_rel_path`, as a torrent's does. An eighth is a network's login
    (`PUT /net/{id}/account`, only for a page on this computer: `own_computer`): a kind, a name of the form that network takes and a password of at most 128 bytes with no control character, no other field (`account` in `net/api.rs`),
    written as the bridge's own serialisation into the one file `<data>/net-<id>.json`, and sent to that network alone. A network whose driver says `makesName`
-   gets a login the bridge makes itself, once, at the owner's first press for that network on this computer (`first`): the card of its link, or a search.
+   gets a login the bridge makes itself, once, at the owner's first press or own search for that network on this computer (`first`): the card of its link, or a search, which the page sends by itself for words the owner typed (Enter, or words that stood still).
    Never at a start, by another device, by anything the bridge or a plugin does by itself, or after a ban; it shares nothing.
    A network is searched, also for another copy and each hour, only while the page said that a plugin which is on names it (`search`); the bridge cannot check that word and says so in `API.md`.
    A network's link is read and written by its driver alone, without a connection (`net/link.rs`). A list or a fetch from one needs a press on this computer. No link names an account of this bridge, a local path or an address. A ninth is what the page says about music
@@ -549,9 +549,9 @@ js/sharing.js   what I share: the names the bridge is told of the library's musi
                 beside each (`shareList`), the calls for leaving out and sharing again (`callsFor`, `backTries`), how it stands (`headOf`). app.js draws it (`SH`, `shareView`) (tested)
 js/copies.js    the rows of a network search as albums and songs: which copy is which person's, its quality from the file's own facts, the order
                 they are picked in, the words for why (pure) (tested)
-js/netlink.js     the card of a network's own link: only the bridge reads it, nothing goes to a network before the press, the list, the fetch and the words of every refusal (tested; over a stand-in bridge too)
+js/netlink.js     the card of a network's own link, and of one person's list from a search result: only the bridge reads it, nothing goes to a network before the press, the list, the fetch and the words of every refusal (tested; over a stand-in bridge too)
 js/netlink-view.js  draws the card, names as text (tested)
-js/netsearch.js  the owner's search over the networks: asked only at a press, or from the music page where the bridge makes the name at the first search, stop, the words of each state, the page of a find, the
+js/netsearch.js  the owner's search over the networks: where a plugin that is on names one, asked by itself for words the owner typed (at Enter, or after 1.5 s still and 3 characters), and at "search again"; nothing while there is no way out, and nothing kept to be sent later; stop, the words of each state, the page of a find, the
                 fetch of a copy; over given functions (tested with `test/network-bridge.js`)
 js/marks.js     where an item came from: which mark, whether any shows at all (decided once per draw), its elements; the shape from the network's facts (tested)
 js/netsearch-view.js  draws it: the "from networks" section of the search and the page of an album or song, names as text (tested)
@@ -623,6 +623,7 @@ js/remotes.js   other bridges: join links, a remote list's checks, shelves, stat
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
 js/motelink.js  a pasted, typed or loaded Mote link: which dialog it opens; one with a key is never a search and leaves
                 the address before the bridge is asked (tested)
+js/otherstep.js  a step on another device: one line "On <name>: path, press", names apart and cut; ui.js `stepLine` draws it (tested)
 js/playlink.js  play links: a code's row and time, the notice of a new device, the opening side's consent and errors, why not from a Mote (tested)
 js/uses.js      what this Mote is for: the use cases, how each stands (worked out from the bridge's answers, never stored), what turning
                 one on or off sends and says; only the ticks are stored, the pref `uses`; also the tab `#/settings/mote`,

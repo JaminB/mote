@@ -127,8 +127,8 @@ describe('remote/ keeps to its mount', () => {
     const selectors = t => [...plain(t).matchAll(/([^{};]*)\{/g)].flatMap(m => m[1].replace(/\([^()]*\)/g, '').split(',')).map(x => x.trim())
     const classes = x => [...x.matchAll(/\.([a-zA-Z][\w-]*)/g)].map(m => m[1])
     const ours = new Set(selectors(css).filter(x => !x.startsWith('.rmt-page')).flatMap(classes))
-    // ui.js: a dialog, a toast (and a bad one), an icon, words for a screen reader
-    for (const c of ['dlg', 'modal', 'toast', 'toasts', 'bad', 'i', 'sr']) ours.delete(c)
+    // ui.js: a dialog, a toast (and a bad one), an icon, words for a screen reader, a step on another device
+    for (const c of ['dlg', 'modal', 'toast', 'toasts', 'bad', 'i', 'sr', 'onstep']) ours.delete(c)
     // a rule can reach the remote only when every class it names is one of the remote's
     const reach = selectors(read('style.css')).filter(x => !/^body|#/.test(x) && classes(x).length && classes(x).every(c => ours.has(c)))
     expect(reach).toEqual([])

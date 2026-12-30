@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { stepText } from '../js/otherstep.js'
 import { describe, it, expect, vi } from 'vitest'
 import { FIRST, LABEL, LINE_PREF, PREF, TEXT, USES, awayGuide, devices, firstRows, greet, pick, plan, press, readAll, readWishes, removal, send, sharedRead, startPlan, tabModel, tickedOf, useState, writeWishes } from '../js/uses.js'
 import { settingFields } from '../js/bridgeinfo.js'
@@ -174,7 +175,7 @@ describe('uses: my Motes share with each other', () => {
     expect(says(settings(both(), {}, { fromMotes: { available: false, why: 'x' } }))).toEqual(['missing', 'Playing from your other Motes is not available on this computer.'])
     expect(says(share(both(), { on: false, waiting: 'port' }))).toEqual(['missing', 'Sharing is on, but another program uses its port.'])
     expect(says(share(both(), { waiting: 'new' }))).toEqual(['missing', 'Sharing is on, but has not started yet.'])
-    expect(says(both({ listings: new Map() }))).toEqual(['missing', 'Desk does not let this Mote play yet. Tick “can play from here” there, under devices, sharing.'])
+    expect(says(both({ listings: new Map() }))).toEqual(['missing', 'Desk does not let this Mote play yet.'])
     expect(says(both({ states: new Map([['aaaaaaa1', 'revoked']]) }))).toEqual(['missing', 'Desk no longer lets this Mote in. Connect again.'])
     expect(says(both({ states: new Map() }))).toEqual(['checking', 'Looking for Desk.'])
     expect(says({ ...both(), share: { available: false, unread: true } })).toEqual(['checking', 'Reading how sharing stands.'])
@@ -346,8 +347,8 @@ describe('uses: the guide for away from home', () => {
     const plain = s => s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*/g, '').replace(/’/g, "'").replace(/[“”]/g, '')
     const raw = readFileSync(new URL('../docs/troubleshooting.md', import.meta.url), 'utf8').split('### Reaching this Mote from away')[1].split('\n## ')[0]
     const doc = plain(raw)
-    const guide = plain(awayGuide({ ...f(), proxy: true }).parts.flatMap(p => [...p.lines, ...p.steps]).join('\n'))
-    for (const same of ['Mote opens nothing to the internet', 'on both with the same account', 'both show as connected in Tailscale', 'Leave it on and awake, with the bridge running', 'Tailscale disconnects when you sign out, unless Run unattended is on in its menu', '180 days by default', 'A VPN can block Tailscale', 'in most cases the two do not work together without a workaround', 'iOS and Android run only one VPN at a time', 'Turn the VPN off on that device while you use Tailscale', "let Tailscale's programs and its addresses go past the VPN, then connect Tailscale again", 'as soon as the VPN was on, also with split tunneling', 'a setting that lets chosen programs or addresses go around it', 'if it opens, it works', 'on it once', "turn its Wi-Fi off"]) {
+    const guide = plain(awayGuide({ ...f(), proxy: true }).parts.flatMap(p => [...p.lines, ...p.steps.map(x => typeof x === 'string' ? x : stepText(x))]).join('\n'))
+    for (const same of ['Mote opens nothing to the internet', 'with the same account', 'both show as connected in Tailscale', 'Leave it on and awake, with the bridge running', 'Tailscale disconnects when you sign out, unless Run unattended is on in its menu', '180 days by default', 'A VPN can block Tailscale', 'in most cases the two do not work together without a workaround', 'iOS and Android run only one VPN at a time', 'Turn the VPN off while you use Tailscale, on the computer or phone that has it', "let Tailscale's programs and its addresses go past the VPN, then connect Tailscale again", 'as soon as the VPN was on, also with split tunneling', 'a setting that lets chosen programs or addresses go around it', 'if it opens, it works', 'once (connect first)', "turn Wi-Fi off"]) {
       expect(guide, same).toContain(same); expect(doc, same).toContain(same)
     }
     for (const l of awayGuide(f()).parts.flatMap(p => p.links)) expect(raw).toContain(l.href)
@@ -925,5 +926,27 @@ describe('uses: every switch is set in its row', () => {
     expect(useState('fetch', g).each.requests.map(r => r.body)).toEqual([{ fetchAsk: true }])
     expect(row(true, g, 'fetch').opens).toMatch(/starts here at once/) // Den’s tick opens
     expect(row(true, { ...g, gate: gate({ editable: false }) }, 'fetch').ticks).toBeUndefined()
+  })
+})
+
+describe('uses: the step on the other Mote', () => {
+  const silent = (more, b) => both({ listings: new Map(), ...more, ...b })
+  const steps = f => useState('motes', f).steps.map(stepText)
+  it('names the device, the path and the press, with what this Mote is called there', () => {
+    const f = silent({ remotes: [{ id: 'aaaaaaa1', name: 'study', via: 'nearby', addr: '192.168.1.2:6683' }], nearby: checkNearby({ available: true, lends: true, name: 'desk', pairs: [pair('study', 1)] }) })
+    f.states = new Map([['aaaaaaa1', 'online']])
+    expect(steps(f)).toEqual(['On study: settings, this mote, tick desk under “My Motes share with each other”.'])
+    expect(stepText(useState('motes', { ...f, nearby: near(pair('study', 1)) }).steps[0])).toContain('tick this computer under')
+  })
+  it('two at most, one for each Mote', () => {
+    const remotes = [1, 2, 3].map(i => ({ id: `aaaaaaa${i}`, name: `pc${i}`, via: 'nearby', addr: `192.168.1.${i}:6683` }))
+    const f = silent({ remotes, nearby: near(pair('Laptop', 1)) })
+    f.states = new Map(remotes.map(r => [r.id, 'online']))
+    expect(steps(f)).toHaveLength(2)
+  })
+  it('one connected with a link has no tick there: a new code, then this computer', () => {
+    const f = silent({ remotes: [{ id: 'aaaaaaa1', name: 'study', via: 'link', addr: '192.168.1.2:6683' }] })
+    f.states = new Map([['aaaaaaa1', 'online']])
+    expect(steps(f)).toEqual(['On study: devices, sharing, press “new link” and tick “can play from here”.', 'On this computer: open that code within 10 minutes.'])
   })
 })

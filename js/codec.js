@@ -87,11 +87,17 @@ function base32ToHex (s) {
 export const NET_LINK_MAX = 2048 // bytes, as the bridge takes it
 // never one of a network's own
 const NO_NETWORK = ['http', 'https', 'magnet', 'mote', 'file', 'data', 'blob', 'content', 'javascript']
-/** Is this text a network's own link? -> the link without spaces around it, or null. It never splits one: only the bridge reads it. */
-export function netLink (text) {
+/**
+ * Is this text a network's own link? -> the link without spaces around it, or null. It never splits one: only the bridge reads it.
+ * schemes: those the bridge's drivers name (facts.link.scheme), or null while none is known: then any scheme counts, for a
+ * link that stands alone. A web or Mote link with something stuck before it is never one.
+ */
+export function netLink (text, schemes = null) {
   const t = String(text ?? '').slice(0, NET_LINK_MAX + 64).trim()
   const m = /^([a-z][a-z0-9+.-]{1,31}):\/\//i.exec(t)
-  if (!m || NO_NETWORK.includes(m[1].toLowerCase()) || /[\r\n]/.test(t) || te.encode(t).length > NET_LINK_MAX) return null
+  const scheme = m?.[1].toLowerCase()
+  if (!m || NO_NETWORK.includes(scheme) || /[\r\n]/.test(t) || te.encode(t).length > NET_LINK_MAX) return null
+  if (schemes ? !schemes.includes(scheme) : /(?:https?|magnet|mote)$/.test(scheme) || /\s(?:https?:\/\/|magnet:)/i.test(t)) return null
   return t
 }
 /** The fragment of Mote's web link that carries such a link as it is: `#l=<base64url of its bytes>`. */

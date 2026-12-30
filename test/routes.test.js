@@ -238,6 +238,8 @@ describe('sharedHash: hostile input stays cheap', () => {
     expect(sharedHash('https://h/#' + b64 + '=')).toBeNull()
     expect(sharedHash('https://h/#' + b64 + 'é')).toBe('#' + b64)
     expect(sharedHash('xhttps://h/#m=abc')).toBe('#m=abc')
+    // with networks offered it reads the same: a web or Mote link with something stuck before it is no network's link
+    expect(sharedHash('xhttps://h/#m=abc', true)).toBe('#m=abc')
     expect(sharedHash('https://h/#nope https://h/#' + b64)).toBe('#' + b64)
   })
 })

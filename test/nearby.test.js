@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
@@ -99,7 +100,7 @@ describe('searches and asks', () => {
     ['wait', 'Type 4827 on DESK-PC', 'cancel'],
     ['no', 'DESK-PC said no.', null],
     ['off', 'DESK-PC isn’t taking requests right now.', 'ask'],
-    ['timeout', 'No answer from DESK-PC. Mote has to be open there.', 'ask'],
+    ['timeout', 'No answer from DESK-PC.', 'ask'],
     ['silent', 'DESK-PC stopped answering.', 'ask'],
     ['gone', 'DESK-PC restarted.', 'ask'],
     ['busy', 'DESK-PC has too many requests right now. Try again in a few minutes.', 'ask'],
@@ -109,7 +110,9 @@ describe('searches and asks', () => {
   ])('%s: %s', (state, text, act) => {
     const w = outWords({ state, name: 'DESK-PC', code: '4827' })
     expect(w).toMatchObject({ text, act })
-    expect(w.note).toBe(state === 'wait' ? 'If DESK-PC shows a code itself, check that it is the same and press “allow” there.' : '')
+    expect(w.note).toBe('')
+    const step = { wait: 'if a code shows, check it matches and press “allow”', off: 'devices, sharing, press “take requests”', timeout: 'open Mote, then ask again from here' }[state]
+    expect((w.steps || []).map(stepText)).toEqual(step ? [`On DESK-PC: ${step}.`] : [])
   })
   it('shows no code before there is one', () => expect(outWords({ state: 'wait', name: 'x', code: null })).toEqual({ text: 'Asking x…', note: '', act: 'cancel' }))
 
@@ -167,7 +170,7 @@ describe('nearbyRows', () => {
     expect(emptyLine(0, 2)).toBe(TEXT.nothing)
     expect(emptyLine(1, 2)).toBe('')
     expect(TEXT.onlyBridges).toBe('Only devices running the bridge on this network appear here; it does not look over Tailscale. A phone without the bridge is paired under') // app.js adds the link: remotes
-    expect(TEXT.qr).toContain('A phone without the bridge cannot use this code: pair it under devices, then remotes.')
+    expect(TEXT.qr).toContain('A phone without the bridge cannot use this code: pair it here, under devices, then remotes.')
   })
 })
 
@@ -274,7 +277,9 @@ describe('promptOf', () => {
       rid: 'a1b2c3d4', typed: false, name: 'anna-laptop', title: 'anna-laptop wants to see this bridge’s list', ip: '192.168.1.33', code: '4827', check: 'check that it shows the same code', ask: 'also let anna-laptop play what this computer has downloaded', clash: '', count: '', held: false, stream: true
     })
     expect(promptOf(model()).ask).toBe('')
-    expect(outWords({ state: 'wait', name: 'DESK-PC', code: '4827' }, false)).toEqual({ text: 'Waiting for DESK-PC to allow it · code 4827', note: 'Check that DESK-PC shows the same code.', act: 'cancel' })
+    const w = outWords({ state: 'wait', name: 'DESK-PC', code: '4827' }, false)
+    expect(w).toMatchObject({ text: 'Waiting for DESK-PC to allow it · code 4827', note: '', act: 'cancel' })
+    expect(w.steps.map(stepText)).toEqual(['On DESK-PC: check that the code matches and press “allow”.'])
   })
   it('counts several, warns of a name used twice and of requests held back', () => {
     const p = promptOf(model({ asking: [request({ clash: true }), request({ rid: 'ffffffff', name: 'b' })], held: 2 }))
