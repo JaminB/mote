@@ -23,7 +23,7 @@ On iPhone and iPad there is no bridge (iOS does not let a page reach a program o
 
 ## The Android app
 
-Mote for Android is for phones with Android 8 or newer and a 64-bit ARM processor. None is released yet. From the first release on, [Obtainium](https://github.com/ImranR98/Obtainium) can install it from GitHub and tell you about new versions:
+Mote for Android is for phones with Android 8 or newer and a 64-bit ARM processor. [Obtainium](https://github.com/ImranR98/Obtainium) installs it from GitHub and tells you about new versions:
 
 1. Install Obtainium on the phone.
 2. Press **add app** in Obtainium and give it `https://github.com/JaminB/mote`, or open [this link](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/JaminB/mote) on the phone. Leave the settings as they are.
