@@ -1006,8 +1006,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   compared only when an answer came, the engine's requests to `http` trackers never. What is a VPN is a guess: PPP, phone cards, and Ethernet or Wi-Fi adapters that
   Windows does not call hardware and whose description names no tunnel are "cannot tell".
 * **Torrents through a SOCKS5 proxy** (`egress/proxied.rs`, `gate.rs`): run in tests against the fake proxy of `socks.rs` on
-  127.0.0.1, with the engine and the real HTTP client, and once with a real one (2026-12-29): it was accepted, but did not connect to any of the five built-in `http` trackers (ports 1337 and 6969),
-  so no peer was ever tried. That it refuses the ports is likely, not proven; since then `reach.rs` says what a proxy answers, and no real proxy was run with it.
+  127.0.0.1, with the engine and the real HTTP client, and with two real ones (2026-12-29). Through one, without a login, trackers and peers were reached and a torrent was loaded, at about 0.1 MB/s, too slow to play. The other was accepted, but did
+  not connect to any of the five built-in `http` trackers (ports 1337 and 6969), so no peer was ever tried. That it refuses the ports is likely, not proven; since then `reach.rs` says what a proxy answers, and no real proxy was run with it.
   `reach` speaks for the built-in trackers only: a torrent's own trackers and peers can fare otherwise. What cannot be closed: a proxy on this computer or in the home network looks names up from there,
   so a torrent's tracker or a plugin's request with a name that looks public (or a redirect) and leads to a home address reaches it, which a direct run refuses; librqbit's
   tracker client follows redirects unchecked. A proxy that lets the two sites of the check alone, or answers them with silence, is not

@@ -298,7 +298,7 @@ Also under **torrent traffic**, and only beside a bridge that can do it. A VPN o
 - With a proxy Mote finds peers through fewer ways, so fewer torrents start: a SOCKS5 proxy as Mote uses it carries no UDP, so there is no DHT, no `udp:` tracker, no local discovery, no incoming connection and no stream health.
 - When the proxy is off or refuses the login, torrents and plugin requests stop until it is back. They never go beside it. It can read and change what plain `http` trackers are asked and answer.
 - Updates, the public tracker list, your other Motes and devices at home do not use it.
-- It was tried once with a real proxy: it was accepted, but none of Mote's own trackers was reached through it, and the torrent that was tried got no peers. The likely cause is that it does not let their ports through; that is not proven.
+- It was tried with two real proxies so far. Through one, a torrent was loaded, but too slowly to play. The other was accepted, but none of Mote's own trackers was reached through it, and the torrent got no peers. The likely cause is that it does not let their ports through; that is not proven.
 
 Only a browser on the bridge's own computer can change either. Another device sees how it stands.
 
