@@ -138,7 +138,7 @@ function netFileText (f, stopped, person) {
     const why = Object.hasOwn(NET_WHYS, f.why) ? NET_WHYS[f.why] : 'it could not be fetched'
     return `${why[0].toUpperCase()}${why.slice(1)}.${NET_ENDED.has(f.why) ? '' : ' Mote tries again later.'}`
   }
-  if (f.status === 'queued') return f.place == null ? 'in line' : `in line, ${ordinal(f.place)}`
+  if (f.status === 'queued') return f.place == null ? 'in line' : f.place ? `in line, ${ordinal(f.place)}` : 'next in line'
   if (f.status === 'asking') return 'asking…'
   if (f.status === 'waiting') return `waiting · ${got}`
   const e = f.down > 0 ? etaWords(f.eta) : ''

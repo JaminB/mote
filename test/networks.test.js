@@ -109,9 +109,23 @@ describe('the sentences', () => {
 describe('the install dialog', () => {
   it('builds a block from the driver, whatever the plugin says', () => {
     const [b, s] = networkBlocks(M(N('example'), N('shelf', ['browse'])), ok(EXAMPLE, SHELF))
-    expect(b).toEqual({ id: 'example', title: 'Example', about: '“What it is.”', added: false, changed: false, now: null, facts: sentencesAt('install', EXAMPLE), end: null, uses: [
+    expect(b).toMatchObject({ id: 'example', title: 'Example', about: '“What it is.”', added: false, changed: false, now: null, facts: sentencesAt('install', EXAMPLE), end: null, uses: [
       { text: 'Search Example as you.', added: false }, { text: 'Look through what one person there offers.', added: false }, { text: 'Fetch files from there, only after you press something in this plugin.', added: false }] })
     expect(s.uses).toEqual([{ text: 'Look through what one server there offers.', added: false }])
+    expect(b.may).toBe('It may search Example as you, look through what one person there offers and fetch files you press for.')
+  })
+  it('keeps in sight only what decides it: at most three points and the address', () => {
+    const made = { ...EXAMPLE, makesName: true }
+    const [b] = networkBlocks(M(N('example')), ok(made))
+    expect(b.points.map(p => p.id)).toEqual(['seen', 'plain', 'share'])
+    expect(b.points.map(p => p.text)).toEqual(['Others there see the made-up name and what is searched.', 'It is not encrypted.', 'Nothing is shared until you say so.'])
+    expect(b).toMatchObject({ address: true, made: true })
+    const signed = networkBlocks(M(N('example')), { ...ok(made), states: [{ id: 'example', on: true, account: true, shares: true }] })[0]
+    expect(signed.points.map(p => p.text)).toEqual(['Others there see your name there and what is searched.', 'It is not encrypted.', 'You share there already.'])
+    expect(signed.made).toBe(false)
+    const model = consentModel({ ...M(N('example')), permissions: ['networks'] }, 'x', { nets: ok(made) })
+    expect(model.permissions.find(p => p.id === 'networks').text).toBe(NETWORK_TEXT.permMade)
+    expect(consentModel({ ...M(N('example')), permissions: ['networks'] }, 'x', { nets: ok(EXAMPLE) }).permissions.find(p => p.id === 'networks').text).not.toBe(NETWORK_TEXT.permMade)
   })
   it('S4: says when the network is on already, so the plugin can start at once', () => {
     const states = [{ id: 'example', on: true, account: true }, { id: 'shelf', on: true, account: false }]

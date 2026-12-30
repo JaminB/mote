@@ -168,12 +168,33 @@ export const NETWORK_TEXT = {
   silent: name => `The bridge did not say what it knows of ${name}, so Mote cannot say yet what it shows of you.`,
   signedIn: name => `You are signed in to ${name} now: this plugin can use it at once.`,
   isOn: name => `${name} is on now: this plugin can use it at once.`,
-  unsure: name => `The bridge did not say whether ${name} is on now. If it is, this plugin can use it at once.`
+  unsure: name => `The bridge did not say whether ${name} is on now. If it is, this plugin can use it at once.`,
+  // the permission's sentence where Mote makes the name: no account was signed in to
+  permMade: 'Use the networks listed below through your bridge, under a name Mote makes there at the first search. It never sees your login, your address, or who the other people are.',
+  more: 'more'
+}
+const mayDo = {
+  search: name => `search ${name} as you`,
+  browse: (name, source) => `look through what one ${source} there offers`,
+  fetch: () => 'fetch files you press for'
+}
+/** The few points that decide an install, from the facts; the address has its own line (gate.js othersSee). state: statesOf() of it. */
+function pointsOf (f, state) {
+  const searches = others('searches')(f)
+  const who = f.makesName === true && !state?.account ? 'the made-up name' : 'your name there'
+  return [
+    (searches || others('name')(f)) && ['seen', `Others there see ${who}${searches ? ' and what is searched' : ''}.`],
+    f.clearData ? ['plain', 'It is not encrypted.'] : f.clearLogin && ['plain', 'Your password is sent unencrypted.'],
+    shares(f) && ['share', state?.shares
+      ? 'You share there already.'
+      : f.makesName ? 'Nothing is shared until you say so.' : `${account(f) ? 'Signing in there' : 'Turning it on'} shares your kept and cached ${and(f.shares.map(k => KIND_WORDS[k]))} there, unless you say no.`]
+  ].filter(Boolean).map(([id, text]) => ({ id, text }))
 }
 /**
  * A block for each network of a manifest. bridge: 'none', 'silent' (it did not answer) or 'ok'; drivers: driversOf() its
  * answer; speaks: the ids /bridge names; states: statesOf() what is on there now, null when it did not say; diff: grantDiff().networks of an update, or null for a new install.
- * -> [{ id, title, about, added, changed, uses: [{ text, added }], now: sentence | null, facts: [sentence], end: sentence | null }]
+ * -> [{ id, title, about, added, changed, uses: [{ text, added }], now: sentence | null, facts: [sentence], end: sentence | null,
+ *   may: the uses in one line, mayNew, points: [{ id, text }], address: others see it, made: Mote makes the name there }]
  * Either `facts` or `end` is there: without a driver nothing is claimed about the network. now: the plugin can start at once.
  */
 export function networkBlocks (manifest, { bridge = 'none', drivers = [], speaks = [], states } = {}, diff = null) {
@@ -181,7 +202,8 @@ export function networkBlocks (manifest, { bridge = 'none', drivers = [], speaks
     const f = bridge === 'ok' ? drivers.find(d => d.id === n.id) : null
     const d = diff?.find(x => x.id === n.id)
     const name = f ? f.name : quoted(n.name)
-    const on = bridge === 'ok' && states?.find(x => x.id === n.id && x.on)
+    const state = bridge === 'ok' ? states?.find(x => x.id === n.id) : null
+    const on = state?.on && state
     const source = !f ? 'person or server' : f.sources === 'persons' ? 'person' : 'server'
     return {
       id: n.id,
@@ -191,6 +213,11 @@ export function networkBlocks (manifest, { bridge = 'none', drivers = [], speaks
       changed: !!d?.changed.length,
       uses: n.use.map(u => ({ text: useLine[u](name, source), added: !!d?.use.includes(u) })),
       now: on ? NETWORK_TEXT[on.account ? 'signedIn' : 'isOn'](name) : f && states === null ? NETWORK_TEXT.unsure(name) : null,
+      may: `It may ${and(n.use.map(u => mayDo[u](name, source)))}.`,
+      mayNew: !d?.added && n.use.some(u => d?.use.includes(u)),
+      points: f ? pointsOf(f, state) : [],
+      address: !!f && others('address')(f),
+      made: !!f && f.makesName === true && !state?.account,
       facts: f ? sentencesAt('install', f) : [],
       end: f ? null : NETWORK_TEXT[bridge === 'ok' ? speaks.includes(n.id) ? 'unread' : 'noDriver' : bridge === 'silent' ? 'silent' : 'noBridge'](name)
     }

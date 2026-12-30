@@ -2,7 +2,7 @@
 // the page's side: it appears with its plugin only, the first search says so, one notice after the first song. Stand-in bridge.
 import { describe, it, expect } from 'vitest'
 import { El } from './fakedom.js'
-import { createNetSearch, SEARCH_LIMITS, FIND_TEXT, TOLD, begunOnMusic, sentFromMusic } from '../js/netsearch.js'
+import { createNetSearch, SEARCH_LIMITS, FIND_TEXT, TOLD } from '../js/netsearch.js'
 import { netViews } from '../js/netsearch-view.js'
 import { factsOf, statesOf, firstWord, sentencesAt, appearing } from '../js/networks.js'
 import { readNets, netsOf, netRow, netMarkOf, signInModel, kindsOf, beginWith, firstDue, accountModel, forgetModel, NETSET_TEXT as T } from '../js/netsettings.js'
@@ -19,11 +19,11 @@ const plugin = (enabled = true) => [{ state: 'idle', rec: { id: 'org.example.p',
 const sound = { bitrate: 1000, duration: 200, rate: 44100, depth: 16 }
 const SOURCES = { example: [{ who: 'a-person', path: ['Ada Wren', 'Paper Lanterns'], free: true, speed: 5, queue: 0, files: [{ name: '01 Tide.flac', size: 10, audio: sound }] }], shelf: [] }
 
-function make ({ drivers = [MADE], plugins = plugin(), own = true, waiting = null, unsearched = false } = {}) {
+function make ({ drivers = [MADE], plugins = plugin(), own = true, waiting = null, unsearched = false, stands = null } = {}) {
   const bridge = createNetworkBridge({ sources: SOURCES, drivers, unsearched })
   bridge.own = own !== false
-  const timers = []; const chosen = []
-  let said = 0; let on = plugins; let why = waiting
+  const timers = []
+  let said = 0; let on = plugins; let why = waiting; let shown = stands
   const find = createNetSearch({
     bridge: bridge.networks,
     facts: async () => ({ bridge: 'ok', drivers, states: statesOf(bridge.net()) }),
@@ -34,9 +34,9 @@ function make ({ drivers = [MADE], plugins = plugin(), own = true, waiting = nul
     take: () => {},
     play: () => {},
     say: () => {},
+    stands: () => shown,
     own: () => own,
     waiting: () => why,
-    choose: () => chosen.push(1),
     account: id => readNets(bridge.net()).find(n => n.id === id)?.account || null,
     told: { count: () => said, add: () => { said++ } },
     way: () => ({ text: 'way words', icon: '', hold: false })
@@ -49,7 +49,7 @@ function make ({ drivers = [MADE], plugins = plugin(), own = true, waiting = nul
   }
   const searches = () => bridge.log.filter(x => x.method === 'POST' && x.path.endsWith('/search')).map(x => x.body)
   const heard = () => find.states(statesOf(bridge.net()))
-  return { bridge, find, settle, searches, heard, timers, chosen, off: () => { on = plugin(false) }, wait: v => { why = v } }
+  return { bridge, find, settle, searches, heard, timers, off: () => { on = plugin(false) }, wait: v => { why = v }, show: v => { shown = v } }
 }
 
 describe('the facts and the word `first`', () => {
@@ -86,31 +86,94 @@ describe('the search', () => {
     far.find.model('paper'); await far.settle(); far.find.search('paper'); await far.settle()
     expect(far.find.model('paper').lines.map(l => l.text)).toContain(T.searchThere)
   })
-  it('is not sent while typing, and the press says `pressed`', async () => {
+  it('asks by itself at Enter, with no press to make and the line about the name', async () => {
     const x = make()
     x.find.model('pa'); x.find.model('paper'); await x.settle()
-    const m = x.find.model('paper')
-    expect(m).toMatchObject({ can: true, search: 'search Example', about: 'from Example · people who share music from their own computers', lines: [] })
+    expect(x.find.model('paper')).toMatchObject({ can: true, about: 'from Example · people who share music from their own computers', lines: [] })
     expect(x.searches()).toEqual([])
-    x.find.search('paper'); await x.settle()
-    expect(x.searches()).toEqual([{ q: 'paper', kind: 'audio', first: 'pressed' }])
+    x.find.want('paper'); await x.settle()
+    expect(x.searches()).toEqual([{ q: 'paper', kind: 'audio', first: 'typed' }])
     const after = x.find.model('paper')
     expect(after.albums.length + after.songs.length).toBeGreaterThan(0)
     expect(after.told.text).toMatch(/^Mote asks there as example-made\d+\. They see that name and what you search\.$/)
     expect(after.told.way).toEqual({ text: 'way words', icon: '', hold: false })
+    x.find.search('paper'); await x.settle() // "search again"
+    expect(x.searches().at(-1)).toEqual({ q: 'paper', kind: 'audio', first: 'pressed' })
   })
-  it('is asked at once from the music page, also before the bridge was heard', async () => {
+  it('is asked at once at Enter, also before the bridge was heard, and the same where the owner signed in', async () => {
     const x = make()
     x.find.want('paper'); await x.settle()
     expect(x.searches()).toEqual([{ q: 'paper', kind: 'audio', first: 'typed' }])
+    const signed = make({ drivers: [EXAMPLE] })
+    signed.bridge.turn('example', 'ready')
+    signed.find.want('paper'); await signed.settle()
+    expect(signed.searches()).toEqual([{ q: 'paper', kind: 'audio' }])
+    expect(signed.find.model('paper').about).toBeUndefined()
   })
-  it('stays a press where no network makes its name', async () => {
-    const x = make({ drivers: [EXAMPLE] })
-    x.find.want('paper'); await x.settle()
+  // [what, the words the owner typed, the words the page shows when they have stood still (null: none of his), sent]
+  it.each([
+    ['three characters that stand still', 'sun', 'sun', ['sun']],
+    ['two are too few', 'su', 'su', []],
+    ['words that changed', 'sun', 'sunny', []],
+    ['words that are no longer his: a remote’s, an address’s, another view', 'sun', null, []],
+    ['a magnet link', 'magnet:?xt=urn:btih:abc', 'magnet:?xt=urn:btih:abc', []],
+    ['a torrent’s id', 'a'.repeat(40), 'a'.repeat(40), []],
+    ['another kind of address', 'thing://a/b', 'thing://a/b', []]
+  ])('while typing: %s', async (name, typed, shows, sent) => {
+    const x = make({ stands: shows })
+    x.find.model(typed); await x.settle()
+    x.find.typed(typed)
     expect(x.searches()).toEqual([])
-    x.find.search('paper'); await x.settle()
-    expect(x.searches()).toEqual([{ q: 'paper', kind: 'audio' }])
-    expect(x.find.model('paper').about).toBeUndefined()
+    expect(x.timers.filter(t => t?.ms === SEARCH_LIMITS.still)).toHaveLength(/^.{3}/.test(typed) ? 1 : 0)
+    await x.settle(SEARCH_LIMITS.still + 1)
+    expect(x.searches().map(s => s.q)).toEqual(sent)
+    for (const s of x.searches()) expect(s.first).toBe('typed')
+  })
+  it('waits anew at each key, and never sends for what was not typed here', async () => {
+    const x = make({ stands: 'sunny' })
+    x.find.model('sunny'); await x.settle()
+    x.find.typed('sun'); x.find.typed('sunn'); x.find.typed('sunny')
+    expect(x.timers.filter(t => t?.ms === SEARCH_LIMITS.still)).toHaveLength(1)
+    x.find.typed(null) // something else put words in the field
+    await x.settle(SEARCH_LIMITS.still + 1)
+    expect(x.searches()).toEqual([])
+    x.find.model('restored words'); await x.settle(SEARCH_LIMITS.still + 1)
+    expect(x.searches()).toEqual([])
+  })
+  it('never sends the same words twice in a row, and ends the search for words that changed', async () => {
+    const x = make({ stands: 'paper' })
+    x.find.want('paper'); await x.settle()
+    x.find.want('paper'); x.find.typed('paper'); await x.settle(SEARCH_LIMITS.still + 1)
+    expect(x.searches()).toHaveLength(1)
+    x.find.want('lamp'); await x.settle()
+    x.find.want('paper'); await x.settle()
+    expect(x.searches().map(s => s.q)).toEqual(['paper', 'lamp', 'paper'])
+  })
+  it('over the bridge’s limit waits quietly and asks the last words once', async () => {
+    const x = make()
+    x.find.model('paper'); await x.settle()
+    x.bridge.fail = { status: 429, error: '', retry: 20 }
+    x.find.want('paper'); await x.settle()
+    expect(x.searches()).toHaveLength(1)
+    expect(x.find.model('paper').lines).toEqual([{ word: '', text: FIND_TEXT.asking }]) // no word of the limit
+    expect(x.timers.filter(t => t?.ms === 20000)).toHaveLength(1)
+    await x.settle(20001)
+    expect(x.searches()).toHaveLength(2)
+    const gone = make()
+    gone.find.model('paper'); await gone.settle()
+    gone.bridge.fail = { status: 429, error: '', retry: 20 }
+    gone.find.want('paper'); await gone.settle()
+    gone.find.at('other'); await gone.settle(20001)
+    expect(gone.searches()).toHaveLength(1)
+  })
+  it('does not try again by itself for a name that could not be made, only at Enter', async () => {
+    const x = make({ stands: 'paper' })
+    x.find.model('paper'); await x.settle()
+    x.bridge.turn('example', 'refused', { why: 'no-name' }); x.heard()
+    x.find.typed('paper'); await x.settle(SEARCH_LIMITS.still + 1)
+    expect(x.searches()).toEqual([])
+    x.find.want('paper'); await x.settle()
+    expect(x.searches()).toHaveLength(1)
   })
   it('asks nothing without a plugin that is on, and leaves `first` out once it went off', async () => {
     const none = make({ plugins: [] })
@@ -119,16 +182,14 @@ describe('the search', () => {
     const off = make()
     off.find.model('paper'); await off.settle()
     off.off()
-    off.find.search('paper'); await off.settle()
+    off.find.want('paper'); off.find.search('paper'); await off.settle()
     expect([...none.searches(), ...off.searches()]).toEqual([])
   })
-  it('says the line about the name three times in all', async () => {
+  it('says the line about the name in three sessions of the page, however much is searched', async () => {
     const x = make()
     x.find.model('paper'); await x.settle()
-    for (let i = 0; i < TOLD; i++) { x.find.search('paper ' + i); await x.settle() }
-    expect(x.find.model('paper ' + (TOLD - 1)).told).toBeTruthy()
-    x.find.search('paper'); await x.settle()
-    expect(x.find.model('paper').told).toBeUndefined()
+    for (let i = 0; i <= TOLD + 1; i++) { x.find.want('paper ' + i); await x.settle() }
+    expect(x.find.model('paper ' + (TOLD + 1)).told).toBeTruthy()
   })
   it('makes no name from another computer, and says where', async () => {
     const x = make({ own: false })
@@ -145,27 +206,36 @@ describe('the search', () => {
     expect(x.searches()).toEqual([])
     expect(x.find.model('paper').lines[0].word).toBe('off')
   })
-  it('opens the choice of how torrents connect, and sends once after it', async () => {
-    const x = make({ waiting: 'choose' })
-    x.bridge.turn('example', 'stopped')
+  it.each([
+    ['is not chosen', 'choose', { word: '', text: FIND_TEXT.chooseFirst, choose: true }],
+    ['is not found yet', 'starting', { word: FIND_TEXT.lateWord, text: FIND_TEXT.late }]
+  ])('asks nothing while the way out %s, and sends nothing later by itself', async (what, why, line) => {
+    const x = make({ waiting: why, stands: 'paper' })
     x.find.want('paper'); await x.settle()
-    expect(x.chosen).toHaveLength(1)
     expect(x.searches()).toEqual([])
-    x.wait(null); x.bridge.turn('example', 'ready'); x.heard(); await x.settle()
+    expect(x.find.model('paper').lines).toContainEqual(line)
+    x.wait(null); x.bridge.turn('example', 'ready'); x.heard(); x.find.poke(); await x.settle(60000)
+    expect(x.searches()).toEqual([])
+    x.find.want('paper'); await x.settle() // Enter again
     expect(x.searches()).toHaveLength(1)
   })
-  it('sends once more after the choice the bridge asked for, never twice', async () => {
+  it('asks nothing while the gate is closed', async () => {
     const x = make()
     x.find.model('paper'); await x.settle()
-    x.wait('choose')
+    x.bridge.turn('example', 'stopped'); x.heard()
+    x.find.want('paper'); await x.settle()
+    x.bridge.turn('example', 'ready'); x.heard(); await x.settle()
+    expect(x.searches()).toEqual([])
+  })
+  it('keeps no words for a choice that the bridge asked for', async () => {
+    const x = make()
+    x.find.model('paper'); await x.settle()
     x.bridge.fail = { status: 409, error: 'choose' }
-    x.find.search('paper'); await x.settle()
-    expect(x.chosen).toHaveLength(1)
+    x.find.want('paper'); await x.settle()
+    x.wait('choose')
+    expect(x.find.model('paper').lines).toContainEqual({ word: '', text: FIND_TEXT.chooseFirst, choose: true })
+    x.wait(null); x.find.poke(); await x.settle()
     expect(x.searches()).toHaveLength(1)
-    x.wait(null); x.bridge.fail = { status: 409, error: 'choose' }; x.find.poke(); await x.settle()
-    expect(x.searches()).toHaveLength(2)
-    x.find.poke(); await x.settle()
-    expect(x.searches()).toHaveLength(2)
   })
   it('sends once more when the sign-in is done', async () => {
     const x = make()
@@ -278,9 +348,9 @@ describe('the search', () => {
     const calls = []
     const views = netViews(h, { off: id => calls.push(id), about: '/about', search: () => {}, settings: '#' })
     const el = new El('section')
-    el.append(views.section({ q: 'x', can: true, lines: [], head: '', albums: [], songs: [], foot: '', search: 'search Example', about: 'from Example', told: { id: 'example', text: 'Mote asks there.' } }))
+    el.append(views.section({ q: 'x', can: true, lines: [], head: '', albums: [], songs: [], foot: '', about: 'from Example', told: { id: 'example', text: 'Mote asks there.' } }))
     expect(el.textContent).toContain('from Example · about')
-    expect(el.textContent).toContain('search Example')
+    expect(el.textContent).not.toContain('search Example')
     el.all().find(e => e.attrs['data-k'] === 'noff').listeners.click({ detail: 1 })
     expect(calls).toEqual(['example'])
   })
@@ -361,23 +431,6 @@ describe('a plugin’s search', () => {
     await expect(call('search', 'example', 'paper')).rejects.toMatchObject({ code: 'unavailable' })
     await kit.nets.typed('org.a', 'paper', {}, () => call('search', 'example', 'paper'))
     expect(bridge.log.filter(x => x.path.endsWith('/search')).map(x => x.body.first)).toEqual(['typed'])
-  })
-})
-
-describe('what decides whether a network is contacted', () => {
-  it('keeps on the search page what the page before it was', () => {
-    expect(begunOnMusic('music', false)).toBe(true)
-    expect(begunOnMusic('search', true)).toBe(true)
-    expect(begunOnMusic('search', false)).toBe(false)
-    for (const view of ['home', 'movies', 'shows', 'books', 'files']) expect(begunOnMusic(view, true)).toBe(false)
-  })
-  it('counts only the owner’s own Enter from the music page', () => {
-    expect(sentFromMusic(true, 'music', false)).toBe(true)
-    expect(sentFromMusic(true, 'search', true)).toBe(true)
-    expect(sentFromMusic(true, 'search', false)).toBe(false)
-    expect(sentFromMusic(true, 'movies', true)).toBe(false)
-    expect(sentFromMusic(false, 'music', true)).toBe(false)
-    expect(sentFromMusic(undefined, 'music', true)).toBe(false)
   })
 })
 

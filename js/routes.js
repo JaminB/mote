@@ -135,7 +135,7 @@ export function launchHash (search, offered = NETWORKS_OFFERED) {
   const values = LAUNCH_KEYS.map(k => p.get(k)).filter(Boolean)
   const text = values.join(' ')
   // a title may come before the address: a network's own link is a whole field
-  const own = offered && values.map(netLink).find(Boolean)
+  const own = offered && values.map(v => netLink(v)).find(Boolean)
   for (const k of LAUNCH_KEYS) p.delete(k)
   const rest = p.toString()
   return { hash: own ? netHash(own) : sharedHash(text, offered), search: rest ? '?' + rest : '' }

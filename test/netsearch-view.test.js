@@ -46,7 +46,7 @@ describe('the section', () => {
   })
   it('offers the search, a stop while it listens, and neither where nothing is ready', () => {
     const label = over => by(box(views.section(model(over))), over.listening ? 'nstop' : 'ngo')?.textContent
-    expect(label({ searched: false })).toBe(T.search)
+    expect(label({ searched: false })).toBeUndefined() // it goes out by itself
     expect(label({})).toBe(T.again)
     expect(label({ listening: true })).toBe(T.stop)
     expect(label({ can: false })).toBeUndefined()
@@ -56,7 +56,7 @@ describe('the section', () => {
   })
   it('the second click of a double press does neither search nor stop', () => {
     calls.length = 0
-    by(box(views.section(model({ searched: false }))), 'ngo').listeners.click({ detail: 1 })
+    by(box(views.section(model({ searched: true }))), 'ngo').listeners.click({ detail: 1 })
     by(box(views.section(model({ listening: true }))), 'nstop').listeners.click({ detail: 2 })
     expect(calls).toEqual([['search']])
   })
