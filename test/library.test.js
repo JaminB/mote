@@ -1419,6 +1419,20 @@ describe('snapshot and applyImport', () => {
     expect(await lib.thumb(H(1))).toBe(null)
   })
 
+  it('does not let a file press "open as a torrent"; an undo puts the owner\u2019s own press back', async () => {
+    await seed()
+    const one = (await lib.snapshot({ only: [H(1)] })).items[0]
+    await lib.applyImport({ put: [{ ...one, ot: 1 }] })
+    expect(lib.get(H(1)).ot).toBeUndefined()
+    lib.upsert(H(1), { ot: 1 })
+    await lib.applyImport({ put: [one] })
+    expect(lib.get(H(1)).ot).toBe(1)
+    await lib.applyImport({ put: [{ ...one, ot: 1 }] }, { exactArt: true })
+    expect(lib.get(H(1)).ot).toBe(1)
+    await reload()
+    expect(lib.get(H(1)).ot).toBe(1) // it is saved, and so synced
+  })
+
   it('keeps the backed-up mark when the file list is the one already here', async () => {
     await seed()
     lib.markBackedUp(H(2)); await lib.flush()

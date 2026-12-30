@@ -5,6 +5,7 @@
 //
 // Nothing here hands out the bridge's address or token, another plugin's storage, file contents,
 // the page's address or anything from the DOM.
+import { markedHash } from './linkcard.js'
 import { PluginError } from './plugin-rpc.js'
 import { checkRequest, send, createLimiter } from './plugin-net.js'
 import { run as runExtract, links as runLinks, text as runText } from './plugin-extract.js'
@@ -332,6 +333,7 @@ export function buildApi (plugin, deps) {
         // only the hash, a plain name and known public trackers reach the library (reduceMagnet)
         const link = reduceMagnet(item.magnet, linkRules())
         if (!link) throw bad('not a magnet link or info-hash')
+        if (markedHash(link.hash)) throw bad('a link to content cannot be added: open it')
         if (!adds.spend()) throw new PluginError('limit', 'too many items added; at most 20 a minute and 200 a day')
         const r = deps.lib.add(link.magnet, (item.name != null ? plainName(item.name) : link.name) || null, id)
         if (!r) throw bad('not a magnet link or info-hash')
