@@ -71,7 +71,7 @@ describe('a row', () => {
     }
     expect(row(net({ state: 'stopped' }), { gate: gate({ why: 'choose' }) }).acts[0]).toEqual({ id: 'choose', label: GATE_TEXT.chooseHow })
     expect(ids(row(net({ state: 'stopped' }), { gate: gate({ why: 'choose', editable: false }) }))[0]).toBe('gate')
-    expect(stoppedWords({ way: 'proxy' })).toBe(T.noProxy); expect(stoppedWords({ way: 'vpn' })).toBe(T.noVpn); expect(stoppedWords(null)).toBe(T.nothingSent)
+    expect(stoppedWords({ way: 'proxy' })).toBe(T.foundProxy); for (const way of ['vpn', 'direct']) expect(stoppedWords({ way })).toBe(T.nothingSent); expect(stoppedWords(null)).toBe(T.nothingSent)
     expect(ids(row(net({ state: 'stopped' }), { gate: null }))).toEqual(['off', 'account'])
   })
   it('refused: each reason has its words, and a way on', () => {
@@ -80,9 +80,9 @@ describe('a row', () => {
     expect(no('wrong-password', {}, { ...EXAMPLE, oneAnswer: false, firstSignInMakesAccount: false }).words).toMatch(/^Example did not take the password for example-new\. The account before/)
     expect(no('bad-name').words).toMatch(/A name there has 1 to 30 plain letters/)
     expect(no('elsewhere').words).toMatch(/one place at a time/); expect(no('elsewhere', {}, { ...EXAMPLE, onePlace: false }).words).toMatch(/from another program/)
-    expect(no('silent').words).toMatch(/said nothing/); expect(no('no-name').words).toMatch(/does not go on by itself/); expect(no('newer').words).toMatch(/does not know/)
+    expect(no('silent').words).toMatch(/said nothing/); expect(no('home').words).toMatch(/in your own home.*through a VPN or a proxy/); expect(no('no-name').words).toMatch(/does not go on by itself/); expect(no('newer').words).toMatch(/does not know/)
     const many = no('too-many-names', { retryAt: NOW + 3000 }); expect(many.words).toMatch(/goes on by itself in 50 minutes/); expect(ids(many)).toEqual(['signin', 'off', 'account'])
-    for (const why of ['wrong-password', 'bad-name', 'elsewhere', 'silent', 'no-name', 'newer']) expect(ids(no(why))).toEqual(['again', 'signin', 'off', 'account'])
+    for (const why of ['wrong-password', 'bad-name', 'elsewhere', 'silent', 'home', 'no-name', 'newer']) expect(ids(no(why))).toEqual(['again', 'signin', 'off', 'account'])
     expect(ids(no('wrong-password', { account: null }))).toEqual(['signin', 'off']) // nothing to try again with
     expect(ids(row(net({ state: 'refused', why: 'silent' }, SHELF)))).toEqual(['again', 'off']) // without an account there is one all the same
     expect(no('wrong-password', { whyUser: '\u05d0\u05d1' }).words).toContain('\u2068\u05d0\u05d1\u2069') // a name from right to left turns nothing around it
@@ -146,6 +146,11 @@ describe('the sign-in screen', () => {
     expect(signInModel(net({}, { ...EXAMPLE, clearData: false })).near).toEqual(['Others there see your address.']); expect(signInModel(net({}, { ...EXAMPLE, clearData: false, seen: { operator: [], others: [] } })).near).toEqual([])
     expect(signInModel(net({}, { ...EXAMPLE, madeUpNames: 'against' })).kinds.map(k => k.notes.some(t => /made-up/.test(t)))).toEqual([true, true, false])
   })
+  it('says who reads the password when it goes through the owner’s proxy', () => {
+    const reads = 'Whoever runs your proxy can read the password.'
+    expect(signInModel(net({ via: 'proxy' })).near.at(-1)).toBe(reads)
+    for (const n of [net({ via: 'vpn' }), net(), net({ via: 'proxy' }, { ...EXAMPLE, clearLogin: false }), net({ via: 'proxy' }, SHELF)]) expect(said(signInModel(n))).not.toContain(reads)
+  })
   it('leaves out no sentence that is true', () => {
     const f = { ...EXAMPLE, more: true, madeUpNames: 'against' }
     const all = said(signInModel(net({}, f)))
@@ -207,6 +212,7 @@ describe('what the bridge would not do', () => {
     expect(no(409, 'too-many-waiting').acts.map(a => a.id)).toEqual(['forget']); expect(no(409, 'too-many-waiting').text).toMatch(/answered\. Sign in with/)
     const waits = kind => netError({ status: 409, message: 'too-many-waiting' }, net({ account: { kind, user: 'x', waits: true } })); expect(waits('kept').acts.map(a => a.id)).toEqual(['again', 'forget']); expect(waits('own').acts.map(a => a.id)).toEqual(['forget'])
     expect(no(500, 'not-saved').text).toMatch(/sent nothing to Example/); expect(no(500, 'not-saved', { what: 'forget' })).toEqual({ text: T.notForgotten, acts: [{ id: 'forget', label: T.again }] })
+    expect(no(409, 'unchecked').text).toMatch(/check your proxy in time. Nothing was sent to Example/)
     expect(no(409, 'stopped').text).toBe(`${whyWords(gate())} Nothing was sent to Example.`)
     expect(no(429, 'limit', { retry: 300 }).text).toMatch(/in 5 minutes/); expect(no(429, 'limit').text).toMatch(/in 60 seconds/)
     expect(no(403, 'not-this-computer').text).toBe(T.elsewhere)

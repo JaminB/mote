@@ -1307,8 +1307,14 @@ else. **No released bridge has a driver yet**: `networks` in `GET /bridge` is `[
 every other route under `/net/` answers `404` `no-driver`. What a bridge with a network left in the cache is still shown, read, kept, counted and deleted by the routes of `/t/{h}`.
 
 Everything goes out through [the gate](#the-gate) and by no other way. While it is closed nothing is opened, streams that were open end at
-once, and the gate's change wakes a network, never a timer. A network cannot go through a proxy yet, nor be tied to a VPN: with either set it stays `stopped`.
-Nobody can connect to the bridge from a network (`listen`). What of the music here would be shared is worked out and listed (**Sharing**, below), and nothing of it is sent yet.
+once, and the gate's change wakes a network, never a timer. A sign-in belongs to the way that held when it began: any other way, also from one open one
+to the next, cuts all its connections and signs in anew. Between two sign-ins that nobody pressed for are at least 15 s, then 60 s, then 300 s, until ten minutes passed without one; `retryAt` says when, with `why` `null`.
+Under a VPN hold every connection to a network is tied to that VPN, over IPv4 only, and names are asked through it. Through a proxy that the owner set, each is a `CONNECT` there:
+names of the driver and names the owner typed go to the proxy as they are, addresses that a server or a person named as numbers, and a name that one of them named is refused, since
+nobody here can check where it leads. Whoever runs the proxy can read what the network does not encrypt, a login too. With either, a server at home is not reached: `refused` with `why` `home`.
+A login goes through the proxy only once that was greeted and [checked](#the-gate) since it last rested or was gone; until then the network is `connecting`, and the request that sets a login waits, at most 45 s (`409` `unchecked`, below). A network that is on keeps the proxy looked at, also with no torrent.
+A proxy that a plugin suggested carries no network: it is `stopped`, with `why` `plugin-proxy`.
+Nobody can connect to the bridge from a network (`listen`), under a VPN hold neither: two people who both cannot be reached cannot fetch from each other. What of the music here would be shared is worked out and listed (**Sharing**, below), and nothing of it is sent yet.
 
 An error is `{ "error": word }` with a fixed word, never text or a name from the other side. `400` names what is wrong (`key`: a key the route does not know).
 
@@ -1333,13 +1339,13 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `GET /{token}/t/{h}/{i}/copy`, `PUT` | where a file comes from now; binds it to another copy: below |
 | `GET /{token}/net/{id}/looking`, `POST`, `DELETE …/{lid}` | songs that are searched for again and again: below |
 
-State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null` (`first-use` and `not-kept`: **without a sign-in**, below), `search` (below), `via` (`direct`, `vpn`, `proxy`, `closed`) and
+State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (`why`: `gate`, it is closed; `plugin-proxy`, above) or `refused`, with `why` as a fixed word or `null` (`first-use` and `not-kept`: **without a sign-in**, below), `search` (below), `via` (`direct`, `vpn`, `proxy`, `closed`) and
 `account` (`null`, or `kind`, `user`, `accepted`: did the network take it yet, and `auto`), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
 `null`. `whyUser` is the name that was refused or got no answer, or `null`: after a new login was refused, `account` is the one before it again.
 `share.saved` is `false` while the settings (the login, on or off, and whether it shares) could not be read or written, and `share.leftSaved` while the list of what was left out could not. "Off" that could not be saved is
-tried again every 10 s, also for `share`; a bridge that ends before that signs in, or shares, again at its next start. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
+tried again every 10 s, also for `share`; a bridge that ends before that signs in, or shares, again at its next start. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s; behind a proxy that is not counted, and it is tried on), `home` (the server is at home, and all is held to a VPN or a proxy),
 `denied` (a login the bridge made by itself, for any reason but its name),
-`no-name` (no made-up name was taken, or its time could not be written down) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`; the others wait for somebody to press.
+`no-name` (no made-up name was taken, or its time could not be written down) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`, and `silent` and `home` when the way out changes; the others wait for somebody to press.
 
 **The login.** Only a page on the bridge's own computer sets, shows or forgets one, as with [the gate](#the-gate): `403` `not-this-computer` for any other. The body has always `kind` and `share`
 (`false` where the network's driver cannot share), and by kind:
@@ -1350,8 +1356,8 @@ tried again every 10 s, also for `share`; a bridge that ends before that signs i
 | `kept` | `user`, and `pass` or `"make": true` | one name for good; with `make` the bridge makes the password. Only where the first sign-in makes the account |
 | `fresh` | nothing | a new name and password at each start of the bridge, in the memory only. Only where the driver's facts say `newEachStart` |
 
-`400` `kind`, `share`, `user` (not of the form the network takes), `pass` (empty, over 128 bytes, or with a control character), `make`, `key`. `409` `stopped` while the gate is closed or everything goes through a VPN or a proxy,
-also when that comes between the request and the first use of the login: then nothing was sent, and the bridge holds nothing of it. `500` `not-saved`: a password that the bridge makes is
+`400` `kind`, `share`, `user` (not of the form the network takes), `pass` (empty, over 128 bytes, or with a control character), `make`, `key`. `409` `stopped` while the gate is closed or everything goes through a proxy that a plugin suggested,
+also when that comes between the request and the first use of the login: then nothing was sent, and the bridge holds nothing of it. The same with `409` `unchecked`, when the owner's proxy could not be greeted and checked in 45 s. `500` `not-saved`: a password that the bridge makes is
 written down before it is sent, and when that fails it is not used. The same word for any login while the file with the one before cannot be read: nothing is written over what was not read. The same word when the gate closed in between and that password could not be taken out of the file again. `429` with `Retry-After` after 5 sign-ins in 10 minutes or 20 in a day.
 `409` `too-many-waiting` for one more made password while 8 wait for an answer (below). The ways out: `signin` until one is answered, `make` again for a name that waits, any other login that is taken, or forgetting them all.
 

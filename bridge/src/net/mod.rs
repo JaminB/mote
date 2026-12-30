@@ -45,6 +45,8 @@ mod tests;
 mod trouble_tests;
 #[cfg(test)]
 mod unordered_tests;
+#[cfg(test)]
+mod way_tests;
 
 pub(crate) use layer::on_disk;
 pub use layer::Net;

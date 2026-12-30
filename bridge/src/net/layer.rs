@@ -66,6 +66,12 @@ const UNASKED: u64 = 50_000;
 /// A sign-in that is not answered for so long is given up, and after so many nobody tries it again by himself.
 const NO_ANSWER: u64 = 30_000;
 const SILENCES: u32 = 3;
+/// So long the owner who signs in is kept waiting for a look at the proxy: less than a page waits for the answer (60 s).
+const LOOK_FIRST: u64 = 45_000;
+/// Between two sign-ins that nobody pressed for, in milliseconds: a way that comes and goes is no reason for one each time.
+const PACE: [u64; 3] = [15_000, 60_000, 300_000];
+/// After so long without one the first pause counts again.
+const PACE_OVER: u64 = 600_000;
 /// Until "off" that could not be saved is tried again.
 const OWED: u64 = 10_000;
 const RETRY_MINUTES: [u64; 4] = [1, 5, 15, 60];
@@ -200,6 +206,8 @@ pub(super) struct State {
     pub(super) items: BTreeMap<String, Item>,
     pub(super) live: HashMap<(String, usize), Live>,
     pub(super) seeks: Seeks,
+    /// The number of the way at the last look.
+    way: u64,
 }
 
 #[derive(Default)]
@@ -222,6 +230,10 @@ pub(super) struct Now {
     hold: bool,
     /// So many sign-ins in a row were not answered.
     pub(super) silent: u32,
+    /// The owner wants it now: the next sign-in waits for nothing.
+    wanted: bool,
+    /// When the last sign-in began that nobody pressed for, and which pause follows it.
+    unasked: Option<(u64, usize)>,
     /// When the owner signed in, looked at the password, asked for a name, and another device pressed "sign in".
     presses: [Presses; 4],
     /// When it searched.
@@ -429,7 +441,11 @@ impl Net {
     pub fn new(slots: Vec<Slot>, gate: Gate, places: Places) -> Arc<Net> {
         let some = ANY && !slots.is_empty();
         let share = Sharing::load(places.data.as_deref().filter(|_| some));
-        let (mut st, mut ups) = (State::default(), Vec::new());
+        let mut st = State {
+            way: gate.now().n,
+            ..State::default()
+        };
+        let mut ups = Vec::new();
         for s in slots.iter().filter(|_| ANY) {
             let Loaded {
                 on,
@@ -613,7 +629,11 @@ impl Net {
         let nets: Vec<Value> = (0..self.count())
             .map(|n| {
                 let x = &st.nets[n];
-                let (state, why) = self.state_word(n, x, open);
+                let (state, why) = match self.state_word(n, x, open) {
+                    // the gate is open and still not for a network
+                    ("stopped", _) if via == "proxy" => ("stopped", Some("plugin-proxy")),
+                    s => s,
+                };
                 let of = x.who.denied().filter(|_| state == "refused");
                 json!({
                     "id": self.facts(n).id, "on": x.on, "state": state, "why": why, "whyUser": of, "since": x.since,
@@ -626,6 +646,19 @@ impl Net {
             })
             .collect();
         json!({ "networks": nets })
+    }
+
+    /// Is there a network that sends, or would if the gate were open? The watch over the proxy goes on for it.
+    pub fn wants_out(&self) -> bool {
+        let (open, via) = self.gate.streams(Purpose::Net);
+        // a way that is open and still not for a network
+        if !open && via != "closed" {
+            return false;
+        }
+        let st = self.st();
+        let word = |(n, x)| self.state_word(n, x, open).0;
+        let wants = |w| matches!(w, "ready" | "connecting" | "stopped");
+        st.nets.iter().enumerate().map(word).any(wants)
     }
 
     pub(super) fn word(&self, st: &State, n: usize) -> &'static str {
@@ -704,6 +737,7 @@ impl Net {
             if x.on != on {
                 x.on = on;
                 (x.since, x.tries, x.retry_at) = (unix(), 0, None);
+                x.wanted = on;
             }
             if !on {
                 self.end(&mut st, n);
@@ -983,7 +1017,7 @@ impl Net {
             self.end(&mut st, n);
             let x = &mut st.nets[n];
             (x.tries, x.retry_at, x.silent, x.since) = (0, None, 0, unix());
-            x.hold = true;
+            (x.hold, x.unasked, x.wanted) = (true, None, false);
             let waited = std::mem::take(&mut x.who.first.waits);
             (std::mem::replace(&mut x.on, true), waited, before)
         };
@@ -1032,7 +1066,9 @@ impl Net {
         if goes && begun.await == Ok(true) {
             return Ok(());
         }
+        let unchecked = open() && !self.gate.proxy_checked();
         match back(made).await {
+            true if unchecked => Err(No::new(409, "unchecked")),
             true => Err(closed),
             // the password that was made is still in the file
             false => Err(No::new(500, "not-saved")),
@@ -1063,7 +1099,9 @@ impl Net {
     /// The time of the next try has come.
     #[cfg(test)]
     pub fn at_once(&self, n: usize) {
-        self.st().nets[n].retry_at = None;
+        let mut st = self.st();
+        (st.nets[n].retry_at, st.nets[n].unasked) = (None, None);
+        drop(st);
         self.poke.notify_one();
     }
 
@@ -1305,8 +1343,15 @@ impl Net {
             let slot = &me.slots[n];
             // whatever the one before still wrote while it was ended
             slot.driver.stop();
+            // the proxy is greeted and checked first, and only then is the owner told that it goes on. When the way is gone
+            // instead, the tick ends this
+            let from = me.ms();
+            let late = || begun.is_some() && me.ms() - from >= LOOK_FIRST;
+            while !me.gate.proxy_checked() && !late() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             let open = || me.gate.streams(Purpose::Net).0;
-            let mut login = match open() {
+            let mut login = match open() && me.gate.proxy_checked() {
                 true => Some(me.login(n).await),
                 false => None,
             };
@@ -1340,15 +1385,17 @@ impl Net {
             if mine.is_over() {
                 return;
             }
+            let other = !me.gate.streams(Purpose::Net).0 || mine.is_before(me.gate.now().n);
             // its own task is this one: only forgotten, not cut
             st.nets[n].run = None;
             me.end(&mut st, n);
             let x = &mut st.nets[n];
             x.since = unix();
-            // three times in a row: any other end came of an answer, or of no connection
+            // three times in a row: any other end came of an answer, or of no connection. Through a proxy it may be the
+            // proxy that says nothing
             x.silent = match e {
-                Ok(NetErr::Silent) => x.silent + 1,
-                Ok(NetErr::Closed) | Err(_) => x.silent,
+                Ok(NetErr::Silent) if !mine.is_proxied() => x.silent + 1,
+                Ok(NetErr::Silent | NetErr::Closed) | Err(_) => x.silent,
                 Ok(_) => 0,
             };
             let refused = match e {
@@ -1356,7 +1403,12 @@ impl Net {
                     (x.signed, x.retry_at) = (Signed::Refused(why), at.map(|at| me.due(at)));
                     return;
                 }
-                Ok(NetErr::Closed) => return,
+                // whoever says so of a gate that did not change waits as for a server
+                Ok(NetErr::Closed) if other => return,
+                Ok(NetErr::Home) => {
+                    (x.signed, x.retry_at) = (Signed::Refused("home"), None);
+                    return;
+                }
                 Ok(e @ (NetErr::Refused | NetErr::Taken | NetErr::BadName | NetErr::Elsewhere)) => {
                     e
                 }
@@ -1396,8 +1448,10 @@ impl Net {
 
     /// Everything that begins or ends by itself: sign-ins, transfers, keep moves. Called each second and when poked.
     pub fn tick(self: &Arc<Self>, around: &Around) {
+        let way = self.gate.now().n;
         let (open, _) = self.gate.streams(Purpose::Net);
         let mut st = self.st();
+        let other = std::mem::replace(&mut st.way, way) != way;
         // under the lock: nothing in there is younger than this
         let (now, past, t) = (self.ms(), self.past(), unix());
         for n in 0..self.count() {
@@ -1419,20 +1473,48 @@ impl Net {
                 (x.tries, x.retry_at, x.since) = (0, None, t);
                 continue;
             }
+            if other {
+                let x = &mut st.nets[n];
+                x.silent = 0;
+                // by another way somebody may answer, and a server at home may be reached
+                if matches!(x.signed, Signed::Refused("silent" | "home")) && x.run.is_none() {
+                    (x.signed, x.tries, x.retry_at) = (Signed::Out, 0, None);
+                }
+            }
             let x = &st.nets[n];
-            let (word, _) = self.state_word(n, x, open);
+            // no sign-in outlives its way, also when the next one is there already. One that waits for its next try tries now
+            let left = match &x.gate {
+                Some(g) => g.is_before(way),
+                None => other,
+            };
             // one that was refused is not tried again because the gate opens
             let refused = matches!(x.signed, Signed::Refused(_)) && x.run.is_none();
-            if !open && !refused && (x.run.is_some() || x.signed != Signed::Out) {
+            if (!open || left) && !refused && (x.run.is_some() || x.signed != Signed::Out) {
                 self.end(&mut st, n);
                 let x = &mut st.nets[n];
                 (x.tries, x.retry_at, x.since) = (0, None, t);
-                continue;
+                if !open {
+                    continue;
+                }
             }
+            let x = &st.nets[n];
+            let (word, _) = self.state_word(n, x, open);
             // of what was refused only this ends by itself
             let names = x.signed == Signed::Refused("too-many-names");
             let due = x.retry_at.is_none_or(|r| r.past <= past) && x.run.is_none() && !x.hold;
             if due && open && (word == "connecting" || word == "refused" && names) {
+                let x = &mut st.nets[n];
+                let last = x.unasked.filter(|_| !x.wanted);
+                let from = last.map_or(0, |(at, pause)| at + PACE[pause]);
+                if past < from {
+                    x.retry_at = Some(self.due(unix() + (from - past).div_ceil(1000)));
+                    continue;
+                }
+                x.unasked = match last {
+                    _ if std::mem::take(&mut x.wanted) => None,
+                    Some((at, pause)) if past - at < PACE_OVER => Some((past, (pause + 1).min(2))),
+                    _ => Some((past, 0)),
+                };
                 self.sign_in(&mut st, n, (around.own)(), None);
             }
         }

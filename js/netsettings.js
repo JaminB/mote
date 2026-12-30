@@ -16,7 +16,7 @@ const word = v => typeof v === 'string' && /^[a-z-]{1,32}$/.test(v) ? v : null
 // a name there: on one line, without marks that turn the text around it
 const nameOf = v => typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, 1000) || null : null // a network without a longest name takes 255 letters
 
-/** GET /net or `_net` of the stream -> [{ id, on, state, why, whyUser, since, retryAt, account, saved, leftSaved, share, shares }], null when it is no such answer. */
+/** GET /net or `_net` of the stream -> [{ id, on, state, why, via, whyUser, since, retryAt, account, saved, leftSaved, share, shares }], null when it is no such answer. */
 export function readNets (answer) {
   if (!Array.isArray(answer?.networks)) return null
   return answer.networks.filter(n => isObj(n) && typeof n.id === 'string' && NET_ID.test(n.id) && typeof n.on === 'boolean').map(n => ({
@@ -24,6 +24,7 @@ export function readNets (answer) {
     on: n.on,
     state: STATES.includes(n.state) ? n.state : 'unavailable',
     why: word(n.why),
+    ...(word(n.via) && { via: n.via }), // the way it goes: direct, vpn, proxy, closed
     whyUser: nameOf(n.whyUser),
     since: secs(n.since),
     retryAt: secs(n.retryAt),
@@ -65,8 +66,7 @@ export const NETSET_TEXT = {
   noAccount: 'It needs no account.',
   noWay: 'This page cannot sign in there yet: it needs a newer one.',
   nothingSent: 'Nothing is sent right now.',
-  noProxy: 'Mote sends nothing there while a proxy is set: networks cannot go through one yet.',
-  noVpn: 'Mote sends nothing there while it holds to a VPN: networks cannot do that yet.',
+  foundProxy: 'Your proxy was found by a plugin. Networks go only through a proxy you set yourself, or without one.',
   notSavedOn: 'The bridge could not save this. After a restart it may be as it was before.',
   notSavedOff: 'The bridge could not save this and keeps trying. If it ends before that, this network is on again at its next start.',
   leftNotSaved: 'The bridge could not save what you left out of sharing and keeps trying. If it ends before that, it may be shared again.',
@@ -143,7 +143,7 @@ const act = (id, label) => ({ id, label })
 /** Why nothing goes out while a network is `stopped`. gate: as this page shows it (gate.js), or null. */
 export function stoppedWords (gate) {
   if (gate?.way === 'closed') return whyWords(gate)
-  return gate?.way === 'proxy' ? T.noProxy : gate?.way === 'vpn' ? T.noVpn : T.nothingSent
+  return gate?.way === 'proxy' ? T.foundProxy : T.nothingSent // through any other proxy, and a VPN, networks go
 }
 const CHARS = { ascii: 'plain letters, digits, spaces and signs, without accents', word: 'letters without accents, digits, and . _ -', any: 'characters' }
 const formWords = f => f?.nameForm ? `A name there has ${f.nameForm.min} to ${f.nameForm.max} ${CHARS[f.nameForm.chars]}.` : 'That is no name the network takes.'
@@ -157,6 +157,7 @@ function refusedWords (n, { own, left }) {
     'bad-name': () => `${n.name} does not take a name such as ${who}. ${formWords(n.facts)}`,
     elsewhere: () => saidAt('elsewhere', n.facts)[0]?.text || `Your name signed in to ${n.name} from another program.`,
     silent: () => `${n.name} took the connection three times and said nothing. Mote has stopped trying.`,
+    home: () => `The server of ${n.name} is in your own home, and nothing at home is reached through a VPN or a proxy. Mote tries it again once torrents connect another way.`,
     'no-name': () => 'Mote found no new name that was taken, or could not write down that it made one. It does not go on by itself.',
     'too-many-names': () => `Mote has made as many new names as it may for now. It goes on by itself ${dueWords(left)}.`
   }
@@ -264,7 +265,7 @@ export function signInModel (n) {
     title: n.name,
     kinds: kinds.map(id => ({ id, label: T.ways[id][0], text: T.ways[id][1] || typed, notes: notes[id][0], more: notes[id][1] })),
     lead,
-    near: near ? [near[0].toUpperCase() + near.slice(1) + '.'] : [],
+    near: [near && near[0].toUpperCase() + near.slice(1) + '.', ...(n.now?.via === 'proxy' ? saidAt('ownproxy', f).map(s => s.text) : [])].filter(Boolean),
     nothing: gives ? null : T.nothingShared,
     // on when nothing was chosen before; else as the owner left it
     share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : true, lines: [...pick(['shareNow']), T.shareWhat], right: T.shareRight, more: { label: T.shareMore, lines: [T.shareLater, T.shareUntold, T.shareNever, T.shareApart] } } : null,
@@ -338,6 +339,7 @@ export function netError (err, n, { what = 'signin', gate = null } = {}) {
   }
   if (message === 'not-saved') return what === 'forget' ? say(T.notForgotten, act('forget', T.again)) : say(`The bridge could not write to its folder, or not read what is saved there, so it sent nothing to ${n.name}. Look whether the disk is full, then try again.`)
   if (message === 'stopped') return say(`${stoppedWords(gate)} Nothing was sent to ${n.name}.`)
+  if (message === 'unchecked') return say(`Mote could not check your proxy in time. Nothing was sent to ${n.name}. Try again.`)
   if (message === 'cache-off') return say('This bridge keeps nothing in this run, so it cannot keep a password it makes. Choose another way to sign in.')
   if (message === 'signed-out' || message === 'no-account') return say(what === 'show' ? 'There is no password to show.' : T.notSignedIn)
   if (message === 'off') return say(T.isOff)

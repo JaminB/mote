@@ -247,6 +247,7 @@ fn wrong(v: &Value) -> Option<NetErr> {
         "elsewhere" => NetErr::Elsewhere,
         "bad-name" => NetErr::BadName,
         "taken" => NetErr::Taken,
+        "home" => NetErr::Home,
         _ => NetErr::Refused,
     })
 }

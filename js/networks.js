@@ -128,12 +128,13 @@ export const SENTENCES = [
   { id: 'looked', at: ['list'], when: f => f.listSeen, say: w => `${w.who} can see that ${w.you} looked at this list.` },
   { id: 'offered', at: ['offer'], when: f => !f.checks, say: () => 'Nobody can check it before the file is here.' },
   { id: 'foundProxy', at: ['proxy'], when: f => f.clearLogin, say: w => `Your proxy was found by a plugin. ${w.name} goes only through a proxy you typed in yourself, or without one: whoever runs it could read your password and change the files.` },
+  { id: 'proxyReads', at: ['ownproxy'], when: f => f.clearLogin, say: () => 'Whoever runs your proxy can read the password.' },
   { id: 'budget', at: ['budget'], when: () => true, say: w => `Mote sends only so many searches a minute. Try again in ${w.n} ${w.n === 1 ? 'second' : 'seconds'}.` }
 ]
 /**
  * What a screen says about a network. at: install · signin · typed (an account typed in) · fresh (a new name at each
  * start) · share (what I share) · elsewhere (thrown out by another program) · list (someone's list) · offer (a file) ·
- * proxy (one a plugin found) · budget. more: what only that moment knows ({ who, you } or { n }).
+ * proxy (one a plugin found) · ownproxy (it goes through the owner's) · budget. more: what only that moment knows ({ who, you } or { n }).
  */
 export const sentencesAt = (at, f, more) => saidAt(at, f, more).map(s => s.text)
 /** The same with each sentence's id, for a screen that puts them in different places. -> [{ id, text }] */

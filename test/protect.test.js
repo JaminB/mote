@@ -120,7 +120,7 @@ describe('the press that waits', () => {
   })
   it('closed for another reason says why, and drops it', () => {
     const w = waitingPress(); w.keep('play', 0)
-    expect(w.look(gate({ way: 'closed', why: 'stopped', stop: true }), 1)).toEqual({ act: 'say', text: 'You stopped all torrent traffic and plugin requests.' })
+    expect(w.look(gate({ way: 'closed', why: 'stopped', stop: true }), 1)).toEqual({ act: 'say', text: 'You stopped torrents, networks and plugin requests.' })
     expect(w.look(gate(), 2)).toEqual({ act: 'drop' })
   })
   it('a restart to hold to a VPN is another reason', () => {
