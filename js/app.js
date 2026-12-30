@@ -9464,7 +9464,8 @@ function netFindSection (text, n = null) {
 }
 function fillFinds (el) {
   const { q, n } = el.dataset
-  FIND.at(q)
+  // a redraw of the page before (Enter sooner than the field moved it) must not end the newer search
+  if (q === (pageRoute().query.q || '')) FIND.at(q)
   const m = FIND.model(q)
   el.hidden = !m
   const rows = !!m && (!!n || m.albums.length + m.songs.length > 0)
@@ -9820,12 +9821,12 @@ async function netFacts () {
 /* ---- networks in the settings: their rows under "this mote", the sign-in, the account, the mark (netsettings.js decides and words) ---- */
 // states: the bridge's last word (each message of the stream has it); drivers, speaks: asked once for a connection, and only when a plugin
 // names a network or one is on; busy: ids whose press the bridge has not answered; sheet: draws the open sheet anew
-const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map(), allowed: new Set(), seen: {}, seenAsked: '', offered: NETWORKS_OFFERED }
+const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map(), allowed: new Set(), seen: {}, seenAsked: '', seenTurn: 0, offered: NETWORKS_OFFERED }
 // a network the bridge shows something of, though no plugin here names it: a login there, on, or shared
 const keptThere = n => !!(n.on || n.account || n.shares)
 // and, once networks are offered, one the bridge keeps something of; until then only what a plugin names, or what is shared
 const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length) || (NETWORKS_OFFERED && !!NS.states?.some(keptThere))
-function resetNets () { resetShared(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false, seen: {}, seenAsked: '' }); lookNets() }
+function resetNets () { resetShared(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false, seen: {}, seenAsked: '', seenTurn: NS.seenTurn + 1 }); lookNets() }
 function heardNets (v) {
   // back again, perhaps as a newer one: what it knows is asked anew, and what is shown stays until it has answered
   if (v === null) { NS.bridge = ''; SH.sent.clear(); SH.told = false } else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
@@ -9857,10 +9858,12 @@ const netName = r => r.said ? quoted(r.name) : r.name
 // The address a network sees is only in GET /net: asked once for each sign-in, on the bridge's own computer, while its row shows
 function askSeen () {
   const key = netAt().own === true ? (NS.states || []).filter(n => n.state === 'ready').map(n => [n.id, n.since, n.via].join()).join('|') : ''
-  if (!key || key === NS.seenAsked) return
+  if (key === NS.seenAsked) return
+  // signed in anew, or no longer: what was asked or heard before is of another sign-in
   NS.seenAsked = key
-  const mine = NS.turn
-  engine.networks.get().then(raw => { if (mine === NS.turn) { NS.seen = readSeen(raw); drawNets() } }, () => { NS.seenAsked = '' })
+  NS.seen = {}
+  const mine = ++NS.seenTurn
+  if (key) engine.networks.get().then(raw => { if (mine === NS.seenTurn) { NS.seen = readSeen(raw); drawNets() } }, () => { if (mine === NS.seenTurn) NS.seenAsked = '' })
 }
 /** The section under the uses; nothing while no network appears. */
 function netSection () {
