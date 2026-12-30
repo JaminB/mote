@@ -6,6 +6,7 @@ import { readNets, netsOf, netMarkOf } from '../js/netsettings.js'
 import { sharers } from '../js/sharing.js'
 import { createNetSearch } from '../js/netsearch.js'
 import { networksOf } from '../js/netitem.js'
+import { GATE_TEXT, whyWords } from '../js/gate.js'
 import { packageOf } from './pluginkit.js'
 
 // what a released bridge without a driver answers (none_tests.rs)
@@ -26,6 +27,11 @@ describe('no network is offered in this release', () => {
     const states = readNets(NET); const nets = netsOf(plugins(), { drivers: [], states })
     expect(networksOf({ networks: [] })).toEqual([]); expect(nets).toEqual([]); expect(sharers(nets)).toEqual([])
     expect(netMarkOf(nets, { alive: true })).toBeNull()
+  })
+  it('the words of a stop and of a VPN name none', () => {
+    const said = [...Object.values(GATE_TEXT).filter(x => typeof x === 'string'), whyWords({ way: 'closed', why: 'stopped' })]
+    expect(said.length).toBeGreaterThan(40); expect(said.at(-1)).toMatch(/^You stopped/)
+    for (const x of said) expect(x).not.toMatch(/\bnetworks\b/i)
   })
   it('no part under a search, and the bridge is not even asked', async () => {
     let asked = 0
