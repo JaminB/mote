@@ -63,7 +63,8 @@ export const FRONT_PLUGINS = [
   { id: 'io.github.jaminb.archive-search', name: 'Free to Share', tagline: 'Films, audiobooks and live concerts. Needs the bridge; not every title is being shared.' },
   { id: 'io.github.jaminb.subtitles', name: 'Subtitles', noPlay: true, tagline: 'Find subtitles while a film plays. Twenty languages, no account.' },
   { id: 'io.github.jaminb.xray', name: 'Cast and facts', tagline: 'Who is in a film or show, and where else you have them. No account.' },
-  { id: 'io.github.jaminb.music-visualizer', name: 'Music Visualizer', tagline: 'Twelve visualizations that move with your music, from rings to a skyline.' }
+  { id: 'io.github.jaminb.music-visualizer', name: 'Music Visualizer', tagline: 'Twelve visualizations that move with your music, from rings to a skyline.' },
+  { id: 'io.github.jaminb.proxy-finder', name: 'Proxy Finder', noPlay: true, tagline: 'Looks for free proxies, which are strangers’ computers. Needs the bridge on this computer.' }
 ]
 
 /**

@@ -1,6 +1,6 @@
 [package]
 name = "mote-bridge"
-version = "0.10.2"
+version = "0.11.0"
 edition = "2021"
 description = "Local bridge that opens real BitTorrent connections for the Mote web page"
 license = "MIT"

@@ -4,7 +4,7 @@
 import { NET_ID } from './netitem.js'
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
-export const API_LEVEL = 9
+export const API_LEVEL = 11
 // characters a text setting holds; a key may be a long token
 export const TEXT_MAX = 200
 export const SECRET_MAX = 1000
@@ -12,8 +12,11 @@ const SECRET_API = 4 // the level that added "secret" settings
 const ITEM_API = 6 // the level that added actions on a film's or a show's page
 const VISUALS_API = 8 // the level that added pictures for the music player, four in a plugin
 const MORE_VISUALS_API = 9 // the level that takes twelve
-const NETWORKS_API = 10 // the level that adds "networks": this page checks and shows them, and offers the level once it has the calls
-const PROXY_API = 11 // the level that adds "proxy", offered with the first released bridge that can try proxies out
+const NETWORKS_API = 10 // the level that adds "networks"
+/** Does this page take plugins that name a network? Not while no released bridge speaks one: turned on in the release that brings the first. */
+export const NETWORKS_OFFERED = false
+export const NO_NETWORKS = 'needs a newer Mote: this one cannot use networks beside torrents yet'
+const PROXY_API = 11 // the level that adds "proxy"
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
@@ -168,7 +171,8 @@ export const NETWORKS_MAX = 4
  * `networks`: which networks the plugin brings or uses. The page has no list of them, so any id of the right form passes.
  * Of a network the plugin gives an id, a name and one sentence; what is risky about it only the bridge says (networks.js).
  */
-function networksIn (v, P, api, errors) {
+function networksIn (v, P, api, errors, offered) {
+  if (!offered && (v != null || P.has('networks'))) { errors.push(NO_NETWORKS); return [] }
   if (v != null && !Array.isArray(v)) { errors.push('"networks" must be a list'); return [] }
   if ((v != null || P.has('networks')) && !(api >= NETWORKS_API)) errors.push(`networks need "api": ${NETWORKS_API}`)
   if (v != null && !P.has('networks')) errors.push('"networks" needs the "networks" permission')
@@ -192,9 +196,10 @@ function networksIn (v, P, api, errors) {
 
 /**
  * json: the parsed plugin.json. -> { manifest: a normalised copy or null, errors: [plain sentences] }
- * Checks the manifest on its own; package.js checks it against the files. level: the host API level; only tests pass another.
+ * Checks the manifest on its own; package.js checks it against the files. level: the host API level; only tests pass another, and
+ * networks: are they offered here.
  */
-export function validateManifest (json, { level = API_LEVEL } = {}) {
+export function validateManifest (json, { level = API_LEVEL, networks: offered = level !== API_LEVEL || NETWORKS_OFFERED } = {}) {
   const errors = []
   if (!isObj(json)) return { manifest: null, errors: ['plugin.json must be a JSON object'] }
   for (const k of Object.keys(json)) if (!KEYS.includes(k)) errors.push(`unknown field "${k}"`)
@@ -263,7 +268,7 @@ export function validateManifest (json, { level = API_LEVEL } = {}) {
     if (P.has('trackers') && !hosts.length) errors.push('the "trackers" permission needs at least one host in "hosts"')
   }
 
-  const networks = networksIn(json.networks, P, json.api, errors)
+  const networks = networksIn(json.networks, P, json.api, errors, offered)
 
   const contributes = contrib(json.contributes, P, errors, files || [], json.api)
   // what the install dialog says of it, that it contacts no site and learns nothing, has to be so
