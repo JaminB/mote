@@ -211,6 +211,7 @@ describe('every way a magnet comes in goes through sourceOfMagnet or the guard b
       'app.js showLinkCard', // the card itself
       'bridge.js add', // behind magnetOf
       'cache.js trackersToRestore', // only torrents the bridge already has
+      'codec.js copyOf', // the bridge's own link of a torrent already loaded, read to copy it: opens nothing
       'codec.js sourceOfMagnet',
       'handed.js handedText', // gives a page address, which goes through the routes
       'plugin-api.js buildApi', // library.add refuses a mark; open and health.check end in the two above

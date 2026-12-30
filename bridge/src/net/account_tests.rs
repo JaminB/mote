@@ -767,6 +767,108 @@ async fn five_presses_in_ten_minutes() {
     assert_eq!(k.net.propose_name(0).unwrap_err().0, 429);
 }
 
+#[tokio::test]
+async fn sharing_goes_by_the_sign_in_and_can_be_turned_off() {
+    let mut k = kit().await;
+    let on = |k: &Kit| now(k)["share"]["on"].clone();
+    assert_eq!(on(&k), false, "nobody signed in");
+    let no = Err(No(409, "signed-out", None));
+    assert_eq!(k.net.set_share(0, true).await, no);
+    let a = |share: bool, user: &str| Account {
+        share,
+        ..known(Kind::Own, user)
+    };
+    sign_in(&k, a(true, "example-name"), false).await.unwrap();
+    k.state("ready").await;
+    assert_eq!(on(&k), true);
+    assert_eq!(now(&k)["share"]["why"], "unnamed");
+    until("written", || file(&k)["account"]["share"] == true).await;
+    k.net.set_share(0, false).await.unwrap();
+    assert_eq!(
+        (on(&k), &file(&k)["account"]["share"]),
+        (json!(false), &json!(false))
+    );
+    assert_eq!(now(&k)["state"], "ready", "all else goes on");
+    restart(&mut k);
+    assert_eq!(on(&k), false);
+
+    // the disk refuses: it holds at once, and is written as soon as that goes
+    k.state("ready").await;
+    k.net.set_share(0, true).await.unwrap();
+    let block = k.dir.join("data/net-example.json.tmp/x");
+    std::fs::create_dir_all(&block).unwrap();
+    k.net.set_share(0, false).await.unwrap();
+    assert_eq!(on(&k), false);
+    let v = &now(&k)["share"];
+    assert_eq!(
+        (&v["saved"], &v["leftSaved"]),
+        (&json!(false), &json!(true))
+    );
+    std::fs::remove_dir_all(block.parent().unwrap()).unwrap();
+    k.later(10_000);
+    until("written", || file(&k)["account"]["share"] == false).await;
+    let saved = |k: &Kit| {
+        let v = now(k)["share"].clone();
+        (v["saved"].clone(), v["leftSaved"].clone())
+    };
+    until("said", || saved(&k) == (json!(true), json!(true))).await;
+    // the list of what is left out is another file, and said apart
+    let block = k.dir.join("data/net-left.json.tmp/x");
+    std::fs::create_dir_all(&block).unwrap();
+    assert_eq!(k.net.share.set_artist("Example", false), Ok((false, true)));
+    assert_eq!(saved(&k), (json!(true), json!(false)));
+    std::fs::remove_dir_all(block.parent().unwrap()).unwrap();
+    k.net.share.tend_now();
+    assert_eq!(saved(&k), (json!(true), json!(true)));
+
+    // turned off while another login waits for its answer: it holds for that one, and for the one that comes back
+    k.net.set_share(0, true).await.unwrap();
+    k.fake.script(|s| s.never_answers = true);
+    sign_in(&k, a(true, "example-other"), false).await.unwrap();
+    k.net.set_share(0, false).await.unwrap();
+    assert_eq!(on(&k), false);
+    k.fake
+        .script(|s| (s.never_answers, s.no_hello) = (false, Some(("refused", 1))));
+    k.net.sign_in_again(0, true).await.unwrap();
+    k.state("refused").await;
+    assert_eq!(now(&k)["account"]["user"], "example-name");
+    assert_eq!(on(&k), false);
+    k.net.forget_account(0).await.unwrap();
+    assert_eq!(on(&k), false);
+}
+
+#[tokio::test]
+async fn what_a_network_brought_is_shared_like_the_rest_once_it_is_whole() {
+    let k = Kit::on().await;
+    k.fake.script(|s| s.until = Some(100_000));
+    let (h, _) = k.fetch(Mode::Warm).await;
+    until("begun", || k.file(&h, 0)["have"] == 100_000).await;
+    let named = json!({ &h: { "kind": "music", "files": { "0": "01 One" } } });
+    let named = super::share::parse_names(named.as_object().unwrap()).unwrap();
+    let may = |h: &str| Some((k.net.holding(h)?, super::share::Own::of([])));
+    k.net.share.name(named, may, |_| true).unwrap();
+    let state = || {
+        let l = k.net.share.list(k.net.holdings());
+        l.page(None, 1).unwrap()["items"][0].clone()
+    };
+    assert_eq!(state()["state"], "part");
+    k.fake.script(|s| s.until = None);
+    until("whole", || k.file(&h, 0)["complete"] == true).await;
+    let v = state();
+    assert_eq!(v["state"], "shared");
+    assert_eq!(v["as"], "Music\\Unknown Artist\\Unknown Album\\01 One.flac");
+    k.net.set_mode(&h, Some(0), Mode::Keep, u64::MAX).unwrap();
+    until("kept", || {
+        k.file(&h, 0)["mode"] == "keep"
+            && k.net.holdings()[0].files[0]
+                .at
+                .as_ref()
+                .is_some_and(|p| p.starts_with(k.dir.join("keep")))
+    })
+    .await;
+    assert_eq!(state()["state"], "shared");
+}
+
 /// "On" reads the file that could not be read before, just when "forget" has emptied the memory and waits for its turn at the disk.
 #[test]
 fn a_forgotten_login_does_not_come_back_from_a_file_that_is_read_late() {

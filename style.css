@@ -1632,6 +1632,23 @@ p.hline { margin-bottom: 0; }
 .nmark[data-is="on"] .nglyph { background: var(--accent); }
 .nmark[data-is="stopped"] .nglyph { background: var(--warn); }
 @media (forced-colors: active) { .nglyph { forced-color-adjust: none; background: CanvasText; } }
+/* what I share: an artist, the albums under it, their songs on a press */
+.shared { max-width: 860px; overflow-wrap: anywhere; }
+.shared .uact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin: 0; }
+.shared > .uact { margin: var(--s2) 0 var(--s4); }
+.sh-artist { margin-top: var(--s5); }
+.sh-artist h3 { margin: 0; text-transform: none; }
+.sh-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); }
+.sh-row > .uact { flex: none; }
+.sh-album { padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+.sh-album .small { margin: var(--s1) 0 0; }
+.sh-album.none .sh-t, .sh-album .n { color: var(--dim); }
+.sh-songs { list-style: none; margin: var(--s2) 0 0; padding: 0 0 0 var(--s4); }
+.sh-songs li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s3); padding: var(--s1) 0; }
+.sh-songs li > span { flex: 1 1 40%; }
+.sh-songs small { color: var(--dim); }
+.sh-as { margin-top: var(--s5); }
+.sh-as pre { white-space: pre-wrap; max-height: 320px; overflow: auto; font-size: var(--t-small); }
 .nets { margin-top: var(--s5); outline: none; }
 .nets .use { grid-template-columns: minmax(0, 1fr); }
 .ustate.stopped b { color: var(--warn); }
@@ -1642,12 +1659,15 @@ p.hline { margin-bottom: 0; }
 .netform .uact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); }
 .netform [hidden], .netform .uact:empty { display: none; }
 .netform .gate-msg:empty { min-height: 0; margin: 0; }
-/* what the screen is for stays in sight, however long it is */
-.netform > .foot { position: sticky; bottom: calc(-1 * var(--s5)); margin: var(--s4) calc(-1 * var(--s5)) calc(-1 * var(--s5)); padding: var(--s3) var(--s5) var(--s5); background: var(--raised); border-top: 1px solid var(--line); }
 .netform .ways { display: grid; gap: var(--s1); margin: 0 0 var(--s3); padding: 0; border: 0; }
 .netform .ways .opt { align-items: baseline; }
 .netform .ways .opt small { display: block; }
 .netform .ways input { flex: none; }
+.netform .give { margin: var(--s3) 0; padding: var(--s2) 0; border-block: 1px solid var(--line); }
+.netform .give p { margin: 0 0 var(--s1); padding-left: var(--s5); }
+.netform .give details { margin: var(--s2) 0; padding-left: var(--s5); }
+/* what the screen is for stays in sight, however long it is */
+.netform > .foot { position: sticky; bottom: calc(-1 * var(--s5)); margin: var(--s4) calc(-1 * var(--s5)) calc(-1 * var(--s5)); padding: var(--s3) var(--s5) var(--s5); background: var(--raised); border-top: 1px solid var(--line); }
 .netform .shown { display: block; margin: 0 0 var(--s3); overflow-wrap: anywhere; user-select: all; font-size: var(--t-lead); }
 .netform details { margin: 0 0 var(--s3); font-size: var(--t-small); color: var(--dim); }
 .netform details ul { margin: var(--s2) 0 0; padding-left: var(--s4); }
