@@ -135,13 +135,12 @@ impl Named {
         own.into_iter().chain(self.of.artist.as_deref())
     }
 
-    /// The artist of one file whom others are not told. One who is not told of the item is not told of a song that has the same.
-    fn hidden(&self, i: u32) -> Option<&str> {
-        let artist = self.artists(i).next()?;
-        let of = self.files.get(&i).map(|s| &s.of);
-        let same = |a: &String| same_form(a) == same_form(artist);
-        let by_item = || self.of.hidden && self.of.artist.as_ref().is_some_and(same);
-        (of.is_some_and(|of| of.hidden) || by_item()).then_some(artist)
+    /// Whom others are not told of one file: its own artist, and its item's, also when the file has another one.
+    fn hidden(&self, i: u32) -> Vec<&str> {
+        let its = self.files.get(&i).is_some_and(|s| s.of.hidden);
+        let its = self.artists(i).next().filter(|_| its);
+        let item = self.of.artist.as_deref().filter(|_| self.of.hidden);
+        its.into_iter().chain(item).collect()
     }
 }
 
@@ -643,9 +642,10 @@ impl List {
                 }
                 let state = shareable(&is);
                 let artist = artists().next();
-                let secret = n.and_then(|n| n.hidden(i));
-                // nothing of a name says whom others are not told
-                let told = |s: &&str| !secret.is_some_and(|a| says(s, a));
+                let secret = n.map(|n| n.hidden(i)).unwrap_or_default();
+                // no part of a name says whom others are not told
+                let told = |s: &&str| !secret.iter().any(|a| says(s, a));
+                let shown = artist.is_none_or(|a| told(&a));
                 let name = n.zip(song).map(|(n, Song { title, of })| {
                     let album = of.album.as_deref().or(n.of.album.as_deref());
                     let album = album.filter(told);
@@ -653,7 +653,7 @@ impl List {
                     if let Some(y) = of.year.or(n.of.year) {
                         album = format!("{} ({y})", cut(&album, NAME_BYTES - 7));
                     }
-                    let artist = artist.filter(|_| secret.is_none());
+                    let artist = artist.filter(|_| shown);
                     let folder = format!("Music\\{}\\{album}", artist.unwrap_or(NO_ARTIST));
                     let e = ending(&f.name);
                     let title = match Some(&title[..]).filter(told).unwrap_or("") {
@@ -682,7 +682,7 @@ impl List {
                     untold.insert(folder.clone());
                     l.untold.items.entry(t.h.clone()).or_default().push(i);
                     // the owner sees whose it is, also where the name does not say it
-                    let whose = secret.unwrap_or("");
+                    let whose = artist.filter(|_| !shown).unwrap_or("");
                     l.untold.said += &format!("{}:{i}:{name}:{whose}\n", t.h);
                     l.untold.songs += 1;
                     l.untold.bytes += f.length;
@@ -698,7 +698,7 @@ impl List {
                     i,
                     name: name.map(|n| n.1),
                     artist: artist.map(str::to_string),
-                    shown: secret.is_none(),
+                    shown,
                     length: f.length,
                     state,
                 });
