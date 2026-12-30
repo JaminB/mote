@@ -309,25 +309,26 @@ async fn rounds<W: World + Sync>(
 ) {
     let mut rest = Duration::ZERO;
     loop {
-        if rest.is_zero() {
-            if running.wait_for(|r| *r).await.is_err() {
-                return std::future::pending().await;
-            }
-        } else {
+        // a round begins only where it was just seen that something runs
+        let due = rest.is_zero();
+        if !due {
             sleep(LOOK_EVERY).await;
             rest = rest.saturating_sub(LOOK_EVERY);
+        } else if running.wait_for(|r| *r).await.is_err() {
+            return std::future::pending().await;
         }
         if met(at) {
             tell(News::Met);
             return std::future::pending().await;
         }
-        if !rest.is_zero() {
+        if !due {
             continue;
         }
         let mut asked = vec![];
         tokio::select! {
-            () = ask(w, at, login, &mut asked) => {}
+            biased;
             _ = running.wait_for(|r| !*r) => continue,
+            () = ask(w, at, login, &mut asked) => {}
         }
         for l in lines(last, &asked) {
             log::line(log::Level::Info, &format!("Torrent traffic: {l}"));
