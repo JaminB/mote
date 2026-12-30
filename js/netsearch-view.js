@@ -50,7 +50,7 @@ export function netViews (h, on) {
     l.choose && [' ', h('button', { class: 'link', type: 'button', data: { k: 'nchoose', pad: 'no' }, onclick: ev => { if (!secondClick(ev)) on.choose() } }, GATE_TEXT.chooseHow)])
 
   /** The children of the section, for netsearch.model(). */
-  function section (m) {
+  function section (m, band = null) {
     const list = (what, rows, more) => rows.length > 0 && [
       h('h3', { class: 'nsub' }, T[what]),
       h('div', { class: 'list' }, rows.map(row)),
@@ -61,10 +61,11 @@ export function netViews (h, on) {
     // the search goes out by itself: what stands here is only how to end it, or to ask once more
     const act = m.listening ? button('nstop', T.stop, once(on.stop)) : m.can && m.searched && button('ngo', T.again, once(on.search))
     return [
-      h('div', { class: 'sec-h' }, h('h2', {}, T.head), h('span', { class: 'n', role: 'status' }, m.head), h('span', { class: 'more' }, act)),
+      h('div', { class: 'sec-h' }, h('h2', {}, T.head), h('span', { class: 'n', role: band ? null : 'status' }, m.head), h('span', { class: 'more' }, act)),
       m.about && h('p', { class: 'quietline', dir: 'auto' }, m.about, ' · ', h('a', { class: 'link', href: on.about, target: '_blank', rel: 'noopener', data: { k: 'nabout', pad: 'no' } }, T.about)),
       m.told && h('p', { class: 'quietline', dir: 'auto' }, m.told.text, ' ', button('noff', T.off, once(() => on.off(m.told.id)), 'link')),
       wayLine(h, m.told?.way, on),
+      band, // the picture of the search: before what is said and found, so that nothing below it moves it
       m.lines.map(state),
       list('albums', m.albums, m.moreAlbums),
       list('songs', m.songs, m.moreSongs),

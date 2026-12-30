@@ -418,3 +418,53 @@ describe('the name in a result', () => {
     expect((await found(over)).person).toBeUndefined()
   })
 })
+
+describe('the picture of a search', () => {
+  it('is none before a search, for other words and where no people were asked', async () => {
+    const x = make()
+    expect(x.find.picture('paper')).toBeNull()
+    await x.ready('paper')
+    expect(x.find.picture('other')).toBeNull()
+    const only = make({ plugins: plugin(['shelf']) })
+    await only.ready('paper')
+    expect(only.find.picture('paper')).toBeNull()
+    expect(() => only.find.reveal(1)).not.toThrow()
+  })
+  it('holds the people, never a server, and the number of each one\'s find', async () => {
+    const x = make()
+    const m = await x.ready('paper')
+    const d = x.find.picture('paper')
+    expect(d.list.map(p => p.name).sort()).toEqual(['one-person', 'two-person'])
+    expect(d).toMatchObject({ count: 2, listening: false, state: 'ready', asked: [] })
+    expect(d.list[0].find).toBe(m.albums[0].id)
+    expect(x.find.picture().id).toBe(d.id)
+  })
+  it('knows whom a press asked, and whose the item is once it is there', async () => {
+    const x = make({ plugins: plugin(['example']) })
+    const m = await x.ready('paper')
+    const copy = m.albums[0].copy
+    const going = x.find.fetch(copy, 'keep')
+    expect(x.find.picture().asked).toHaveLength(1)
+    await going
+    const d = x.find.picture()
+    expect(d.asked).toEqual([])
+    expect([...d.owners.values()]).toEqual([d.list.find(p => p.name === copy.fromName).key])
+  })
+  it('says stopped where the gate stops every network of people', async () => {
+    const x = make()
+    await x.ready('paper')
+    x.find.states(statesOf(x.bridge.net()).map(s => ({ ...s, state: 'stopped' })))
+    expect(x.find.picture().state).toBe('stopped')
+    x.find.states(statesOf(x.bridge.net()).map(s => ({ ...s, state: 'off', shares: s.id === 'example' })))
+    expect(x.find.picture()).toMatchObject({ state: 'off', shared: ['example'] })
+  })
+  it('shows more rows until a find that was beyond them is there', async () => {
+    const many = Array.from({ length: SEARCH_LIMITS.albums + 3 }, (_, i) => person('p' + i, { path: ['Ada Wren', 'Paper Lanterns ' + i] }))
+    const x = make({ sources: { example: many, shelf: [] } })
+    const m = await x.ready('paper')
+    const beyond = x.find.picture().list.map(p => p.find).find(n => !m.albums.some(a => a.id === n))
+    x.find.reveal(beyond)
+    expect(x.find.model('paper').albums.some(a => a.id === beyond)).toBe(true)
+    x.find.reveal(9999)
+  })
+})

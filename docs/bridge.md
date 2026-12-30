@@ -146,6 +146,21 @@ While a plugin that names a network is on, Mote's search asks that network by it
 - Press a person's name in a result to see the list of what they share, in a card like the one for a link. That works on the computer Mote runs on. They can see that you looked, where the network tells them.
 - Once you are connected, the row under **networks** says which address the network sees: yours, your VPN's or your proxy's.
 
+Above the results, a picture shows who answered. The square is this Mote, each dot a person. Inside the ring are those who can start now, outside it those with a line, further out the longer it is. A brighter dot has more of what you searched for, and three dots together are a whole album. More than 100 people are shown as a soft band with a number.
+
+- A line runs to a person you fetch from. Short arrows leaving downwards are songs going out to others, without saying to whom.
+- Point at a dot, or move to it with the arrow keys, and the line under the picture says what they have. Press it to go to that find in the list.
+- When networks are stopped, the picture turns grey. With reduced motion it stands still.
+- A server, such as a shelf of files, has no dot.
+
+While a song from a person loads, a small round picture of the same takes the place of the one with the peers.
+
+### When a song has to wait
+
+A person may let you wait in a line. The player then says **in line**, with your place and the person's name, and plays by itself as soon as the song begins to arrive. When it cannot be had, one sentence says why: the person is not there, refused it or does not have it any more, the network is off or you are not signed in, or networks are stopped. **try again** is there where it can help.
+
+In an album, a queue or a playlist, a song whose turn comes and has to wait does not hold up the rest: when a later one can start, that one plays, and the waiting one plays once, as soon as the song then running ends and it is here. The list keeps its order. A song you press yourself is waited for. One that cannot be had is passed over, with its sentence.
+
 ### On without a sign-in
 
 For some networks there is nothing to sign in to. Mote makes a name and a password there itself, once, at your first search for music on the computer the bridge runs on:

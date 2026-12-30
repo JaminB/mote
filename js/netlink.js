@@ -304,6 +304,8 @@ export function createNetCard (deps) {
       if (all.length > MOST) m.lines.push(T.most)
       if (!all.length && !m.folders.length && !m.problem) m.problem = T.empty
       const some = picked()
+      // a person's list asks for nothing until something is ticked: there is nothing to cancel
+      if (S.person && !some.length) m.acts[0].label = T.close
       if (some.length) act('keep', T.keep, !some.some(playable))
       if (some.some(playable)) act('play', T.play, true)
     }

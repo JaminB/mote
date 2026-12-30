@@ -682,6 +682,7 @@ export const networks = {
   forget: id => pcall(`/net/${id}/account`, { method: 'DELETE' }),
   // for: the key of the plugin whose handles they are (js/plugin-networks.js); left out for the owner's own screens
   search: (id, body) => pcall(`/net/${id}/search`, jbody('POST', body)),
+  uploads: id => pcall(`/net/${id}/uploads`),
   results: (sid, { after, limit, wait }) => pcall(`/net/search/${sid}?after=${after}&limit=${limit}&wait=${wait}`),
   close: sid => pcall(`/net/search/${sid}`, { method: 'DELETE' }),
   browse: body => pcall('/net/browse', jbody('POST', body)),
