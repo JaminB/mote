@@ -17,6 +17,8 @@
 //            tracker = 1 byte index into KNOWN_TRACKERS, or 255 + varint len + utf8
 // A typical "name + play" link is ~70-110 characters.
 
+import { plainText } from './playlists.js'
+
 const te = new TextEncoder()
 const td = new TextDecoder()
 
@@ -183,6 +185,164 @@ export function shareTrackers (list) {
     out.push(t)
   }
   return out
+}
+
+// ---------- a link to content on a network ----------
+// An ordinary magnet of three fields, xt, dn and xl. It says what the content is, never where it lies: no network,
+// no person, no address, no item id. The 20 bytes in xt are no info-hash:
+//   0..14   c: the first 15 bytes of the SHA-256 of the file (of several files: of the set value); while there is
+//           no sum yet, of P(words) N(size), where P(x) is x's length and x, N(n) is n, lengths 8 bytes big-endian
+//   15      f XOR mask. f: bits 0-1 kind, bit 2 several files, bit 3 c is a real sum, bits 4-6 quality, bit 7 zero
+//   16..19  tag
+//   mask = SHA-256(K 01 c)[0], tag = SHA-256(K 02 c f)[0..4], K = MARK_KEY
+// The bridge holds the same rule, and test/mark-vectors.json says what both must answer. The mark is inconspicuous,
+// not secret: who reads this file can tell such a link and make one. A real info-hash passes once in about 18
+// billion, so every caller keeps a way to open it as the torrent it is (sourceOfMagnet).
+export const MARK_KEY = '9a63e10979ce8d8adfe999de4911d512daec6268aecfbaeb6dd6946d368d0076'
+export const CONTENT_KINDS = ['music', 'film', 'book'] // f's kind is the place here + 1
+export const CONTENT_QUALITY = 4 // 0 not stated, 1 low, 2 good, 3 high, 4 full
+export const CONTENT_SIZE_MAX = { music: 2 * 2 ** 30, film: 64 * 2 ** 30, book: 4 * 2 ** 30 }
+export const CONTENT_NAME = { bytes: 120, words: 12 }
+
+// SHA-256 here rather than crypto.subtle's: what a magnet is has to be known at once, wherever it comes in.
+const SHA_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
+const rot = (x, n) => (x >>> n) | (x << (32 - n))
+export function sha256 (bytes) {
+  const data = new Uint8Array((bytes.length + 72) & ~63)
+  data.set(bytes)
+  data[bytes.length] = 0x80
+  const view = new DataView(data.buffer)
+  view.setBigUint64(data.length - 8, BigInt(bytes.length) * 8n)
+  const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19])
+  const w = new Uint32Array(64)
+  for (let at = 0; at < data.length; at += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(at + i * 4)
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15]; const y = w[i - 2]
+      w[i] = w[i - 16] + (rot(x, 7) ^ rot(x, 18) ^ (x >>> 3)) + w[i - 7] + (rot(y, 17) ^ rot(y, 19) ^ (y >>> 10))
+    }
+    let [a, b, c, d, e, f, g, h] = H
+    for (let i = 0; i < 64; i++) {
+      const t = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + SHA_K[i] + w[i]) >>> 0
+      const u = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0
+      h = g; g = f; f = e; e = (d + t) >>> 0; d = c; c = b; b = a; a = (t + u) >>> 0
+    }
+    ;[a, b, c, d, e, f, g, h].forEach((v, i) => { H[i] += v })
+  }
+  const out = new Uint8Array(32)
+  const o = new DataView(out.buffer)
+  H.forEach((v, i) => o.setUint32(i * 4, v))
+  return out
+}
+
+const joined = (...parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+  let at = 0
+  for (const p of parts) { out.set(p, at); at += p.length }
+  return out
+}
+const be64 = n => { const out = new Uint8Array(8); new DataView(out.buffer).setBigUint64(0, BigInt(n)); return out }
+const maskOf = c => sha256(joined(fromHex(MARK_KEY), [1], c))[0]
+const tagOf = (c, f) => sha256(joined(fromHex(MARK_KEY), [2], c, [f])).subarray(0, 4)
+
+/**
+ * The 20 bytes of a content link. sum: hex of the file's SHA-256 or of the set value (its first 30 digits are
+ * enough), or null while there is none, and then words and size stand in.
+ */
+export function markBytes ({ kind, several = false, quality = 0, sum = null, words = '', size = 0 }) {
+  const k = CONTENT_KINDS.indexOf(kind) + 1
+  if (!k || !Number.isInteger(quality) || quality < 0 || quality > CONTENT_QUALITY) throw new Error('Not a kind or quality of content')
+  if (sum != null && !/^[0-9a-f]{30,64}$/i.test(sum)) throw new Error('Not a sum')
+  const w = te.encode(words)
+  const c = sum != null ? fromHex(sum.slice(0, 30)) : sha256(joined(be64(w.length), w, be64(size))).subarray(0, 15)
+  const f = k | (several ? 4 : 0) | (sum != null ? 8 : 0) | (quality << 4)
+  return joined(c, [f ^ maskOf(c)], tagOf(c, f))
+}
+
+/** Do these 20 bytes carry the mark? -> null, or { kind, several, sum (30 hex, or null), quality }. */
+export function marked (bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== 20) return null
+  const c = bytes.subarray(0, 15)
+  const f = bytes[15] ^ maskOf(c)
+  const kind = f & 3
+  const quality = (f >> 4) & 7
+  if (!kind || quality > CONTENT_QUALITY || f & 128) return null
+  if (tagOf(c, f).some((b, i) => b !== bytes[16 + i])) return null
+  return { kind: CONTENT_KINDS[kind - 1], several: !!(f & 4), sum: f & 8 ? toHex(c) : null, quality }
+}
+
+// The words of a dn: a dash that stands alone is not counted as one.
+const nameFits = s => te.encode(s).length <= CONTENT_NAME.bytes && s.split(' ').filter(w => /[\p{L}\p{N}]/u.test(w)).length <= CONTENT_NAME.words
+
+/**
+ * The dn of a content link: "artist - title.ext" for a file, "artist - album" for several (the album as title).
+ * Cut at a word to fit; '' when there are no words.
+ */
+export function contentName ({ artist = '', title = '', ext = '', several = false }) {
+  const by = plainText(artist, 500)
+  const what = plainText(title, 500)
+  const end = !several && /^[a-z0-9]{1,5}$/i.test(ext) ? '.' + ext.toLowerCase() : ''
+  const name = [by, what].filter(Boolean).join(' - ')
+  if (!name) return ''
+  const words = name.split(' ')
+  while (words.length > 1 && !nameFits(words.join(' ') + end)) words.pop()
+  let cut = Array.from(words.join(' ').replace(/ -$/, ''))
+  while (!nameFits(cut.join('') + end)) cut.pop() // one word longer than the whole room
+  cut = cut.join('').trim()
+  return cut ? cut + end : ''
+}
+
+const sizeFits = (size, kind) => Number.isSafeInteger(size) && size >= 1 && size <= CONTENT_SIZE_MAX[kind]
+function contentFields ({ kind, several = false, quality = 0, sum = null, artist, title, ext, size = null }) {
+  const name = contentName({ artist, title, ext, several })
+  if (!name) return null // without words there is nothing to look for
+  const bytes = markBytes({ kind, several, quality, sum, words: name, size: sizeFits(size, kind) ? size : 0 })
+  return { hash: toHex(bytes), name, size: sizeFits(size, kind) ? size : null }
+}
+
+/**
+ * The magnet of a piece of content: xt, dn and xl, and never a fourth field. It takes what the content is and
+ * nothing of where it lies; what stands in artist and title is the caller's to choose. '' without words.
+ */
+export function contentMagnet (content) {
+  const f = contentFields(content)
+  if (!f) return ''
+  return 'magnet:?xt=urn:btih:' + f.hash + '&dn=' + encodeURIComponent(f.name) + (f.size ? '&xl=' + f.size : '')
+}
+
+/** The same as Mote's short link (the part after #), in the form every link has. It has no place for a size. */
+export function contentShort (content) {
+  const f = contentFields(content)
+  return f ? encodeLink({ hash: f.hash, name: f.name }) : ''
+}
+
+/**
+ * What a magnet that comes in is: the one place that decides. magnet: its text, or what parseMagnet or
+ * decodeLink gave. library: has get(hash). indexed: the bridge holds this hash as a torrent.
+ * -> null when it is no magnet, else { torrent, content }. torrent is the parsed magnet, always there, so that
+ * whatever fits the mark by chance can still be opened. content is null for a torrent, else what marked() says
+ * with name ('' when lost), size (or null) and as: 'card', 'both' (a site added trackers or sources, so both
+ * ways are offered side by side) or 'untitled' (nothing to look for: only the torrent).
+ */
+export function sourceOfMagnet (magnet, library = null, { indexed = false } = {}) {
+  const text = typeof magnet === 'string' ? magnet.trim() : ''
+  const torrent = typeof magnet === 'string' ? parseMagnet(text) : magnet
+  if (!torrent?.hash) return null
+  const plain = { torrent, content: null }
+  if (indexed || library?.get(torrent.hash)?.ot === 1) return plain
+  const mark = marked(fromHex(torrent.hash))
+  if (!mark) return plain
+  const q = new URLSearchParams(text.slice(text.indexOf('?') + 1))
+  const said = plainText(torrent.name, 500)
+  const name = said && nameFits(said) ? said : ''
+  const xl = q.get('xl') || ''
+  const size = /^[1-9]\d{0,11}$/.test(xl) && sizeFits(Number(xl), mark.kind) ? Number(xl) : null
+  const added = !!(torrent.trackers?.length || torrent.webseeds?.length || q.getAll('x.pe').length)
+  return { torrent, content: { ...mark, name, size, as: !name ? 'untitled' : added ? 'both' : 'card' } }
 }
 
 // ---------- varint ----------

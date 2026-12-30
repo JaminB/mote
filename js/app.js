@@ -1,6 +1,7 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, trackersTold, copyOf, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
+import { parseMagnet, trackersTold, copyOf, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS, sourceOfMagnet, contentMagnet, contentShort } from './codec.js'
+import { CARD_TEXT, markedHash, searchWords, cardModel, cardView, shareContent, shareWords, whyNoLink } from './linkcard.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
@@ -293,6 +294,11 @@ function attach (t) {
 
 // An item that is no torrent (netitem.js), by the library or by the bridge: nothing may ask for its id as if it were an info-hash.
 const netOf = hash => lib.netOf(hash) || cacheTorrent(hash)?.net || null
+// A content link's hash (codec.js) is no info-hash: until the owner has pressed "open as a torrent" (`ot`), or unless the bridge
+// already holds it as a torrent, it is asked of nobody, and what it stands for is the card (showLinkCard).
+const heldAsTorrent = hash => { const t = engine.mode === 'bridge' && cacheTorrent(hash); return !!t && !t.net }
+const unopened = hash => markedHash(hash) && !netOf(hash) && lib.get(hash)?.ot !== 1 && !heldAsTorrent(hash)
+const openedAsTorrent = hash => markedHash(hash) && lib.get(hash)?.ot === 1
 const NW = { list: undefined, asking: null } // the networks this connection's bridge speaks, asked where an item first needs it
 function askNetworks () {
   if (engine.mode !== 'bridge' || NW.list !== undefined || NW.asking) return
@@ -334,7 +340,7 @@ function refusedNew (hash) {
 const paintNets = () => { for (const el of view.querySelectorAll('[data-net]')) setText(el, notFetched(el.dataset.net) || '') }
 // held, as a bridge that holds back: said where it is pressed, never as an error of its own. The one way to a magnet of an item.
 function magnetOf (hash) {
-  const why = netOf(hash) && (notFetched(hash) || NET_TEXT.state)
+  const why = unopened(hash) ? CARD_TEXT.held : netOf(hash) && (notFetched(hash) || NET_TEXT.state)
   if (why) throw Object.assign(new Error(why), { held: true })
   const e = lib.get(hash)
   return sourceOf({ h: hash, n: e?.n, tr: e?.tr, told: e?.tp ? 'part' : TOLD.get(hash) }).magnet
@@ -355,7 +361,7 @@ const connectTorrent = createConnector({
   live: S.live,
   connecting: S.connecting,
   find: hash => engine.find(hash),
-  add: (hash, bg) => heldNet(hash) ? engine.holdItem(cacheTorrent(hash), i => mayRead(hash, i)) : engine.add(magnetOf(hash), { bg }),
+  add: (hash, bg) => heldNet(hash) ? engine.holdItem(cacheTorrent(hash), i => mayRead(hash, i)) : engine.add(magnetOf(hash), { bg, torrent: openedAsTorrent(hash) }),
   attach
 })
 const connect = async (hash, how) => { if (!heldNet(hash)) magnetOf(hash); return connectTorrent(hash, how) }
@@ -1085,7 +1091,7 @@ async function fileDetails (hash) {
       const stale = !over() && !fileStates(hash) && (t.__failed || t.ready)
       // one that failed, or is left from before the bridge forgot the torrent, asks nothing more: another takes its
       // place, unless something reads through it, which then goes on with it
-      if (stale && t.ready && inHand(hash) && !netOf(hash)) await engine.fetchDetails(magnetOf(hash), AbortSignal.timeout(DETAILS_MS))
+      if (stale && t.ready && inHand(hash) && !netOf(hash)) await engine.fetchDetails(magnetOf(hash), AbortSignal.timeout(DETAILS_MS), openedAsTorrent(hash))
       else if (stale) {
         S.live.delete(hash); engine.destroy(t); t = await connect(hash)
       }
@@ -1829,6 +1835,8 @@ function watchTiles () {
 const HL = { cache: createHealthCache(), me: null, on: null, incoming: null, fromMotes: false, probing: null, seen: createSightings(), els: new Set(), sweepAt: 3000, rerun: null, ranAt: 0 }
 // one bridge answer in: checked (an unreadable one is an error), this connection's facts kept, each torrent's cached
 async function healthAsk (list, deep = false) {
+  list = list.filter(hh => !unopened(hh)) // a content link's hash is asked of no tracker
+  if (!list.length) return {}
   const j = checkFacts(await engine.health(list, deep), list)
   if (!j) throw new Error('unreadable answer')
   if (j.me) HL.me = j.me
@@ -1962,7 +1970,7 @@ function healthBars (lit, dash = false) {
  */
 function healthMark (hh, { need = 0, num = false, share = false, onDisk = false, own = false, asked = false } = {}) {
   // a library item is checked whatever trackers it names: the bridge reads its private flag and asks nothing then
-  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, own, inLib: lib.has(hh), asked, net: netOf(hh) })) return null
+  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, own, inLib: lib.has(hh), asked, net: netOf(hh) }) || unopened(hh)) return null
   healthProbe()
   const el = h('span', { class: 'hm', 'aria-hidden': 'true', data: { hh, ...(need ? { need: String(Math.round(need)) } : {}), ...(num ? { num: '1' } : {}), ...(share ? { share: '1' } : {}) } })
   paintHealth(el)
@@ -3068,6 +3076,7 @@ function codeBlock (code) {
 async function handleShare (str, v) {
   let s
   try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); putPage(''); return showSection(parseRoute('')) }
+  if (!netOf(s.hash) && sourceOfMagnet(s, lib, { indexed: heldAsTorrent(s.hash) }).content) return showLinkCard(s)
   const cur = lib.get(s.hash)
   if (!netOf(s.hash)) lib.upsert(s.hash, { n: cur?.n || s.name, tr: libraryTrackers(cur?.tr, s.trackers) })
   if (s.time && s.file != null) S.start.set(key(s.hash, s.file), s.time)
@@ -3079,6 +3088,13 @@ async function handleShare (str, v) {
 async function openMagnet (uri) {
   const m = parseMagnet(uri)
   if (!m) return toast('Not a magnet link.', 'bad')
+  if (!netOf(m.hash) && sourceOfMagnet(uri, lib, { indexed: heldAsTorrent(m.hash) }).content) {
+    // the card stands at the link's own address, so a reload finds its words again
+    const at = parseRoute(location.hash)
+    if (at.view === 'magnet' && at.uri === uri.trim()) return showLinkCard(uri)
+    location.hash = '#magnet:' + encodeURIComponent(uri.trim().slice(7))
+    return
+  }
   const cur = lib.get(m.hash)
   if (!netOf(m.hash)) lib.upsert(m.hash, { n: cur?.n || m.name, tr: libraryTrackers(cur?.tr, m.trackers) })
   noteTold(m.hash, trackersTold(m))
@@ -4971,6 +4987,7 @@ function identify (ref, parts = null, then = null) {
 
 function showTorrent (hash, idx) {
   if (refusedNew(hash)) return location.replace('#/')
+  if (unopened(hash)) return cardOfItem(hash)
   renderTabs({ view: 'torrent' })
   const same = V.hash === hash && S.cur === hash
   S.cur = hash
@@ -8243,7 +8260,7 @@ async function saveAll (hash) {
 /* -------------------------------------------------------------------- share */
 
 async function openShare (hash, idx, time = 0) {
-  if (netOf(hash)) return toast(NET_TEXT.share)
+  if (netOf(hash)) return shareFind(hash, idx)
   const e = lib.get(hash) || {}
   const state = { play: idx != null || (e.files || []).some(f => f.m.kind === 'video' || f.m.kind === 'audio'), time: time > 0 }
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
@@ -8264,6 +8281,21 @@ async function openShare (hash, idx, time = 0) {
       h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, ...copyOf(e.tr, cacheTorrent(hash)?.magnet) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
   await refresh()
+  url.focus(); url.select()
+}
+
+// A song or an album that came from a network has no torrent to link to: its link says what it is, never where it was.
+function shareFind (hash, idx) {
+  const c = shareContent(lib.get(hash), idx)
+  const magnet = c && contentMagnet(c)
+  if (!magnet) return toast(whyNoLink(lib.get(hash), idx))
+  const url = h('input', { class: 'url', readonly: true, value: magnet, onfocus: ev => ev.target.select() })
+  const base = (HOST ? linkBase(location, C.state?.site) : location.href).split('#')[0].replace(/index\.html$/, '')
+  const copy = async text => { await navigator.clipboard.writeText(text); toast(CARD_TEXT.copied); close() }
+  const close = modal(h('h3', {}, 'Share'), h('p', { dir: 'auto' }, CARD_TEXT.says + shareWords(c) + (c.fromName ? CARD_TEXT.fromName : '')), url,
+    h('div', { class: 'foot' }, h('span', {}), h('div', { class: 'ract' },
+      h('button', { class: 'btn sec sm', type: 'button', onclick: () => copy(magnet) }, 'Copy magnet'),
+      h('button', { class: 'btn sm', type: 'button', onclick: () => copy(base + '#' + contentShort(c)) }, CARD_TEXT.copyTitle))))
   url.focus(); url.select()
 }
 
@@ -8361,6 +8393,7 @@ function pluginDeps () {
         const m = parseMagnet(magnet)
         if (!m) return null
         if (lib.has(m.hash)) return { h: m.hash, added: false } // never touched: no trackers merged in
+        if (unopened(m.hash)) throw new Error(CARD_TEXT.held)
         if (refusedNew(m.hash)) throw new Error(NET_TEXT.state)
         lib.upsert(m.hash, { n: name || m.name, tr: libraryTrackers([], m.trackers), by: pid })
         noteTold(m.hash, pluginTold(m))
@@ -8436,6 +8469,12 @@ async function openFromPlugin (link, pid, fields = null) {
   const r = await reduceLink(link, rulesOf(pid))
   if (!r) return false
   if (refusedNew(r.hash)) return null // said already
+  if (!netOf(r.hash) && sourceOfMagnet(r, lib, { indexed: heldAsTorrent(r.hash) }).content) {
+    // the plugin's link as it was reduced, with the size where the original said one
+    const size = /[?&]xl=([1-9]\d{0,11})(?=&|$)/.exec(link)?.[1]
+    location.hash = '#magnet:' + encodeURIComponent((r.magnet + (size ? '&xl=' + size : '')).slice(7))
+    return true
+  }
   if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); noteTold(r.hash, pluginTold(r)); keepSupplied(r.hash, pid, fields) }
   // opened from a shelf: the torrent's page, which says when nobody is there, leads back to it
   const at = pageRoute()
@@ -9154,7 +9193,7 @@ function providerRow (s, x, n, allowed = false) {
   return h('div', { class: 'row' },
     h('div', { class: 'ficon' }, pic),
     h('div', { class: 'rmain' },
-      x.hash ? h('a', { class: 'rt', href: href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openFromPlugin(x.magnet, s.pid, x.fields) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title)
+      x.hash ? h('a', { class: 'rt', href: unopened(x.hash) ? '#magnet:' + encodeURIComponent(x.magnet.slice(7)) : href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openFromPlugin(x.magnet, s.pid, x.fields) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title)
         : x.net ? h('button', { class: 'rt', type: 'button', 'aria-haspopup': 'dialog', data: { k: 'pn:' + s.pid + ':' + x.net, pad: 'no' }, onclick: () => openNet(s.pid, x.net) }, x.title)
           : h('span', { class: 'rt' }, x.title),
       h('div', { class: 'rs' }, x.subtitle && h('span', {}, x.subtitle), x.year && h('span', {}, String(x.year)), x.size != null && h('span', {}, fmtBytes(x.size)),
@@ -9163,7 +9202,7 @@ function providerRow (s, x, n, allowed = false) {
         x.link && h('a', { class: 'link', href: x.link, target: '_blank', rel: 'noopener noreferrer' }, 'page'),
         badgesRow(x, inLib, allowed) && healthMark(x.hash, { need: inLib ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, onDisk: inLib && onDiskByChoice(x.hash), asked: true }))),
     h('div', { class: 'ract' },
-      x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library'); meetsAdd() } }, inLib ? 'in library' : 'add'),
+      x.hash && !unopened(x.hash) && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library'); meetsAdd() } }, inLib ? 'in library' : 'add'),
       x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid, x.fields) }, 'open'),
       // a result whose info-hash is on its detail page or in its .torrent file: fetched on the press
       x.resolvable && h('button', { class: 'btn sm sec', type: 'button', onclick: ev => resolvedAction(ev, s, x, 'add') }, 'add'),
@@ -9313,13 +9352,13 @@ const FIND = createNetSearch({
   say: text => toast(text)
 })
 const FINDS = netViews(h, {
-  search: () => FIND.search(qInput.value),
+  search: () => FIND.search(findWords()),
   stop: () => FIND.stop(),
   more: what => FIND.more(what),
   fetch: (copy, mode) => FIND.fetch(copy, mode),
   // the button he pressed becomes "picked": on to the play of what he chose
   use: (n, k) => { FIND.use(n, k); document.querySelector('#netfind [data-k^="npage:play:"]')?.focus() },
-  href: n => href.search(qInput.value.trim(), n),
+  href: n => href.search(findWords().trim(), n),
   back: () => history.back(),
   get settings () { return href.mote() }
 })
@@ -9330,12 +9369,60 @@ function netFindSection (text, n = null) {
   return el
 }
 function fillFinds (el) {
+  if (el.dataset.card != null) return fillCard(el)
   const { q, n } = el.dataset
   FIND.at(q)
   const m = FIND.model(q)
   el.hidden = !m
   el.replaceChildren(...(!m ? [] : n ? FINDS.page(FIND.page(Number(n), q)) : FINDS.section(m)))
 }
+/* ---- the card of a content link (linkcard.js decides and draws) ---- */
+const CARD = { torrent: null, content: null, looked: false }
+/** The words "from networks" stands under: the card's while it is on screen, else the field's. */
+const findWords = () => document.getElementById('netfind')?.dataset.card != null ? searchWords(CARD.content) : qInput.value
+/** magnet: its text, or { hash, name, trackers } of a short link or of a library item. Nothing is added and nothing asked. */
+function showLinkCard (magnet) {
+  const hash = typeof magnet === 'string' ? parseMagnet(magnet).hash : magnet.hash
+  // what the bridge holds as a torrent is one: heard before the card is shown
+  if (engine.mode === 'bridge' && !C.state && !C.failed) return refreshCache().then(st => { if (!st) C.failed = true; route() })
+  const s = sourceOfMagnet(magnet, lib, { indexed: heldAsTorrent(hash) })
+  if (CARD.torrent?.hash !== hash) CARD.looked = false
+  Object.assign(CARD, { torrent: s.torrent, content: s.content })
+  S.cur = null; V.hash = null; S.from = S.fromKey = null
+  closeTheater(false)
+  gc()
+  renderTabs({ view: 'torrent' })
+  const el = h('section', { class: 'shelf netfind', id: 'netfind', 'aria-label': CARD_TEXT.head, data: { card: '' } })
+  fillCard(el)
+  view.replaceChildren(el)
+}
+/** A library item whose hash carries the mark and that was never opened as a torrent: whatever put it there, the card. */
+function cardOfItem (hash) {
+  const e = lib.get(hash)
+  return showLinkCard({ hash, name: e?.n || '', trackers: e?.tr || [] })
+}
+function openAsTorrent () {
+  const { hash, name, trackers = [] } = CARD.torrent
+  const cur = lib.get(hash)
+  lib.upsert(hash, { ot: 1, n: cur?.n || name, tr: libraryTrackers(cur?.tr, trackers) })
+  lib.touch(hash)
+  PT.arrived = true
+  if (location.hash === href.torrent(hash)) route(); else location.hash = href.torrent(hash)
+}
+function fillCard (el) {
+  const words = searchWords(CARD.content)
+  FIND.at(CARD.looked ? words : '')
+  const bridge = engine.mode === 'bridge'
+  const m = cardModel(CARD.content, { bridge, who: bridge ? FIND.who() : null, stopped: stoppedWords(gateHere()), looked: CARD.looked })
+  const found = CARD.looked ? FIND.model(words) : null
+  const { size } = CARD.content
+  el.replaceChildren(...cardView(h, m, {
+    look: () => { CARD.looked = true; FIND.search(words); drawFinds() },
+    torrent: openAsTorrent,
+    href: to => to === 'bridge' ? href.bridge() : to === 'plugins' ? href.plugins() : href.mote()
+  }), ...(found ? [h('p', { class: 'quietline' }, CARD_TEXT.unsure), ...FINDS.section(found, c => size && c.copy.size === size ? CARD_TEXT.like : '')] : []))
+}
+
 // filled again in place; the button that had the focus keeps it, so rows that arrive do not move a remote or the keyboard away
 function drawFinds () {
   const el = document.getElementById('netfind')
