@@ -67,6 +67,8 @@ pub(super) fn beating(net: &Arc<Net>, starved: &Arc<AtomicBool>) -> tokio::task:
             let _ = tokio::time::timeout(Duration::from_millis(20), net.poked()).await;
             net.tick(&Around {
                 starved: starved.load(Ordering::Relaxed),
+                quiet: false,
+                limit: u64::MAX,
                 watched: &|_, _| false,
                 own: &Default::default,
             });
