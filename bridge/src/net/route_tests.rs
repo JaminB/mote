@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
@@ -1118,9 +1119,25 @@ async fn music_is_listed_signed_out_and_left_out_by_the_owner() {
     assert_eq!((r.code, r.json()), (200, json!({ "saved": true })));
     assert_eq!(rows().await.0, [json!("left"), json!("shared")]);
     let artist = |share: bool| json!({ "artist": "example artist", "share": share }).to_string();
-    let r = b.ask("PUT", "/net/shared/artist", &artist(false)).await;
+    let no_artist = artist(false);
+    let press = || b.ask("PUT", "/net/shared/artist", &no_artist);
+    let r = press().await;
     assert_eq!(r.code, 200);
     assert_eq!(r.json(), json!({ "saved": true, "took": 1 }));
+    assert_eq!(rows().await.0, vec![json!("left"); 2]);
+    assert_eq!(press().await.json()["took"], 0, "a second press");
+    let r = b.own("PUT", "/net/shared/artist", &artist(true)).await;
+    assert_eq!(r.json(), json!({ "saved": true }));
+    assert_eq!(rows().await.0, [json!("left"), json!("shared")]);
+    // it holds before anything is counted, also when the tab is closed at once
+    {
+        let _slow = b.app.net.share.making.lock().await;
+        let gone = tokio::time::timeout(Duration::ZERO, press()).await;
+        assert!(gone.is_err());
+        let file = b.app.store.dirs.data.join("net-left.json");
+        let left = || std::fs::read_to_string(&file).is_ok_and(|l| l.contains("example artist"));
+        until("left out", left).await;
+    }
     assert_eq!(rows().await.0, vec![json!("left"); 2]);
     for (m, path, body) in [
         ("PUT", &one[..], yes),
@@ -1449,9 +1466,26 @@ async fn an_entry_made_again_after_a_lost_index_opens_nothing() {
     add(&g, "part").await;
     assert_eq!(origin(&g).all, Some(false));
     assert_eq!((origin(&h).all, origin(&h).before), (Some(true), [].into()));
+    // a tracker off the public list, which the engine never had: seen when it is added again, or at a start
+    let s = songs(&b, ["seven.flac", "eighth.flac"], false).await;
+    let t = songs(&b, ["nine.flac", "tenth.flac"], false).await;
+    for h in [&s, &t] {
+        let mut i = b.app.store.index.lock().unwrap();
+        i.torrents.get_mut(h).unwrap().trackers = vec!["https://tracker.example.org/a".into()];
+    }
+    for _ in 0..2 {
+        add(&s, "all").await;
+        assert_eq!(origin(&s).all, Some(true), "its own link says all of them");
+    }
+    b.app.store.index.lock().unwrap().torrents.remove(&s);
+    crate::store::reconcile(&b.app).await;
+    assert_eq!(origin(&s).all, Some(false), "marked when it was added");
     b.app.store.index.lock().unwrap().torrents.clear();
     crate::store::reconcile(&b.app).await;
     assert_eq!((origin(&h).all, origin(&h).before), (None, [0, 1].into()));
+    for h in [&s, &t] {
+        assert_eq!(origin(h).all, Some(false), "nobody can vouch for it");
+    }
     assert_eq!(origin(&g).all, Some(false), "it does not become unknown");
     // its magnet opened again says nothing of who asked
     add(&h, "all").await;

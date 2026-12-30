@@ -105,6 +105,8 @@ pub fn shareable(f: &Is) -> Result<(), Why> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Of {
     artist: Option<String>,
+    /// The page knows the artist only from where nothing may go out, as a torrent's name. The owner is told, and leaves out by it.
+    hidden: bool,
     album: Option<String>,
     year: Option<u16>,
 }
@@ -131,6 +133,29 @@ impl Named {
     fn artists(&self, i: u32) -> impl Iterator<Item = &str> {
         let own = self.files.get(&i).and_then(|s| s.of.artist.as_deref());
         own.into_iter().chain(self.of.artist.as_deref())
+    }
+
+    /// The artist of one file whom others are not told. One who is not told of the item is not told of a song that has the same.
+    fn hidden(&self, i: u32) -> Option<&str> {
+        let artist = self.artists(i).next()?;
+        let of = self.files.get(&i).map(|s| &s.of);
+        let same = |a: &String| same_form(a) == same_form(artist);
+        let by_item = || self.of.hidden && self.of.artist.as_ref().is_some_and(same);
+        (of.is_some_and(|of| of.hidden) || by_item()).then_some(artist)
+    }
+}
+
+/// Does this say the artist, in whole words?
+fn says(text: &str, artist: &str) -> bool {
+    let (text, artist) = (same_form(text), same_form(artist));
+    let words = |s: &str| -> Vec<String> {
+        let all = s.split(|c: char| !c.is_alphanumeric());
+        all.filter(|w| !w.is_empty()).map(str::to_string).collect()
+    };
+    let (all, of) = (words(&text), words(&artist));
+    match of.is_empty() {
+        true => text.contains(&artist),
+        false => all.windows(of.len()).any(|w| w == of),
     }
 }
 
@@ -252,7 +277,12 @@ fn fields(v: &Map<String, Value>) -> Result<Of, &'static str> {
     };
     // that is the name of none
     let none = |a: &String| same_form(a) == same_form(NO_ARTIST);
+    let shown = match v.get("artistShown") {
+        None => true,
+        Some(b) => b.as_bool().ok_or("artistShown")?,
+    };
     Ok(Of {
+        hidden: !shown,
         artist: text(v.get("artist"), "artist")?.filter(|a| !none(a)),
         album: text(v.get("album"), "album")?,
         year,
@@ -260,7 +290,7 @@ fn fields(v: &Map<String, Value>) -> Result<Of, &'static str> {
 }
 
 fn song(v: &Map<String, Value>) -> Result<Song, &'static str> {
-    let keys = ["title", "artist", "album", "year"];
+    let keys = ["title", "artist", "artistShown", "album", "year"];
     if !v.keys().all(|k| keys.contains(&k.as_str())) {
         return Err("key");
     }
@@ -282,7 +312,7 @@ pub fn parse_names(o: &Map<String, Value>) -> Result<Vec<(String, Option<Named>)
             Some(Value::Null | Value::String(_)) if v.len() == 1 => return Ok((h.clone(), None)),
             _ => return Err("kind"),
         }
-        let keys = ["kind", "artist", "album", "year", "files"];
+        let keys = ["kind", "artist", "artistShown", "album", "year", "files"];
         if !v.keys().all(|k| keys.contains(&k.as_str())) {
             return Err("key");
         }
@@ -315,11 +345,13 @@ fn names_json(all: &Names) -> Value {
         }
         let Of {
             artist,
+            hidden,
             album,
             year,
         } = &s.of;
         let mut o = Map::from_iter([("title".to_string(), json!(s.title))]);
         o.extend(artist.iter().map(|a| ("artist".into(), json!(a))));
+        o.extend(hidden.then(|| ("artistShown".into(), json!(false))));
         o.extend(album.iter().map(|a| ("album".into(), json!(a))));
         o.extend(year.map(|y| ("year".into(), json!(y))));
         Value::Object(o)
@@ -329,10 +361,14 @@ fn names_json(all: &Names) -> Value {
             (n.files.iter().map(|(i, s)| (i.to_string(), song(s)))).collect();
         let Of {
             artist,
+            hidden,
             album,
             year,
         } = &n.of;
-        let v = json!({ "kind": "music", "artist": artist, "album": album, "year": year, "files": files });
+        let mut v = json!({ "kind": "music", "artist": artist, "album": album, "year": year, "files": files });
+        if *hidden {
+            v["artistShown"] = json!(false);
+        }
         (h.clone(), v)
     };
     let all: Map<String, Value> = all.iter().map(one).collect();
@@ -407,8 +443,14 @@ impl Left {
 
     /// Is one of these artists left out?
     fn artist<'a>(&self, artists: impl IntoIterator<Item = &'a str>) -> bool {
-        let mut all = artists.into_iter();
-        all.any(|a| self.all.contains(&Entry::Artist(same_form(a))))
+        !self.of(artists).is_empty()
+    }
+
+    /// Which of these artists are left out?
+    fn of<'a>(&self, artists: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+        let all = artists.into_iter().map(same_form);
+        all.filter(|a| self.all.contains(&Entry::Artist(a.clone())))
+            .collect()
     }
 
     /// Leaves an item or its file out, or puts it back.
@@ -525,6 +567,9 @@ struct Row {
     i: u32,
     /// The name others see, or would see.
     name: Option<String>,
+    /// For the owner alone: whose it is, and whether the name says so.
+    artist: Option<String>,
+    shown: bool,
     length: u64,
     state: Result<(), Why>,
 }
@@ -539,6 +584,8 @@ pub struct List {
     bytes: u64,
     /// Files that are only left out by the owner.
     left: usize,
+    /// Of these, by each artist on the list: those that nothing else leaves out.
+    alone: HashMap<String, usize>,
     untold: Untold,
 }
 
@@ -571,6 +618,8 @@ impl List {
                 let i = i as u32;
                 let song = n.and_then(|n| n.files.get(&i));
                 let artists = || n.into_iter().flat_map(|n| n.artists(i));
+                let itself = out || left.is_some_and(|l| l.has(t, Some(i)));
+                let by = left.map(|l| l.of(artists())).unwrap_or_default();
                 let mut is = Is {
                     private: t.private,
                     tracker: t.tracker,
@@ -579,7 +628,7 @@ impl List {
                     whole: f.at.is_some(),
                     fits: true,
                     asked: f.asked,
-                    left: out || left.is_some_and(|l| l.has(t, Some(i)) || l.artist(artists())),
+                    left: itself || !by.is_empty(),
                     unsure: left.is_none(),
                 };
                 // only of a file that is shared but for these the disk is asked
@@ -593,16 +642,21 @@ impl List {
                     is.fits = f.at.as_ref().is_some_and(|p| fits(p, &f.name, f.length));
                 }
                 let state = shareable(&is);
+                let artist = artists().next();
+                let secret = n.and_then(|n| n.hidden(i));
+                // nothing of a name says whom others are not told
+                let told = |s: &&str| !secret.is_some_and(|a| says(s, a));
                 let name = n.zip(song).map(|(n, Song { title, of })| {
                     let album = of.album.as_deref().or(n.of.album.as_deref());
+                    let album = album.filter(told);
                     let mut album = album.unwrap_or("Unknown Album").to_string();
                     if let Some(y) = of.year.or(n.of.year) {
                         album = format!("{} ({y})", cut(&album, NAME_BYTES - 7));
                     }
-                    let folder =
-                        format!("Music\\{}\\{album}", artists().next().unwrap_or(NO_ARTIST));
+                    let artist = artist.filter(|_| secret.is_none());
+                    let folder = format!("Music\\{}\\{album}", artist.unwrap_or(NO_ARTIST));
                     let e = ending(&f.name);
-                    let title = match &title[..] {
+                    let title = match Some(&title[..]).filter(told).unwrap_or("") {
                         "" => format!("Track {}", i + 1),
                         t => cut(t, NAME_BYTES - AGAIN - e.len() - 1).to_string(),
                     };
@@ -627,15 +681,24 @@ impl List {
                 if let (Err(Why::Untold), Some((folder, name))) = (state, &name) {
                     untold.insert(folder.clone());
                     l.untold.items.entry(t.h.clone()).or_default().push(i);
-                    l.untold.said += &format!("{}:{i}:{name}\n", t.h);
+                    // the owner sees whose it is, also where the name does not say it
+                    let whose = secret.unwrap_or("");
+                    l.untold.said += &format!("{}:{i}:{name}:{whose}\n", t.h);
                     l.untold.songs += 1;
                     l.untold.bytes += f.length;
                 }
-                l.left += usize::from(state == Err(Why::Left));
+                if state == Err(Why::Left) {
+                    l.left += 1;
+                    if let (false, 1, Some(a)) = (itself, by.len(), by.into_iter().next()) {
+                        *l.alone.entry(a).or_default() += 1;
+                    }
+                }
                 l.rows.push(Row {
                     h: t.h.clone(),
                     i,
                     name: name.map(|n| n.1),
+                    artist: artist.map(str::to_string),
+                    shown: secret.is_none(),
                     length: f.length,
                     state,
                 });
@@ -653,9 +716,10 @@ impl List {
         (&self.untold.items, hex(&mac(&[0; 32], said)))
     }
 
-    /// Songs that would be shared, or could be vouched for, had the owner not left them out.
-    pub fn left(&self) -> usize {
-        self.left
+    /// Songs that would be shared, or could be vouched for, had the owner not left out this artist.
+    pub fn left_by(&self, artist: &str) -> usize {
+        let a = part(artist, NAME_BYTES).map(|a| same_form(&a));
+        a.and_then(|a| self.alone.get(&a).copied()).unwrap_or(0)
     }
 
     /// The file behind a name, compared as a whole. It gives no leave: `shareable` is asked again for whoever wants it.
@@ -677,7 +741,7 @@ impl List {
         let next = some.last().filter(|_| from + limit < self.rows.len());
         let one = |r: &Row| {
             let state = r.state.map_or_else(Why::word, |_| "shared");
-            json!({ "h": r.h, "i": r.i, "as": r.name, "length": r.length, "state": state })
+            json!({ "h": r.h, "i": r.i, "as": r.name, "artist": r.artist, "artistShown": r.shown, "length": r.length, "state": state })
         };
         let items: Vec<Value> = some.iter().map(one).collect();
         Some(json!({ "items": items, "next": next.map(|r| format!("{}:{}", r.h, r.i)) }))
@@ -939,7 +1003,7 @@ impl Sharing {
     }
 
     /// Under `naming`. The names are `now` from here on. A file whose artist was left out stays left out by itself when it loses that
-    /// artist: a corrected name must not share what the owner took out. `of`: the item, where it is here.
+    /// artist, also when another one of it is left out too: a corrected name must not share what the owner took out. `of`: the item, where it is here.
     fn renamed(
         &self,
         was: &Arc<Names>,
@@ -965,8 +1029,8 @@ impl Sharing {
             let artists = l.all.iter().any(|e| matches!(e, Entry::Artist(_)));
             for (h, x, y) in moved.into_iter().filter(|_| artists) {
                 let lost = |i: u32| {
-                    let to = y.into_iter().flat_map(|y| y.artists(i));
-                    l.artist(x.artists(i)) && !l.artist(to)
+                    let to = l.of(y.into_iter().flat_map(|y| y.artists(i)));
+                    !l.of(x.artists(i)).is_subset(&to)
                 };
                 let Some(t) = of(h) else {
                     // gone: for when it comes back
@@ -1101,21 +1165,23 @@ impl Sharing {
         })
     }
 
-    /// The same with everything by an artist, now and later.
-    pub fn set_artist(&self, artist: &str, share: bool) -> Saved {
+    /// The same with everything by an artist, now and later. -> is it on the disk, and was it another way before?
+    pub fn set_artist(&self, artist: &str, share: bool) -> Result<(bool, bool), &'static str> {
         let artist = part(artist, NAME_BYTES).ok_or("artist")?;
         // what has no artist is shown under this name, and is no one's
         if same_form(&artist) == same_form(NO_ARTIST) {
             return Err("no-artist");
         }
-        self.leave(|l| {
+        let mut new = false;
+        let saved = self.leave(|l| {
             let e = Entry::Artist(same_form(&artist));
-            match share {
+            new = match share {
                 true => l.all.remove(&e),
                 false => l.all.insert(e),
             };
             Ok(())
-        })
+        })?;
+        Ok((saved, new))
     }
 
     /// The owner has seen that what was left out could not be read. Only now that file is set aside.

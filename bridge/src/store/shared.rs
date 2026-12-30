@@ -8,15 +8,6 @@ pub fn private(app: &App, id: Id20) -> bool {
     app.store.private_of(&app.session, id)
 }
 
-/// Has it, or had it, a tracker that is not on Mote's public list? Such a tracker may be a closed group's, also without the mark of a
-/// private torrent. One that is not stored, or that another Mote held back, counts too, and so does a list as long as the bridge
-/// stores, which may have lost some.
-pub fn own_tracker(e: &TorrentEntry) -> bool {
-    e.trackers.len() >= crate::netguard::MAX_TRACKERS
-        || !e.trackers.iter().all(|t| crate::trackers::is_fallback(t))
-        || e.origin.as_ref().and_then(|o| o.all) == Some(false)
-}
-
 /// Can nobody tell whether it has one, or who asked for this file, and has the owner not vouched for the file?
 pub fn untold(e: &TorrentEntry, i: u32) -> bool {
     let Some(o) = &e.origin else {
@@ -43,7 +34,7 @@ pub fn vouch(app: &App, id: Id20, files: &[u32]) -> Result<usize, &'static str> 
     }
     let mut idx = app.store.index.lock().unwrap();
     let e = idx.torrents.get_mut(&hex(id)).ok_or("unknown")?;
-    if own_tracker(e) {
+    if e.own_tracker() {
         return Err("tracker");
     }
     let new: Vec<u32> = files.iter().copied().filter(|i| untold(e, *i)).collect();
@@ -81,7 +72,7 @@ mod tests {
             let mut e = entry(vec![]);
             e.trackers = t;
             e.origin = Some(Origin::default());
-            own_tracker(&e)
+            e.own_tracker()
         };
         assert!(!of(vec![]));
         assert!(!public.is_empty() && !of(public.clone()));
@@ -95,7 +86,7 @@ mod tests {
                 all,
                 ..Origin::default()
             });
-            (own_tracker(&e), untold(&e, 0))
+            (e.own_tracker(), untold(&e, 0))
         };
         assert_eq!(told(Some(true)), (false, false));
         assert_eq!(told(Some(false)), (true, true));
@@ -103,9 +94,9 @@ mod tests {
         let mut e = entry(vec![]);
         assert!(untold(&e, 0) && !asked(&e, 0), "no record");
         e.vouch(&[0]);
-        assert!(!untold(&e, 0) && untold(&e, 1) && !own_tracker(&e));
+        assert!(!untold(&e, 0) && untold(&e, 1) && !e.own_tracker());
         e.tell(Some(false));
-        assert!(untold(&e, 0) && own_tracker(&e), "the word is taken back");
+        assert!(untold(&e, 0) && e.own_tracker(), "the word is taken back");
         let one = Origin {
             all: Some(true),
             before: [1].into(),

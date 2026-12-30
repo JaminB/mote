@@ -999,6 +999,18 @@ impl TorrentEntry {
         all && self.trackers.len() < crate::netguard::MAX_TRACKERS
     }
 
+    /// Has it, or had it, a tracker that is not on Mote's public list? Such a tracker may be a closed group's, also without the mark of
+    /// a private torrent. One that is not stored, or that another Mote held back, counts too, and so does a list as long as the bridge
+    /// stores, which may have lost some.
+    pub fn own_tracker(&self) -> bool {
+        self.trackers.len() >= crate::netguard::MAX_TRACKERS
+            || !self
+                .trackers
+                .iter()
+                .all(|t| crate::trackers::is_fallback(t))
+            || self.origin.as_ref().and_then(|o| o.all) == Some(false)
+    }
+
     /// It was added (again), and `all` was said of its trackers. "Not all" takes back what the owner vouched for. An entry without a
     /// record gets one in which nobody can tell who brought its files, but for those the owner keeps.
     pub fn tell(&mut self, all: Option<bool>) {
