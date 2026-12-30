@@ -5,6 +5,8 @@ import { h as make, doc } from './fakedom.js'
 import { NETSET_TEXT as T, netsOf, netRow, readNets, signInModel, beginWith, olderOf, loginBody, outcomeOf, netError, sumWords } from '../js/netsettings.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
 import { createNetworkBridge } from './network-bridge.js'
+import { othersSee } from '../js/gate.js'
+import { wayLine } from '../js/netlink-view.js'
 
 const APP = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8')
 const SOURCE = APP.slice(APP.indexOf('function netSignIn (id)'), APP.indexOf('\n}\n', APP.indexOf('function netSignIn (id)')) + 2)
@@ -26,6 +28,7 @@ function sheet ({ id = 'example', before = null, get = null, on = null, older = 
   const list = () => netsOf(PLUGIN, { drivers: [example, SHELF], states })
   const deps = {
     h, signInModel, beginWith, olderOf, loginBody, outcomeOf, netError, sumWords,
+    othersSee, wayLine, wayGlyph: () => h('span'), gateAct: vi.fn(),
     NETSET_TEXT: T,
     NS: { older },
     engine: { networks: b.networks },

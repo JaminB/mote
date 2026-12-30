@@ -380,6 +380,27 @@ export function markOf (g) {
 }
 
 
+/** What the people and networks at the other end see of this computer's address: one short line wherever that is said. */
+export const SEEN_TEXT = {
+  vpn: name => `Protected by ${name}: they see its address, not yours.`,
+  proxy: 'Through your proxy: they see its address, not yours.',
+  found: 'Your proxy was found by a plugin. Networks go only through a proxy you set yourself, or without one.',
+  likely: 'This computer seems to use a VPN, but Mote does not hold to it. If it drops, they see your address.',
+  direct: 'No VPN or proxy: they see your address.'
+}
+/**
+ * -> { text, icon: 'vpn' | 'likely' | 'proxy' | '', hold }. icon as markOf has it; hold: "hold to it" can be pressed and takes
+ * the one connection at once. "Protected" only where the bridge says that this goes through a VPN it holds to.
+ */
+export function othersSee (g) {
+  const line = (text, icon = '', hold = false) => ({ text, icon, hold })
+  if (!g || g.silent) return line(GATE_TEXT.notKnown)
+  if (g.way === 'closed') return line(markOf(g).text)
+  if (g.way === 'vpn') return line(SEEN_TEXT.vpn(vpnName(g)), 'vpn')
+  if (g.way === 'proxy') return g.proxy?.by?.startsWith('plugin:') ? line(SEEN_TEXT.found, 'proxy') : line(SEEN_TEXT.proxy, 'proxy')
+  return g.likely ? line(SEEN_TEXT.likely, 'likely', holdPress(g)?.act === 'vpn') : line(SEEN_TEXT.direct)
+}
+
 /**
  * The group in the settings, or null when there is nothing to show. rows: { k, label, text, on (a switch) or absent, locked, acts }.
  * Where the page may not change anything the rows say how it stands and have no buttons.

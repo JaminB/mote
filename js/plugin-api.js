@@ -351,6 +351,13 @@ export function buildApi (plugin, deps) {
       perm: 'open',
       fn: async link => {
         if (typeof link !== 'string' || link.length > 8192) throw bad('open needs a magnet link, info-hash or share link')
+        // a network's own link from a plugin that names a network: the same answer whatever comes of it
+        const hand = deps.netHand?.(link, id)
+        if (hand) {
+          pressed('open works')
+          hand()
+          return true
+        }
         const r = await reduceLink(link, linkRules()) // hash, plain name, known (and, with `trackers`, its own) trackers
         if (!r) throw bad('not a magnet link, info-hash or Mote share link')
         pressed('open works')

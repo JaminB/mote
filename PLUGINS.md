@@ -196,6 +196,10 @@ line of Mote's for each use. Everything about risk comes from the bridge: whethe
 unencrypted, whether files can be checked, what others there see, whether signing in shares your music, and who runs
 it. A plugin has no key for any of that. Without a bridge that speaks the network the dialog says so instead.
 
+A network can have links of its own. With the `open` permission, `mote.open(link)` hands one in, right after a press:
+Mote shows its card only if the link is of a network your manifest names, and nothing goes there before the user presses
+on the card. The call answers the same whatever comes of it, and no call tells you what a link says.
+
 Installing never turns a network on and never signs in. An update that adds a network or a use asks again, with the
 new lines marked; another `name` or `about` is marked as changed. When the last plugin that names a network is
 removed or turned off, Mote turns that network off at the bridge first. An update that drops a network no other plugin

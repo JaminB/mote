@@ -220,6 +220,20 @@ describe('plugin host: a plugin end to end', () => {
     for (const url of ['http://127.0.0.1:6683/token/gate', 'https://127.0.0.1/token/gate', 'https://localhost/token/gate']) await expect((async () => api['net.fetch'].fn({ url }))(), url).rejects.toThrow()
   })
 
+  it('hands in a network\'s own link with the same answer whatever comes of it, after a press', async () => {
+    run = await runPlugin(files())
+    const got = []
+    run.deps.netHand = link => link.startsWith('example://') ? () => got.push(link) : null
+    await expect(run.call('open', 'example://a/b')).rejects.toThrow('only right after the user presses')
+    run.press()
+    expect(await run.call('open', 'example://a/b')).toBe(true)
+    expect(got).toEqual(['example://a/b'])
+    // one it cannot hand in is as any other text, and the press is not spent
+    run.press()
+    await expect(run.call('open', 'other://a/b')).rejects.toThrow('not a magnet')
+    expect(await run.call('open', 'magnet:?xt=urn:btih:' + H)).toBe(true)
+  })
+
   it('opens, plays, navigates and warms only right after a press in the plugin, once per press', async () => {
     run = await runPlugin(files())
     run.deps.lib.items.set(H, { h: H, files: [{ p: 'a.mp3', l: 1, m: { kind: 'audio' } }] })
