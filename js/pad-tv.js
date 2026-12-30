@@ -7,6 +7,7 @@
 // refused in settings (plugins, the bridge, its network, the library file), on anything marked dangerous, on
 // controls marked data-pad="no" (pairing, sharing, joining another bridge, the open field), and it never
 // reads a secret field.
+import { onStep } from './otherstep.js'
 import { parsePair } from './pad-pair.js'
 import { APART, sawWords } from './pad-link.js'
 import { songModes } from './pad-wire.js'
@@ -296,19 +297,22 @@ export const PAD_TEXT = {
   off: 'No phone can control this Mote.',
   intro: 'A phone can be its remote: arrows, play and pause, typing. It works while Mote is open here.',
   paired: 'phones that control this Mote',
-  qr: 'Scan with the phone’s camera. The link works once, for 10 minutes.',
+  qr: 'The link works once, for 10 minutes.',
+  qrStep: onStep('', '', 'scan this code with the camera', 'your phone'),
   full: n => `${n} remotes at most. Remove one first.`,
   insecure: 'Remotes need Mote opened over https.',
   noHost: 'A phone cannot control Mote in this browser.',
   controls: 'Motes this device controls',
-  control: 'This device can be the remote of another Mote. On that Mote, open devices, then remotes, press “pair a remote” and copy the link. Paste it here.',
-  linkField: 'link from that Mote',
+  control: 'This device can be the remote of another Mote. Paste its link here.',
+  controlStep: onStep('', 'devices, remotes', 'press “pair a remote”, then copy the link', 'the other Mote'),
+  linkField: 'link from the other Mote',
   linkPair: 'pair',
   linkBad: 'That is not a remote link from Mote.',
   openRemote: 'open remote',
   forget: 'forget',
   forgetAsk: name => `Forget ${name}?`,
-  forgetBody: 'This device stops being its remote. Remove it there too, under devices, remotes.',
+  forgetBody: 'This device stops being its remote.',
+  forgetStep: (name, mine) => onStep(name, 'devices, remotes', ['press “remove” beside ', { name: mine, else: 'this device' }]),
   noRemote: 'The remote could not be loaded. Check the connection and try again.',
   removeAsk: name => `Remove ${name}?`,
   removeBody: 'It loses control at once. It can be paired again.',
@@ -321,7 +325,8 @@ export const PAD_TEXT = {
   meetWhat: 'The bridge then answers one question, “what is my address?”, for devices on this computer’s private networks.',
   renameAsk: 'Rename remote',
   unsaved: 'Could not save the remotes on this device. Nothing changed.',
-  onDesktop: 'This link pairs a phone as a remote. Open it on the phone.'
+  onDesktop: 'This link pairs a phone as a remote.',
+  onDesktopStep: onStep('', '', 'open this link', 'your phone')
 }
 
 export const TROUBLE_MS = 10 * 60e3 // a failed try is told this long
@@ -336,7 +341,7 @@ export function hostTrouble ({ reach = null, trouble = null, now = 0 } = {}) {
   if (!trouble || now - trouble.at > TROUBLE_MS) return null
   const { saw } = trouble
   const text = `A phone asked to connect ${ago(now - trouble.at)}, but no connection came about.`
-  const none = who => `The browser on ${who} gave no address to connect to. A setting or an extension there may have turned WebRTC off.`
+  const none = who => `The browser on ${who} gave no address to connect to. A setting or an extension on ${who} may have turned WebRTC off.`
   return { text, note: saw && !hasAny(saw.mine) ? none('this device') : saw && !hasAny(saw.theirs) ? none('the phone') : APART, detail: sawWords(saw, 'this device', 'the phone') }
 }
 /** When hostTrouble's words change next by themselves: ms from now, or null (nothing shown, or nothing that ages). */

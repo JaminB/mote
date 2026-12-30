@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from '../js/plugin-hints.js'
+import { stepText } from '../js/otherstep.js'
+import { hintNow, hintsEmpty, hintsSteps, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from '../js/plugin-hints.js'
 
 const A = 'a'.repeat(64); const B = 'b'.repeat(64)
 const p = (id, version = '1.0.0', sha256 = A) => ({ id, version, sha256 })
@@ -60,7 +61,9 @@ describe('plugins on your other Motes', () => {
     expect(hintsEmpty([den], l(null))).toBe(HINT_TEXT.silent)
     expect(hintsEmpty([den], l([]))).toBe(HINT_TEXT.none)
     expect(hintsEmpty([den], l([p('org.example.one')]))).toBe(HINT_TEXT.nothing)
-    expect(HINT_TEXT.silent).toContain('tell your other Motes your plugins')
+    expect(hintsSteps([den], l(null)).map(stepText)).toEqual([`On ${den.name}: settings, network, tick “tell your other Motes your plugins”.`])
+    expect(hintsSteps([den], l([]))).toEqual([])
+    expect(hintsSteps([], null)).toEqual([])
   })
   it('says in the row what can be done', () => {
     const h = { id: 'org.example.one', motes: [{ name: 'Den', version: '1.2.0', sha256: A }, { name: 'Attic', version: '1.1.0', sha256: B }], found: null, unread: false }

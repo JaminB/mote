@@ -229,7 +229,7 @@ export function thereLines (motes, parts, { all = false } = {}) {
     if (back) return [back, !queued && some && says('on', `download the rest on ${m.name}`, `${at.of - at.asked + at.failed} of ${at.of}`, false, { again: !at.missing.length })].filter(Boolean)
     if (some) return [says('on', `download the rest on ${m.name}`, itemWords(m, parts).words, false, { again: !at.missing.length })]
     if (at?.state === 'there') return [says('on', label, 'already there', true)]
-    return [says('on', label, [m.asks ? 'asks its owner first' : m.book && 'starts there at once', m.room && `${fmtBytes(m.room.left)} left`].filter(Boolean).join(' · '))]
+    return [says('on', label, [m.asks ? 'asks its owner first' : m.book && 'starts at once', m.room && `${fmtBytes(m.room.left)} left`].filter(Boolean).join(' · '))]
   }
   const more = all || motes.length <= SHOWN ? 0 : motes.length - SHOWN
   const list = (more ? motes.slice(0, SHOWN) : motes).flatMap(lines)

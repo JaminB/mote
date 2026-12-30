@@ -6,7 +6,7 @@ import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf, ONLY_SHARERS } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved, isolate } from './format.js'
-import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
+import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel, stepLine } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf, picksThatCount } from './shelves.js'
 import * as PO from './playorder.js'
@@ -85,7 +85,7 @@ import {
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
-import { playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, howLines, TEXT as LTEXT } from './playlink.js'
+import { codeSteps, howSteps, playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
 import { linkIn, addressLink, BAD_LINK } from './motelink.js'
@@ -128,7 +128,7 @@ import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
-import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
+import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, hintsSteps, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
 import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, providerRound, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, pluginTold, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
@@ -2036,10 +2036,15 @@ function paintWhyNot (el) {
   const sig = JSON.stringify(w)
   if (el.dataset.sig === sig) return
   el.dataset.sig = sig; el.hidden = !w
-  el.replaceChildren(...(w ? [w.text, w.act && ' ', w.act && h('button', { class: 'link', type: 'button', data: { k: 'wn', pad: 'no' }, onclick: () => whyNotAct(w.act.id, hh) }, w.act.label)].filter(Boolean) : []))
+  el.replaceChildren(...(w ? [w.text, w.act && ' ', w.act && h('button', { class: 'link', type: 'button', data: { k: 'wn', pad: 'no' }, onclick: () => whyNotAct(w.act.id, hh) }, w.act.label), ...(w.steps || []).map(stepLine)].filter(Boolean) : []))
 }
 async function whyNotAct (id, hh) {
-  if (id === 'how') { confirmBox(LTEXT.howAsk, howLines(listerOf(R.list, R.listings, hh)).map(t => h('p', {}, t)), []); return }
+  if (id === 'how') {
+    const name = listerOf(R.list, R.listings, hh)
+    const paired = R.list.some(x => x.via === 'nearby' && R.listings.get(x.id)?.torrents.some(t => t.infoHash === hh))
+    confirmBox(LTEXT.howAsk, howSteps(name, { paired, mine: N.data?.name }).map(t => h('p', {}, stepLine(t))), [])
+    return
+  }
   if (id === 'on') try { BR.info = await engine.saveBridgeSettings({ fromMotes: true }); healthInfo(BR.info) } catch (e) { toast(e.message || 'not saved', 'bad') }
   if (id === 'again') await Promise.all(againOf(R.list, R.listings, R.status, hh, cacheTorrent(hh)?.fromMotes?.why).map(x => askListing(x.id)))
   await refreshCache(); paintWhyNots()
@@ -10445,7 +10450,7 @@ function hintsBlock () {
   if (!hints.length && !none) return h('section', { id: 'pmotes', hidden: true })
   const own = !PL.repos.some(x => canonRepo(x.repo.address) === canonRepo(SUGGESTED_REPO))
   return h('section', { class: 'shelf', id: 'pmotes', tabindex: '-1', data: { k: 'pmotes' }, 'aria-label': HINT_TEXT.title }, heading(HINT_TEXT.title, hints.length),
-    h('p', { class: 'small' }, none || HINT_TEXT.lead),
+    h('p', { class: 'small' }, none || HINT_TEXT.lead, none && hintsSteps(R.list, R.listings).map(stepLine)),
     hints.length > 0 && own && h('p', {}, HINT_TEXT.own, ' ', h('button', { class: 'link', type: 'button', data: { k: 'ph-own' }, 'aria-label': 'Add Mote’s own repository', onclick: async () => { await addRepo(SUGGESTED_REPO); $('#pmotes')?.focus({ preventScroll: true }) } }, HINT_TEXT.addOwn)),
     hints.length > 0 && h('div', { class: 'list' }, hints.map(x => {
       const row = hintRow(x, { repos: PL.repos.length, looking: PL.looking })
@@ -10890,6 +10895,7 @@ function useRow (x, ready, asked) {
       !x.fixed && h('p', {}, x.does),
       x.opens && h('p', { class: 'opens', id: id + '-o' }, x.opens),
       useState(x),
+      x.steps?.map(stepLine),
       useTicks(x, ready, asked),
       (x.action || x.also || x.mine || x.guide || x.traffic) && h('p', { class: 'uact' },
         press(x.action, 'ua:' + x.key),
@@ -10907,7 +10913,7 @@ function showAwayGuide () {
     g.parts.map(p => h('section', { 'aria-labelledby': 'ug-' + p.key },
       h('h4', { id: 'ug-' + p.key }, p.title),
       p.lines.map(t => h('p', {}, t)),
-      h(p.key === 'vpn' ? 'ul' : 'ol', {}, p.steps.map(t => h('li', {}, t))),
+      h(p.key === 'vpn' ? 'ul' : 'ol', {}, p.steps.map(t => h('li', {}, asStep(t)))),
       p.links.length > 0 && h('p', { class: 'ulinks' }, p.links.map(l => h('a', { class: 'link', href: l.href, target: '_blank', rel: 'noopener' }, l.text))))),
     h('p', { class: 'ulinks' }, docsLink('more about VPNs and Tailscale', 'troubleshooting', 'vpns-kill-switches-and-tailscale', 'ug-docs')))], [])
 }
@@ -11479,7 +11485,7 @@ function librariesPane () {
       h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const i = ev.target.j; const j = parseJoin(i.value); if (!j) { toast(joinError(400).text, 'bad'); return } i.value = ''; askJoin(j) } },
         h('input', { name: 'j', id: 'join-q', placeholder: BTEXT.connectPlaceholder, 'aria-label': BTEXT.connectPlaceholder, autocomplete: 'off', spellcheck: 'false', data: { k: 'join-q' } }),
         h('button', { class: 'btn', type: 'submit' }, 'connect')),
-      !R.list.length && h('p', { class: 'quietline' }, BTEXT.noneYet, ' ', nearbyOn() && h('a', { class: 'link', href: href.devices('nearby') }, 'look nearby'))),
+      !R.list.length && h('p', { class: 'quietline' }, BTEXT.noneYet, ' ', nearbyOn() && h('a', { class: 'link', href: href.devices('nearby') }, 'look nearby'), stepLine(BTEXT.noneStep))),
     h('section', { class: 'dsec' }, h('h2', {}, BTEXT.thisBridge),
       h('p', { class: 'bline' }, h('span', {}, h('span', { class: 'dot live' }), ' connected'), u.text && [sep(), h('span', {}, u.text)],
         sep(), h('a', { class: 'link', href: href.disk() }, 'on disk'), sep(), h('a', { class: 'link', href: href.bridge() }, 'settings')))
@@ -11565,7 +11571,7 @@ async function showCode (p) {
   let close = null
   const t = setInterval(tick, 1000)
   tick()
-  close = showQr(link, LTEXT.box, [left, h('p', { class: 'small' }, LTEXT.qr)])
+  close = showQr(link, LTEXT.box, [left, h('p', {}, stepLine(LTEXT.qrStep)), h('p', { class: 'small' }, LTEXT.qr)])
   if (!close) clearInterval(t)
 }
 
@@ -11649,7 +11655,7 @@ function askJoin (j) {
     const copy = { label: 'copy link', run: () => copyText(url, BTEXT.linkCopied) }
     const phone = joinOnPhone(detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }))
     if (phone && !LOOK.on) {
-      confirmBox(phone.title, [phone.lines.map(t => h('p', {}, t)), h('p', {}, docsLink('how to pair a phone', 'remotes', 'pair-a-phone'))].flat(), send ? [{ ...copy, quiet: true }, send] : [copy])
+      confirmBox(phone.title, [phone.lines.map(t => h('p', {}, asStep(t))), h('p', {}, docsLink('how to pair a phone', 'remotes', 'pair-a-phone'))].flat(), send ? [{ ...copy, quiet: true }, send] : [copy])
       return
     }
     const el = LOOK.on ? h('p', {}, h('span', { class: 'looking', role: 'status' }, lookText()), ' ', LOOK_TEXT.join) : h('p', {}, BTEXT.needsBridge)
@@ -11693,8 +11699,8 @@ async function doPlay (j, name, turnOn) {
   let turned = null
   if (turnOn) try { BR.info = await engine.saveBridgeSettings({ fromMotes: true }); healthInfo(BR.info); turned = true } catch { turned = false }
   try { r = await engine.remotes.play({ ...j, name }) } catch (e) {
-    const text = codeError(e.status, e.why, e.message, joinAddrs(j).join(' or ')) + (turned ? ' ' + LTEXT.staysOn : '')
-    if (said.isConnected) said.textContent = text; else toast(text, 'bad')
+    const text = codeFailed(e, j, name, turned)
+    if (said.isConnected) said.replaceChildren(...text); else toast(text, 'bad')
     loadRemotes(); return
   }
   const here = said.isConnected
@@ -11719,6 +11725,11 @@ async function doPlay (j, name, turnOn) {
   }
 }
 
+// why a code did not connect, and what is to be done about it
+function codeFailed (e, join, name, turned) {
+  const words = codeError(e.status, e.why, e.message, joinAddrs(join).join(' or ')) + (turned ? ' ' + LTEXT.staysOn : '')
+  return [words, ...codeSteps(e.status, e.why, e.message, { name, mine: N.data?.name }).map(stepLine)]
+}
 async function doJoin (j, name) {
   try {
     let r
@@ -11730,7 +11741,7 @@ async function doJoin (j, name) {
     R.last.delete(r.id); R.listings.delete(r.id); R.status.delete(r.id)
     location.hash = href.on(r.id)
     askListing(r.id)
-  } catch (e) { toast(joinError(e.status ?? 0, e.message, `${j.ip}:${j.port}`).text, 'bad') }
+  } catch (e) { const w = joinError(e.status ?? 0, e.message, `${j.ip}:${j.port}`); toast([w.text, ...(w.steps || []).map(stepLine)], 'bad') }
 }
 
 function askRename (x) {
@@ -11886,12 +11897,13 @@ function nearbyList () {
   if (N.off) return [h('p', { class: 'quietline' }, NTEXT.off, ' ', fieldLink('discover', 'settings', { k: 'near-settings' }))]
   const rows = nearbyModel()
   const none = emptyLine(rows.length, N.searches)
-  if (none) return [h('p', { class: 'quietline', role: 'status' }, none), h('p', { class: 'quietline' }, NTEXT.onlyBridges, ' ', h('a', { class: 'link', href: href.devices('remotes') }, 'remotes'), '.')]
+  if (none) return [h('p', { class: 'quietline', role: 'status' }, none, none === NTEXT.nothing && stepLine(NTEXT.nothingStep)), h('p', { class: 'quietline' }, NTEXT.onlyBridges, ' ', h('a', { class: 'link', href: href.devices('remotes') }, 'remotes'), '.')]
   return [h('div', { class: 'list' }, rows.map(x => h('div', { class: 'row', data: { near: x.state } },
     h('div', { class: 'ficon' }, h('span', { class: 'dot ' + (x.state === 'wait' ? 'wait' : x.state === 'known' ? 'live' : ''), 'aria-hidden': 'true' })),
     h('div', { class: 'rmain' }, h('span', { class: 'rt' }, x.name),
       h('div', { class: 'rs' }, h('span', x.text ? { role: 'status' } : { class: 'mono addr' }, x.text || x.addr)),
-      x.note && h('div', { class: 'rs' }, h('span', {}, x.note))),
+      x.note && h('div', { class: 'rs' }, h('span', {}, x.note)),
+      x.steps?.map(stepLine)),
     h('div', { class: 'ract' },
       x.act === 'ask' && h('button', { class: 'btn sm' + (x.state === 'found' ? '' : ' sec'), type: 'button', data: { k: 'nb:' + x.bid }, 'aria-label': `Ask ${x.name} for access`, onclick: () => askNearby(x.bid, x.name) }, x.state === 'found' ? 'ask' : 'ask again'),
       x.act === 'cancel' && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'nb:' + x.bid }, 'aria-label': `Stop asking ${x.name}`, onclick: () => cancelAsk(x.id) }, 'cancel'),
@@ -12438,6 +12450,8 @@ function drawConnect (c) {
   if (had) (fk && inDlg(c.body, fk) || c.body.querySelector('button:not([disabled])'))?.focus({ preventScroll: true })
 }
 const small = (...kids) => h('p', { class: 'small' }, kids)
+// a line that may be a step on another device (otherstep.js)
+const asStep = t => typeof t === 'string' ? t : stepLine(t)
 function codeParts (c, { url, rows, visible }) {
   if (c.back) {
     const go = h('button', { class: 'btn sm', type: 'button', disabled: true, data: { k: 'cn-show' }, onclick: () => { if (c.busy) return; go.disabled = true; c.agreed = c.back; openConnect(c) } }, CTEXT.show)
@@ -12455,13 +12469,13 @@ function codeParts (c, { url, rows, visible }) {
   const finds = CTEXT.finds(N.data?.name)
   return [
     h('div', { class: 'connect' }, qrPicture(encodeQr(url), 'qr cqr'), h('div', { class: 'how' },
-      h('p', { class: 'lead' }, CTEXT.scan),
+      h('p', { class: 'lead' }, stepLine(CTEXT.scan)),
       small(before, h('button', { class: 'link', type: 'button', data: { k: 'cn-copy' }, onclick: () => { c.copied = true; copyText(url, CTEXT.copied) } }, copy), after),
       !plays && small(CTEXT.onlyRemote),
       why.map(t => small(t)),
       plays && (!N.data.asks
         ? small(CTEXT.noAsks, ' ', h('button', { class: 'link', type: 'button', data: { k: 'cn-asks' }, onclick: () => changeNearby({ asks: true }) }, CTEXT.takeAsks))
-        : visible ? small(finds[0], h('b', {}, finds[1]), finds[2]) : small(CTEXT.notFound)),
+        : visible ? small(finds[0], h('b', {}, h('bdi', {}, finds[1])), finds[2], stepLine(CTEXT.findsStep)) : small(CTEXT.notFound)),
       plays && h('label', { class: 'opt playbox' },
         h('input', { type: 'checkbox', checked: c.tick || null, data: { k: 'cn-tick' }, 'aria-describedby': 'cn-note', onchange: ev => connectTicked(c, ev.target.checked) }),
         h('span', {}, CTEXT.box, h('small', { id: 'cn-note' }, c.tick ? CTEXT.boxOn : CTEXT.boxOff))),
@@ -12470,7 +12484,7 @@ function codeParts (c, { url, rows, visible }) {
       small(docsLink(CTEXT.help, 'connect', undefined, 'cn-help')))),
     rows.length > 0 && [h('p', { class: 'small cfound' }, CTEXT.found), h('div', { class: 'list' }, rows.map(x => h('div', { class: 'row' },
       h('div', { class: 'ficon' }, h('span', { class: 'dot live', 'aria-hidden': 'true' })),
-      h('div', { class: 'rmain' }, h('span', { class: 'rt' }, x.name), h('div', { class: 'rs' }, h('span', {}, [x.addr, x.state === 'known' ? CTEXT.known : x.text].filter(Boolean).join(' · ')))),
+      h('div', { class: 'rmain' }, h('span', { class: 'rt' }, x.name), h('div', { class: 'rs' }, h('span', {}, [x.addr, x.state === 'known' ? CTEXT.known : x.text].filter(Boolean).join(' · '))), x.steps?.map(stepLine)),
       h('div', { class: 'ract' }, x.act === 'ask' && h('button', { class: 'btn sm', type: 'button', disabled: !!N.starting || null, data: { k: 'cn:' + x.bid }, 'aria-label': `Connect ${x.name} at ${x.addr}`, onclick: () => connectAsk(c, x) }, CTEXT.connect))))),
     turnsOn({ tick: true, plays: playFacts() }) && small(CTEXT.askTurnsOn)],
     foot(true)
@@ -12495,6 +12509,7 @@ async function connectAsk (c, x) {
   if (o) { CN.asks.set(o.id, { tick: c.tick }); c.asks = [...c.asks, o.id]; c.ask = { id: o.id, name: x.name } }
   drawConnect(c)
 }
+const said = w => h('p', { role: 'status' }, w.text, w.steps?.map(stepLine))
 // What the one asking shows. second: the same the other way round, after its owner typed this one's digits.
 function askingParts (c, o) {
   const { id, name } = c.ask
@@ -12503,8 +12518,8 @@ function askingParts (c, o) {
   return [
     c.second && h('p', {}, CTEXT.second(name)),
     waits && digits
-      ? [h('p', { class: 'lead' }, CTEXT.typeThis(name, o.addr.split(':')[0])), h('p', { class: 'askcode' }, digits), !c.second && small(CTEXT.typeOld(name))]
-      : h('p', { role: 'status' }, o ? outWords(o).text : outWords({ state: 'gone', name }).text),
+      ? [h('p', { class: 'lead' }, stepLine(CTEXT.typeThis(name, o.addr.split(':')[0]))), h('p', { class: 'askcode' }, digits), !c.second && small(CTEXT.typeOld(name), stepLine(CTEXT.typeOldStep(name)))]
+      : said(o ? outWords(o) : outWords({ state: 'gone', name })),
     h('div', { class: 'foot' }, h('span', {}, waits && CTEXT.waiting(name)), h('span', { class: 'acts' },
       h('button', { class: 'btn sm sec', type: 'button', data: { k: 'cn-stop' }, onclick: () => { if (waits) cancelAsk(id); c.ask = null; if (c.second) c.close(); else drawConnect(c) } }, waits ? 'cancel' : c.second ? 'close' : CTEXT.back)))
   ]
@@ -12541,7 +12556,7 @@ async function otherWay (p) {
 
 /* the device that opens the link: one question, for the half it can take */
 async function askConnectLink (link, how) {
-  if (link.pair && ownRooms().includes(link.pair.room)) return toast(CTEXT.self, 'bad')
+  if (link.pair && ownRooms().includes(link.pair.room)) return toast([CTEXT.self, stepLine(CTEXT.selfStep)], 'bad')
   const bridge = engine.mode === 'bridge'
   const [read] = bridge ? await Promise.all([readLists(), loadBridgeInfo().catch(() => {})]) : [{}]
   const share = read.share ? R.share : null
@@ -12611,8 +12626,8 @@ async function doConnect (link, share, { both, back }) {
     r = await engine.remotes.play({ ...link.join, name: '', ...(isPin(share?.pin) && link.pin && { pin: link.pin, both }) })
   } catch (e) {
     CN.claiming = false
-    const text = codeError(e.status, e.why, e.message, joinAddrs(link.join).join(' or ')) + (turned ? ' ' + LTEXT.staysOn : '')
-    if (said.isConnected) { title.textContent = CTEXT.notConnected; said.textContent = text } else toast(text, 'bad')
+    const text = codeFailed(e, link.join, link.name, turned)
+    if (said.isConnected) { title.textContent = CTEXT.notConnected; said.replaceChildren(...text) } else toast(text, 'bad')
     // without a status nothing answered, and it may have connected: then sharing stays, and the notice says to whom
     if (shared && e.status) await takeBack(was)
     drawAsk(); loadRemotes(); return
@@ -12647,7 +12662,8 @@ function showAnswer (a) {
       name: x?.name && !/^[\d.:]+$/.test(x.name) ? x.name : a.name,
       takes: a.rid ? takesOf({ status: R.status.get(a.rid), relay: R.listings.get(a.rid)?.relay === true, on: playFacts().on === true, tried: Date.now() - began }) : null,
       gives: givesOf(pair, a.otherwise === 'card' && Date.now() - began > 60e3 ? null : a.otherwise),
-      reached: x?.reached || pair?.from || ''
+      reached: x?.reached || pair?.from || '',
+      mine: N.data?.name
     })
     const now = JSON.stringify(m)
     if (now === sig) return m
@@ -12656,7 +12672,7 @@ function showAnswer (a) {
     const b = (k, label, run, cls = '') => h('button', { class: 'btn sm' + cls, type: 'button', data: { k }, onclick: run }, label)
     box.replaceChildren(...[
       h('div', { class: 'done' }, h('span', { class: 'dot ' + ({ works: 'live', missing: 'warn' }[m.state] ?? 'wait'), 'aria-hidden': 'true' }),
-        h('div', { role: 'status' }, h('h3', {}, m.title), m.lines.map(t => h('p', {}, t)), m.away && small(m.away, ' ', !m.isAway && h('button', { class: 'link', type: 'button', data: { k: 'ca-away' }, onclick: showAwayGuide }, 'what to do')))),
+        h('div', { role: 'status' }, h('h3', {}, m.title), m.lines.map(t => h('p', {}, asStep(t))), m.away && small(m.away, ' ', !m.isAway && h('button', { class: 'link', type: 'button', data: { k: 'ca-away' }, onclick: showAwayGuide }, 'what to do')))),
       old.length > 0 && m.state !== 'asking' && small(sameWords(old.map(o => o.name)), ' ', h('button', { class: 'link', type: 'button', data: { k: 'ca-old' }, onclick: async () => {
         for (const o of old.splice(0)) try { await engine.remotes.remove(o.id) } catch (e) { toast(e.message, 'bad') }
         await refreshCache(); await loadRemotes(); sig = ''; draw()
@@ -12753,8 +12769,9 @@ function showRemote ({ quiet = false } = {}) {
     body.push(h('p', { class: 'notice', role: 'status' }, words.view, ' ',
       st === 'offline' && h('button', { class: 'link', type: 'button', data: { k: 'retry' }, onclick: () => askListing(x.id) }, 'try again'),
       st === 'revoked' && x.via === 'nearby' && [h('button', { class: 'link', type: 'button', data: { k: 'again' }, onclick: () => askAgain(x) }, 'ask again'), ' · '],
-      st === 'revoked' && h('button', { class: 'link danger', type: 'button', onclick: () => askRemove(x) }, 'remove')))
-    if (words.hint) body.push(h('p', { class: 'small' }, words.hint))
+      st === 'revoked' && h('button', { class: 'link danger', type: 'button', onclick: () => askRemove(x) }, 'remove'),
+      st === 'revoked' && words.steps?.map(stepLine)))
+    if (words.hint) body.push(h('p', { class: 'small' }, words.hint, st !== 'revoked' && words.steps?.map(stepLine)))
   } else if (!l) body.push(empty(words.view))
   const askedThere = thereList(x.id)
   if (askedThere) body.push(askedThere)
@@ -14288,7 +14305,7 @@ function controlsBox () {
   RM.list = h('div', { class: 'list' })
   drawControlList()
   if (!RM.form?.isConnected) RM.form = controlsForm() // a redraw keeps the form as it stands: a link being typed, its caret
-  return h('div', {}, h('h3', { tabindex: '-1', data: { k: 'controls' } }, PAD_TEXT.controls), RM.list, h('p', {}, PAD_TEXT.control), RM.form)
+  return h('div', {}, h('h3', { tabindex: '-1', data: { k: 'controls' } }, PAD_TEXT.controls), RM.list, h('p', {}, PAD_TEXT.control, stepLine(PAD_TEXT.controlStep)), RM.form)
 }
 function controlsForm () {
   return h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const i = ev.target.l; const pair = parsePair(i.value); if (!pair) { toast(PAD_TEXT.linkBad, 'bad'); return } i.value = ''; remoteWith({ pair }) } },
@@ -14312,7 +14329,7 @@ function drawControlList () {
   if (had) byFocusKey('k:' + rowFocus(had.slice(2), was, list.map(t => t.id)))?.focus({ preventScroll: true })
 }
 function askForgetMote (t) {
-  confirmBox(PAD_TEXT.forgetAsk(t.name || 'this Mote'), [h('p', {}, PAD_TEXT.forgetBody)], [{
+  confirmBox(PAD_TEXT.forgetAsk(t.name || 'this Mote'), [h('p', {}, PAD_TEXT.forgetBody, stepLine(PAD_TEXT.forgetStep(t.name, phoneRec().name)))], [{
     label: PAD_TEXT.forget,
     danger: true,
     run: () => {
@@ -14340,7 +14357,7 @@ async function pairPad () {
   const path = document.createElementNS(ns, 'path')
   path.setAttribute('d', svgPath(qr)); svg.append(path)
   const send = navigator.share && h('button', { class: 'btn sm sec', type: 'button', onclick: () => navigator.share({ url: link }).catch(() => {}) }, 'send link')
-  const close = modal(h('h3', {}, PAD_TEXT.pair), svg, h('p', { class: 'mono qrlink' }, link), h('p', {}, PAD_TEXT.qr), padSayBox(),
+  const close = modal(h('h3', {}, PAD_TEXT.pair), svg, h('p', { class: 'mono qrlink' }, link), h('p', {}, stepLine(PAD_TEXT.qrStep)), h('p', {}, PAD_TEXT.qr), padSayBox(),
     h('div', { class: 'foot', data: { pad: 'no' } }, h('span', {}), h('span', { class: 'acts' },
       h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'),
       send,

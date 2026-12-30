@@ -5,6 +5,7 @@
 // text. The page never gives the bridge an address: it asks by the id a search returned.
 import { cleanName, isPrivate, day, ago } from './remotes.js'
 import { ROOMS } from './wants.js'
+import { onStep } from './otherstep.js'
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined
 const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -91,7 +92,8 @@ export const TEXT = {
   withLink: 'with a link',
   noOne: 'No one yet.',
   looking: 'Looking on this network…',
-  nothing: 'No bridges found on this network. On the other device, open devices, then sharing, and choose “share this bridge’s list”.',
+  nothing: 'No bridges found on this network.',
+  nothingStep: onStep('', 'devices, sharing', 'press “share this bridge’s list”'),
   onlyBridges: 'Only devices running the bridge on this network appear here; it does not look over Tailscale. A phone without the bridge is paired under',
   off: 'Looking for bridges is turned off in this bridge’s settings.',
   tooOld: 'Finding bridges nearby needs bridge 0.7.0.',
@@ -120,7 +122,7 @@ export const TEXT = {
   streamOff: name => `${name} no longer plays from here`,
   blockedToast: name => `${name} is blocked`,
   connected: name => `Connected to ${name}`,
-  qr: 'For another device that runs the bridge: a computer, or Android with Termux. A phone without the bridge cannot use this code: pair it under devices, then remotes.'
+  qr: 'For another device that runs the bridge: a computer, or Android with Termux. A phone without the bridge cannot use this code: pair it here, under devices, then remotes.'
 }
 
 /** Can other bridges here find this one? -> { text, act: { label, change } | null, more: a second act or none }; change: a PUT /nearby body. */
@@ -204,12 +206,12 @@ export function outWords ({ state, name, code }, timed = true) {
   const again = text => ({ text, note: '', act: 'ask' })
   switch (state) {
     case 'wait': return code && !timed
-      ? { text: `Waiting for ${name} to allow it · code ${code}`, note: `Check that ${name} shows the same code.`, act: 'cancel' }
-      : code ? { text: `Type ${code} on ${name}`, note: `If ${name} shows a code itself, check that it is the same and press “allow” there.`, act: 'cancel' }
+      ? { text: `Waiting for ${name} to allow it · code ${code}`, note: '', act: 'cancel', steps: [onStep(name, '', 'check that the code matches and press “allow”')] }
+      : code ? { text: `Type ${code} on ${name}`, note: '', act: 'cancel', steps: [onStep(name, 'if a code shows', 'check it matches and press “allow”')] }
       : { text: `Asking ${name}…`, note: '', act: 'cancel' }
     case 'no': return { text: `${name} said no.`, note: '', act: null }
-    case 'off': return again(`${name} isn’t taking requests right now.`)
-    case 'timeout': return again(`No answer from ${name}. Mote has to be open there.`)
+    case 'off': return { ...again(`${name} isn’t taking requests right now.`), steps: [onStep(name, 'devices, sharing', 'press “take requests”')] }
+    case 'timeout': return { ...again(`No answer from ${name}.`), steps: [onStep(name, '', 'open Mote, then ask again from here')] }
     case 'silent': return again(`${name} stopped answering.`)
     case 'gone': return again(`${name} restarted.`)
     case 'busy': return again(`${name} has too many requests right now. Try again in a few minutes.`)

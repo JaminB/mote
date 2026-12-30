@@ -23,6 +23,7 @@ import { plural } from './format.js'
 import { fmtDec, motesAvailable, motesWhy, settingFields } from './bridgeinfo.js'
 import { ago, cleanName, isTailscale, shareChange, shareState } from './remotes.js'
 import { GATE_TEXT, markOf, offWords, whyWords } from './gate.js'
+import { onStep, thisMote } from './otherstep.js'
 import { TEXT as WANT_TEXT, UNDER, wayOf } from './wants.js'
 
 export const PREF = 'uses' // library pref: this browser's, never synced or exported
@@ -219,7 +220,7 @@ function motes (f) {
     const came = Number.isSafeInteger(bytes) && bytes > 0 ? `${fmtDec(bytes)} came from your Motes since the bridge started.` : 'Nothing was played from there yet.'
     return say('works', `${names(givers)} ${verb(givers, 'answers', 'answer')}. ${came}`)
   }
-  if (online.length) return say('missing', `${names(online)} ${verb(online, 'does', 'do')} not let this Mote play yet. Tick “can play from here” there, under devices, sharing.`)
+  if (online.length) return say('missing', `${names(online)} ${verb(online, 'does', 'do')} not let this Mote play yet.`, { steps: letPlaySteps(f, online) })
   if (remotes.length) {
     const out = remotes.filter(x => ['revoked', 'gone'].includes(stateOf(f, x)))
     return out.length === remotes.length
@@ -231,6 +232,15 @@ function motes (f) {
   return last > 0
     ? say('works', `${names(plays)} can play from this Mote and last asked ${since(f, last)}.`)
     : say('waits', `${names(plays)} can play from this Mote, but ${verb(plays, 'has', 'have')} not asked since the bridge started.`)
+}
+
+/** What lets this Mote play, on each of the others: a tick where this one is connected both ways, else a new code (two at most). */
+function letPlaySteps (f, online) {
+  const paired = online.filter(x => x.via === 'nearby')
+  if (paired.length) {
+    return paired.slice(0, 2).map(x => onStep(x.name, 'settings, this mote', ['tick ', thisMote(f.nearby.name), ` under “${useOf('motes').name}”`]))
+  }
+  return [onStep(online[0].name, 'devices, sharing', 'press “new link” and tick “can play from here”'), onStep('', '', 'open that code within 10 minutes', 'this computer')]
 }
 
 const LINKED = 'a Mote with your link' // whoever has a link gives no name
@@ -619,6 +629,9 @@ export function awayGuide (facts) {
   const known = !f.lost && !!f.share && !f.share.unread
   const pairs = pairsOf(f); const links = linksOf(f)
   const missing = known ? sharingMissing(f, pairs.length + links.length) : null
+  // the one other device, where only one is known
+  const known1 = [...new Set([...pairs, ...remotesOf(f)].filter(x => cleanName(x.name)).map(x => x.name))]
+  const other = known1.length === 1 ? known1[0] : ''
   const have = !known ? [{ where: 'This computer', text: 'The bridge does not answer, so Mote does not know how it stands.', ok: null }] : [
     { where: 'This computer', text: here ? 'It has a Tailscale address. Mote cannot see whether Tailscale works.' : 'Tailscale is not connected.', ok: here ? null : false },
     ...(vpn ? [{ where: 'This computer', text: 'A VPN seems to be on.', ok: null }] : []),
@@ -633,7 +646,7 @@ export function awayGuide (facts) {
       'These can help. None of them is sure to.'
     ],
     steps: [
-      'Turn the VPN off on that device while you use Tailscale. On one Windows computer this helped. Sites and torrent peers then see that device’s own address.',
+      'Turn the VPN off while you use Tailscale, on the computer or phone that has it. On one Windows computer this helped. Sites and torrent peers then see your connection’s own address.',
       'If the VPN has split tunneling, let Tailscale’s programs and its addresses go past the VPN, then connect Tailscale again. Tailscale’s page names the addresses. On one Windows computer this was not enough.',
       ...(f.proxy ? ['Use a proxy in Mote instead of the VPN: only torrents and plugin requests go through it, so Tailscale is left alone. We have not tried the two together.'] : [])
     ],
@@ -644,14 +657,18 @@ export function awayGuide (facts) {
       key: 'tailscale',
       title: 'Tailscale on both devices',
       lines: ['Mote opens nothing to the internet. Tailscale is a program of its own that joins your devices into one private network.'],
-      steps: ['Install Tailscale on this computer and on the other device.', 'Sign in on both with the same account.', 'Look that both show as connected in Tailscale.'],
+      steps: [
+        onStep('', '', 'install Tailscale and sign in', 'this computer'),
+        onStep(other, '', 'install Tailscale and sign in with the same account', 'your other device'),
+        'Look that both show as connected in Tailscale.'
+      ],
       links: [TS_PAGES.start]
     },
     {
       key: 'on',
       title: 'keep this computer reachable',
       lines: [],
-      steps: ['Leave it on and awake, with the bridge running.', 'On Windows, Tailscale disconnects when you sign out, unless “Run unattended” is on in its menu.', 'A sign-in to Tailscale ends after a time, 180 days by default. Then sign in again on that device.'],
+      steps: ['Leave it on and awake, with the bridge running.', 'On Windows, Tailscale disconnects when you sign out, unless “Run unattended” is on in its menu.', 'A sign-in to Tailscale ends after a time, 180 days by default. Then sign in again.'],
       links: [TS_PAGES.unattended, TS_PAGES.expiry]
     }
   ]
@@ -662,8 +679,12 @@ export function awayGuide (facts) {
     parts: [...(vpn ? [blocked, ...rest] : [...rest, blocked]), {
       key: 'try',
       title: 'try it',
-      lines: [],
-      steps: ['At home, with Tailscale on, on both: connect the other device, or, if it is connected, open this Mote’s list on it once. It then learns this computer’s Tailscale address.', 'Take it to another network. For a phone, turn its Wi-Fi off.', 'Open this Mote’s list there: if it opens, it works. The row here may already say “works” from home.'],
+      lines: ['Opening the list once tells your other device this computer’s Tailscale address.'],
+      steps: [
+        onStep(other, 'at home, with Tailscale on', 'open this Mote’s list once (connect first)', 'your other device'),
+        onStep(other, '', 'join another network (a phone: turn Wi-Fi off)', 'your other device'),
+        onStep(other, '', 'open this Mote’s list again: if it opens, it works', 'your other device')
+      ],
       links: []
     }]
   }

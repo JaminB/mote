@@ -623,6 +623,7 @@ js/remotes.js   other bridges: join links, a remote list's checks, shelves, stat
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
 js/motelink.js  a pasted, typed or loaded Mote link: which dialog it opens; one with a key is never a search and leaves
                 the address before the bridge is asked (tested)
+js/otherstep.js  a step on another device: one line "On <name>: path, press", names apart and cut; ui.js `stepLine` draws it (tested)
 js/playlink.js  play links: a code's row and time, the notice of a new device, the opening side's consent and errors, why not from a Mote (tested)
 js/uses.js      what this Mote is for: the use cases, how each stands (worked out from the bridge's answers, never stored), what turning
                 one on or off sends and says; only the ticks are stored, the pref `uses`; also the tab `#/settings/mote`,

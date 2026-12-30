@@ -7,6 +7,7 @@ import { turns } from '../js/pad-mount.js'
 import { REPEAT_MS } from '../js/pad-remote.js'
 
 const tries = [] // connectPad's: { opts, yes(session), no(code) }
+import { stepText } from '../js/otherstep.js'
 vi.mock('../js/pad-client.js', () => ({
   connectPad: opts => new Promise((resolve, reject) => {
     const sess = { name: 'Den', f: 3, sent: [], send: m => sess.sent.push(m), close: vi.fn() }
@@ -14,7 +15,7 @@ vi.mock('../js/pad-client.js', () => ({
   })
 }))
 const toasts = []
-vi.mock('../js/ui.js', () => ({ h: (...a) => make(...a), icon: () => make('svg', {}, make('path')), toast: t => toasts.push(t), modal: () => () => {} }))
+vi.mock('../js/ui.js', () => ({ h: (...a) => make(...a), icon: () => make('svg', {}, make('path')), toast: t => toasts.push(t), modal: () => () => {}, stepLine: s => make('span', { class: 'onstep' }, stepText(s)) }))
 
 // what remote.js asks of an element beyond fakedom's
 const box = { left: 0, top: 0, width: 400, height: 700 }

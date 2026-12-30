@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { stepText } from '../js/otherstep.js'
 import { describe, it, expect } from 'vitest'
 import {
   TEXT, RETURN_MS, answer, canBoth, comesBack, connectLink, givesOf, halfFor, isPin, askNow, returning, untouched, linkOf, moteAsk, motesHere, openPlan,
@@ -117,7 +118,7 @@ describe('the computer that shows the code', () => {
     expect(askNow({ now: waits, from: help })).toBe('tell')
   })
   it('names the address beside the name', () => {
-    expect(TEXT.typeThis('Desk', '192.168.1.20')).toBe('Type this on Desk (192.168.1.20):')
+    expect(stepText(TEXT.typeThis('Desk', '192.168.1.20'))).toBe('On Desk: type this code (192.168.1.20).')
   })
 })
 
@@ -221,7 +222,7 @@ describe('the answer', () => {
   it('says the one press or thing that is missing', () => {
     expect(say('asking', 'mine')).toMatchObject({ state: 'asking', title: 'connecting…' })
     expect(say('plays', 'mine')).toMatchObject({ state: 'waits', title: 'connected. one press is left' })
-    expect(say('plays', 'mine').lines.join(' ')).toContain('On Desk, press “it is mine”')
+    expect(say('plays', 'mine').lines.filter(l => typeof l !== 'string').map(stepText)).toEqual(['On Desk: on the card about this computer, press “it is mine”.'])
     expect(say('plays', 'card').title).toBe('connected. one step is left')
     expect(say('plays', 'quiet').title).toBe('connected')
     for (const gives of ['sharing', 'allowed', 'full']) expect(say('plays', gives)).toMatchObject({ state: 'missing', title: TEXT.missing })
