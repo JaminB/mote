@@ -327,7 +327,11 @@ async fn rounds<W: World + Sync>(
         let mut asked = vec![];
         tokio::select! {
             biased;
-            _ = running.wait_for(|r| !*r) => continue,
+            _ = running.wait_for(|r| !*r) => {
+                // else each short request of a plugin would begin one anew
+                rest = SOONER;
+                continue;
+            }
             () = ask(w, at, login, &mut asked) => {}
         }
         for l in lines(last, &asked) {

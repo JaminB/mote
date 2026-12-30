@@ -2118,6 +2118,24 @@ mod tests {
         .await;
     }
 
+    /// Only plugins ask, a moment each, and the proxy is silent.
+    #[tokio::test(start_paused = true)]
+    async fn short_uses_do_not_begin_round_after_round() {
+        let k = Kept::over("10.1.0.1");
+        k.leads(Knock::Reply(2));
+        *k.s.knock_takes.lock().unwrap() = Duration::from_secs(9);
+        k.during(async {
+            for _ in 0..12 {
+                k.busy.store(true, Ordering::SeqCst);
+                after(5).await;
+                k.busy.store(false, Ordering::SeqCst);
+                after(5).await;
+            }
+            assert!((2..=8).contains(&k.n()), "{} in two minutes", k.n());
+        })
+        .await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn what_was_found_at_one_address_says_nothing_of_the_next() {
         let k = Kept::over("proxy.example.org");
