@@ -60,6 +60,7 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
   const b = {
     accounts,
     more,
+    uploading: [], // GET /net/{id}/uploads `now`: { id, as, sent, length, speed }
     sum: { albums: 2, songs: 21, bytes: 600000000, left: 0, why: null }, // GET /net/{id}/shared/summary
     shared: [], // GET /net/{id}/shared: { h, i, as, length, state }; what a test puts here is what is there
     leftArtists: new Set(),
@@ -110,6 +111,8 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
         if (r.error) return no(r.status, r.error)
         return { status: 200, json: Object.fromEntries(['network', 'says', 'folder', 'from', 'name', 'link'].map(k => [k, r[k]])) }
       }
+      const up = /^\/net\/([a-z0-9]+)\/uploads$/.exec(url.pathname)
+      if (up) return { status: 200, json: { now: b.uploading, waiting: 0, today: { songs: 0, people: 0 }, week: { songs: 0, people: 0 } } }
       const linked = /^\/t\/([0-9a-f]{40})(?:\/(\d+))?\/link$/.exec(url.pathname)
       if (linked) {
         const item = items.get(linked[1])
@@ -297,6 +300,7 @@ export function createNetworkBridge ({ sources = SOURCES, drivers = [EXAMPLE, SH
     vouch: what => call('POST', '/net/shared/vouch', what),
     names: body => call('PUT', '/net/shared/names', body),
     again: id => call('POST', `/net/${id}/signin`),
+    uploads: id => call('GET', `/net/${id}/uploads`),
     forget: id => call('DELETE', `/net/${id}/account`),
     search: (id, body) => call('POST', `/net/${id}/search`, body),
     results: (sid, { after, limit, wait }) => call('GET', `/net/search/${sid}?after=${after}&limit=${limit}&wait=${wait}`),

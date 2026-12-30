@@ -49,6 +49,9 @@ import { createNetCard, noLinkWords, LINK_TEXT as NL_TEXT } from './netlink.js'
 import { netCardView, wayLine } from './netlink-view.js'
 import { createNetSearch, FIND_TEXT, begunOnMusic, sentFromMusic } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
+import { newNet, geometry, resize as resizeNet, begin as beginNet, answer as answerNet, fetched as fetchedNet, outRead, setState as setNet, moving as netMoving, draw as drawNet, fetchesOf, checkUploads, uploadsDue, loaderWords, FRAME_MS as NET_FRAME_MS } from './netpicture.js'
+import { netBand, fillAround } from './netpicture-view.js'
+import { netWait, PROBE_MS } from './netwait.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
@@ -554,6 +557,7 @@ engine.onDownloads(raw => {
   if (pageRoute().view === 'bridge') drawNow()
   if (tv) renderPlayerDisk(tv)
   drawDisk()
+  refeed()
 })
 const dlSnap = () => engine.mode === 'bridge' && engine.downloads() ? DL.snap : null
 // this page's own player still missing data: background reading waits (page-only mode included)
@@ -5416,6 +5420,82 @@ async function openFile (hash, idx, order) {
   toast('No preview for this file type. Download it instead.')
 }
 
+/* ---- a song from a network whose bytes are not here (netwait.js decides what is said) ----
+   It is not given to the element before the bridge serves its first byte: an element that gets "in line" for an answer
+   says it cannot play the format, and the converter would be asked for a file of which nothing is here. */
+const SONGW = { probe: null, key: '', at: 0, busy: false }
+const netSong = hh => engine.mode === 'bridge' && !!netOf(hh)
+const songWhole = (hh, i) => !!fileCache(hh, i)?.ready
+const dlRow = (hh, i) => dlSnap()?.items.find(it => it.infoHash === hh)?.files.find(f => f.index === i) || null
+function songWait (hh, i, idle = null) {
+  return netWait({ whole: songWhole(hh, i), row: dlRow(hh, i), probe: SONGW.key === key(hh, i) ? SONGW.probe : null, person: lib.get(hh)?.nw?.s, net: netNow(netOf(hh))?.name || netOf(hh), closed: !!gateClosed(), idle })
+}
+/** The song now waits for its first byte; at: where it goes on from. */
+function netHold (p, at = null) {
+  Object.assign(p, { wait: true, at, speed: audio.playbackRate })
+  SONGW.probe = null; SONGW.at = 0
+  audio.onloadedmetadata = null
+  audio.removeAttribute('src'); audio.load()
+  syncPlayIcon(); drawState()
+}
+function netGo (p) {
+  const f = S.live.get(p.hash)?.files?.[p.idx]
+  if (!f) return
+  p.wait = false
+  const at = p.at
+  // playAudio's own handler knows where a play that never loaded starts
+  if (at != null) audio.onloadedmetadata = () => { audio.onloadedmetadata = null; audio.currentTime = at }
+  else if (p.placed) audio.onloadedmetadata = p.placed
+  if (convertFirst(f.path, type => audio.canPlayType(type))) dockConvert(S.live.get(p.hash), p.idx, !p.hold)
+  else {
+    audio.src = f.streamURL
+    audio.playbackRate = p.speed || audio.playbackRate
+    if (!p.hold) audio.play().catch(() => {})
+  }
+  if (PEERS.open?.auto) shutPeers()
+}
+async function netTick () {
+  const p = S.play
+  if (!p?.wait) return
+  if (songWhole(p.hash, p.idx)) return netGo(p)
+  if (SONGW.busy || Date.now() < SONGW.at) return
+  SONGW.busy = true
+  let r = null
+  try { r = await probeStream(S.live.get(p.hash).files[p.idx].streamURL) } catch { /* not allowed to be read, or no longer loaded */ }
+  SONGW.busy = false
+  if (S.play !== p || !p.wait) return
+  Object.assign(SONGW, { probe: r, key: key(p.hash, p.idx), at: Date.now() + Math.max(PROBE_MS, (r?.retry || 0) * 1000) })
+  if (r?.ok) netGo(p)
+  drawState()
+}
+setInterval(netTick, 500)
+/** The element failed on a song that is not whole: the bridge's answer says whether it is the file's fault. */
+async function netFailed (p) {
+  if (p.asked) return
+  p.asked = true
+  const at = audioGuard.played ? audioGuard.place : null
+  let r = null
+  try { r = await probeStream(S.live.get(p.hash).files[p.idx].streamURL) } catch { /* as above */ }
+  p.asked = false
+  if (S.play !== p || !audio.error) return
+  // its bytes are served and the element refuses all the same: once more, then as for any file
+  if (r?.ok && p.retried) return audioFailed()
+  if (r?.ok) p.retried = true
+  if (at != null) p.hold = false
+  netHold(p, at)
+  Object.assign(SONGW, { probe: r, key: key(p.hash, p.idx), at: Date.now() + (r?.ok ? 0 : PROBE_MS) })
+  drawState()
+}
+function tryAgain () {
+  const p = S.play
+  if (!p || !netSong(p.hash)) return
+  if (dlRow(p.hash, p.idx)?.status === 'paused') engine.resumeDownload(p.hash, p.idx).catch(e => toast(bridgeError(e.status, e.message), 'bad'))
+  if (!p.wait) netHold(p, audioGuard.played ? audioGuard.place : null)
+  p.hold = false
+  SONGW.at = 0; SONGW.probe = null
+  netTick()
+}
+
 /* ---- video / image / text theater ---- */
 const theater = $('#theater')
 let tv = null // { video, hash, idx, saveAt, thumbed }
@@ -5549,7 +5629,29 @@ function makeSwarm (side = null) {
   }
   // whatever goes wrong in here, the loader and the film go on without the picture
   const fail = e => { console.warn('swarm picture off:', e); broken = true; el.hidden = true; end() }
-  const paint = still => { try { colours(); drawSwarm(ctx, M, performance.now(), D, ink, still) } catch (e) { fail(e) } }
+  let N = null // of a song from a network: the round picture of its search instead (netpicture.js)
+  const paint = still => { try { if (N) return drawNet(ctx, N, performance.now(), netInk(), still); colours(); drawSwarm(ctx, M, performance.now(), D, ink, still) } catch (e) { fail(e) } }
+  const sampleNet = mine => {
+    const now = performance.now()
+    const nw = lib.get(mine.hash)?.nw
+    const d = FIND.picture?.()
+    let owner = d?.owners.get(mine.hash)
+    let list = d?.list
+    let id = d?.id
+    if (!owner || !list.some(p => p.key === owner)) { // after a reload, or another search since: the one who has it
+      owner = `${nw.n}\n${nw.s}`
+      list = [{ key: owner, name: String(nw.s), songs: 1, free: null, line: null, speed: null, album: false, find: null, title: '', of: 1, has: 1, finds: [] }]
+      id = 'alone:' + mine.hash
+    }
+    if (N.geom.w !== D) resizeNet(N, geometry(D, D))
+    beginNet(N, id, now - (N.search === id ? 0 : 10000)) // no ring goes out here: it went when the search began
+    answerNet(N, list, now - 10000)
+    setNet(N, gateClosed() ? 'stopped' : 'ready')
+    fetchedNet(N, fetchesOf(dlSnap(), new Map([[mine.hash, owner]])), now)
+    N.lit = new Set([owner])
+    N.words = loaderWords(N, owner)
+    paint(calm())
+  }
   const stop = () => { if (raf) cancelAnimationFrame(raf); raf = 0 }
   const frame = t => {
     raf = requestAnimationFrame(frame)
@@ -5559,7 +5661,7 @@ function makeSwarm (side = null) {
   }
   // on, in sight and moving: frames run. Anything else: none is pending.
   const run = () => {
-    if (!on || over || outOfSight() || calm()) return stop()
+    if (!on || over || outOfSight() || calm() || (N && !netMoving(N, performance.now()))) return stop()
     if (!raf) raf = requestAnimationFrame(frame)
   }
   const fit = () => {
@@ -5614,6 +5716,7 @@ function makeSwarm (side = null) {
     el,
     end,
     model: () => M, // read by the browser checks
+    words: () => N?.words || null,
     tick (mine, r) {
       try { return this.look(mine, r) } catch (e) { fail(e); return '' }
     },
@@ -5621,6 +5724,15 @@ function makeSwarm (side = null) {
       if (over) return broken ? '' : null // no switch for a picture that cannot be drawn; else the last frame stays while the loader dissolves
       if (!room) { const b = mine.stage.getBoundingClientRect(); room = { w: b.width, h: b.height }; sized.observe(mine.stage) }
       fit()
+      if (NETWORKS_OFFERED && netSong(mine.hash) && lib.get(mine.hash)?.nw?.s) {
+        N ||= newNet(geometry(D || 2, D || 2))
+        on = D > 0 && !songWhole(mine.hash, mine.idx)
+        el.hidden = !on
+        if (on && !outOfSight()) sampleNet(mine)
+        el.classList.toggle('on', on)
+        run()
+        return ''
+      }
       // decided once per load, when known: a file that is whole a moment later does not take the picture away
       const f = engine.mode === 'bridge' ? fileCache(mine.hash, mine.idx) : null
       if (local == null && (f || engine.mode !== 'bridge')) local = !!f?.ready
@@ -5677,16 +5789,21 @@ function dockPeers () {
   if (dock.hidden || !at) { DS.peers.hidden = true; return }
   const f = peersFacts(at.hash, at.idx)
   const v = DS.peersIcon(f, Date.now())
-  drawPeersBtn(DS.peers, { shown: v.shown, coming: v.coming && theater.hidden }, f.whole, PEERS.open?.btn === DS.peers)
+  drawPeersBtn(DS.peers, { shown: v.shown || !!S.play?.wait, coming: v.coming && theater.hidden }, f.whole, PEERS.open?.btn === DS.peers)
 }
-function togglePeers (btn, film) {
-  if (PEERS.open) return shutPeers()
-  const p = PEERS.open = { btn, film, key: '', src: null, swarm: null, side: 0, head: h('p', { class: 'ph' }), detail: h('p', { class: 'pd' }) }
-  p.el = h('div', { class: 'peersp', id: 'peers-panel', role: 'group', 'aria-label': 'Peers' }, p.head, p.detail)
+// auto: opened by itself while a song of a network is waited for; it goes when the song comes, and Back is not for it
+function togglePeers (btn, film, auto = false) {
+  if (PEERS.open) {
+    if (PEERS.open.auto && S.play) S.play.quiet = true // closed by hand: not opened again for this song
+    return shutPeers()
+  }
+  const p = PEERS.open = { btn, film, auto, key: '', src: null, swarm: null, side: 0, head: h('p', { class: 'ph' }), detail: h('p', { class: 'pd' }) }
+  p.again = h('button', { class: 'link', type: 'button', hidden: true, onclick: tryAgain }, 'try again')
+  p.el = h('div', { class: 'peersp', id: 'peers-panel', role: 'group', 'aria-label': 'Peers' }, p.head, p.detail, p.again)
   document.body.append(p.el)
   btn.setAttribute('aria-expanded', 'true'); btn.setAttribute('aria-controls', 'peers-panel')
   // where the page under it cannot be used beside it, Back closes the panel, not what lies under it
-  if (film || dock.classList.contains('full') || innerWidth <= 640) LAYERS.open(shutPeers)
+  if (!auto && (film || dock.classList.contains('full') || innerWidth <= 640)) LAYERS.open(shutPeers)
   p.timer = setInterval(tickPeers, 250)
   tickPeers()
   restSoon()
@@ -5720,11 +5837,13 @@ function tickPeers () {
     p.src = { hash: at.hash, idx: at.idx, opened: 0, phase: 'playing', stage: p.el, mark: null }
   }
   if (p.film) p.src.mark = tv.mark; else markNow(p.src)
-  const w = panelWords({ ...f, opening: !p.film && !!S.opening })
-  setText(p.head, w.head); setText(p.detail, w.detail)
   const room = peersRoom(p)
   p.side = pictureSide(room)
   p.swarm.tick(p.src, {})
+  const wait = !p.film && S.play?.wait ? songWait(at.hash, at.idx) : null
+  const w = wait ? { head: wait.label, detail: wait.detail } : p.swarm.words() || panelWords({ ...f, opening: !p.film && !!S.opening })
+  setText(p.head, w.head); setText(p.detail, w.detail)
+  p.again.hidden = !wait?.retry
   const b = p.btn.getBoundingClientRect()
   const to = panelPlace({ room, w: p.el.offsetWidth, h: p.el.offsetHeight, x: b.left + b.width / 2, up: !p.film })
   Object.assign(p.el.style, { left: to.left + 'px', top: to.top + 'px' })
@@ -5953,7 +6072,7 @@ async function probeStream (url) {
     // the status comes before the body: served means the byte itself arrived (within the same 5 s)
     if (r.ok) return (await r.arrayBuffer()).byteLength > 0 ? { ok: true, status: r.status } : { ok: false, status: 0 }
     const st = r.headers.get('x-mote-status')
-    return { ok: false, status: r.status, error: st === 'error', busy: st === 'busy', retry: Number(r.headers.get('retry-after')) || 0, text: await r.text().catch(() => '') }
+    return { ok: false, status: r.status, word: st, error: st === 'error', busy: st === 'busy', retry: Number(r.headers.get('retry-after')) || 0, text: await r.text().catch(() => '') }
   } catch { return { ok: false, status: 0 } }
 }
 
@@ -6755,7 +6874,8 @@ let dk = null
 // Built once and moved into every dock drawn, so a redraw never restarts the spinner or the live region.
 const DS = { waiting: false, recv: -1, recvAt: 0, busy: false, said: '', ownFs: false, opener: null }
 DS.lab = h('span', { class: 'dl' }); DS.det = h('span', { class: 'dd' })
-DS.box = h('div', { class: 'dstate' }, h('span', { class: 'dspin', 'aria-hidden': 'true' }), DS.lab, DS.det)
+DS.again = h('button', { class: 'link dagain', type: 'button', hidden: true, onclick: () => tryAgain() }, 'try again')
+DS.box = h('div', { class: 'dstate' }, h('span', { class: 'dspin', 'aria-hidden': 'true' }), DS.lab, DS.det, DS.again)
 DS.live = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' })
 DS.peersIcon = peersIcon()
 DS.peers = makePeersBtn(() => togglePeers(DS.peers, false))
@@ -6876,15 +6996,25 @@ function dockFacts () {
     closed: gateClosed(),
     unreached: noTrackers(ref.h),
     ahead: m ? m.ahead : null,
-    convert: dc && !o ? { ...dc.fx, want: convWant() } : null
+    convert: dc && !o ? { ...dc.fx, want: convWant() } : null,
+    net: waitFacts(o, ref, now)
   }
+}
+// while it waits, and while it stands still for want of data
+function waitFacts (o, ref, now) {
+  if (o || !S.play || !netSong(ref.h)) return null
+  if (S.play.wait) return songWait(ref.h, ref.i)
+  return !audio.paused && !dc && (DS.waiting || audio.readyState < 3) ? songWait(ref.h, ref.i, (now - DS.recvAt) / 1000) : null
 }
 // The three small bars before the title and in the song's row move while it sounds. They say that it plays, not what is heard.
 function drawSounds () { document.body.classList.toggle('sounding', !!SB && dockOn() && !onItsWay() && !DS.busy) }
 function drawState () {
   dockPeers()
   if (dock.hidden || (!S.play && !S.opening)) return
-  const r = dockState(dockFacts())
+  const facts = dockFacts()
+  const r = dockState(facts)
+  DS.again.hidden = !facts.net?.retry
+  if (NETWORKS_OFFERED && S.play?.wait && !S.play.quiet && !PEERS.open && !S.opening && !DS.peers.hidden && theater.hidden) togglePeers(DS.peers, false, true)
   if (r.busy && !DS.busy) DS.recvAt = Date.now() // a stall is counted from when the wait began
   const turned = r.busy !== DS.busy
   DS.busy = r.busy
@@ -7317,7 +7447,9 @@ async function playAudio (t, idx, opening = null) {
   S.play.hold = hold
   // a format no browser decodes is converted at once, rather than after a failed first attempt
   const convert = convertFirst(f.path, type => audio.canPlayType(type))
-  if (convert) dockConvert(t, idx, !hold); else if (!taken) audio.src = f.streamURL
+  const wait = !taken && netSong(hash) && !songWhole(hash, idx)
+  if (wait) netHold(S.play)
+  else if (convert) dockConvert(t, idx, !hold); else if (!taken) audio.src = f.streamURL
   const want = { exact: S.exact.get(sk), start: S.start.get(sk), saved: e?.pos?.[idx]?.[0] }
   S.start.delete(sk); S.exact.delete(sk)
   const from = S.play.from = want.exact ?? want.start ?? want.saved ?? 0
@@ -7334,7 +7466,8 @@ async function playAudio (t, idx, opening = null) {
     if (S.play) delete S.play.from
     if (dk?.book) { dk.book = bookAt(hash, idx) || dk.book; dk.mark = -1; drawTime() }
   }
-  if (!taken) audio.onloadedmetadata = placed
+  if (wait) S.play.placed = placed
+  else if (!taken) audio.onloadedmetadata = placed
   else if (faded) {
     DS.waiting = false
     placed()
@@ -7356,7 +7489,7 @@ async function playAudio (t, idx, opening = null) {
   }
   const mine = dud
   if (faded && taken) setTimeout(() => { if (!audio.paused) audio.dispatchEvent(new Event('play')) }) // it began while nobody listened to it
-  else if (hold || convert) { dud = null; decks.settle() } else {
+  else if (hold || convert || wait) { dud = null; decks.settle() } else {
     audio.play().then(() => { if (mine && dud === mine) { dud = null; decks.sounds() } }, err => {
       if (!mine || dud !== mine) return
       if (err.name === 'AbortError') { dud = null; decks.settle() } else dud(err.name === 'NotAllowedError') // AbortError: stopped, or something else came
@@ -7386,6 +7519,7 @@ function pauseAudio () {
   syncPlayIcon(); drawState()
 }
 function playElement () {
+  if (S.play?.wait) { S.play.hold = false; SONGW.at = 0; return void netTick() }
   if (dc && !dc.player) {
     dc.want = true
     // after a failure, or after the theater took the converter: start it again where the stand-in is
@@ -7456,8 +7590,19 @@ async function dockConvert (t, idx, want) {
   } catch (err) {
     if (dc !== c || err.name === 'AbortError') return
     console.warn('dock audio', err)
+    if (convertLater(c)) return
     set({ phase: 'failed' })
   }
+}
+// a converter that failed on a song of a network that is not whole: most likely its bytes stopped. Twice, and it is said
+function convertLater (c) {
+  const p = S.play
+  if (!p || p.hash !== c.t.infoHash || p.idx !== c.idx || !netSong(p.hash) || songWhole(p.hash, p.idx) || p.unconverted >= 2) return false
+  p.unconverted = (p.unconverted || 0) + 1
+  dropConversion()
+  netHold(p)
+  SONGW.at = Date.now() + PROBE_MS
+  return true
 }
 async function startConverter (c) {
   if (tv?.fixing || tv?.player) skipAudio(tv) // one converter at a time; the film plays on without it
@@ -7467,6 +7612,7 @@ async function startConverter (c) {
   player.onFail = err => {
     console.warn('dock audio', err)
     if (dc !== c || c.player !== player) return
+    if (convertLater(c)) return
     c.player = null; c.want = false; c.fx = { phase: 'failed' }
     audio.pause(); syncPlayIcon(); drawState()
   }
@@ -8228,6 +8374,10 @@ hear('error', () => {
   if (dud) return void dud(false)
   fader.end()
   if (!S.play || dc) return // a converted file's stand-in is in memory; the converter reports its own failures
+  if (netSong(S.play.hash) && !songWhole(S.play.hash, S.play.idx)) return void netFailed(S.play)
+  audioFailed()
+})
+function audioFailed () {
   const wait = audioGuard.error()
   if (wait != null) return void reloadAudio(wait)
   const t = S.live.get(S.play.hash)
@@ -8242,7 +8392,7 @@ hear('error', () => {
     return void dockConvert(t, S.play.idx, !S.play.hold)
   }
   toast(audioGuard.played ? 'Playback stopped: the file can no longer be read.' : 'This browser cannot play that audio format. Download it instead.', 'bad')
-})
+}
 let audioSaved = 0
 hear('timeupdate', () => {
   if (!dk || !S.play) return
@@ -9455,9 +9605,110 @@ const FINDS = netViews(h, {
   hold: ev => gateAct('vpn', ev),
   get settings () { return href.mote() }
 })
+/* ---- the picture of that search (netpicture.js): the band over its results, and the small round one while a song loads ---- */
+const CALM_STILL = () => calm() // a still picture, drawn when data changes
+// the colours of the stylesheet, or the system's own where those are forced
+function netInk () {
+  if (FORCED.matches) {
+    const sys = name => { const p = h('i', { style: { color: name, forcedColorAdjust: 'none' }, hidden: true }); document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c }
+    const text = sys('CanvasText'); const mark = sys('Highlight')
+    return { bg: sys('Canvas'), line: text, ctl: text, text, dim: text, faint: text, accent: mark, hi: mark, lo: mark, grey: sys('GrayText'), track: text }
+  }
+  const css = getComputedStyle(document.documentElement); const v = k => css.getPropertyValue('--' + k).trim()
+  return { bg: v('bg'), line: v('line'), ctl: v('ctl'), text: v('text'), dim: v('dim'), faint: v('faint'), accent: v('accent'), hi: v('accent-hi'), lo: v('accent-lo'), grey: v('pic-grey'), track: v('pic-track') }
+}
+/** What is fetched from whom, with those only just asked for. */
+function netFetches (d) {
+  const map = fetchesOf(dlSnap(), d.owners)
+  for (const k of d.asked) if (!map.has(k)) map.set(k, { status: 'asking', place: null, have: 0, length: 0, down: 0 })
+  return map
+}
+const BAND = { view: null, M: newNet(geometry(2, 2)), ctx: null, ink: null, raf: 0, last: 0, inSight: false, nets: [], out: new Map(), at: null, busy: false, timer: 0 }
+function makeBand () {
+  const view = netBand(h, { model: () => BAND.M, now: () => performance.now(), paint: () => paintBand(), lights: lightFind, go: showFind })
+  const el = view.canvas
+  BAND.ctx = el.getContext('2d')
+  new ResizeObserver(() => {
+    const w = el.clientWidth; const hh = el.clientHeight
+    if (!w || !hh) return
+    const dpr = Math.min(2, devicePixelRatio || 1)
+    el.width = Math.round(w * dpr); el.height = Math.round(hh * dpr)
+    BAND.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    if (BAND.M.geom.w !== w || BAND.M.geom.h !== hh) resizeNet(BAND.M, geometry(w, hh))
+    paintBand()
+  }).observe(el)
+  new IntersectionObserver(([e]) => { BAND.inSight = e.isIntersecting; askUploads(); runBand() }).observe(el)
+  return view
+}
+// whatever goes wrong in here, the results go on without the picture
+function paintBand () {
+  if (!BAND.view || BAND.M.geom.w < 3) return
+  try { BAND.ink ||= netInk(); drawNet(BAND.ctx, BAND.M, performance.now(), BAND.ink, CALM_STILL()) } catch (e) { console.warn('picture off:', e); BAND.view.el.hidden = true }
+}
+const bandMoves = () => !!BAND.view?.el.isConnected && BAND.inSight && !outOfSight() && !CALM_STILL() && netMoving(BAND.M, performance.now())
+function bandFrame (t) {
+  BAND.raf = 0
+  if (!bandMoves()) return paintBand() // the last one: everything at rest
+  BAND.raf = requestAnimationFrame(bandFrame)
+  if (t - BAND.last < NET_FRAME_MS - 2) return
+  BAND.last = t
+  paintBand()
+}
+function runBand () { if (!BAND.raf && bandMoves()) BAND.raf = requestAnimationFrame(bandFrame) }
+/** The band for the words q, brought up to what is known now, or null: nothing of it is there, and nothing is asked. */
+function feedBand (q) {
+  const d = NETWORKS_OFFERED ? FIND.picture?.(q) : null
+  if (!d) { clearInterval(BAND.timer); BAND.timer = 0; return null }
+  BAND.view ||= makeBand()
+  BAND.timer ||= setInterval(askUploads, 1000)
+  const M = BAND.M; const now = performance.now()
+  beginNet(M, d.id, now)
+  answerNet(M, d.list, now)
+  M.listening = d.listening
+  setNet(M, d.state)
+  BAND.nets = d.shared
+  fetchedNet(M, netFetches(d), now)
+  outRead(M, d.state === 'stopped' ? [] : d.shared.flatMap(id => BAND.out.get(id) || []))
+  BAND.ink = null
+  BAND.view.update(d.count)
+  paintBand()
+  runBand()
+  return BAND.view.el
+}
+// what goes out, only while the band is in sight and something is shared (netpicture.js uploadsDue)
+async function askUploads () {
+  const el = BAND.view?.el
+  if (!el?.isConnected) { clearInterval(BAND.timer); BAND.timer = 0; return }
+  if (!uploadsDue({ inSight: BAND.inSight, hidden: outOfSight(), stopped: BAND.M.state === 'stopped', shared: BAND.nets.length > 0, busy: BAND.busy, at: BAND.at }, Date.now())) return
+  BAND.busy = true; BAND.at = Date.now()
+  for (const id of BAND.nets) BAND.out.set(id, checkUploads(await engine.networks.uploads(id).catch(() => null), id))
+  BAND.busy = false
+  refeed()
+}
+const refeed = () => { const el = document.getElementById('netfind'); if (el && !el.dataset.n && BAND.view?.el.isConnected) feedBand(el.dataset.q) }
+addEventListener('visibilitychange', () => { paintBand(); askUploads(); runBand() })
+// a row and its dots light each other
+const findRow = a => Number(a.dataset.k.slice(1))
+function lightFind (n) { for (const row of document.querySelectorAll('#netfind .nrow')) row.classList.toggle('lit', !!row.querySelector(`[data-k="n${n}"]`)) }
+function showFind (n) {
+  const link = () => document.querySelector(`#netfind [data-k="n${n}"]`)
+  if (!link()) FIND.reveal(n)
+  const a = link()
+  if (!a) return
+  a.focus({ preventScroll: true })
+  a.scrollIntoView({ block: 'center', behavior: calm() ? 'auto' : 'smooth' })
+}
+function listenRows (el) {
+  const on = ev => { const a = ev.target.closest?.('.nrow')?.querySelector('a.rt'); if (a) BAND.view?.find(findRow(a)); else if (!ev.target.closest?.('.npic')) BAND.view?.find(null) }
+  el.addEventListener('pointerover', on)
+  el.addEventListener('focusin', on)
+  for (const ev of ['pointerleave', 'focusout']) el.addEventListener(ev, e => { if (!el.contains(e.relatedTarget)) BAND.view?.find(null) })
+}
+
 /** The section under a search, or the page of one find (n). It is there also while it shows nothing, to be filled when the bridge has answered. */
 function netFindSection (text, n = null) {
   const el = h('section', { class: 'shelf netfind', id: 'netfind', 'aria-label': FIND_TEXT.head, data: n ? { q: text, n } : { q: text } })
+  listenRows(el)
   fillFinds(el)
   return el
 }
@@ -9469,7 +9720,10 @@ function fillFinds (el) {
   const rows = !!m && (!!n || m.albums.length + m.songs.length > 0)
   const changed = rows !== MARKS.rows
   Object.assign(MARKS, { rows, draw: changed ? null : MARKS.draw })
-  el.replaceChildren(...(!m ? [] : n ? FINDS.page(FIND.page(Number(n), q)) : FINDS.section(m)))
+  const band = m && !n ? feedBand(q) : null
+  const children = !m ? [] : n ? FINDS.page(FIND.page(Number(n), q)) : FINDS.section(m, band)
+  // the band stays where it is, with the focus it may have and what a screen reader heard
+  if (band) fillAround(el, children, band); else el.replaceChildren(...children)
   // the library's results on the same page are marked, or no longer are
   if (changed && el.isConnected && !lib.all().some(e => netOf(e.h))) queueMicrotask(() => refreshSection(true))
 }
