@@ -339,6 +339,7 @@ export function netError (err, n, { what = 'signin', gate = null } = {}) {
   }
   if (message === 'not-saved') return what === 'forget' ? say(T.notForgotten, act('forget', T.again)) : say(`The bridge could not write to its folder, or not read what is saved there, so it sent nothing to ${n.name}. Look whether the disk is full, then try again.`)
   if (message === 'stopped') return say(`${stoppedWords(gate)} Nothing was sent to ${n.name}.`)
+  if (message === 'unchecked') return say(`Mote could not check your proxy in time. Nothing was sent to ${n.name}. Try again.`)
   if (message === 'cache-off') return say('This bridge keeps nothing in this run, so it cannot keep a password it makes. Choose another way to sign in.')
   if (message === 'signed-out' || message === 'no-account') return say(what === 'show' ? 'There is no password to show.' : T.notSignedIn)
   if (message === 'off') return say(T.isOff)

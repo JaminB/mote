@@ -212,6 +212,7 @@ describe('what the bridge would not do', () => {
     expect(no(409, 'too-many-waiting').acts.map(a => a.id)).toEqual(['forget']); expect(no(409, 'too-many-waiting').text).toMatch(/answered\. Sign in with/)
     const waits = kind => netError({ status: 409, message: 'too-many-waiting' }, net({ account: { kind, user: 'x', waits: true } })); expect(waits('kept').acts.map(a => a.id)).toEqual(['again', 'forget']); expect(waits('own').acts.map(a => a.id)).toEqual(['forget'])
     expect(no(500, 'not-saved').text).toMatch(/sent nothing to Example/); expect(no(500, 'not-saved', { what: 'forget' })).toEqual({ text: T.notForgotten, acts: [{ id: 'forget', label: T.again }] })
+    expect(no(409, 'unchecked').text).toMatch(/check your proxy in time. Nothing was sent to Example/)
     expect(no(409, 'stopped').text).toBe(`${whyWords(gate())} Nothing was sent to Example.`)
     expect(no(429, 'limit', { retry: 300 }).text).toMatch(/in 5 minutes/); expect(no(429, 'limit').text).toMatch(/in 60 seconds/)
     expect(no(403, 'not-this-computer').text).toBe(T.elsewhere)

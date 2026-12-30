@@ -65,6 +65,8 @@ const UNASKED: u64 = 50_000;
 /// A sign-in that is not answered for so long is given up, and after so many nobody tries it again by himself.
 const NO_ANSWER: u64 = 30_000;
 const SILENCES: u32 = 3;
+/// So long the owner who signs in is kept waiting for a look at the proxy: less than a page waits for the answer (60 s).
+const LOOK_FIRST: u64 = 45_000;
 /// Between two sign-ins that nobody pressed for, in milliseconds: a way that comes and goes is no reason for one each time.
 const PACE: [u64; 3] = [15_000, 60_000, 300_000];
 /// After so long without one the first pause counts again.
@@ -918,7 +920,9 @@ impl Net {
         if goes && begun.await == Ok(true) {
             return Ok(());
         }
+        let unchecked = open() && !self.gate.proxy_checked();
         match back(made).await {
+            true if unchecked => Err(No::new(409, "unchecked")),
             true => Err(closed),
             // the password that was made is still in the file
             false => Err(No::new(500, "not-saved")),
@@ -1151,8 +1155,15 @@ impl Net {
             let slot = &me.slots[n];
             // whatever the one before still wrote while it was ended
             slot.driver.stop();
+            // the proxy is greeted and checked first, and only then is the owner told that it goes on. When the way is gone
+            // instead, the tick ends this
+            let from = me.ms();
+            let late = || begun.is_some() && me.ms() - from >= LOOK_FIRST;
+            while !me.gate.proxy_checked() && !late() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             let open = || me.gate.streams(Purpose::Net).0;
-            let mut login = match open() {
+            let mut login = match open() && me.gate.proxy_checked() {
                 true => Some(me.login(n).await),
                 false => None,
             };
@@ -1174,10 +1185,6 @@ impl Net {
                         if let Some(l) = &l {
                             st.nets[n].who.use_name(l);
                         }
-                    }
-                    // greeted and checked first. When it is gone instead, the tick ends this
-                    while !me.gate.proxy_checked() {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                     Ok(tokio::select! {
                         e = slot.driver.start(l, gate, up) => e,

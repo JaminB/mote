@@ -1,9 +1,12 @@
 // The layer behind the owner's proxy and under a VPN hold: all of it goes there, stops with it and comes back with it.
 
+use super::account::{Account, Kind};
+use super::driver::Login;
+use super::layer::No;
 use super::tests::*;
 use crate::cache::Mode;
 use crate::egress::testkit::{FakeProxy, Heard, Manners};
-use crate::egress::{By, Gate, ProxyNow};
+use crate::egress::{By, Gate, Never, ProxyNow};
 use crate::settings::Settings;
 use crate::testnet::Fake;
 use serde_json::Value;
@@ -184,6 +187,38 @@ async fn a_login_waits_until_the_proxy_was_checked() {
     assert_eq!((how(&k).0, asked(&p)), ("connecting".into(), n));
     k.gate.told_fresh(p.addr, true);
     k.state("ready").await;
+}
+
+/// Who signs in hears that it goes on only when it does; else nothing of the login stays.
+#[tokio::test]
+async fn a_login_whose_proxy_is_not_checked_is_not_kept() {
+    let (k, p) = behind(true).await;
+    for (closes, word) in [(true, "stopped"), (false, "unchecked")] {
+        k.gate.told_fresh(p.addr, false);
+        let net = k.net.clone();
+        let a = Account {
+            kind: Kind::Own,
+            share: false,
+            login: Login::new("example-chosen", "example-word").into(),
+        };
+        let asked = tokio::spawn(async move { net.sign_in_as(0, a, false, Never::default).await });
+        until("chosen", || {
+            k.net.json()["networks"][0]["account"]["user"] == "example-chosen"
+        })
+        .await;
+        some().await;
+        assert!(!asked.is_finished());
+        match closes {
+            true => k.gate.told(ProxyNow::Down),
+            false => k.later(45_000),
+        }
+        assert_eq!(asked.await.unwrap(), Err(No(409, word, None)));
+        let n = &k.net.json()["networks"][0];
+        assert!(n["account"]["user"] != "example-chosen" && n["on"] == false);
+    }
+    k.gate.told_fresh(p.addr, true);
+    some().await;
+    assert_eq!(asked(&p), 0);
 }
 
 #[tokio::test]
