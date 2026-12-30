@@ -218,8 +218,9 @@ describe('what strangers send', () => {
   it('takes control and direction characters out and cuts long names', () => {
     const long = 'é'.repeat(100000)
     const got = group([row('a\u202ea\u0007', ['Ada\u200b Wren', long], `01 - ${long}.mp3`), row('a\u202ea\u0007', ['Ada\u200b Wren', long], '02 - שיר\u2067.mp3')])
+    // a copy's key is never shown: it keeps the name as it came, so that two that look alike stay two
     // eslint-disable-next-line no-control-regex
-    expect(JSON.stringify(got)).not.toMatch(/[\u202e\u2067\u200b\u0007]|\\u0007/)
+    expect(JSON.stringify(got, (k, v) => k === 'key' ? undefined : v)).not.toMatch(/[\u202e\u2067\u200b\u0007]|\\u0007/)
     for (const s of [...got.albums, ...got.songs]) for (const f of s.pick.files) expect([...f.name].length).toBeLessThanOrEqual(COPY_LIMITS.name)
   })
   it('is the same for the same rows in another order, bounded and quick for many', () => {

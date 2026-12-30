@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { El } from './fakedom.js'
-import { netViews } from '../js/netsearch-view.js'
+import { netViews, refocus } from '../js/netsearch-view.js'
 import { FIND_TEXT as T } from '../js/netsearch.js'
 
 const h = (tag, props, ...kids) => {
@@ -21,7 +21,7 @@ const box = kids => { const el = new El('section'); el.append(kids); return el }
 const by = (el, k) => el.all().find(e => e.attrs['data-k'] === k)
 const press = (el, k) => by(el, k).listeners.click()
 const hostile = '<img src=x onerror=alert(1)>\u202e'
-const card = (id, over = {}) => ({ id, title: hostile, sub: 'sub', line: 'line', others: '1 other copy', copy: { id }, ...over })
+const card = (id, over = {}) => ({ id, title: hostile, artist: 'Ada Wren', sub: 'sub', line: 'line', others: '1 other copy', copy: { id }, copyId: id + 10, ...over })
 const model = (over = {}) => ({ q: 'x', listening: false, searched: true, can: true, lines: [], head: 'head', albums: [], songs: [], moreAlbums: 0, moreSongs: 0, foot: '', ...over })
 
 describe('the section', () => {
@@ -32,19 +32,29 @@ describe('the section', () => {
     expect(el.textContent).toContain(hostile)
     expect(el.querySelector('a.rt').getAttribute('href')).toBe('#/search?n=1')
     calls.length = 0
-    for (const k of ['n1:play', 'n1:keep', 'nmore:albums', 'ngo']) press(el, k)
+    for (const k of ['n1:play:11', 'n1:keep:11', 'nmore:albums', 'ngo']) press(el, k)
     expect(calls).toEqual([['fetch', { id: 1 }, 'warm'], ['fetch', { id: 1 }, 'keep'], ['more', 'albums'], ['search']])
     expect(el.querySelectorAll('dt')).toHaveLength(5)
   })
   it('offers the search, a stop while it listens, and neither where nothing is ready', () => {
-    const label = over => by(box(views.section(model(over))), 'ngo')?.textContent
+    const label = over => by(box(views.section(model(over))), over.listening ? 'nstop' : 'ngo')?.textContent
     expect(label({ searched: false })).toBe(T.search)
     expect(label({})).toBe(T.again)
     expect(label({ listening: true })).toBe(T.stop)
     expect(label({ can: false })).toBeUndefined()
     calls.length = 0
-    press(box(views.section(model({ listening: true }))), 'ngo')
+    press(box(views.section(model({ listening: true }))), 'nstop')
     expect(calls).toEqual([['stop']])
+  })
+  it('the second click of a double press does neither search nor stop', () => {
+    calls.length = 0
+    by(box(views.section(model({ searched: false }))), 'ngo').listeners.click({ detail: 1 })
+    by(box(views.section(model({ listening: true }))), 'nstop').listeners.click({ detail: 2 })
+    expect(calls).toEqual([['search']])
+  })
+  it('tells two songs of one title apart by the artist in the label', () => {
+    const el = box(views.section(model({ songs: [card(1, { title: 'Tide' }), card(2, { title: 'Tide', artist: 'Cobb Lane' })] })))
+    expect([by(el, 'n1:play:11'), by(el, 'n2:play:12')].map(b => b.getAttribute('aria-label'))).toEqual(['play: Tide, Ada Wren', 'play: Tide, Cobb Lane'])
   })
   it('has a line for each state, with the way to the settings where that helps', () => {
     const el = box(views.section(model({ lines: [{ id: 'a', word: 'off', text: 't', link: true }, { word: '', text: 'u' }] })))
@@ -54,7 +64,7 @@ describe('the section', () => {
 })
 
 describe('the page of a find', () => {
-  const page = { id: 4, title: hostile, sub: 'sub', picked: 'picked', facts: 'facts', more: 2, copy: { id: 9 }, songs: [{ no: 1, title: hostile, time: '3:20' }], copies: [{ key: 'a', who: 'one', line: 'l', picked: true }, { key: 'b', who: 'two', line: 'l', picked: false }] }
+  const page = { id: 4, title: hostile, artist: 'Ada Wren', sub: 'sub', picked: 'picked', facts: 'facts', more: 2, copy: { id: 9 }, copyId: 7, songs: [{ no: 1, title: hostile, time: '3:20' }], copies: [{ key: 'a', id: 1, who: 'one', line: 'l', picked: true }, { key: 'b', id: 2, who: 'two', line: 'l', picked: false }] }
   it('has the pick, the songs and the copies', () => {
     const el = box(views.page(page))
     expect(el.querySelectorAll('li')).toHaveLength(1)
@@ -62,9 +72,28 @@ describe('the page of a find', () => {
     expect(el.querySelectorAll('img')).toHaveLength(0)
     expect(el.textContent).toContain('4 copies')
     calls.length = 0
-    for (const k of ['npage:play', 'npage:keep', 'nuse:1', 'nmore:copies', 'nback']) press(el, k)
+    for (const k of ['npage:play:7', 'npage:keep:7', 'nuse:2', 'nmore:copies', 'nback']) press(el, k)
     expect(calls).toEqual([['fetch', { id: 9 }, 'warm'], ['fetch', { id: 9 }, 'keep'], ['use', 4, 'b'], ['more', 'copies'], ['back']])
     expect(by(box(views.page({ ...page, more: 0, sub: '' })), 'nmore:copies')).toBeUndefined()
+  })
+  it('a button keeps naming its copy when rows that arrive sort them anew', () => {
+    const [a, b, c] = [1, 2, 3].map(n => ({ key: 'k' + n, id: n, who: 'p' + n, line: 'l', picked: false }))
+    const keys = el => el.all().map(e => e.attrs['data-k']).filter(Boolean)
+    const after = box(views.page({ ...page, copies: [c, b, a] }))
+    const at = refocus(keys(after), 'nuse:2')
+    calls.length = 0
+    press(after, at)
+    expect(calls).toEqual([['use', 4, 'k2']])
+  })
+  it('the focus never lands on a fetch or a pick of another copy', () => {
+    const keys = ['n1', 'n1:play:12', 'n1:keep:12', 'nback', 'npage:play:5', 'nuse:6', 'ngo']
+    expect(refocus(keys, 'n1:play:12')).toBe('n1:play:12')
+    expect(refocus(keys, 'n1:play:11')).toBe('n1') // the pick of that row changed
+    expect(refocus(keys, 'n1:keep:11')).toBe('n1')
+    expect(refocus(keys, 'nuse:4')).toBe('nback')
+    expect(refocus(keys, 'npage:play:4')).toBe('nback')
+    expect(refocus(keys, 'n2:play:1')).toBeNull()
+    expect(refocus(keys, 'nstop')).toBeNull()
   })
   it('says when it is gone', () => {
     expect(box(views.page(null)).textContent).toContain(T.gone)

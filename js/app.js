@@ -40,10 +40,11 @@ import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
+import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, signInModel, stoppedWords, firstKind, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
 import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { createNetSearch, FIND_TEXT } from './netsearch.js'
-import { netViews } from './netsearch-view.js'
+import { netViews, refocus } from './netsearch-view.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
 import { refusedWords } from './oldbridge.js'
@@ -2225,7 +2226,7 @@ function recheckBridge (ms, may, said = () => toast(recheckMessage(true))) {
     if (!found) return false
     const again = moveOver()
     renderMode()
-    healthReset(); NW.list = undefined; NW.asking = null; NETS.reset(); FIND.reset(); PROXIES.reset() // another bridge, or this one again: ask what it checks
+    healthReset(); NW.list = undefined; NW.asking = null; NETS.reset(); FIND.reset(); PROXIES.reset(); resetNets() // another bridge, or this one again: ask what it checks
     said()
     linkAfterBridge()
     // drawn again with the bridge, but never over what was begun meanwhile (route would start an open video anew)
@@ -2563,7 +2564,7 @@ function goWithout (what) {
 const GT = { busy: 0, stopping: false, said: null, sheet: null, read: false, trying: false, calledOff: false } // busy: how many changes the bridge has not answered yet; sheet: draws the open sheet anew; read: which VPNs there are was asked for; trying: a proxy, to use it; calledOff: and that was called off
 const gateHere = () => { const g = engine.mode === 'bridge' ? shownGate(engine.gateNow(), engine.alive()) : null; return g && (GT.trying || g.trying) ? { ...g, trying: true, calledOff: GT.calledOff } : g }
 // A key held down presses no button that has come under it: a sheet opens with the focus on its first one.
-document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closest?.('#gate-group, #gate-mark, #gate-note, .nowgate, .gate-sheet, .howconnect, .waitchoose')) { ev.preventDefault(); ev.stopPropagation() } }, true)
+document.addEventListener('keydown', ev => { if (heldKey(ev) && ev.target.closest?.('#gate-group, #gate-mark, #gate-note, .nowgate, .gate-sheet, .howconnect, .waitchoose, #net-mark, #nets')) { ev.preventDefault(); ev.stopPropagation() } }, true)
 /** What had the focus went with a press: the group has it then, not the page. */
 const gateFocus = () => { if (document.activeElement === document.body && $('#modal').hidden) (document.getElementById('gate-group') || document.querySelector('.nowgate button'))?.focus({ preventScroll: true }) }
 const gateClosed = () => closedNow(gateHere())
@@ -2900,7 +2901,7 @@ const openMark = () => gateSheet(() => markOf(gateHere()), close => {
 function drawGate () {
   if (!gateHere()?.trying) GT.calledOff = false
   header({ gate: markOf(gateHere()) }); GT.sheet?.()
-  choiceMoved()
+  choiceMoved(); drawNets()
   drawGateNote(); drawNow()
   const was = document.getElementById('gate-group'); const now = pageRoute().view === 'network' && gateGroup()
   if (was && now) {
@@ -8858,7 +8859,7 @@ function pluginsChanged () {
   const next = contributions(PL.host.list())
   if (JSON.stringify(next) !== JSON.stringify(PL.contrib)) { PL.contrib = next; PL.rev++; if (tv) drawPlayerActions(tv) }
   tv?.tracks.prune(subtitlePlugins(PL.host.list()))
-  takeScenes()
+  takeScenes(); lookNets()
   if (PL.panel && !next.actions.some(a => a.pid === PL.panel.pid && a.id === PL.panel.id)) closePanel()
   clearTimeout(pluginsTimer)
   pluginsTimer = setTimeout(() => {
@@ -9293,7 +9294,7 @@ const FIND = createNetSearch({
   bridge: engine.networks,
   facts: netFacts,
   plugins: () => engine.mode === 'bridge' && PL.host ? PL.host.list() : [],
-  stopped: () => gateClosed()?.text || 'Nothing is sent right now.',
+  stopped: () => stoppedWords(gateHere()),
   timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: t => clearTimeout(t) },
   changed: () => drawFinds(),
   take: item => takeNetItem(item),
@@ -9305,7 +9306,8 @@ const FINDS = netViews(h, {
   stop: () => FIND.stop(),
   more: what => FIND.more(what),
   fetch: (copy, mode) => FIND.fetch(copy, mode),
-  use: (n, k) => FIND.use(n, k),
+  // the button he pressed becomes "picked": on to the play of what he chose
+  use: (n, k) => { FIND.use(n, k); document.querySelector('#netfind [data-k^="npage:play:"]')?.focus() },
   href: n => href.search(qInput.value.trim(), n),
   back: () => history.back(),
   get settings () { return href.mote() }
@@ -9318,9 +9320,10 @@ function netFindSection (text, n = null) {
 }
 function fillFinds (el) {
   const { q, n } = el.dataset
+  FIND.at(q)
   const m = FIND.model(q)
   el.hidden = !m
-  el.replaceChildren(...(!m ? [] : n ? FINDS.page(FIND.page(Number(n))) : FINDS.section(m)))
+  el.replaceChildren(...(!m ? [] : n ? FINDS.page(FIND.page(Number(n), q)) : FINDS.section(m)))
 }
 // filled again in place; the button that had the focus keeps it, so rows that arrive do not move a remote or the keyboard away
 function drawFinds () {
@@ -9330,9 +9333,14 @@ function drawFinds () {
   const open = el.querySelector('.nwords')?.open
   fillFinds(el)
   if (open) { const w = el.querySelector('.nwords'); if (w) w.open = true }
-  // a button that went ("use this one" becomes "picked") leaves the focus on the page's play
-  if (at) (el.querySelector(`[data-k="${CSS.escape(at)}"]`) || el.querySelector('[data-k="npage:play"]'))?.focus()
+  if (!at) return
+  const to = refocus([...el.querySelectorAll('[data-k]')].map(b => b.dataset.k), at)
+  if (to) el.querySelector(`[data-k="${CSS.escape(to)}"]`).focus()
+  else { el.tabIndex = -1; el.focus({ preventScroll: true }) }
 }
+// leaving the search ends what is being listened for at the bridge
+addEventListener('hashchange', () => { const r = pageRoute(); FIND.at(r.view === 'search' ? r.query.q : '') })
+addEventListener('pagehide', () => FIND.stop())
 
 /* ---- networks beside torrents for plugins (plugin-networks.js decides): what the page does for it, in one place ---- */
 const mayFetchNets = m => m.permissions.includes('networks') && m.networks.some(n => n.use.includes('fetch'))
@@ -9354,8 +9362,7 @@ const NETS = createPluginNetworks({
   size: fmtBytes,
   changed: () => drawSearches()
 })
-engine.onNet(v => v === null ? NETS.tell() : NETS.states(v))
-engine.onNet(v => FIND.states(statesOf(v)))
+engine.onNet(v => { if (v === null) NETS.tell(); else NETS.states(v); heardNets(v); FIND.states(statesOf(v)) })
 engine.onDownloads(raw => NETS.downloads(raw))
 function hadFile (hh, i) { const fs = fileCache(hh, i); return fs && { whole: fs.ready, mode: fs.mode } }
 /** What the bridge made of a fetch: its state here, and the library's item with where it came from (`nw`). Never one without: that would be a torrent. */
@@ -9568,10 +9575,269 @@ async function netFacts () {
   try {
     const speaks = networksOf(await engine.bridgeInfo().catch(e => { if (e.status === 404) return null; throw e })) || []
     if (!speaks.length) return { bridge: 'ok', speaks, drivers: [], states: [] }
-    const [drivers, states] = await Promise.all([engine.networks.drivers(), engine.networks.get().then(statesOf, () => null)])
-    return { bridge: 'ok', speaks, drivers: driversOf(drivers), states }
+    const [drivers, states] = await Promise.all([engine.networks.drivers(), engine.networks.get().catch(() => null)])
+    return { bridge: 'ok', speaks, drivers: driversOf(drivers), states: statesOf(states), raw: states }
   } catch { return { bridge: 'silent', speaks: [] } }
 }
+/* ---- networks in the settings: their rows under "this mote", the sign-in, the account, the mark (netsettings.js decides and words) ---- */
+// states: the bridge's last word (each message of the stream has it); drivers, speaks: asked once for a connection, and only when a plugin
+// names a network or one is on; busy: ids whose press the bridge has not answered; sheet: draws the open sheet anew
+const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null }
+const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length)
+function resetNets () { Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false }); lookNets() }
+function heardNets (v) {
+  // back again, perhaps as a newer one: what it knows is asked anew, and what is shown stays until it has answered
+  if (v === null) NS.bridge = ''; else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
+  if (v === null) return lookNets()
+  NS.states = readNets(v) || NS.states
+  lookNets()
+}
+function lookNets () {
+  if (engine.mode === 'bridge' && engine.alive() && !NS.bridge && !NS.asking && (namesNets() || NS.states?.some(n => n.shares))) askNets()
+  drawNets()
+}
+async function askNets () {
+  const mine = NS.turn; NS.asking = true
+  const f = await netFacts()
+  if (mine !== NS.turn) return
+  Object.assign(NS, { at: Date.now(), asking: false, bridge: f.bridge, speaks: f.speaks, drivers: f.drivers || [], states: NS.states || readNets(f.raw) })
+  drawNets()
+}
+/** What a press or a sheet has to know at once, not a second later. -> the states, or null */
+async function readNetsNow () { const mine = NS.turn; const v = await engine.networks.get().then(readNets, () => null); if (v && mine === NS.turn) { NS.states = v; drawNets() } return v }
+// own: null while the bridge has not said whether this is its own computer
+const netAt = () => ({ gate: gateHere(), own: ownPage() || (!gateHere() || gateHere().brief ? null : false), alive: engine.alive(), bridge: NS.bridge, speaks: NS.speaks, now: Date.now() / 1000 })
+const netList = () => engine.mode === 'bridge' && PL.host && (namesNets() || NS.states?.some(n => n.shares)) ? netsOf(PL.host.list(), NS) : []
+const netNow = id => netList().find(n => n.id === id)
+const netName = r => r.said ? quoted(r.name) : r.name
+/** The section under the uses; nothing while no network appears. */
+function netSection () {
+  const rows = netList().filter(n => !n.only).map(n => netRow(n, netAt()))
+  return rows.length > 0 && h('section', { class: 'nets', id: 'nets', tabindex: '-1', 'aria-labelledby': 'nets-h', data: { pad: 'no' } }, h('h2', { class: 'bh', id: 'nets-h' }, NETSET_TEXT.head),
+    h('div', { class: 'uses' }, rows.map(r => h('div', { class: 'use', data: { net: r.id } }, h('div', {}, h('b', { dir: 'auto' }, netName(r)), netState(r),
+      r.acts.length > 0 && h('p', { class: 'uact' }, r.acts.map((a, i) => h('button', { class: i ? 'link' : 'btn sm sec', type: 'button', 'aria-disabled': NS.busy.has(r.id) ? 'true' : null, 'aria-label': `${a.label}: ${netName(r)}`, data: { k: `net:${r.id}:${a.id}` }, onclick: ev => netAct(r.id, a.id, ev) }, a.label))))))))
+}
+const netState = r => h('p', { class: 'ustate ' + r.state, dir: 'auto' }, h('span', { class: 'dot ' + ({ works: 'live', off: 'none' }[r.state] ?? 'warn'), 'aria-hidden': 'true' }), h('b', {}, r.label), ' ', r.words)
+function drawNets () {
+  header({ net: netMarkOf(netList(), { alive: engine.alive(), gate: gateHere() }) })
+  NS.sheet?.()
+  const was = document.getElementById('nets')
+  if (pageRoute().view !== 'mote' || !UC.read) return
+  const now = netSection() || null
+  if (!was || !now) { if (!was !== !now && $('#modal').hidden && !UC.busy) { UC.sig = ''; showMote({ quiet: true }) } return }
+  // the buttons stay while they are the same ones: words that change with the time never take a press away
+  const shape = el => [...el.querySelectorAll('[data-net]')].map(x => [x.dataset.net, x.querySelector('b').textContent, ...[...x.querySelectorAll('button')].map(b => b.dataset.k + b.textContent + b.getAttribute('aria-disabled'))].join()).join('|')
+  if (shape(was) === shape(now)) {
+    for (const el of was.querySelectorAll('[data-net]')) { const a = el.querySelector('.ustate'); const b = now.querySelector(`[data-net="${el.dataset.net}"] .ustate`); if (a.outerHTML !== b.outerHTML) a.replaceWith(b) }
+    return
+  }
+  const inIt = was.contains(document.activeElement); const fk = inIt && focusKeyOf(document.activeElement)
+  was.replaceWith(now)
+  if (inIt) ((fk && byFocusKey(fk)) || now).focus({ preventScroll: true })
+}
+function netAct (id, what, ev) {
+  if (secondClick(ev) || NS.busy.has(id)) return
+  const n = netNow(id); if (!n) return
+  if (what === 'signin') return netSignIn(id)
+  if (what === 'account') return netAccount(id)
+  if (what === 'choose') return gateAct('choose', ev)
+  if (what === 'gate') return gateAct('more', ev)
+  if (what === 'bridge') { location.hash = href.bridge(); return }
+  if (what === 'forget') return netForget(id, true)
+  if (what === 'delete') return netForget(id, 'left')
+  if (what === 'again' && n.now?.state === 'off') what = 'on' // a login that waits is tried again so, too
+  const ask = { // without a login there is none to try again: it is turned off and on
+    anew: async () => { await engine.networks.off(id); await engine.networks.on(id, true) },
+    on: () => engine.networks.on(id), off: () => engine.networks.off(id), again: () => engine.networks.again(id) }[what === 'again' && n.facts?.account === 'none' ? 'anew' : what]
+  return netDo(id, what, ask)
+}
+/** Asks the bridge for one change of a network. -> null when it is done, else why not (netError) */
+async function netDo (id, what, ask, quiet = false) {
+  const n = netNow(id)
+  NS.busy.add(id); drawNets()
+  let no = null
+  try { await ask() } catch (err) { no = netError(err, n, { what, gate: gateHere() }) }
+  await readNetsNow()
+  NS.busy.delete(id); drawNets()
+  if (quiet) return no
+  if (no) toast(no.text, 'bad'); else if (what === 'off' && n.now?.account) toast(NETSET_TEXT.out(n.name))
+  return no
+}
+function netForget (id, all = false) {
+  const n = netNow(id); if (!n) return
+  const m = forgetModel(n, all)
+  confirmBox(m.title, m.lines.map(t => h('p', {}, t)), [{ label: m.yes, danger: true, padNo: true, run: async () => { if (!await netDo(id, 'forget', () => engine.networks.forget(id))) toast(m.done); netFocus(id) } }])
+  $('#modal').firstElementChild.addEventListener('closed', () => setTimeout(netFocus, 0, id))
+}
+/** A sheet about one network. It goes when the network does, or when this page may no longer change it. follow: draws what changed. login: it is about an account. */
+function netSheetOpen (id, box, { login, follow = () => {}, closed = () => {} }) {
+  const close = modal(box)
+  const look = () => {
+    const n = netNow(id); const g = gateHere()
+    if (!n?.facts || (login && g && !g.brief && !g.silent && !g.editable)) return close()
+    follow(n)
+  }
+  NS.sheet = look
+  box.closest('.dlg').addEventListener('closed', () => { if (NS.sheet === look) NS.sheet = null; closed(); setTimeout(netFocus, 0, id) })
+  return close
+}
+/** After a sheet: the row it was opened from may have been drawn anew under it, and the keyboard would be nowhere. */
+function netFocus (id) {
+  if (!$('#modal').hidden || (document.activeElement && document.activeElement !== document.body)) return
+  const at = document.getElementById('nets'); (at?.querySelector(`[data-net="${id}"] button`) || at)?.focus({ preventScroll: true })
+}
+/**
+ * The sign-in, or the screen before a network without an account is turned on. No <form>, and the hints of a new password: a browser has
+ * less reason to offer to save it. Whether one offers it all the same is the browser's to say. test/netsheet.test.js presses its buttons.
+ */
+function netSignIn (id) {
+  const n = netNow(id); if (!n?.facts) return
+  const m = signInModel(n); const f = n.facts
+  let kind = m.kinds.length ? firstKind(n) : null
+  // sent: the kind that was sent and has no outcome yet, as: that login without its password; turn: a call that was called off says nothing any more
+  let busy = false; let open = true; let floor = null; let sent = null; let as = null; let typed = false; let naming = false; let turn = 0; let asked = null; let pinning = false
+  const field = (label, name, more) => { const el = h('input', { name, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', data: { pad: 'no' }, ...more }); return [el, h('label', { class: 'field' }, h('span', {}, label), el)] }
+  const [user, userRow] = field(NETSET_TEXT.name, 'net-user', { maxlength: f.nameForm?.max ?? 255, oninput: () => { typed = true } })
+  const [pass, passRow] = field(NETSET_TEXT.pass, 'net-pass', { type: 'password', autocomplete: 'new-password' })
+  const msg = h('p', { class: 'small gate-msg', role: 'status' }); const ways = h('p', { class: 'uact' }); const notes = h('div', {}); const its = h('ul', {})
+  const other = h('button', { class: 'link', type: 'button', onclick: () => propose(true) }, NETSET_TEXT.otherName)
+  const line = t => h('p', { class: 'small' }, t)
+  const choices = m.kinds.length > 1 && h('fieldset', { class: 'ways', 'aria-label': NETSET_TEXT.account }, m.kinds.map(k => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'net-kind', value: k.id, checked: k.id === kind || null, onchange: () => choose(k.id) }), h('span', {}, k.label, k.text && h('small', {}, k.text)))))
+  const press = h('button', { class: 'btn sm', type: 'button', data: { k: 'net-go' }, onclick: ev => go(ev) }, m.press)
+  const say = (text, bad = false, acts = []) => {
+    msg.classList.toggle('bad', bad); setText(msg, text)
+    ways.replaceChildren(...acts.map(a => h('button', { class: 'btn sm sec', type: 'button', data: { k: 'net-' + a.id }, onclick: ev => { if (secondClick(ev)) return; if (a.id === 'cancel') return cancel(); if (busy) return; if (a.id === 'again') { close(); netAct(id, 'again', ev) } else netAct(id, a.id, ev) } }, a.label)))
+    if (text) msg.scrollIntoView({ block: 'nearest' })
+  }
+  // what was sent stays as it is while it is asked, so nothing else can look chosen; cancel is the way out
+  const wait = on => { busy = on; if (choices) choices.disabled = on; user.readOnly = pass.readOnly = on; if (on) press.setAttribute('aria-disabled', 'true'); else press.removeAttribute('aria-disabled') }
+  const waiting = text => { if (msg.textContent !== text || !ways.children.length) say(text, false, [{ id: 'cancel', label: NETSET_TEXT.cancel }]) }
+  async function propose (asked = false) {
+    if (naming || busy) return
+    naming = true
+    const got = await engine.networks.name(id).then(r => typeof r?.user === 'string' ? { user: r.user } : { text: NETSET_TEXT.typeName }, err => netError(err, n, { what: 'name', gate: gateHere() }))
+    naming = false
+    if (!open || kind !== 'kept' || sent) return
+    if (got.user) { if (asked || !typed) { user.value = got.user; typed = false } } else say(got.text, asked)
+  }
+  function draw () {
+    userRow.hidden = !kind || kind === 'fresh'; passRow.hidden = kind !== 'own'
+    if (kind !== 'own') pass.value = ''
+    const k = m.kinds.find(k => k.id === kind); if (!k) return
+    const said = k.notes.map(line)
+    if (kind === 'kept') { if (!said.length) said.push(line('')); said[0].append(' ', other) }
+    notes.replaceChildren(...said)
+    its.replaceChildren(...[...k.more, ...m.more.lines].map(t => h('li', {}, t)))
+  }
+  function choose (k) {
+    if (busy) return
+    kind = k; sent = null; say('')
+    if (k === 'kept' && !typed) { user.value = ''; propose() }
+    if (k === 'own' && !typed) user.value = ''
+    draw()
+  }
+  async function go (ev) {
+    if (busy || (ev && secondClick(ev))) return
+    const { body, error, field: at } = kind ? loginBody(kind, { user: user.value, pass: pass.value }, f) : {}
+    if (error) { say(error, true); return (at === 'pass' ? pass : user).focus() }
+    pass.value = ''; wait(true); sent = null; as = kind && { kind, user: body.user }; waiting(NETSET_TEXT.asking)
+    const mine = ++turn
+    let no = null
+    try { await (asked = kind ? engine.networks.account(id, body) : engine.networks.on(id, true)) } catch (err) { no = netError(err, netNow(id) || n, { what: kind ? 'signin' : 'on', gate: gateHere() }) }
+    if (body?.pass) body.pass = ''
+    if (mine !== turn) return
+    if (no) {
+      wait(false); readNetsNow()
+      return open ? say(no.text + (kind === 'own' ? ' ' + NETSET_TEXT.passAgain : ''), true, no.acts) : toast(no.text, 'bad')
+    }
+    floor = null; sent = kind || 'on'
+    await pin()
+  }
+  // from which `since` on the bridge speaks of what was sent: asked until it says so
+  async function pin () {
+    if (pinning) return
+    const mine = turn
+    pinning = true
+    const now = (await readNetsNow())?.find(x => x.id === id)
+    pinning = false
+    if (mine !== turn || !now) return
+    floor = now.since ?? 0
+    if (open) follow(netNow(id))
+  }
+  /** Ends the waiting: the bridge stops too, or it would sign in behind the back of who called it off. */
+  async function cancel () {
+    if (!busy) return
+    turn++; sent = null; say(NETSET_TEXT.cancelling); press.focus()
+    await Promise.resolve(asked).catch(() => {}) // "off" after the login, never before it
+    let text = (kind ? NETSET_TEXT.cancelled : NETSET_TEXT.cancelledOn)(n.name)
+    try { await engine.networks.off(id) } catch { text = NETSET_TEXT.notCancelled(n.name) }
+    readNetsNow(); wait(false)
+    if (open) say(text); else toast(text)
+  }
+  function follow (now) {
+    if (!sent || !now) return
+    if (floor === null) return pin()
+    const o = outcomeOf(now, floor, netAt(), as)
+    if (o.is === 'ready') return done(o.text)
+    if (o.is === 'other') { sent = null; return close() } // its row says how it stands
+    wait(o.is === 'wait')
+    if (o.is === 'no') sent = null // from here on it stands in the row; typed anew it is another sign-in
+    if (o.is === 'wait') waiting(o.text); else say(o.text + (o.is === 'no' && kind === 'own' ? ' ' + NETSET_TEXT.passAgain : ''), true)
+  }
+  function done (text) {
+    const made = sent === 'kept'; sent = null
+    if (!made) { close(); return toast(`${n.name}: ${text}`) }
+    box.replaceChildren(h('h3', { id: 'net-sheet-h' }, m.title), h('p', { role: 'status' }, text), h('p', {}, NETSET_TEXT.made),
+      h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), h('button', { class: 'btn sm', type: 'button', onclick: () => netAccount(id) }, NETSET_TEXT.see))))
+    box.querySelector('button').focus()
+  }
+  const box = h('div', { class: 'gate-sheet netform', data: { pad: 'no' }, onkeydown: ev => { if (ev.key === 'Enter' && !ev.repeat && !ev.isComposing && ev.target.matches('input:not([type=radio])')) { ev.preventDefault(); go() } } },
+    h('h3', { id: 'net-sheet-h' }, m.title), m.lead.map(line),
+    choices,
+    kind && [userRow, passRow], msg, ways, notes,
+    [...m.near, m.nothing].map(line),
+    m.more && h('details', {}, h('summary', {}, m.more.label), its),
+    h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), press)))
+  draw()
+  const close = netSheetOpen(id, box, { login: !!kind, follow, closed: () => { open = false; pass.value = '' } })
+  if (kind) (choices?.querySelector(`[value="${kind}"]`) || user).focus(); else press.focus()
+  if (kind === 'kept') propose()
+}
+/** The account that is there: its name, the password on a press, another one, or none any more. */
+function netAccount (id) {
+  const n = netNow(id); const m = accountModel(n); if (!m) return
+  const code = h('code', { class: 'mono shown', hidden: true }); const note = h('p', { class: 'small gate-msg', role: 'status' })
+  let timer = null; let open = true; let asking = false
+  const hide = () => { clearTimeout(timer); code.textContent = ''; code.hidden = true; setText(note, ''); if (m.mayShow) show.textContent = NETSET_TEXT.show }
+  const away = () => { if (document.hidden) hide() }
+  const show = h('button', { class: 'btn sm', type: 'button', data: { k: 'net-show' }, onclick: async ev => {
+    if (asking || secondClick(ev)) return
+    if (!code.hidden) return hide()
+    asking = true
+    try {
+      const { pass } = await engine.networks.show(id)
+      if (!open || document.hidden) return
+      code.textContent = pass; code.hidden = false; show.textContent = NETSET_TEXT.hide; setText(note, NETSET_TEXT.hides)
+      timer = setTimeout(hide, 30000)
+    } catch (err) { if (open) setText(note, netError(err, n, { what: 'show' }).text) } finally { asking = false }
+  } }, NETSET_TEXT.show)
+  const box = h('div', { class: 'gate-sheet netform', data: { pad: 'no' } }, h('h3', { id: 'net-sheet-h' }, m.title), m.user && h('p', {}, h('b', { dir: 'auto' }, m.user)), h('p', { class: 'small' }, m.text), code, note,
+    h('p', { class: 'uact' }, h('button', { class: 'link', type: 'button', onclick: () => netSignIn(id) }, NETSET_TEXT.other), h('button', { class: 'link danger', type: 'button', onclick: () => netForget(id) }, NETSET_TEXT.forget)),
+    h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), m.mayShow && show)))
+  document.addEventListener('visibilitychange', away)
+  const close = netSheetOpen(id, box, {
+    login: true,
+    // another account by now: what is shown is not its password
+    follow: now => { const a = accountModel(now); if (!a || a.user !== m.user || a.mayShow !== m.mayShow) close() },
+    closed: () => { open = false; hide(); document.removeEventListener('visibilitychange', away) }
+  })
+}
+$('#net-mark').onclick = () => {
+  const m = netMarkOf(netList(), { alive: engine.alive(), gate: gateHere() }); if (!m) return
+  const close = modal(h('div', { class: 'gate-sheet netform', data: { pad: 'no' } }, h('h3', {}, m.word), h('p', { role: 'status' }, m.text), m.lines.map(t => h('p', { class: 'small' }, t)),
+    h('div', { class: 'foot wraps' }, h('a', { class: 'link', href: href.mote(), onclick: () => close() }, NETSET_TEXT.head), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close')))))
+}
+
 const netParts = blocks => blocks.length
   ? [h('p', {}, NETWORK_TEXT.lead), ...blocks.map(b => h('section', { class: 'pnet', 'aria-label': b.title, data: { pnet: b.id } },
       h('h4', {}, b.title, b.added && h('span', { class: 'chip' }, 'new'), b.changed && h('span', { class: 'chip' }, 'changed')),
@@ -10133,9 +10399,10 @@ function showMote ({ quiet = false } = {}) {
     const swap = (was, now) => { if (was && was.outerHTML !== now.outerHTML) was.replaceWith(now) }
     for (const x of m.rows) swap(view.querySelector(`[data-use="${x.key}"] .ustate`), useState(x))
     for (const d of devs) swap(byFocusKey('k:ud:' + d.k)?.previousElementSibling, deviceWords(d))
+    drawNets()
     return
   }
-  if (quiet && !$('#modal').hidden) return // drawn once the dialog is closed, so that the keyboard goes back to what opened it
+  if (quiet && !$('#modal').hidden) return drawNets() // drawn once the dialog is closed, so that the keyboard goes back to what opened it
   UC.sig = sig
   const fk = focusKeyOf(document.activeElement); const y = scrollY
   view.replaceChildren(head, ...(bridgeAway() || [bridgeBar(BR.info), h('div', { class: 'ucols', data: { pad: 'no' } },
@@ -10143,7 +10410,8 @@ function showMote ({ quiet = false } = {}) {
       h('h2', { class: 'bh', id: 'uses-h' }, UTEXT.tab),
       h('div', { class: 'uses', onkeydown: useKeys }, m.rows.map(x => useRow(x, m.ready && !UC.busy, asked))),
       m.fewer && h('p', { class: 'small' }, UTEXT.fewer),
-      h('p', { class: 'small' }, UTEXT.under[0], h('a', { class: 'link', href: href.network(), data: { k: 'us-net' } }, UTEXT.under[1]), UTEXT.under[2])),
+      h('p', { class: 'small' }, UTEXT.under[0], h('a', { class: 'link', href: href.network(), data: { k: 'us-net' } }, UTEXT.under[1]), UTEXT.under[2]),
+      netSection()),
     h('section', { class: 'upanel', 'aria-labelledby': 'udevs-h' },
       h('h2', { class: 'bh', id: 'udevs-h' }, UTEXT.devices),
       devs.length ? h('ul', { class: 'udevs' }, devs.map(d => h('li', {},
