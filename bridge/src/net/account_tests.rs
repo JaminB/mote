@@ -594,17 +594,17 @@ async fn a_login_that_cannot_be_taken_from_the_disk_is_not_used_again() {
 
 /// While this lives the file can be replaced or deleted, but not read.
 #[cfg(windows)]
-fn unreadable(p: &std::path::Path) -> std::fs::File {
+pub(super) fn unreadable(p: &std::path::Path) -> std::fs::File {
     use std::os::windows::fs::OpenOptionsExt;
     let mut o = std::fs::OpenOptions::new();
     o.read(true).share_mode(6).open(p).unwrap()
 }
 
 #[cfg(unix)]
-struct Unreadable(std::path::PathBuf);
+pub(super) struct Unreadable(std::path::PathBuf);
 
 #[cfg(unix)]
-fn unreadable(p: &std::path::Path) -> Unreadable {
+pub(super) fn unreadable(p: &std::path::Path) -> Unreadable {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
     Unreadable(p.into())

@@ -1,7 +1,7 @@
 // What stands of one network over a restart, `<data>/net-<id>.json`, readable by the owner alone: whether it is on, the account with its
 // password, and when names were made up. What it says is `Who::file` in `account.rs`.
 
-use super::account::{Past, Who};
+use super::account::Who;
 use super::facts::Facts;
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
@@ -49,11 +49,7 @@ fn load_by(data: &Path, f: &Facts, marked: std::io::Result<()>) -> Loaded {
         Ok(()) => {}
     }
     let mut who = read(data, f).who;
-    who.forget();
-    // the record went with it, and with that what became of a name the bridge made
-    if f.makes() {
-        who.first.past = who.first.past.max(Past::Done);
-    }
+    who.forget(f);
     let gone = forget(data, f.id, &who.file(false));
     let note = "networks: a login that was forgotten is still in its file; it is not used";
     Loaded {
@@ -82,7 +78,10 @@ pub fn read(data: &Path, f: &Facts) -> Loaded {
         Ok(b) => b,
         Err(e) if e.kind() == NotFound => {
             let mut l = Loaded::default();
-            l.who.first.waits = f.makes() && !set_aside(data, f.id);
+            match set_aside(data, f.id) {
+                true => l.who.forget(f),
+                false => l.who.first.waits = f.makes(),
+            }
             return l;
         }
         Err(e) => return unread(e.kind()),
@@ -104,7 +103,10 @@ pub fn read(data: &Path, f: &Facts) -> Loaded {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o600));
     }
+    let mut who = Who::default();
+    who.forget(f);
     Loaded {
+        who,
         note: Some("networks: settings that cannot be read are set aside; it is off".into()),
         ..Loaded::default()
     }
@@ -134,18 +136,22 @@ fn gone(data: &Path, p: &Path) -> std::io::Result<()> {
 /// Writes `what`, which has no login, and takes away whatever else may hold one; a file that cannot be written is deleted. `false`:
 /// a login is still there, and the mark, where that can be written, keeps the next start from using it.
 pub fn forget(data: &Path, id: &str, what: &serde_json::Value) -> bool {
+    let mark_it = || crate::pairing::save_private(data, &format!("net-{id}.forget"), b"");
     let put = put(data, id, what).is_ok();
+    if !put {
+        // before the record goes: without one the network could look like one that nobody touched yet
+        let _ = mark_it();
+    }
     let away = match put {
         true => Ok(()),
         false => gone(data, &data.join(file(id))),
     };
     let gone_all = away.and_then(|_| clean(data, id)).is_ok();
-    if gone_all && put {
-        let _ = gone(data, &mark(data, id));
-        return true;
+    match (put, gone_all) {
+        (true, true) => drop(gone(data, &mark(data, id))),
+        (true, false) => drop(mark_it()),
+        (false, _) => {}
     }
-    // also when only the record is missing: without one the network could look like one that nobody touched yet
-    let _ = crate::pairing::save_private(data, &format!("net-{id}.forget"), b"");
     gone_all
 }
 
@@ -165,6 +171,7 @@ fn clean(data: &Path, id: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::account::Past;
     use crate::net::driver::Driver;
     use crate::net::tests::folder;
     use serde_json::json;
@@ -256,7 +263,8 @@ mod tests {
         }
         std::fs::remove_file(d.join("net-example.json")).unwrap();
         std::fs::write(d.join("net-example.json.unusable-7"), "{").unwrap();
-        assert!(!load(&d, f).who.first.waits);
+        let l = load(&d, f);
+        assert!(!l.who.first.waits && l.who.first.past == Past::Done);
     }
 
     #[test]

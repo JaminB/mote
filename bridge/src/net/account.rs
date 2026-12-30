@@ -109,7 +109,7 @@ impl Account {
 pub enum Past {
     #[default]
     Open,
-    /// The network took one, or the owner forgot one.
+    /// The network took one, the owner forgot a login, or nobody can tell any more.
     Done,
     /// The network refused one for more than its name: no other is made, whatever happens.
     Denied,
@@ -305,21 +305,18 @@ impl Who {
         self.denied.as_deref()
     }
 
-    /// All but the times, which hold the limit, what is looked for, and what became of the name that the bridge made by itself: it makes
-    /// no second one.
-    pub fn forget(&mut self) {
-        let made = std::mem::take(&mut self.made);
-        let looking = std::mem::take(&mut self.looking);
+    /// All but the times, which hold the limit, and what is looked for. Where the bridge can make a name by itself it makes none
+    /// after this, whatever login it was.
+    pub fn forget(&mut self, f: &Facts) {
         let mut first = self.first;
         first.waits = false;
-        let mut all = self.next.iter().map(|t| &t.account).chain(&self.account);
-        if all.any(|a| a.auto) {
+        if f.makes() {
             first.past = first.past.max(Past::Done);
         }
         *self = Who {
-            made,
+            made: std::mem::take(&mut self.made),
+            looking: std::mem::take(&mut self.looking),
             first,
-            looking,
             ..Who::default()
         };
     }
@@ -415,6 +412,13 @@ impl Who {
         self.made.push(now);
         let old = self.made.len().saturating_sub(DAY.0);
         self.made.drain(..old);
+    }
+
+    /// The name of that time was never used, because it could not be written down.
+    pub fn uncount_name(&mut self, at: u64) {
+        if let Some(i) = self.made.iter().rposition(|t| *t == at) {
+            self.made.remove(i);
+        }
     }
 
     /// The next sign-in goes with this one: a made one is kept for the run.
@@ -1102,7 +1106,7 @@ mod tests {
         w.choose(one(Kind::Kept, "example-name"), true);
         assert_eq!(w.shown().as_deref(), Some("a-test-word"));
         assert!(!w.json().to_string().contains("a-test-word"));
-        w.forget();
+        w.forget(facts());
         assert_eq!(
             w.file(false),
             json!({ "v": 1, "on": false, "account": null, "next": [], "made": [NOW] })

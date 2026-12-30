@@ -1381,10 +1381,11 @@ typed words. For any other network it changes nothing. For one with `makesName` 
 
 A name that somebody has, or whose form is not taken, is replaced by itself after 15 s and again after 120 s; then the state is `refused`, `no-name`. The owner's next search may try again. A bridge makes at most 3 names in an hour and 12 in a day,
 together with the `fresh` ones and counted over restarts: `429` `too-many-names` with `Retry-After`. When the network refuses the login for any other reason the state is `refused`, `denied`, and the bridge never makes a name there again: not after a restart, an update, "off" and
-"on", a plugin that comes back, or "forget". An account that the owner sets still works. A login that the network took once is never replaced, and none is made after one that the bridge made was forgotten. A login without an answer is used again at the owner's next search, not at a start.
+"on", a plugin that comes back, or "forget". An account that the owner sets still works. A login that the network took once is never replaced, and none is made after "forget", whoever made the login that was forgotten. A login without an answer is used again at the owner's next search, not at a start, nor when the gate opens again after it closed meanwhile (`first-search` again).
+After `silent` such a search counts as a press on "sign in", with its limit.
 
 Without a place that lasts (`--no-cache`, or another bridge has the data directory) a password that nobody saw cannot be kept: the network is `off` there with `why` `not-kept`, and `first` does nothing. An account that the owner sets works for the run.
-When its record makes no sense, or cannot be read, it is off as if the owner had turned it off.
+When its record makes no sense, or cannot be read, it is off as if the owner had turned it off. After one that made no sense no name is made: it may have said so. While it cannot be read a first search answers `500` `not-saved`.
 
 In a network's state `account.auto` is `true` when the bridge made the login by itself, and is left out otherwise. `first` is `true` when the page should tell the owner that people there share: from the first song of this network that is whole and was looked over,
 through such a login, until `asked`; also after a restart; never while `share` is on. The bridge turns sharing on for such a login only at `"share": true` from this computer.

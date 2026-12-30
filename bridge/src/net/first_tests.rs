@@ -190,6 +190,14 @@ async fn a_name_that_cannot_be_written_is_never_sent() {
     is(&k, false, "off", Some("first-search"));
     assert_eq!(now(&k)["account"], Value::Null);
     assert!(names(&k).is_empty());
+    // none of these uses up the hour's three
+    for _ in 0..3 {
+        assert_eq!(first(&k).await, no(500, "not-saved"));
+    }
+    std::fs::remove_file(&data).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    first(&k).await.unwrap();
+    is(&k, true, "ready", None);
 }
 
 #[tokio::test]
@@ -519,4 +527,129 @@ async fn what_the_bridge_looks_for_by_itself_makes_no_name() {
     let was = n(&k);
     k.net.forget_account(0).await.unwrap();
     assert_eq!(n(&k), was);
+}
+
+/// The record is there and cannot be read, neither at the start nor when the network is turned on.
+async fn read_late(record: Value) -> Kit {
+    let mut k = kit().await;
+    let p = k.dir.join("data/net-example.json");
+    std::fs::write(&p, record.to_string()).unwrap();
+    let held = super::account_tests::unreadable(&p);
+    restart(&mut k);
+    is(&k, false, "off", None);
+    k.net.turn(0, true);
+    assert_eq!(first(&k).await, no(500, "not-saved"));
+    some().await;
+    assert!(names(&k).is_empty());
+    drop(held);
+    k
+}
+
+#[tokio::test]
+async fn a_ban_in_a_record_that_is_read_late_counts() {
+    let said = json!({ "waits": false, "name": "denied", "asked": "no" });
+    let k = read_late(
+        json!({ "v": 1, "on": false, "account": null, "next": [], "made": [], "first": said }),
+    )
+    .await;
+    first(&k).await.unwrap();
+    is(&k, true, "refused", Some("denied"));
+    some().await;
+    assert!(names(&k).is_empty());
+}
+
+#[tokio::test]
+async fn an_account_in_a_record_that_is_read_late_is_the_one_used() {
+    let a =
+        json!({ "kind": "own", "share": false, "user": "example-name", "pass": "a-Test-word-77" });
+    let k = read_late(json!({ "v": 1, "on": false, "account": a, "next": [], "made": [] })).await;
+    first(&k).await.unwrap();
+    is(&k, true, "ready", None);
+    assert_eq!(names(&k), ["example-name"]);
+    assert_eq!(file(&k)["account"]["user"], "example-name");
+}
+
+#[tokio::test]
+async fn after_forget_none_is_made_whoever_made_the_login() {
+    // typed
+    let mut k = kit().await;
+    k.net
+        .sign_in_as(0, own("example-name"), false, Never::default)
+        .await
+        .unwrap();
+    k.state("ready").await;
+    // between two names
+    let b = kit().await;
+    b.fake.script(|s| s.no_hello = Some(("taken", 1)));
+    let net = b.net.clone();
+    let asks = tokio::spawn(async move { net.connect_first(0, true, Never::default).await });
+    until("sent", || names(&b).len() == 1).await;
+    some().await;
+    for k in [&k, &b] {
+        k.net.forget_account(0).await.unwrap();
+        k.net.turn(0, true);
+        let _ = first(k).await;
+        later(k, 200_000);
+        some().await;
+        is(k, true, "signed-out", None);
+        assert_eq!(names(k).len(), 1);
+    }
+    let _ = asks.await.unwrap();
+    restart(&mut k);
+    let _ = first(&k).await;
+    is(&k, true, "signed-out", None);
+    assert_eq!(names(&k).len(), 1);
+}
+
+#[tokio::test]
+async fn a_gate_that_shuts_between_two_names_leaves_the_next_to_a_search() {
+    let k = kit().await;
+    k.fake.script(|s| s.no_hello = Some(("taken", 1)));
+    let net = k.net.clone();
+    let asks = tokio::spawn(async move { net.connect_first(0, true, Never::default).await });
+    until("sent", || names(&k).len() == 1).await;
+    some().await;
+    k.gate.stop(true);
+    until("waits", || now(&k)["why"] == "first-search").await;
+    assert_eq!(asks.await.unwrap(), no(409, "stopped"));
+    k.gate.stop(false);
+    later(&k, 7_200_000);
+    some().await;
+    assert_eq!(names(&k).len(), 1);
+    is(&k, false, "off", Some("first-search"));
+    first(&k).await.unwrap();
+    is(&k, true, "ready", None);
+    assert_eq!(names(&k).len(), 2);
+}
+
+#[tokio::test]
+async fn after_three_silences_a_search_tries_the_same_login() {
+    let k = kit().await;
+    k.fake.script(|s| s.never_answers = true);
+    let net = k.net.clone();
+    let asks = tokio::spawn(async move { net.connect_first(0, true, Never::default).await });
+    for n in 1..=3 {
+        until("sent", || names(&k).len() == n).await;
+        later(&k, 31_000);
+        // it looks twice a second; then over the wait for the next try
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        later(&k, 301_000);
+    }
+    k.state("refused").await;
+    is(&k, true, "refused", Some("silent"));
+    asks.await.unwrap().unwrap();
+    k.fake.script(|s| s.never_answers = false);
+    first(&k).await.unwrap();
+    is(&k, true, "ready", None);
+    let all = names(&k);
+    assert!(all.len() == 4 && all.iter().all(|n| *n == all[0]));
+}
+
+#[tokio::test]
+async fn an_answer_about_sharing_is_no_record_of_another_network() {
+    let k = Kit::on().await;
+    k.net.was_asked(0);
+    k.net.turn(0, false);
+    until("written", || file(&k)["on"] == false).await;
+    assert_eq!(file(&k)["first"], Value::Null);
 }

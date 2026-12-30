@@ -47,11 +47,19 @@ impl Net {
         // to its end, also when the page goes away meanwhile
         let me = self.clone();
         let begun = tokio::spawn(async move { me.begin_first(n, here, own).await });
-        begun.await.unwrap_or(Err(No::new(500, "not-saved")))?;
+        // a slow disk is not waited for any longer than a slow network
+        let begun = tokio::time::timeout_at(until, begun).await;
+        let begun = begun.map_err(|_| No::new(409, "connecting"))?;
+        begun.unwrap_or(Err(No::new(500, "not-saved")))?;
         while self.word(&self.st(), n) == "connecting" && tokio::time::Instant::now() < until {
             tokio::time::sleep(LOOK).await;
         }
-        Ok(())
+        // the way was shut meanwhile, so it waits for the next one
+        let waits = self.st().nets[n].who.first.waits;
+        match waits && !self.gate.streams(Purpose::Net).0 {
+            true => Err(No::new(409, "stopped")),
+            false => Ok(()),
+        }
     }
 
     fn may_first(&self, st: &State, n: usize, here: bool) -> Result<(), No> {
@@ -96,11 +104,20 @@ impl Net {
         own: impl Fn() -> Never,
     ) -> Result<(), No> {
         let _one = self.one[n].account.lock().await;
+        // what is in there may be a login of the owner's, or that no name is to be made
+        let me = self.clone();
+        let read = tokio::task::spawn_blocking(move || me.read_late(n)).await;
+        if !read.unwrap_or(false) {
+            return Err(No::new(500, "not-saved"));
+        }
         let t = unix();
         {
             let mut st = self.st();
             // turned off, forgotten or signed in while this waited
             self.may_first(&st, n, here)?;
+            if st.nets[n].who.current().is_some() {
+                self.after_silence(&mut st, n, here)?;
+            }
             let x = &mut st.nets[n];
             if x.who.current().is_some() || x.who.first.past != Past::Open {
                 let turned = std::mem::take(&mut x.who.first.waits);
@@ -111,8 +128,8 @@ impl Net {
                 drop(st);
                 if turned {
                     self.save_or_owe(n, false);
-                    self.poke.notify_one();
                 }
+                self.poke.notify_one();
                 return Ok(());
             }
             let at = x.who.next_name(t);
@@ -128,7 +145,12 @@ impl Net {
             auto: true,
             login: Some(login),
         };
-        self.choose_and_go(n, a, true, own).await
+        let r = self.choose_and_go(n, a, true, own).await;
+        if r == Err(No::new(500, "not-saved")) {
+            // it was not sent, so it is none of the hour's three
+            self.st().nets[n].who.uncount_name(t);
+        }
+        r
     }
 
     pub(super) fn made_login(&self, n: usize) -> Option<Login> {
@@ -148,6 +170,9 @@ impl Net {
 
     /// The owner has seen that people share there.
     pub fn was_asked(self: &Arc<Self>, n: usize) {
+        if !self.facts(n).makes() {
+            return;
+        }
         let new = {
             let told = &mut self.st().nets[n].who.first.told;
             std::mem::replace(told, Told::Yes) != Told::Yes

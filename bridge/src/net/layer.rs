@@ -660,6 +660,10 @@ impl Net {
     }
 
     fn set_on(self: &Arc<Self>, n: usize, on: bool) {
+        // whether it waits for a search goes by what is in there
+        if on && self.facts(n).makes() {
+            on_disk(|| self.read_late(n));
+        }
         {
             let mut st = self.st();
             let x = &mut st.nets[n];
@@ -791,6 +795,12 @@ impl Net {
         x.saved = saved;
         x.owed = x.owed.filter(|_| !saved);
         saved
+    }
+
+    /// Is the file read, now at the latest?
+    pub(super) fn read_late(&self, n: usize) -> bool {
+        let _one = self.one[n].settings.lock().unwrap();
+        self.have_read(n)
     }
 
     /// Under `One::settings`. Reads the file again that could not be read before, and puts it under what came since. `false`: still
@@ -980,14 +990,27 @@ impl Net {
             _ if st.nets[n].who.auto_waits() && st.nets[n].who.login().is_none() => return Ok(()),
             _ => {}
         }
-        self.press(&mut st, n, if own { 0 } else { 3 })?;
-        self.end(&mut st, n);
-        let x = &mut st.nets[n];
-        x.who.pressed();
-        (x.tries, x.retry_at, x.silent, x.since) = (0, None, 0, unix());
+        self.try_again(&mut st, n, own)?;
         drop(st);
         self.poke.notify_one();
         Ok(())
+    }
+
+    fn try_again(&self, st: &mut State, n: usize, own: bool) -> Result<(), No> {
+        self.press(st, n, if own { 0 } else { 3 })?;
+        self.end(st, n);
+        let x = &mut st.nets[n];
+        x.who.pressed();
+        (x.tries, x.retry_at, x.silent, x.since) = (0, None, 0, unix());
+        Ok(())
+    }
+
+    /// Nobody answered three times, and nothing tries that login again by itself: a first search does, as a press would.
+    pub(super) fn after_silence(&self, st: &mut State, n: usize, own: bool) -> Result<(), No> {
+        match st.nets[n].signed == Signed::Refused("silent") {
+            true => self.try_again(st, n, own),
+            false => Ok(()),
+        }
     }
 
     /// Signs out and forgets the account: at once in the memory, then on the disk. `Err`: it is still there, and not used again.
@@ -998,7 +1021,7 @@ impl Net {
             st.nets[n].on = false;
             self.end(&mut st, n);
             let x = &mut st.nets[n];
-            x.who.forget();
+            x.who.forget(self.facts(n));
             (x.tries, x.retry_at, x.silent, x.since) = (0, None, 0, unix());
         }
         let me = self.clone();
@@ -1013,12 +1036,12 @@ impl Net {
                 true => super::settings::read(d, me.facts(n)).who,
                 false => Who::default(),
             };
-            was.forget();
+            was.forget(me.facts(n));
             let what = {
                 let mut st = me.st();
                 let who = &mut st.nets[n].who;
                 // while this waited for the lock the file may have been read, and its login joined
-                who.forget();
+                who.forget(me.facts(n));
                 who.join(was);
                 who.file(false)
             };
@@ -1085,9 +1108,13 @@ impl Net {
         if auto {
             // no timer makes one: the owner's next search may
             let who = &mut self.st().nets[n].who;
-            let made = who.login().filter(|_| at <= now && saved.unwrap_or(false));
+            let saved = saved.unwrap_or(false);
+            let made = who.login().filter(|_| at <= now && saved);
             if made.is_none() {
                 who.drop_auto();
+                if at <= now && !saved {
+                    who.uncount_name(now);
+                }
             }
             return made.map(Some).ok_or(("no-name", None));
         }
@@ -1278,6 +1305,19 @@ impl Net {
                 st.nets[n].owed = Some(now + OWED);
                 let me = self.clone();
                 tokio::task::spawn_blocking(move || me.save_settings(n));
+            }
+            // A name that the bridge made by itself and nobody took yet: once the way is shut only the owner's next search goes on with it,
+            // or makes another. After a start it is the same, so nothing is written.
+            let x = &st.nets[n];
+            let halts = x.on && x.who.auto_waits() && !x.hold;
+            if !open && halts && !matches!(x.signed, Signed::Refused(_)) {
+                st.nets[n].on = false;
+                self.end(&mut st, n);
+                let x = &mut st.nets[n];
+                x.who.signed_out();
+                x.who.first.waits = true;
+                (x.tries, x.retry_at, x.since) = (0, None, t);
+                continue;
             }
             let x = &st.nets[n];
             let (word, _) = self.state_word(n, x, open);
