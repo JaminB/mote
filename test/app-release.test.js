@@ -67,7 +67,8 @@ describe('scripts/app-release.mjs', () => {
     expect(keysOf(read('android/release-keys.txt'))).toHaveLength(lines.length)
   })
   it('the certificate, once there is one, stands in the docs for people to compare', () => {
-    for (const cert of keysOf(read('android/release-cert.txt'))) expect(read('docs/getting-started.md').toLowerCase()).toContain(cert)
+    const shown = read('docs/getting-started.md').replace(/:/g, '').toLowerCase() // written with colons, as phones show it
+    for (const cert of keysOf(read('android/release-cert.txt'))) expect(shown).toContain(cert)
   })
   it('the app has the bridge\'s version; a fix of the app alone may be ahead in the last number', () => {
     const app = versionOf(read('android/app/build.gradle.kts')).split('.').map(Number)

@@ -29,7 +29,13 @@ Mote for Android is for phones with Android 8 or newer and a 64-bit ARM processo
 2. Press **add app** in Obtainium and give it `https://github.com/JaminB/mote`, or open [this link](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/JaminB/mote) on the phone. Leave the settings as they are.
 3. Press **install**. The first time, Android asks you to allow installs from Obtainium.
 
-The SHA-256 of the certificate the app is signed with will be stated here with the first release, to compare with what you installed. The app also looks for new versions itself; both give you the same file signed with the same key, so either may do it.
+To check what you installed, compare the SHA-256 of the certificate it is signed with (Obtainium and apps such as AppVerifier can show it):
+
+```
+87:64:5C:4C:91:48:8E:DD:C0:9E:7D:34:D1:F3:68:89:E7:0C:A2:F2:D6:80:AF:32:30:EC:BC:A5:3E:19:A1:3D
+```
+
+The app also looks for new versions itself; both give you the same file signed with the same key, so either may do it.
 
 ## Add a torrent
 
