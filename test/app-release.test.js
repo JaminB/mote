@@ -66,6 +66,10 @@ describe('scripts/app-release.mjs', () => {
     const lines = read('android/release-keys.txt').split('\n').filter(l => l && !l.startsWith('#'))
     expect(keysOf(read('android/release-keys.txt'))).toHaveLength(lines.length)
   })
+  it('every release build asks for its key, the one of an app without flavors too', () => {
+    const named = /Regex\("(pre[^"]+)"\)\.matches/.exec(read('android/app/build.gradle.kts'))[1].replaceAll('\\\\', '\\')
+    for (const task of ['preReleaseBuild', 'preSomeReleaseBuild']) expect(task).toMatch(new RegExp(`^${named}$`))
+  })
   it('the workflow gives the keys to the last job alone, and never takes the place of the bridge\'s newest release', () => {
     const w = read('.github/workflows/android-release.yml')
     const [before, publish] = w.split('\n  publish:\n')

@@ -75,7 +75,7 @@ val releaseKey = tasks.register("releaseKey") {
   val unsigned = providers.gradleProperty("mote.unsigned").orNull == "true"
   doLast { if (key == null && !unsigned) throw GradleException("no release key: a release is never signed with the test key") }
 }
-tasks.matching { Regex("pre\\w+ReleaseBuild").matches(it.name) }.configureEach { dependsOn(releaseKey) }
+tasks.matching { Regex("pre\\w*ReleaseBuild").matches(it.name) }.configureEach { dependsOn(releaseKey) }
 
 dependencies {
   implementation(project(":core"))
