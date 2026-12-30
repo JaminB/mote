@@ -15,7 +15,7 @@ export function refocus (keys, at) {
   return keys.includes(to) ? to : null
 }
 
-/** on: { search(), stop(), more(what), fetch(copy, mode), use(id, key), href(id), back(), settings } */
+/** on: { mark?(net) -> an element or null: where a find came from, stop(), more(what), fetch(copy, mode), use(id, key), href(id), back(), settings, about, off(id) } */
 export function netViews (h, on) {
   const button = (k, label, run, cls = 'btn sm sec', name = null) => h('button', { class: cls, type: 'button', data: { k }, 'aria-label': name, onclick: run }, label)
   // key: the row or page; no: the copy's number; the artist tells two songs of one title apart
@@ -26,12 +26,18 @@ export function netViews (h, on) {
       button(`${k}:keep:${no}`, T.keep, () => on.fetch(copy, 'keep'), 'btn sm sec', `${T.keep}: ${named}`)
     ]
   }
+  // the words about the copy, and after whose it is the mark of its network: in the line, so it is no third button beside them
+  const lineOf = c => {
+    const mark = on.mark?.(c.copy.net)
+    if (!mark) return h('div', { class: 'rs', dir: 'auto' }, [c.line, c.others].filter(Boolean).join(' · '))
+    return h('div', { class: 'rs nline', dir: 'auto' }, c.line, c.line && ' · ', mark, c.others && ' · ' + c.others)
+  }
   const row = c => h('div', { class: 'row nrow' },
     h('div', { class: 'ficon audio', 'aria-hidden': 'true' }),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', dir: 'auto', href: on.href(c.id), data: { k: `n${c.id}` } }, c.title),
       c.sub && h('div', { class: 'rs', dir: 'auto' }, c.sub),
-      h('div', { class: 'rs', dir: 'auto' }, [c.line, c.others].filter(Boolean).join(' · '))),
+      lineOf(c)),
     h('div', { class: 'ract' }, playKeep(`n${c.id}`, c)))
   const words = () => h('details', { class: 'nwords' }, h('summary', { data: { k: 'nwords' } }, T.words),
     h('dl', {}, MEANINGS.map(([word, text]) => [h('dt', {}, word), h('dd', {}, text)])))
@@ -47,9 +53,11 @@ export function netViews (h, on) {
     ]
     // two keys, and the second click of a double press does nothing: else it would stop what the first began
     const once = run => ev => { if (!secondClick(ev)) run() }
-    const act = m.listening ? button('nstop', T.stop, once(on.stop)) : m.can && button('ngo', m.searched ? T.again : T.search, once(on.search))
+    const act = m.listening ? button('nstop', T.stop, once(on.stop)) : m.can && button('ngo', m.searched ? T.again : m.search || T.search, once(on.search))
     return [
       h('div', { class: 'sec-h' }, h('h2', {}, T.head), h('span', { class: 'n', role: 'status' }, m.head), h('span', { class: 'more' }, act)),
+      m.about && h('p', { class: 'quietline', dir: 'auto' }, m.about, ' · ', h('a', { class: 'link', href: on.about, target: '_blank', rel: 'noopener', data: { k: 'nabout', pad: 'no' } }, T.about)),
+      m.told && h('p', { class: 'quietline', dir: 'auto' }, m.told.text, ' ', button('noff', T.off, once(() => on.off(m.told.id)), 'link')),
       m.lines.map(state),
       list('albums', m.albums, m.moreAlbums),
       list('songs', m.songs, m.moreSongs),
@@ -65,6 +73,7 @@ export function netViews (h, on) {
       back,
       h('h2', { class: 'ntitle', dir: 'auto' }, p.title),
       p.sub && h('p', { class: 'small', dir: 'auto' }, p.sub),
+      p.copy && on.mark?.(p.copy.net) && h('p', { class: 'small srcline' }, on.mark(p.copy.net)),
       h('p', { dir: 'auto' }, p.picked),
       h('p', { class: 'small', dir: 'auto' }, p.facts),
       h('p', { class: 'nacts' }, playKeep('npage', p)),

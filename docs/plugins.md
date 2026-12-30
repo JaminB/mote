@@ -76,11 +76,10 @@ At the bottom, the dialog says what no plugin can do: "Plugins run in a sandbox:
 The dialog has a part for each network. What the plugin says about it stands in quotation marks. Below that is what the plugin may do there: search, look through what others offer, or fetch files after you press something. What there is to know about risk comes from your bridge and never from the plugin, such as whether your password travels unencrypted, what others there can see, and whether signing in shares your music. Without a bridge that speaks the network the dialog says "This bridge cannot speak to" it, or that it needs the bridge.
 
 - An update that names another network, or wants to do more on one, is marked **new**. Other words about a network are marked **changed**.
-- When you remove or turn off the last plugin that names a network, and the network is on, Mote says so and turns it off at the bridge first. An update that no longer names it does the same, and its dialog says so.
+- Removing or turning off the last plugin that names a network disconnects nothing: it stays signed in, or on, and keeps its row, where you can turn it off. Nothing is searched there any more. An update that no longer names it does the same.
 - When you are signed in to a network already, or it is on, the dialog says that the plugin can use it at once.
-- When the bridge does not answer, does not do it, or answers what this page cannot read, the dialog says what stays on there. You can still press **remove anyway** or **turn off anyway**. This browser then remembers the network, and turns it off when that bridge answers it again. That ends it for your other browsers on that bridge too. It stays on when a plugin that is on here names it by then, or a plugin on the bridge's disk that this browser does not have. When this page cannot read such a plugin, the network stays on too, and Mote says so.
 
-You sign in to such a network, or turn it on, under **settings**, **this mote**: see [Networks beside torrents](bridge.md#networks-beside-torrents). Installing a plugin signs you in nowhere.
+For a network that is on without a sign-in, a plugin's search with words you typed can be the first one (see [On without a sign-in](bridge.md#on-without-a-sign-in)). You sign in to any other such network, or turn it on, under **settings**, **this mote**: see [Networks beside torrents](bridge.md#networks-beside-torrents). Installing a plugin signs you in nowhere.
 
 What such a plugin can do:
 

@@ -8,7 +8,7 @@
 import { PluginError } from './plugin-rpc.js'
 import { createBudget, BUDGETS } from './plugin-api.js'
 import { recordable } from './netitem.js'
-import { forPlugin, listingForPlugin, handleKind, statesOf, quoted, NET_STATES, USE_TEXT } from './networks.js'
+import { forPlugin, listingForPlugin, handleKind, statesOf, quoted, firstWord, NET_STATES, USE_TEXT } from './networks.js'
 
 export const NET_LIMITS = {
   query: [2, 120], // characters
@@ -95,7 +95,12 @@ export function createPluginNetworks (deps) {
     tellStates()
   }
   const facts = id => view.drivers.find(d => d.id === id) || null
-  const stateOf = id => (deps.alive() && view.bridge === 'ok' && facts(id) && view.states.find(s => s.id === id)?.state) || 'unavailable'
+  // where Mote makes the name, a network that was never searched is off, and a typed search is what connects it: a plugin may try
+  const unmade = id => !!facts(id)?.makesName && view.states.find(s => s.id === id)?.why === 'first-use'
+  const stateOf = id => {
+    const state = (deps.alive() && view.bridge === 'ok' && facts(id) && view.states.find(s => s.id === id)?.state) || 'unavailable'
+    return state === 'off' && unmade(id) ? 'ready' : state
+  }
   const callName = n => facts(n.id)?.name || quoted(n.name)
   const refusal = (n, state = stateOf(n.id)) => err('unavailable', {
     off: `${callName(n)} is off`,
@@ -213,6 +218,7 @@ export function createPluginNetworks (deps) {
     const again = e?.retry > 0 ? `; try again in ${Math.ceil(e.retry)} s` : ''
     switch (e?.status) {
       case 400: return bad({ 'one-folder': 'files of one folder at a time', kind: `"${n.id}" does not give files of this kind`, 'no-search': `"${n.id}" has no search`, 'no-top': `"${n.id}" has no list to open` }[word] || 'the bridge refused that')
+      case 403: return word === 'not-this-computer' ? err('unavailable', 'search once on the computer Mote runs on') : err('failed', 'the bridge did not answer')
       case 404: return word === 'no-driver' ? err('unavailable', `this bridge has no "${n.id}"`) : notFound()
       case 409:
         if (word === 'cache-off') return err('failed', 'the cache is off')
@@ -316,6 +322,8 @@ export function createPluginNetworks (deps) {
     await ready(s, n, 'search')
     const mine = [...permits.get(s.pid) || []].filter(p => p.left > 0)
     const fits = mine.map(p => ({ p, sent: onlyTyped(q, p.typed) })).find(x => x.sent)
+    // only words the owner typed may connect it
+    if (!fits && unmade(id)) throw refusal(n, 'off')
     if (!fits) {
       if (mine.length && !deps.activation.held(s.pid)) throw bad('search only for what was typed')
       press(s, 'search works')
@@ -327,7 +335,9 @@ export function createPluginNetworks (deps) {
     const line = fits ? null : startLine(s, n, sent)
     let r
     try {
-      r = await deps.bridge.search(id, { q: sent, kind, for: s.key })
+      // declared() above is the word that this plugin, which runs, names it
+      const first = firstWord(fits && 'typed', facts(id), true, kind)
+      r = await deps.bridge.search(id, { q: sent, kind, for: s.key, ...(first && { first }) })
       if (handleKind(r?.search) !== 's') throw new Error('no handle')
     } catch (e) { endLine({ line }); throw wrong(e, n) }
     const S = { id: r.search, net: id, rows: [], people: 0, cut: 0, done: false, closed: false, until: Infinity, timer: null, toldAt: -Infinity, told: 0, waiting: new Set(), line }

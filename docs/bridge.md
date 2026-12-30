@@ -135,17 +135,29 @@ A row says how it stands: **off**, **waits for a device**, **checking…**, **wo
 
 When a plugin that names a network is installed and on, **settings**, **this mote** has a part called **networks**, with a row for each network that such a plugin names. A row says how the network stands: **works**, **checking…**, **off**, **stopped** or **one thing is missing**, with the reason and a button.
 
-To sign in, press **sign in** in its row. The screen says who sees what there, from what your bridge knows about that network. Then choose the account:
+### On without a sign-in
+
+For some networks there is nothing to sign in to. Mote makes a name and a password there itself, once, at your first search for music on the computer the bridge runs on:
+
+- That is the music page's search when you send it, the press **search** with the network's name under **from networks** on the search page, or a plugin's search with words you typed. Typing alone sends nothing, and neither does a start of Mote.
+- What goes to the network then is the made name, this computer's address (or your proxy's or VPN's) and what you search.
+- Nothing of yours is shared until you say so. After your first song from there, one notice asks: **see what you would share** or **not now**. Sharing begins only with **share my music**. The notice is not shown again.
+- Something is searched there only while a plugin that names it is on. Turning the last such plugin off, or removing it, disconnects nothing: the network keeps its row, with your account, what you share and **turn off**, for as long as it is on or Mote has a name for it.
+- **turn off**, in its row or under the search results, ends it until you turn it on again, also before it ever connected.
+- To use an account you have, press **use my own account**. The tick for sharing is off there.
+- If the network turns the name away, Mote makes no other one.
+
+For any other network, to sign in, press **sign in** in its row. The screen says who sees what there, from what your bridge knows about that network. Then choose the account:
 
 - **Keep one name**: Mote proposes a name, and the bridge makes a password for it. You can type another name, or press **another name**. Many networks cannot give you a new password, so look at it once with **show the password** and write it down if you want to keep the name.
 - **A new name each time Mote starts**: there is nothing to type, and neither the name nor its password is written down. It does not hide the address others see.
 - **I have an account**: type its name and password.
 
-Only the ways that network allows are there. Nothing is sent before you press **sign in**. A network without an account has **turn on** in place of the sign-in, with what its servers see.
+Only the ways that network allows are there. With **use my own account**, nothing is sent before you press **sign in**. A network without an account has **turn on** in place of the sign-in, with what its servers see.
 
-Where others can fetch from you, the screen has a tick for sharing your music there. It is on, and the button then says **sign in and share**. Without it the button says **sign in without sharing**. What this means:
+Where others can fetch from you, the screen has a tick for sharing your music there. It is on (off for a network that is on without a sign-in), and the button then says **sign in and share**. Without it the button says **sign in without sharing**. What this means:
 
-- From the sign-in on, anyone on that network can see a list of your music and fetch whole files from this computer.
+- From the moment you turn sharing on, anyone on that network can see a list of your music and fetch whole files from this computer.
 - The list has the music you kept and what is in the cache, also a song you only tried once. The screen says how much that is before you sign in. What you keep or play later joins it.
 - Only whole files are shared, and never anything from a private torrent.
 - This is a switch of its own: the setting for sending torrents changes nothing about it.
@@ -190,6 +202,10 @@ When a song stops because its source is gone, Mote can go on with another copy o
 - You can start this only on the computer the bridge runs on.
 
 While a network is on that could take music from you, the header has one mark for all networks together: a triangle with **sharing**, **not sharing** or **sharing stopped**. On a phone only the triangle is there. Press it to see how each network stands, and to stop sharing on all of them at once.
+
+### Where an item came from
+
+Once your library or what is being fetched holds something from a network, or the search on screen has finds from one, each item has a small mark and a name: grey **BitTorrent** for a torrent, teal and the network's own name for anything else. Two people stand for a network of single people's computers, two boxes for one with servers, a ring for one of neither kind or one that this browser cannot name, which then reads **from a network**. On a tile, and on a phone, the mark stands alone and its name is read out and shown on pointing at it. With torrents only there is no mark at all. A mark changes nothing in a link or a backup.
 
 This has been run in headless Chrome against a stand-in for the bridge only.
 

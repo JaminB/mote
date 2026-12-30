@@ -885,6 +885,8 @@ async fn a_search_makes_the_first_connection_only_when_it_says_that_it_may() {
     b.beat.abort();
     // it holds the app until it is gone
     let _ = (&mut b.beat).await;
+    // and what it started a moment longer
+    until("the app is free", || Arc::get_mut(&mut b.app).is_some()).await;
     {
         let a = Arc::get_mut(&mut b.app).unwrap();
         let slot = Slot {

@@ -28,16 +28,18 @@ export function readNets (answer) {
     whyUser: nameOf(n.whyUser),
     since: secs(n.since),
     retryAt: secs(n.retryAt),
-    account: isObj(n.account) ? { kind: KINDS.includes(n.account.kind) ? n.account.kind : null, user: nameOf(n.account.user), waits: n.account.accepted === false } : null,
+    account: isObj(n.account) ? { kind: KINDS.includes(n.account.kind) ? n.account.kind : null, user: nameOf(n.account.user), waits: n.account.accepted === false, ...(n.account.auto === true && { auto: true }) } : null,
     saved: n.share?.saved !== false,
+    ...(n.search === true && { search: true }),
     leftSaved: n.share?.leftSaved !== false, // what was left out of sharing: is it on the disk?
+    ...(n.first === true && { first: true }), // a first file from there is here and whole, and nothing was asked about sharing yet
     share: isObj(n.share) ? { on: n.share.on === true, why: word(n.share.why), songs: secs(n.share.files) ?? 0 } : null,
     shares: n.on && n.share?.on === true
   }))
 }
 /** The networks that appear (networks.js), each with what the bridge says of it now (`now`, null: nothing). states: readNets() or null. */
-export function netsOf (plugins, { drivers = [], states = null } = {}) {
-  return appearing(plugins, { drivers, states: states || [] }).map(n => ({ ...n, now: states?.find(s => s.id === n.id) || null }))
+export function netsOf (plugins, { drivers = [], states = null, offered } = {}) {
+  return appearing(plugins, { drivers, states: states || [], offered }).map(n => ({ ...n, now: states?.find(s => s.id === n.id) || null }))
 }
 
 /* ---- words ---- */
@@ -50,6 +52,7 @@ export const dueWords = left => !(left > 1) ? 'in a moment' : left < 90 ? `in ${
 
 export const NETSET_TEXT = {
   head: 'networks',
+  on: 'on',
   works: 'works',
   checking: 'checking…',
   off: 'off',
@@ -60,6 +63,14 @@ export const NETSET_TEXT = {
   noDriver: 'This bridge cannot speak to it. A newer one may.',
   unread: 'This page cannot read what your bridge says of it. Reload the page.',
   isOff: 'Nothing is asked there.',
+  notYet: 'Not connected yet. Your first search for music makes a name there. Nothing is shared until you say so.',
+  searchThere: 'Search once on the computer Mote runs on.',
+  refusesUs: name => `${name} does not take this Mote.`,
+  again2: name => `Not connected: your next search for music signs in there again as ${name}.`,
+  // without a plugin here: none of these words says more than the row can do
+  nameKept: 'Not connected. The name Mote made there is kept.',
+  notKept: 'This bridge keeps nothing in this run, so it makes no name there.',
+  ownAccount: 'use my own account',
   signedOut: 'You are signed out there.',
   notSignedIn: 'You are not signed in there.',
   elsewhere: 'Sign in on the computer Mote runs on: accounts are set, shown and forgotten only there.',
@@ -127,6 +138,10 @@ export const NETSET_TEXT = {
   hide: 'hide',
   hides: 'It hides again after half a minute.',
   other: 'use another account',
+  // the one notice after the first song from a network where Mote makes the name
+  firstSong: name => `Your first song from ${name} is here. People there share music with each other; you share nothing so far.`,
+  seeShare: 'see what you would share',
+  notNow: 'not now',
   forget: 'forget this account',
   forgetAll: 'forget them all',
   kept: 'One name, kept.',
@@ -197,15 +212,19 @@ const beside = t => { const s = t.replace(/^Stopped: /, ''); return s[0].toUpper
  */
 export function netRow (n, at) {
   const { gate = null, own = false, alive = true, bridge = 'ok', speaks = [], now = 0 } = at
-  const row = (state, words, acts = []) => ({ id: n.id, name: n.name, said: n.said, state, label: T[state], words: [words].flat().filter(Boolean).join(' '), acts: acts.filter(Boolean) })
+  const row = (state, words, acts = [], label = T[state]) => ({ id: n.id, name: n.name, said: n.said, state, label, words: [words].flat().filter(Boolean).join(' '), acts: acts.filter(Boolean) })
   if (!alive || bridge === 'silent') return row('missing', T.silent)
   if (!n.facts) return speaks.includes(n.id) ? row('missing', T.unread) : row('missing', T.noDriver, [act('bridge', T.update)])
   if (!n.now) return row('checking', T.reading)
   const s = n.now
   const login = n.facts.account !== 'none'
-  const out = act('off', login ? T.signOut : T.turnOff)
-  const can = kindsOf(n.facts).length > 0
-  const sheet = own && can && act('signin', T.signIn)
+  const def = n.facts.makesName === true
+  const quiet = n.plugins?.length === 0 // no plugin here names it
+  const made = def && s.account?.auto === true // the name the bridge made by itself
+  const out = act('off', login && !def ? T.signOut : T.turnOff)
+  const can = kindsOf(n.facts, n).length > 0
+  // after a made login was forgotten, the sign-in screen offers to keep a new name
+  const sheet = own && can && act('signin', def && !forgot(n) ? T.ownAccount : T.signIn)
   const account = login && own && s.account && act('account', T.account)
   const gives = login && n.facts.can.includes('share') && !!s.account && s.on
   const lost = gives && s.share?.on && s.share.why === 'left-unreadable'
@@ -214,24 +233,36 @@ export function netRow (n, at) {
   const leftOut = s.leftSaved ? '' : T.leftNotSaved
   const saved = [s.saved ? '' : s.on ? T.notSavedOn : T.notSavedOff, leftOut].filter(Boolean).join(' ')
   const left = s.retryAt === null ? 0 : s.retryAt - now
+  // where Mote makes the name: before the first search it is off, and not by the owner
+  if (def && s.why === 'not-kept') return row('off', [T.notKept, saved], [sheet, account])
+  if (def && s.why === 'first-use' && s.state === 'off') {
+    if (quiet) return row('off', [s.account ? T.nameKept : T.isOff, saved], [out, s.account ? account : sheet], T.on)
+    return s.account
+      ? row('off', [T.again2(own && s.account.user ? isolate(s.account.user) : 'before'), saved], [out, account], T.on)
+      : row('off', [T.notYet, own === false && T.searchThere, saved], [out, sheet], T.on)
+  }
+  if (def && login && !s.account && s.state === 'off') return row('off', [T.isOff, saved], [act('on', T.turnOn), sheet])
   if (login && !s.account && ['off', 'signed-out'].includes(s.state)) {
-    return row(s.on || !s.saved ? 'missing' : 'off', [T.notSignedIn, !can ? T.noWay : own === false && T.elsewhere, !s.saved && T.leftBehind, leftOut], [sheet, !s.saved && own && act('delete', T.deleteIt)])
+    return row(s.on || !s.saved ? 'missing' : 'off', [T.notSignedIn, !can ? T.noWay : own === false && T.elsewhere, !s.saved && T.leftBehind, leftOut], [sheet, !s.saved && own && act('delete', T.deleteIt), def && s.on && out])
   }
   // a name that was called off or signed out before the network took it: another account may be kept behind it, so the owner says which one
   if (s.state === 'off' && login && s.account.waits) return row('off', [T.signedOut, own === false && T.elsewhere, saved], [sheet, account])
-  if (s.state === 'off') return row('off', [login ? T.signedOut : T.isOff, saved], [login ? act('on', T.signIn) : act('signin', T.turnOn), account])
+  if (s.state === 'off') return row('off', [login && !def ? T.signedOut : T.isOff, saved], [login ? act('on', def ? T.turnOn : T.signIn) : act('signin', T.turnOn), account])
   if (s.state === 'stopped') return row('stopped', [beside(stoppedWords(gate)), saved], [gate && (gate.why === 'choose' && gate.editable ? act('choose', GATE_TEXT.chooseHow) : act('gate', T.traffic)), out, s.share?.on && share, account])
   if (s.state === 'connecting') {
     if (s.why) return row('missing', [`${n.name} ${s.why === 'full' ? 'is full' : 'does not answer'}. Mote tries again ${dueWords(left)}.`, saved], [act('again', T.again), out, account])
     return row('checking', [!login ? 'Connecting.' : s.account?.kind === 'fresh' && !s.account.user ? 'Signing in with a new name.' : own && s.account?.user ? `Signing in as ${isolate(s.account.user)}.` : 'Signing in.', saved], [out, account])
   }
   if (s.state === 'ready') {
-    const as = own && s.account?.user ? `Signed in as ${isolate(s.account.user)}${s.account.kind === 'fresh' ? ', a new name since the bridge started' : ''}.` : 'Signed in.'
+    const as = made ? (own && s.account.user ? `Connected as ${isolate(s.account.user)}, a name Mote made.` : 'Connected.')
+      : own && s.account?.user ? `Signed in as ${isolate(s.account.user)}${s.account.kind === 'fresh' ? ', a new name since the bridge started' : ''}.` : 'Signed in.'
     return row(lost ? 'missing' : 'works', [login ? as : T.noAccount, shared, saved], [lost && own && act('looked', T.looked), out, share, account])
   }
   if (s.state === 'refused') {
-    const mayTry = (s.account || !login) && s.why !== 'too-many-names'
-    return row('missing', [refusedWords(n, { own, left }), own === false && !s.account && T.elsewhere, saved], [mayTry && act('again', T.again), sheet && { ...sheet, label: T.other }, out, account])
+    const mayTry = (s.account || !login) && !['too-many-names', 'denied'].includes(s.why)
+    // denied: a name the bridge made was turned away for itself, and no other one follows
+    const words = s.why === 'denied' ? T.refusesUs(n.name) : refusedWords(n, { own, left })
+    return row('missing', [words, own === false && !s.account && T.elsewhere, saved], [mayTry && act('again', T.again), sheet && { ...sheet, label: def ? T.ownAccount : T.other }, out, account])
   }
   return row('missing', T.unread)
 }
@@ -247,11 +278,14 @@ const SEEN = ['persons', 'operatorSees', 'othersSee', 'searchesSeen', 'sharersFi
  */
 export function signInModel (n) {
   const f = n.facts
-  const said = saidAt('signin', f)
+  const quiet = n.plugins?.length === 0
+  const said = saidAt('signin', f, { quiet }).filter(s => !(quiet && s.id === 'searchesSeen'))
   const pick = ids => said.filter(s => ids.includes(s.id)).map(s => s.text)
   const lead = pick(['rules', 'more'])
   if (f.account === 'none') return { title: n.name, kinds: [], lead: [...lead, ...pick(SEEN)], near: pick(['addressSeen', 'wayReads']), nothing: T.nothingShared, more: null, press: T.turnOn }
-  const kinds = kindsOf(f)
+  const kinds = kindsOf(f, n)
+  // where Mote makes the name, only the owner's own account is typed, and nothing is shared until a tick says so
+  const def = f.makesName === true
   const gives = f.can.includes('share')
   const fresh = saidAt('fresh', f).map(s => s.text)
   const notes = {
@@ -260,7 +294,7 @@ export function signInModel (n) {
     own: [pick(['password']), [...pick(['nameSeen']), T.keeps]]
   }
   const typed = saidAt('typed', f).map(s => s.text).join(' ')
-  const near = [f.seen.others.includes('address') && 'others there see your address', f.clearData && 'whoever carries your connection can read your searches'].filter(Boolean).join(', and ')
+  const near = [f.seen.others.includes('address') && 'others there see your address', f.clearData && `whoever carries your connection can read ${quiet ? 'and change what passes' : 'your searches'}`].filter(Boolean).join(', and ')
   return {
     title: n.name,
     kinds: kinds.map(id => ({ id, label: T.ways[id][0], text: T.ways[id][1] || typed, notes: notes[id][0], more: notes[id][1] })),
@@ -268,16 +302,18 @@ export function signInModel (n) {
     near: [near && near[0].toUpperCase() + near.slice(1) + '.', ...(n.now?.via === 'proxy' ? saidAt('ownproxy', f).map(s => s.text) : [])].filter(Boolean),
     nothing: gives ? null : T.nothingShared,
     // on when nothing was chosen before; else as the owner left it
-    share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : true, lines: [...pick(['shareNow']), T.shareWhat], right: T.shareRight, more: { label: T.shareMore, lines: [T.shareLater, T.shareUntold, T.shareNever, T.shareApart] } } : null,
+    share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : !def, lines: [...pick(['shareNow']), T.shareWhat], right: T.shareRight, more: { label: T.shareMore, lines: [T.shareLater, T.shareUntold, T.shareNever, T.shareApart] } } : null,
     more: { label: T.more, lines: pick(['addressSeen', 'wayReads', ...SEEN]) },
     press: gives ? T.signInShare : T.signIn,
     pressNot: T.signInNot
   }
 }
 /** The kinds of account this network can have, the one Mote proposes first. */
-export const kindsOf = f => f.account !== 'user-pass' ? [] : [f.firstSignInMakesAccount && 'kept', f.firstSignInMakesAccount && f.newEachStart && f.nameForm && 'fresh', 'own'].filter(Boolean)
+export const forgot = n => !!n.now && !n.now.account && n.now.state === 'signed-out'
+/** n: with the state, where Mote makes the name: then only the owner's own account is typed, but after "forget". */
+export const kindsOf = (f, n) => f.account !== 'user-pass' ? [] : f.makesName && !(n && forgot(n)) ? ['own'] : [f.firstSignInMakesAccount && 'kept', f.firstSignInMakesAccount && f.newEachStart && f.nameForm && 'fresh', 'own'].filter(Boolean)
 /** The kind a sign-in opens with: the one in use, else the one Mote proposes. */
-export const firstKind = n => { const all = kindsOf(n.facts); const k = n.now?.account?.kind; return all.includes(k) ? k : all[0] }
+export const firstKind = n => { const all = kindsOf(n.facts, n); const k = n.now?.account?.kind; return all.includes(k) ? k : all[0] }
 
 const ASCII = { ascii: /^[\x20-\x7e]+$/, word: /^[A-Za-z0-9_.-]+$/ }
 function nameOk (user, form) {
@@ -304,7 +340,8 @@ export function olderOf (n, sent) {
 }
 /** What the sign-in begins with: the account before a called-off one, else the name that waits (its password is still there), else nothing typed. */
 export function beginWith (n, older = null) {
-  const a = n.now?.account; const kinds = kindsOf(n.facts)
+  const a = n.now?.account; const kinds = kindsOf(n.facts, n)
+  if (n.facts.makesName && !forgot(n)) return { kind: kinds[0], user: older?.kind === 'own' ? older.user : '' }
   if (older && kinds.includes(older.kind)) return { kind: older.kind, user: older.kind === 'fresh' ? '' : older.user }
   return { kind: firstKind(n), user: a?.waits && a.kind === 'kept' && firstKind(n) === 'kept' ? a.user : '' }
 }
@@ -373,6 +410,9 @@ export function forgetModel (n, all = false) {
     done: T.forgot
   }
 }
+
+/** The network whose one notice about sharing is due: its first song is here and nobody was asked. -> the network, or undefined */
+export const firstDue = nets => nets.find(n => n.facts?.makesName && n.now?.first && n.now.on && !n.now.shares && n.now.account?.kind !== 'own' && n.facts.can.includes('share'))
 
 /* ---- the mark in the header ---- */
 

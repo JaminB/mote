@@ -27,10 +27,12 @@ describe('what the bridge says', () => {
     expect(readNets({ networks: [{ id: 'example', on: false, state: 'new-word', why: '<b>', since: -1, account: { kind: 'other', user: 4 }, share: { on: true } }] })[0])
       .toMatchObject({ state: 'unavailable', why: null, since: null, account: { kind: null, user: null }, saved: true, shares: false })
   })
-  it('a network appears only with a plugin that is on, whatever the bridge has', () => {
+  it('a network appears with a plugin that is on, or with what the bridge keeps of it', () => {
     const states = readNets({ networks: [{ id: 'example', on: true, state: 'ready' }, { id: 'shelf', on: true, state: 'ready' }] })
-    expect(netsOf([], { drivers: [EXAMPLE, SHELF], states })).toEqual([])
-    expect(netsOf([plugin('a', NAMES, false)], { drivers: [EXAMPLE], states })).toEqual([])
+    expect(netsOf([], { drivers: [EXAMPLE, SHELF], states })).toMatchObject([{ id: 'example', plugins: [] }, { id: 'shelf', plugins: [] }]) // on there
+    const off = readNets({ networks: [{ id: 'example', on: false, state: 'off', account: null }] })
+    expect(netsOf([], { drivers: [EXAMPLE], states: off })).toEqual([])
+    expect(netsOf([plugin('a', NAMES, false)], { drivers: [EXAMPLE], states: off })).toEqual([])
     expect(netsOf([plugin('a', NAMES)], { drivers: [EXAMPLE], states })).toMatchObject([{ id: 'example', name: 'Example', said: false, now: { state: 'ready' } }])
     expect(netsOf([plugin('a', NAMES)])).toMatchObject([{ name: 'A name', said: true, facts: null, now: null }])
   })

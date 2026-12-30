@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, partingOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, FACT_LIMITS, NETWORK_TEXT, PARTING_TEXT } from '../js/networks.js'
+import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, toAllow, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, FACT_LIMITS, NETWORK_TEXT } from '../js/networks.js'
 import { consentModel, rowModel } from '../js/plugin-page.js'
 import { grantDiff, grantOf } from '../js/plugin-manifest.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
@@ -46,7 +46,7 @@ describe('the bridge\'s facts', () => {
   })
   it('reads what is on', () => {
     expect(statesOf({ networks: [{ id: 'example', on: true, state: 'ready', account: { user: 'x' }, share: { on: true } }, { id: 'shelf', on: false, state: 'odd', account: null, share: { on: true } }, { id: 'NO', on: true }, { id: 'example' }, 3] })).toEqual([
-      { id: 'example', on: true, state: 'ready', account: true, shares: true }, { id: 'shelf', on: false, state: 'unavailable', account: false, shares: false }])
+      { id: 'example', on: true, state: 'ready', account: true, shares: true, search: false }, { id: 'shelf', on: false, state: 'unavailable', account: false, shares: false, search: false }])
     for (const v of [null, {}, { networks: 1 }]) expect(statesOf(v)).toBe(null)
     // no export, backup or plugin can get the name from here
     const told = statesOf({ networks: [{ id: 'example', on: true, state: 'ready', account: { kind: 'own', user: 'example-name', accepted: true } }] })
@@ -64,7 +64,7 @@ describe('the sentences', () => {
       operatorSees: { seen: { ...EXAMPLE.seen, operator: [] } }, othersSee: { seen: { ...EXAMPLE.seen, others: ['name', 'address', 'searches'] } }, shareNow: { can: [], shares: [] }, unused: { unusedNameDays: null }, wayReads: { clearData: false }, elsewhere: { onePlace: false }, looked: { listSeen: false }, offered: { checks: true }, foundProxy: { clearLogin: false }, proxyReads: { clearLogin: false }
     }
     for (const [id, not] of Object.entries(flip)) { expect(at(EXAMPLE, id), id).toBe(true); expect(at({ ...EXAMPLE, ...not }, id), id).toBe(false) }
-    const reverse = { checked: { checks: true }, madeUp: { madeUpNames: 'against' }, shareOpen: { account: 'none' }, more: { more: true } }
+    const reverse = { checked: { checks: true }, madeUp: { madeUpNames: 'against' }, shareOpen: { account: 'none' }, more: { more: true }, made: { makesName: true } }
     for (const [id, yes] of Object.entries(reverse)) { expect(at(EXAMPLE, id), id).toBe(false); expect(at({ ...EXAMPLE, ...yes }, id), id).toBe(true) }
     expect(Object.keys({ ...flip, ...reverse, budget: 1 }).sort()).toEqual(SENTENCES.map(s => s.id).sort()) // none without a case here
   })
@@ -167,13 +167,23 @@ describe('the install dialog', () => {
 describe('which networks appear', () => {
   const states = statesOf({ networks: [{ id: 'example', on: true, state: 'ready', account: {}, share: { on: true } }, { id: 'shelf', on: true, state: 'ready', account: null }] })
   const drivers = [EXAMPLE, { ...SHELF, name: 'Shelf Net' }]
-  it('none without a plugin, whatever the bridge has, but what shares is never hidden', () => {
+  it('without a plugin: what the bridge has a login for, has on or shares with, and nothing else', () => {
     expect(appearing([], { drivers })).toEqual([])
-    expect(appearing([], { drivers, states })).toMatchObject([{ id: 'example', name: 'Example', only: 'share', plugins: [], state: 'ready' }])
-    expect(appearing([], { states })).toMatchObject([{ name: 'example', facts: null }])
+    expect(appearing([], { drivers, states })).toMatchObject([{ id: 'example', name: 'Example', plugins: [], state: 'ready' }, { id: 'shelf', plugins: [] }])
+    const off = statesOf({ networks: [{ id: 'example', on: false, state: 'off', account: {} }, { id: 'shelf', on: false, state: 'off', account: null }] })
+    expect(appearing([], { drivers, states: off }).map(n => n.id)).toEqual(['example']) // signed in once: it stays in reach
+    expect(appearing([], { states: off })).toEqual([]) // nothing to make a row of without the bridge's facts
+    expect(appearing([], { states })).toMatchObject([{ name: 'example', facts: null }]) // but what shares is never hidden
+  })
+  it('the networks a last plugin takes with it, and those to tell the bridge of', () => {
+    const both = [P('a', [N('example'), N('shelf')]), P('b', [N('example')])]
+    expect(lastOf('a', both)).toEqual([{ id: 'shelf', name: 'Shelf' }]); expect(lastOf('b', both)).toEqual([]); expect(lastOf('gone', both)).toEqual([])
+    expect(lastOf('a', [both[0]], [N('shelf')]).map(n => n.id)).toEqual(['example']) // an update that keeps one
+    const net = (id, o = {}) => ({ id, plugins: ['a'], facts: { can: ['search'] }, now: { search: false }, ...o })
+    expect(toAllow([net('a1'), net('b1', { plugins: [] }), net('c1', { now: { search: true } }), net('d1', { now: null }), net('e1', { facts: { can: ['browse'] } }), net('f1', { facts: null }), net('g1', { now: {} })])).toEqual(['a1', 'g1'])
   })
   it('one, two for one network, two networks', () => {
-    expect(appearing([P('b', [N('shelf')])], { drivers, states: states.slice(1) })).toMatchObject([{ id: 'shelf', name: 'Shelf Net', plugins: ['b'], state: 'ready', only: null }])
+    expect(appearing([P('b', [N('shelf')])], { drivers, states: states.slice(1) })).toMatchObject([{ id: 'shelf', name: 'Shelf Net', plugins: ['b'], state: 'ready' }])
     const two = [P('b', [N('example', ['search'], { name: 'B says' })]), P('a', [N('example', ['fetch'], { name: 'A says' }), N('shelf')])]
     expect(appearing(two)).toMatchObject([{ id: 'example', name: 'A says', plugins: ['a', 'b'], state: 'unavailable' }, { id: 'shelf', plugins: ['a'] }])
     expect(appearing(two, { drivers, states })[0].name).toBe('Example')
@@ -197,45 +207,16 @@ describe('which networks appear', () => {
     expect(await namedElsewhere(['example'], { list, here: ['a', 'b', 'torn'], read: async id => id === 'old' ? null : read(id) })).toEqual({ named: new Set(), unread: 1, failed: 0 })
     read.mockClear(); await namedElsewhere([], { list, here: [], read }); expect(read).not.toHaveBeenCalled()
   })
-  it('S7: turns nothing off while a package there did not come or cannot be read', async () => {
+  it('S7: tells the bridge nothing while a package there did not come or cannot be read', async () => {
     const off = vi.fn(async id => { if (id === 'gone') throw Object.assign(new Error(), { status: 404 }); if (id === 'busy') throw new Error('x') }); const same = async () => true
     const at = (o = {}) => ({ named: new Set(['shelf']), unread: 0, failed: 0, ...o }); const ids = ['example', 'shelf', 'gone', 'busy']
-    expect(await endLeft(ids, at({ failed: 1 }), { off, same })).toEqual({ still: ['example', 'gone', 'busy'], unsure: [] })
-    expect(await endLeft(ids, at({ unread: 1 }), { off, same })).toEqual({ still: ['example', 'gone', 'busy'], unsure: ['example', 'gone', 'busy'] }); expect(off).not.toHaveBeenCalled()
-    expect(await endLeft(ids, at(), { off, same })).toEqual({ still: ['busy'], unsure: [] }); expect(off.mock.calls.flat()).toEqual(['example', 'gone', 'busy'])
+    expect(await endLeft(ids, at({ failed: 1 }), { off, same })).toEqual({ still: ['example', 'gone', 'busy'] })
+    expect(await endLeft(ids, at({ unread: 1 }), { off, same })).toEqual({ still: ['example', 'gone', 'busy'] }); expect(off).not.toHaveBeenCalled()
+    expect(await endLeft(ids, at(), { off, same })).toEqual({ still: ['busy'] }); expect(off.mock.calls.flat()).toEqual(['example', 'gone', 'busy'])
     expect(await endLeft(ids, at(), { off, same: async () => false })).toBe(null)
   })
   it('one that is off or being removed declares nothing', () => {
     expect(appearing([P('a', [N('example')], { rec: { enabled: false } }), P('b', [N('example')], { state: 'removing' }), P('c', [])])).toEqual([])
-  })
-  it('the last plugin of a network, and what its going says and does', () => {
-    const both = [P('a', [N('example'), N('shelf')]), P('b', [N('example')])]
-    expect(lastOf('a', both)).toEqual([{ id: 'shelf', name: 'Shelf' }]); expect(lastOf('b', both)).toEqual([]); expect(lastOf('gone', both)).toEqual([])
-    expect(lastOf('a', [both[0]]).map(n => n.id)).toEqual(['example', 'shelf'])
-    const p = partingOf(lastOf('a', [both[0]]), { drivers, states })
-    expect(p).toEqual({ names: { example: 'Example', shelf: 'Shelf Net' }, ids: ['example', 'shelf'], unread: [], forget: { label: 'also forget the account on this computer', ids: ['example'] }, lines: [
-      'This is the last plugin for Example in this browser. Mote signs out there, for your other browsers too, and stops sharing with it. What has arrived stays in your library.',
-      'This is the last plugin for Shelf Net in this browser. Mote turns it off, for your other browsers too. What has arrived stays in your library.'] })
-    const off = [{ id: 'example', on: false, state: 'off', account: true, shares: false }, { id: 'shelf', on: false, account: true }]
-    expect(partingOf(lastOf('a', [both[0]]), { states: off })).toMatchObject({ ids: ['example', 'shelf'], forget: { label: 'also forget the accounts on this computer' }, lines: ['This is the last plugin for “Example” in this browser. What has arrived stays in your library.', expect.any(String)] })
-    expect(partingOf([{ id: 'other', name: 'O' }], { states })).toEqual({ lines: [], names: {}, ids: [], unread: [], forget: null })
-    // a row another tab changed is left out by app.js, which reads the stored records
-    expect(lastOf('a', [both[0], P('b', [N('example')], { rec: { enabled: false } })]).map(n => n.id)).toEqual(['example', 'shelf'])
-  })
-  it('an update that drops one: what the new version still names, or another plugin does, stays', () => {
-    const [a, b] = [P('a', [N('example'), N('shelf')]), P('b', [N('example')])]
-    expect(lastOf('a', [a], [N('shelf')]).map(n => n.id)).toEqual(['example']); expect(lastOf('a', [a, b], [])).toEqual([{ id: 'shelf', name: 'Shelf' }]); expect(lastOf('a', [a], a.rec.manifest.networks)).toEqual([])
-    const p = partingOf(lastOf('a', [a], [N('shelf')]), { drivers, states }, true)
-    expect(p.lines).toEqual(['This version no longer uses Example, and no other plugin that is on in this browser does. Mote signs out there, for your other browsers too, and stops sharing with it. What has arrived stays in your library.'])
-    expect(p).toMatchObject({ ids: ['example'], forget: { ids: ['example'] } })
-  })
-  it('says what the bridge did not do, and whether it is done later', () => {
-    expect(PARTING_TEXT.silent(['“X”'], true)).toBe('The bridge is not answering, so “X” stays on there, with what it shares, if it is on now. Mote turns it off when this bridge answers this browser again, for your other browsers too, unless a plugin that is on here, or one on the bridge’s disk that this browser does not have, names it by then.')
-    expect(PARTING_TEXT.silent(['“X”', '“Y”'], false)).toBe('The bridge is not answering, so “X” and “Y” stay on there, with what they share, if they are on now. Mote does not turn them off later.')
-    expect(PARTING_TEXT.notOff(['X'], 'busy', true)).toMatch('The bridge did not turn X off (busy), so it may still be on there and share. Mote turns it off when')
-    expect(PARTING_TEXT.notOff(['X', 'Y'], 'busy', false)).toBe('The bridge did not turn X and Y off (busy), so they may still be on there and share. Mote does not turn them off later.')
-    expect(PARTING_TEXT.isOff(['X', 'Y'])).toBe('X and Y are already off.')
-    expect(PARTING_TEXT.notForgotten(['X'], 'busy')).toBe('The bridge did not forget the account for X (busy), so it stays on that computer.')
   })
   it('notes what was left on per bridge, each once, and forgets the bridge when nothing is left', () => {
     const one = leftWith(null, 'b1', ['example', 'example']); expect(one).toEqual({ b1: ['example'] })
@@ -246,57 +227,3 @@ describe('which networks appear', () => {
   })
 })
 
-describe('a network\'s last plugin leaving, with a bridge', () => {
-  const last = [{ id: 'example', name: 'Example' }, { id: 'shelf', name: 'Shelf' }]
-  const facts = { bridge: 'ok', speaks: ['example', 'shelf'], drivers: [EXAMPLE, SHELF] }
-  const net = (id, more = {}) => ({ id, on: true, state: 'ready', account: null, ...more })
-  const answer = { networks: [net('example', { account: { user: 'x' } }), net('shelf')] }
-  const busy = Object.assign(new Error('busy'), { status: 503 })
-  const world = (over = {}) => ({ facts, get: vi.fn(async () => answer), off: vi.fn(async () => {}), forget: vi.fn(async () => {}), still: async ids => ids, leave: vi.fn(async () => {}), why: e => e.message, ...over })
-  const asked = f => f.mock.calls.map(c => c[0])
-  it('turns each off, forgets the account only when asked to, and has nothing left to say', async () => {
-    const w = world(); const p = await parting(last, w)
-    expect(p).toMatchObject({ anyway: false, forget: { ids: ['example'] } }); expect(p.lines).toHaveLength(2)
-    expect(w.off).not.toHaveBeenCalled()
-    expect(await p.end(false)).toBe(null); expect(asked(w.off)).toEqual(['example', 'shelf']); expect(w.forget).not.toHaveBeenCalled()
-    await p.end(true); expect(asked(w.forget)).toEqual(['example']); expect(w.leave).not.toHaveBeenCalled()
-  })
-  it('nothing to do: no such network, or a bridge that names none, which is asked nothing', async () => {
-    const w = world({ facts: { bridge: 'ok', speaks: [], drivers: [] } })
-    expect(await parting(last, w)).toBe(null); expect(await parting([], world())).toBe(null); expect(w.get).not.toHaveBeenCalled()
-  })
-  it.each([
-    ['an entry it cannot read', { networks: [net('example', { on: 'yes' }), net('shelf')] }, ['example']],
-    ['no entry', { networks: [net('shelf')] }, ['example']],
-    ['no answer it can read', { networks: 'many' }, ['example', 'shelf']]
-  ])('M2: %s is said, the plugin can still go, and the bridge is asked to turn it off', async (_, a, unread) => {
-    const w = world({ get: async () => a }); const p = await parting(last, w)
-    expect(p.anyway).toBe(true)
-    expect(p.lines.filter(t => t.includes('This page could not read the bridge’s answer about it, so it may still be on there.'))).toHaveLength(unread.length)
-    expect(await p.end(false)).toBe(null); expect(asked(w.off)).toEqual(['example', 'shelf'])
-  })
-  it('a bridge that is not answering never holds the plugin: said, and noted for later', async () => {
-    for (const over of [{ facts: { bridge: 'silent', speaks: [] } }, { facts: { bridge: 'none', speaks: [] } }, { get: async () => { throw busy } }]) {
-      const w = world(over); const p = await parting(last, w)
-      expect(p).toMatchObject({ anyway: true, forget: null, lines: [PARTING_TEXT.silent(['“Example”', '“Shelf”'], true)] })
-      expect(await p.end(false)).toBe(null); expect(w.off).not.toHaveBeenCalled(); expect(asked(w.leave)).toEqual([['example', 'shelf']])
-    }
-    const p = await parting(last, world({ facts: { bridge: 'none', speaks: [] }, leave: null }))
-    expect(p.lines[0]).toMatch('does not turn them off later'); expect(await p.end(false)).toBe(null)
-  })
-  it('half way: says what is off already and what is not, and notes that only when the owner goes on', async () => {
-    const w = world({ off: async id => { if (id === 'shelf') throw busy }, forget: async () => { throw busy } })
-    const not = await (await parting(last, w)).end(true)
-    expect(not.lines).toEqual([PARTING_TEXT.notOff(['Shelf'], 'busy', true), 'Example is already off.', PARTING_TEXT.notForgotten(['Example'], 'busy')])
-    expect(w.leave).not.toHaveBeenCalled(); await not.leave(); expect(asked(w.leave)).toEqual([['shelf']])
-    // the account alone: nothing is left on, so nothing is noted
-    const v = world({ forget: async () => { throw busy } }); const only = await (await parting(last, v)).end(true)
-    expect(only.lines).toEqual(['Example and Shelf are already off.', PARTING_TEXT.notForgotten(['Example'], 'busy')]); await only.leave(); expect(v.leave).not.toHaveBeenCalled()
-    expect(await (await parting(last, world({ off: async () => { throw Object.assign(new Error(), { status: 404 }) } }))).end(false)).toBe(null)
-  })
-  it('at the press: one turned on since goes off too, one that another plugin names by now stays', async () => {
-    const w = world({ get: async () => ({ networks: [net('example', { on: false, account: { user: 'x' } }), net('shelf')] }), still: async ids => ids.filter(x => x !== 'shelf') })
-    await (await parting(last, w)).end(true); expect(asked(w.off)).toEqual(['example']); expect(asked(w.forget)).toEqual(['example'])
-    const v = world({ still: async () => [] }); await (await parting(last, v)).end(true); expect(v.off).not.toHaveBeenCalled(); expect(v.forget).not.toHaveBeenCalled()
-  })
-})

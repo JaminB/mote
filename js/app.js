@@ -4,7 +4,7 @@ import { parseMagnet, trackersTold, copyOf, decodeShare, decodeLink, makeShareUr
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
-import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
+import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf, ONLY_SHARERS } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved, isolate } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
@@ -41,10 +41,11 @@ import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, 
 import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peersicon.js'
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
 import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, backTries, sharers, headOf, placesOf, shareError, whyLine, tookOf, vouchOf, vouchCalls } from './sharing.js'
-import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
-import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
+import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, firstDue, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
+import { driversOf, statesOf, lastOf, toAllow, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
-import { createNetSearch, FIND_TEXT } from './netsearch.js'
+import { markDraw, marking, factsNamed, hashesOf, markNode } from './marks.js'
+import { createNetSearch, FIND_TEXT, begunOnMusic, sentFromMusic } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
 import { createPluginProxy, PROXY_TEXT } from './plugin-proxy.js'
 import { whenReady, createConnector, reopenWhy, letGo as mayLetGo } from './handles.js'
@@ -115,7 +116,7 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys } from './plugin-manifest.js'
+import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNameProblems, settingsToTake, keysMissing, updatePlan, sameKeeper, secretKeys, NETWORKS_OFFERED } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
@@ -583,7 +584,7 @@ function drawNow () {
 }
 
 function nowPanel () {
-  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked), netName: id => FIND.label(id) })
+  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf, closed: gateClosed(), asked: hh => forWhom(cacheTorrent(hh)?.asked), netName: id => marks().on ? '' : FIND.label(id), netRefused })
   const btn = (act, label, extra = '') => {
     const busy = DL.busy.has(act)
     return h('button', { class: 'btn sm sec ' + extra, type: 'button', data: { act }, disabled: busy || null, onclick: () => runAct(act) }, label)
@@ -595,15 +596,26 @@ function nowPanel () {
   return [head, m.note && h('p', { class: 'small', role: 'status' }, m.note),
     h('div', { class: 'nowlist' }, ...m.groups.map(g => h('div', { class: 'nowgroup' },
       h('div', { class: 'nowrow' }, h('span', { class: 'nowname' }, g.name), g.action ? btn(g.action, g.label) : h('span', {})),
-      h('p', { class: 'nowline small' }, g.line),
+      h('p', { class: 'nowline small' }, nowSrc(g), g.line),
       ...g.files.map(f => h('div', { class: 'nowfile' },
         h('div', { class: 'nowrow' }, h('span', { class: 'nowname' }, f.name), f.action ? btn(f.action, f.label) : h('span', {})),
         h('p', { class: 'nowline small' }, [f.why, f.text].filter(Boolean).join(' · ')),
+        f.only && h('p', { class: 'nowline small' }, ONLY_SHARERS.text, ' ', h('a', { class: 'link', href: href.list('music', { f: 'share' }) }, ONLY_SHARERS.link)),
         h('div', { class: 'meter nowmeter', role: 'presentation' }, h('i', { style: { width: (f.fraction * 100).toFixed(1) + '%' } })))),
       g.more && h('p', { class: 'small' }, g.more)))),
     m.more && h('p', { class: 'small' }, m.more), gateLine()].filter(Boolean)
 }
 
+// where a group of "fetching now" came from, before its line: the bridge's own word on the network, else what the library knows
+function nowSrc (g) {
+  const s = g.net ? marks().net(g.net) : null
+  return s ? [markNode(h, svgNode, s), ' · '] : !g.net && srcOf([g.hash]) ? [srcOf([g.hash]), ' · '] : null
+}
+/** For a refused row of a network of persons where Mote makes the name (downloads.js). */
+function netRefused (id) {
+  const n = netList().find(x => x.id === id)
+  return n?.facts?.makesName && n.facts.sources === 'persons' ? { sharers: n.facts.sharersFirst && !n.now?.shares } : null
+}
 function runAct (act) {
   if (act === 'stop||') return holdAction('stop')
   if (act === 'resumeall||') return holdAction('resumeall')
@@ -1946,6 +1958,31 @@ function paintHealth (el) {
 // Four rising bars, 15 x 13: 3 px wide, 1 px apart, 1 px radius; lit ones take the mark's colour, the rest --line
 // (a poor band's unlit ones a faint wash of its colour; style.css .hm)
 const SVG_NS = 'http://www.w3.org/2000/svg'
+
+/* ---- where an item came from (marks.js decides and draws) ---- */
+// draw: what the first that asks in a turn works out, for all of that draw; rows: the search on screen has finds from a network
+const MARKS = { draw: null, rows: false, named: '[]' }
+function marks () {
+  if (MARKS.draw) return MARKS.draw
+  const screen = MARKS.rows && pageRoute().view === 'search'
+  const on = NETWORKS_OFFERED && marking({ entries: lib.all(), fetched: [...(DL.snap?.items || []), ...(C.state?.torrents || [])], screen, netOf })
+  MARKS.draw = markDraw({ on, netOf, facts: factsNamed(netList()) })
+  queueMicrotask(() => { MARKS.draw = null })
+  return MARKS.draw
+}
+function svgNode (tag, attrs, kids = []) {
+  const el = document.createElementNS(SVG_NS, tag)
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
+  el.append(...kids)
+  return el
+}
+/** The marks of these torrents' items, or null: then nothing is added to the page. alone: the picture without its name. */
+function srcOf (hashes, alone = false) {
+  const list = marks().of(hashes)
+  return list.length ? list.map(m => markNode(h, svgNode, m, { alone })) : null
+}
+const srcCell = hashes => { const s = srcOf(hashes); return s && h('span', { class: 'srccol' }, s) } // at the end of a row
+const srcLine = hashes => { const s = srcOf(hashes); return s && h('p', { class: 'small srcline' }, s) } // on an item's page
 function healthBars (lit, dash = false) {
   const svg = document.createElementNS(SVG_NS, 'svg')
   for (const [k, v] of Object.entries({ viewBox: '0 0 15 13', width: 15, height: 13, 'aria-hidden': 'true', focusable: 'false', class: 'hb' })) svg.setAttribute(k, v)
@@ -2922,6 +2959,7 @@ function drawGate () {
   } else if (!was !== !now && !typing()) showBridge({ quiet: true })
 }
 engine.onGate(drawGate)
+engine.onGate(() => FIND.poke()) // words that waited for the choice of how torrents connect
 // The bridge was heard to hold torrents while this browser had some of its own: they were ended, and what played from them ends too.
 engine.whenEnded(hashes => {
   const mine = x => !!x && hashes.includes(x.hash)
@@ -3661,7 +3699,7 @@ function dartOf ({ th, own, seed, title, year, kind }) {
   return h('div', { class: sq ? 'dart sq' : 'dart', ...art }, made && made.kids)
 }
 // caption: the line under the tile, when it is not the title (a linked library's torrent name)
-function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, here = !!disk, ph, badge, said, hh, need, corner = null }) {
+function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, here = !!disk, ph, badge, said, hh, need, src = null, corner = null }) {
   // stream health at the right end of the line under it: never for what is on disk (it keeps the disk mark; a show or
   // an album shows none, here says its first part is on disk all the same)
   const mark = hh && healthMark(hh, { need, onDisk: here })
@@ -3679,11 +3717,11 @@ function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
         progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
       h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, caption, said && h('span', { class: 'sr' }, ', ' + said), unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
-      tileLine(sub, mark)))
+      tileLine(sub, mark, src && srcOf(src, true))))
   return corner ? withCorner(el, { k: k || link, name: title, ...corner }) : el
 }
 // the line under a tile; with a stream-health glyph at its right end (its slot is kept while it is checked)
-const tileLine = (sub, mark) => mark ? h('div', { class: 's hs' }, h('span', { class: 'st' }, sub), mark) : sub && h('div', { class: 's' }, sub)
+const tileLine = (sub, mark, from) => mark || from ? h('div', { class: 's hs' }, h('span', { class: 'st' }, sub), from, mark) : sub && h('div', { class: 's' }, sub)
 const firstPart = item => item.versions?.[0]?.parts?.[0]
 const hashOf = item => item.refs?.[0]?.h || firstPart(item)?.h
 const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.i) : null }
@@ -3691,11 +3729,11 @@ const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.
 const allHere = item => { const hh = hashOf(item); const rs = (item.refs || []).filter(r => r.h === hh); return rs.length > 0 && rs.every(r => !!refMark(r.h, r.i)) }
 // what one version of a film or a book needs to play (stream health), from its size and running time
 const versionNeed = v => v ? needFor({ kind: 'video', size: v.size, dur: v.dur }) : 0
-const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv), hh: markHash(mv), need: versionNeed(mv.versions?.[0]), corner: itemCorner(mv, 'movie', { rs: mv.versions?.[0]?.parts, version: versionWord(mv.versions?.[0]) }) })
-const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s), hh: hashOf(s), here: allHere(s), corner: itemCorner(s, 'show', { noun: 'episode' }) })
-const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al), hh: hashOf(al), here: allHere(al), corner: itemCorner(al, 'album', { noun: 'track' }) })
-const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
-const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b), hh: hashOf(b), corner: itemCorner(b, 'book', { rs: b.versions?.[0]?.parts }) })
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), src: hashesOf(mv), ph: hashOf(mv), hh: markHash(mv), need: versionNeed(mv.versions?.[0]), corner: itemCorner(mv, 'movie', { rs: mv.versions?.[0]?.parts, version: versionWord(mv.versions?.[0]) }) })
+const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, src: hashesOf(s), ph: hashOf(s), hh: hashOf(s), here: allHere(s), corner: itemCorner(s, 'show', { noun: 'episode' }) })
+const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, src: hashesOf(al), ph: hashOf(al), hh: hashOf(al), here: allHere(al), corner: itemCorner(al, 'album', { noun: 'track' }) })
+const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true, src: a.albums.flatMap(hashesOf) })
+const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), src: hashesOf(b), ph: hashOf(b), hh: hashOf(b), corner: itemCorner(b, 'book', { rs: b.versions?.[0]?.parts }) })
 
 /* ---- home ---- */
 
@@ -3759,6 +3797,7 @@ function deckTile (x, { sq = false } = {}) {
     shape,
     progress: book ? x.next ? null : x.done : x.d > 0 && !x.next ? x.t / x.d : null,
     disk: refMark(x.ref.h, x.ref.i),
+    src: [x.ref.h],
     corner
   })
 }
@@ -3769,6 +3808,7 @@ function deckTile (x, { sq = false } = {}) {
 // each keystroke is not a history entry); Enter on a magnet link or info-hash opens it instead.
 const qInput = $('#q')
 let searchTimer = null
+let musicSearch = false // the search on screen was begun on the music page
 // Only what is typed here may go out in a network's search: neither an address nor a remote's text (its event is the page's own).
 const TYPED = createTyped()
 qInput.addEventListener('input', ev => {
@@ -3784,6 +3824,7 @@ qInput.addEventListener('input', ev => {
   searchTimer = setTimeout(() => {
     const v = qInput.value
     const target = href.search(v.trim() ? v : '')
+    musicSearch = begunOnMusic(parseRoute(location.hash).view, musicSearch)
     if (parseRoute(location.hash).view === 'search') { putPage(target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
   }, 120)
 })
@@ -3799,7 +3840,11 @@ qInput.addEventListener('keydown', ev => {
       return
     }
     if (ev.isTrusted) TYPED.said(v)
+    const music = sentFromMusic(ev.isTrusted, parseRoute(location.hash).view, musicSearch) // before the search leaves the page
+    musicSearch = begunOnMusic(parseRoute(location.hash).view, musicSearch) // Enter may come before the typing's timer
     searchNow(v)
+    // the music page's search, sent by the owner: a network that makes its name by the first search is asked at once
+    if (music) FIND.want(v)
   } else if (ev.key === 'Escape') {
     ev.preventDefault()
     TYPED.said(null)
@@ -3892,7 +3937,8 @@ function searchFileRow (x) {
       h('a', { class: 'rt', href: link, onclick: rememberOrigin, data: { k: 's:' + e.h.slice(0, 12) + ':' + x.i } }, name),
       h('div', { class: 'rs' }, f && e.n && h('span', {}, e.n), h('span', {}, fmtBytes(f ? f.l : e.size || 0)), !acts(e.h) && h('span', {}, badgeFor({ refs: [{ h: e.h }] })), f && diskChip(e.h, x.i),
         healthMark(e.h, { num: true, onDisk: f ? !!refMark(e.h, x.i) : false })),
-      why(x.why)))
+      why(x.why)),
+    marks().on && h('div', { class: 'ract' }, srcCell([e.h])))
 }
 const why = w => w?.length ? h('div', { class: 'why' }, whyText(w)) : null
 // sort:health: a catalog item by its first torrent, a search's file row by its own
@@ -3932,7 +3978,7 @@ function tile (e) {
         (e.files || word) && h('span', { class: 'badge' }, e.files && KIND_LABEL[k], e.files && word && ' · ', word && h('span', { class: 'disk ' + word }, MARK_LABEL[word]))),
       // Without art the title is already drawn inside the tile; keep this one for screen readers only.
       h('div', { class: e.th ? 't' : 't vh' }, name),
-      tileLine(e.files ? [e.cls?.detail, fmtBytes(e.size)].filter(Boolean).join(' · ') : 'No file list yet', healthMark(e.h, { onDisk: mark === 'kept' || mark === 'cached' }))),
+      tileLine(e.files ? [e.cls?.detail, fmtBytes(e.size)].filter(Boolean).join(' · ') : 'No file list yet', healthMark(e.h, { onDisk: mark === 'kept' || mark === 'cached' }), srcOf([e.h], true))),
     ib('close', 'Remove ' + name, () => removeTorrent(e.h, () => { rerender(); view.focus(); toast('Removed') }), { cls: 'x', tip: 'Remove' })), { k: href.torrent(e.h), name, ...torrentCorner(e) })
 }
 
@@ -3997,6 +4043,7 @@ function diskRow (r) {
         x.fs.localPath ? pathText(x.fs.localPath) : keptPlace(x.fs), ' ',
         h('button', { class: 'link danger', type: 'button', data: { k: 'dk:' + k + ':' + x.i }, 'aria-label': 'Delete kept file ' + x.f.path, onclick: () => deleteKept(r.hash, x.i) }, 'delete file'))))),
     h('div', { class: 'ract' },
+      srcCell([r.hash]),
       r.inLibrary
         ? ib('link', 'Share ' + r.name, () => openShare(r.hash, null), { tip: 'Share link', data: { k: 'ds:' + k } })
         : !r.net && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'da:' + k }, onclick: () => { adopt(r.t); toast('Added to the library') } }, 'add to library'),
@@ -4036,7 +4083,7 @@ function moviesView (c, query) {
   if (st.tab === 'collections') {
     const list = sortItems(c.collections, st.sort === 'year' ? 'title' : st.sort)
     return [heading('collections', list.length), list.length
-      ? h('div', { class: 'grid pt' }, list.map(col => mediaTile({ link: href.collection(col.id), shape: 'poster', title: col.name, sub: plural(col.movies.length, 'movie'), th: col.th, own: col.ownTh, seed: col.id })))
+      ? h('div', { class: 'grid pt' }, list.map(col => mediaTile({ link: href.collection(col.id), shape: 'poster', title: col.name, sub: plural(col.movies.length, 'movie'), th: col.th, own: col.ownTh, seed: col.id, src: col.movies.flatMap(hashesOf) })))
       : empty('No collections.')]
   }
   if (st.tab === 'other') {
@@ -4154,6 +4201,7 @@ function movieView (c, id) {
         h('h1', { class: 'display' }, mv.title),
         mv.edition && h('p', { class: 'edition' }, mv.edition),
         h('p', { class: 'small' }, movieLine(lineItem(mv))),
+        srcLine(hashesOf(mv)),
         healthLine(first.h, { need: versionNeed(v), local: !!refMark(first.h, first.i) }),
         whyNotLine(first.h, v.parts.length === 1 ? first.i : null),
         mediaAbout('movie', mv),
@@ -4207,7 +4255,7 @@ function versionRow (ver, n) {
     h('div', { class: 'ficon video' }, icon('video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'v:' + key(r.h, r.i) } }, label),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: ver.parts })), diskWord(corner.refs(), true),
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: ver.parts })), diskWord(corner.refs(), true), srcOf([r.h]),
         healthMark(r.h, { need: versionNeed(ver), num: true, share: true, onDisk: !!refMark(r.h, r.i) }))),
     h('div', { class: 'ract' }, acts(r.h)
       ? [ib('link', 'Share ' + label, () => openShare(r.h, r.i), { tip: 'Share link' }),
@@ -4283,6 +4331,7 @@ function showView (c, id, season) {
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, s.title),
         h('p', { class: 'small' }, showLine(lineItem(s)) + (own.counts.unwatched && !own.watched ? ` · ${own.counts.unwatched} unwatched` : '')),
+        srcLine(hashesOf(s)),
         mediaAbout('show', s),
         ...showState(own),
         h('div', { class: 'actions' },
@@ -4405,6 +4454,7 @@ function albumView (c, id) {
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, al.title),
         h('p', { class: 'small' }, albumLine(lineItem(al))),
+        srcLine(hashesOf(al)),
         first && healthLine(first.h, { local: !!refMark(first.h, first.i) }),
         first && whyNotLine(first.h),
         mediaAbout('album', al),
@@ -4439,7 +4489,7 @@ function albumVersionRow (v) {
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => playFile(r.h, r.i) }, albumVersionLine(v)),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true), srcOf([r.h])))), corner)
 }
 
 /* ---- playlists (listview.js: what is said and drawn of one; library.js keeps them) ---- */
@@ -4537,7 +4587,7 @@ function playlistView (id) {
 function playlistRow ({ id, name, songs }, r) {
   const { artist, album } = r
   const note = rowNote(r, r.state === 'far' ? badgeFor({ refs: [r] }) : '')
-  const row = h('div', { class: 'row trk pl' + (plays(r) ? '' : ' gone'), data: { ref: key(r.h, r.i), entry: r.id } },
+  const row = h('div', { class: 'row trk pl' + (plays(r) ? '' : ' gone') + (marks().on ? ' marked' : ''), data: { ref: key(r.h, r.i), entry: r.id } },
     h('button', { class: 'ib grip', type: 'button', 'aria-label': 'Move ' + r.title, title: 'Drag to move', data: { k: 'grip:' + r.id }, onkeydown: ev => gripPressed(ev, id, r, row), onpointerdown: ev => dragRow(ev, id, r, row), onblur: gripLeft }, icon('grip')),
     h('span', { class: 'num' }, r.at + 1),
     h('div', { class: 'ficon audio', ...artProps(album?.th, album?.id) }, !album?.th && icon('audio')),
@@ -4549,6 +4599,7 @@ function playlistRow ({ id, name, songs }, r) {
         // data-pad="no", as addButton: bringing a torrent into the library is the owner's own press
         r.state === 'gone' && h('button', { class: 'link', type: 'button', 'aria-label': 'add back the torrent of ' + r.title, data: { k: 'back:' + r.id, pad: 'no' }, onclick: () => addBack(r.h) }, 'add it back'))),
     album ? h('a', { class: 'al', href: href.album(album.artistId, album.id), data: { k: 'al:' + r.id } }, album.title) : h('span', { class: 'al' }),
+    srcCell([r.h]),
     h('time', { class: 'dur' }, r.dur ? fmtTime(r.dur) : ''),
     rowMenuBtn({ title: r.title, ref: { h: r.h, i: r.i } }, {
       kind: 'song',
@@ -4805,6 +4856,7 @@ function bookView (c, id) {
         h('h1', { class: 'display' }, b.title),
         b.series && h('p', { class: 'edition' }, seriesLine(b)),
         h('p', { class: 'small' }, bookLine(b)),
+        srcLine(hashesOf(b)),
         heard && h('p', { class: 'small' }, heard),
         b.versions[0]?.chapters[0] && healthLine(b.versions[0].chapters[0].ref.h, { local: !!refMark(b.versions[0].chapters[0].ref.h, b.versions[0].chapters[0].ref.i) }),
         ...lookupLines('book', b, b.info ? (b.info.from === 'apple' ? 'from Apple Books' : 'from Open Library') : ''),
@@ -4870,7 +4922,7 @@ function recordingRow (v) {
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'r:' + key(r.h, r.i) }, onclick: () => { const { at, t } = resumePlace(v.chapters); playBookAt(v.chapters, at, t) } }, recordingLine(v)),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true), srcOf([r.h])))), corner)
 }
 
 // Music or audiobook, and whose: said once for every file of the album or book. A corrected author goes to
@@ -5044,7 +5096,7 @@ function renderTorrent () {
 
   const head = h('div', { class: 'thead' },
     h('h1', { class: 'display' }, name),
-    h('div', { class: 'sub' }, e.files && h('span', {}, KIND_LABEL[k]), e.cls?.detail && h('span', {}, e.cls.detail), e.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono', title: e.h }, e.h.slice(0, 12))),
+    h('div', { class: 'sub' }, e.files && h('span', {}, KIND_LABEL[k]), e.cls?.detail && h('span', {}, e.cls.detail), e.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono', title: e.h }, e.h.slice(0, 12)), srcOf([e.h || hash])),
     healthLine(e.h, { local: e.files ? defaultRef(e) != null && !!refMark(e.h, defaultRef(e)) : false }),
     whyNotLine(e.h),
     actions)
@@ -9315,8 +9367,17 @@ const FIND = createNetSearch({
   changed: () => drawFinds(),
   take: item => takeNetItem(item),
   play: (hh, i) => { playFile(hh, i) }, // the press was for this
-  say: text => toast(text)
+  say: text => toast(text),
+  // for a network where Mote makes the name at the first search (netsearch.js)
+  own: () => netAt().own,
+  waiting: () => { const why = gateHere()?.why; return why === 'starting' || (why === 'choose' && gateHere().editable) ? why : null },
+  choose: () => openHow(),
+  account: id => NS.states?.find(s => s.id === id)?.account || null,
+  told: { count: () => netTold(), add: () => { try { localStorage.setItem(TOLD_KEY, String(netTold() + 1)) } catch { /* no storage: the line shows again */ } } },
+  address: () => ({ proxy: 'your proxy’s address', vpn: 'your VPN’s address' })[gateHere()?.way] || 'this computer’s address'
 })
+const TOLD_KEY = 'mote.netmade' // how often the line about the made name was up
+const netTold = () => { try { return Number(localStorage.getItem(TOLD_KEY)) || 0 } catch { return 0 } }
 const FINDS = netViews(h, {
   search: () => FIND.search(qInput.value),
   stop: () => FIND.stop(),
@@ -9325,6 +9386,9 @@ const FINDS = netViews(h, {
   // the button he pressed becomes "picked": on to the play of what he chose
   use: (n, k) => { FIND.use(n, k); document.querySelector('#netfind [data-k^="npage:play:"]')?.focus() },
   href: n => href.search(qInput.value.trim(), n),
+  mark: net => markNode(h, svgNode, marks().named(net)), // a find is from a network: marked whatever else is here
+  get about () { return docsHref('bridge', 'on-without-a-sign-in') },
+  off: id => netDo(id, 'off', () => engine.networks.off(id)),
   back: () => history.back(),
   get settings () { return href.mote() }
 })
@@ -9339,7 +9403,12 @@ function fillFinds (el) {
   FIND.at(q)
   const m = FIND.model(q)
   el.hidden = !m
+  const rows = !!m && (!!n || m.albums.length + m.songs.length > 0)
+  const changed = rows !== MARKS.rows
+  Object.assign(MARKS, { rows, draw: changed ? null : MARKS.draw })
   el.replaceChildren(...(!m ? [] : n ? FINDS.page(FIND.page(Number(n), q)) : FINDS.section(m)))
+  // the library's results on the same page are marked, or no longer are
+  if (changed && el.isConnected && !lib.all().some(e => netOf(e.h))) queueMicrotask(() => refreshSection(true))
 }
 // filled again in place; the button that had the focus keeps it, so rows that arrive do not move a remote or the keyboard away
 function drawFinds () {
@@ -9519,7 +9588,7 @@ async function offerPackage (pkg, source, opts = {}) {
     ? await PL.store.kv(m.id, cur.rec.data).stored().then(u => u.names.length ? u : null, () => ({ bytes: null, names: [] }))
     : null
   const nets = m.networks.length ? await netFacts() : {}
-  const ending = cur ? await netParting(m.id, m.networks) : null // networks this version drops
+  const gone = cur ? await netsGoing(m.id, m.networks) : null // networks this version drops
   const at = PL.host.get(m.id)
   if (at?.rec !== cur?.rec || (cur && at.state === 'changed')) return offerPackage(pkg, source, opts) // changed while that was read
   const model = consentModel(m, source, {
@@ -9536,7 +9605,6 @@ async function offerPackage (pkg, source, opts = {}) {
   const hand = model.dataChoice && h('input', { type: 'checkbox', id: 'pin-data', 'aria-describedby': 'pin-data-note', onchange: () => label() })
   // while the data is not handed over, the button itself says what it deletes
   const label = () => { const b = $('#pin-go'); if (b && model.confirmDrop) { b.textContent = hand.checked ? model.confirm : model.confirmDrop; b.classList.toggle('danger', !hand.checked) } }
-  const forget = ending?.forget && h('input', { type: 'checkbox', id: 'pin-account' })
   const go = async () => {
     const take = withSettings && (!choice || choice.checked) ? brings : null
     try {
@@ -9544,8 +9612,7 @@ async function offerPackage (pkg, source, opts = {}) {
       if (cur) await PL.host.update(pkg, { source, granted, settings: take, retype: absent, keepData: !!hand?.checked, seen: data?.names })
       else await PL.host.install(pkg, { source, granted, settings: take, retype: absent })
       PL.failed = null
-      const not = await ending?.end(!!forget?.checked) // after the update: one that fails keeps its networks
-      if (not) { await not.leave(); confirmBox(`${m.name} is updated`, not.lines.map(t => h('p', {}, t)), []) }
+      await gone?.() // after the update: one that fails keeps its networks
       await diskQueue(async () => {
         PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
         await saveMeta('sync', PL.sync)
@@ -9571,8 +9638,6 @@ async function offerPackage (pkg, source, opts = {}) {
       : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
     ...netParts(model.networks),
-    ...(ending?.lines || []).map(t => h('p', { class: 'notice' }, t)),
-    forget && h('label', { class: 'opt', for: 'pin-account' }, forget, ending.forget.label),
     h('p', { class: 'small' }, model.note),
     choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
@@ -9580,10 +9645,10 @@ async function offerPackage (pkg, source, opts = {}) {
     hand && h('p', { class: 'small', id: 'pin-data-note' }, model.dataNote)
   ].filter(Boolean), [{ label: model.confirm, id: 'pin-go', padNo: true, run: go }])
   label()
-  if (model.networks.length || ending) $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
+  if (model.networks.length) $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
 }
 
-/* What plugins name as networks (networks.js), in one place: the facts for the dialog above, its blocks, and a network's last plugin leaving. */
+/* What plugins name as networks (networks.js), in one place: the facts for the dialog above and its blocks. */
 
 // Asked only for a plugin that names one, and /net only of a bridge that says it has networks: any other is asked nothing new.
 async function netFacts () {
@@ -9598,9 +9663,12 @@ async function netFacts () {
 /* ---- networks in the settings: their rows under "this mote", the sign-in, the account, the mark (netsettings.js decides and words) ---- */
 // states: the bridge's last word (each message of the stream has it); drivers, speaks: asked once for a connection, and only when a plugin
 // names a network or one is on; busy: ids whose press the bridge has not answered; sheet: draws the open sheet anew
-const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map() }
-const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length)
-function resetNets () { resetShared(); NS.older.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false }); lookNets() }
+const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map(), allowed: new Set(), offered: NETWORKS_OFFERED }
+// a network the bridge shows something of, though no plugin here names it: a login there, on, or shared
+const keptThere = n => !!(n.on || n.account || n.shares)
+// and, once networks are offered, one the bridge keeps something of; until then only what a plugin names, or what is shared
+const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length) || (NETWORKS_OFFERED && !!NS.states?.some(keptThere))
+function resetNets () { resetShared(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false }); lookNets() }
 function heardNets (v) {
   // back again, perhaps as a newer one: what it knows is asked anew, and what is shown stays until it has answered
   if (v === null) { NS.bridge = ''; SH.sent.clear(); SH.told = false } else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
@@ -9629,16 +9697,67 @@ const netNow = id => netList().find(n => n.id === id)
 const netName = r => r.said ? quoted(r.name) : r.name
 /** The section under the uses; nothing while no network appears. */
 function netSection () {
-  const rows = netList().filter(n => !n.only).map(n => netRow(n, netAt()))
+  const rows = netList().map(n => netRow(n, netAt()))
   return rows.length > 0 && h('section', { class: 'nets', id: 'nets', tabindex: '-1', 'aria-labelledby': 'nets-h', data: { pad: 'no' } }, h('h2', { class: 'bh', id: 'nets-h' }, NETSET_TEXT.head),
     h('div', { class: 'uses' }, rows.map(r => h('div', { class: 'use', data: { net: r.id } }, h('div', {}, h('b', { dir: 'auto' }, netName(r)), netState(r),
       r.acts.length > 0 && h('p', { class: 'uact' }, r.acts.map((a, i) => h('button', { class: i ? 'link' : 'btn sm sec', type: 'button', 'aria-disabled': NS.busy.has(r.id) ? 'true' : null, 'aria-label': `${a.label}: ${netName(r)}`, data: { k: `net:${r.id}:${a.id}` }, onclick: ev => netAct(r.id, a.id, ev) }, a.label))))))))
 }
 const netState = r => h('p', { class: 'ustate ' + r.state, dir: 'auto' }, h('span', { class: 'dot ' + ({ works: 'live', off: 'none' }[r.state] ?? 'warn'), 'aria-hidden': 'true' }), h('b', {}, r.label), ' ', r.words)
+/* ---- the one notice after the first song from a network where Mote made the name ---- */
+// id: whose notice is up; done: answered here; told: the bridge knows it was seen
+const FIRST = { id: null, el: null, watch: null, done: new Set(), told: false }
+function firstNotice () {
+  const nets = netList()
+  // once seen it stays until it is answered, though the bridge no longer asks for it
+  const n = FIRST.id ? nets.find(x => x.id === FIRST.id && x.now?.on && !x.now.shares && (x.now.first || FIRST.told)) : firstDue(nets.filter(x => !FIRST.done.has(x.id)))
+  // never over a film in full screen or a sheet, and only on the computer Mote runs on
+  const show = !!n && netAt().own === true && !document.fullscreenElement && $('#modal').hidden
+  if (!show) return dropFirst()
+  if (FIRST.el && FIRST.id === n.id) return
+  dropFirst()
+  if (FIRST.id !== n.id) FIRST.told = false
+  FIRST.id = n.id
+  const answer = see => {
+    FIRST.watch?.close()
+    FIRST.done.add(n.id); dropFirst(); FIRST.id = null
+    if (see) location.hash = href.list('music', { f: 'share' })
+  }
+  FIRST.el = h('div', { class: 'firstcard', role: 'status', data: { pad: 'no' }, onkeydown: ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); answer(false) } } },
+    h('button', { class: 'link firstx', type: 'button', 'aria-label': 'close', data: { k: 'first-x' }, onclick: () => answer(false) }, '×'),
+    h('p', { dir: 'auto' }, NETSET_TEXT.firstSong(netName(n))),
+    h('p', { class: 'uact' }, h('button', { class: 'btn sm', type: 'button', data: { k: 'first-see' }, onclick: () => answer(true) }, NETSET_TEXT.seeShare),
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'first-no' }, onclick: () => answer(false) }, NETSET_TEXT.notNow)))
+  askbar.append(FIRST.el)
+  const id = n.id
+  FIRST.watch = watchNotice({
+    shows: () => !document.hidden && !!FIRST.el?.isConnected,
+    tell: () => engine.networks.asked(id).then(() => { FIRST.told = true; return true }, () => false)
+  })
+}
+function dropFirst () {
+  if (!FIRST.el) return
+  const held = FIRST.el.contains(document.activeElement)
+  FIRST.watch?.stop(); FIRST.el.remove(); FIRST.el = FIRST.watch = null
+  if (held) view.focus({ preventScroll: true })
+}
+document.addEventListener('fullscreenchange', () => firstNotice())
+new MutationObserver(() => firstNotice()).observe($('#modal'), { attributes: true, attributeFilter: ['hidden'] })
+/** A network got its name, or lost it: what carries a mark is drawn anew. */
+function marksNamed () {
+  const named = JSON.stringify([...factsNamed(netList())].map(([id, f]) => [id, f.name, f.sources]))
+  if (named === MARKS.named) return
+  Object.assign(MARKS, { named, draw: null })
+  if (!marks().on) return
+  if (S.cur) renderTorrent(); else refreshSection(true)
+  drawNow()
+}
 function drawNets () {
+  firstNotice()
   header({ net: netMarkOf(netList(), { alive: engine.alive(), gate: gateHere() }) })
+  marksNamed()
   NS.sheet?.()
   sharingNow()
+  allowSearch()
   const was = document.getElementById('nets')
   if (pageRoute().view !== 'mote' || !UC.read) return
   const now = netSection() || null
@@ -9959,7 +10078,7 @@ function netSignIn (id) {
     h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), press)))
   draw()
   const close = netSheetOpen(id, box, { login: !!kind, follow, closed: () => { open = false; pass.value = '' } })
-  if (kind) (choices?.querySelector(`[value="${kind}"]`) || user).focus(); else press.focus()
+  if (kind) ((choices && choices.querySelector(`[value="${kind}"]`)) || user).focus(); else press.focus()
   if (kind === 'kept') propose()
   if (m.share) { named(); engine.networks.sum(id).then(v => { if (open) setText(sum, sumWords(v)) }, () => {}) }
 }
@@ -9982,7 +10101,7 @@ function netAccount (id) {
     } catch (err) { if (open) setText(note, netError(err, n, { what: 'show' }).text) } finally { asking = false }
   } }, NETSET_TEXT.show)
   const box = h('div', { class: 'gate-sheet netform', data: { pad: 'no' } }, h('h3', { id: 'net-sheet-h' }, m.title), m.user && h('p', {}, h('b', { dir: 'auto' }, m.user)), h('p', { class: 'small' }, m.text), code, note,
-    h('p', { class: 'uact' }, h('button', { class: 'link', type: 'button', onclick: () => netSignIn(id) }, NETSET_TEXT.other), h('button', { class: 'link danger', type: 'button', onclick: () => netForget(id) }, NETSET_TEXT.forget)),
+    h('p', { class: 'uact' }, h('button', { class: 'link', type: 'button', onclick: () => netSignIn(id) }, n.facts.makesName ? NETSET_TEXT.ownAccount : NETSET_TEXT.other), h('button', { class: 'link danger', type: 'button', onclick: () => netForget(id) }, NETSET_TEXT.forget)),
     h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), m.mayShow && show)))
   document.addEventListener('visibilitychange', away)
   const close = netSheetOpen(id, box, {
@@ -10011,63 +10130,57 @@ const netParts = blocks => blocks.length
       b.end && h('p', { class: 'notice' }, b.end)))]
   : []
 const storedPlugins = () => storedNow(() => PL.store.list(), () => PL.host.list())
-/** A network's last plugin goes, is turned off, or is replaced (next: the networks the new version names) -> networks.js parting */
-async function netParting (id, next = null) {
-  if (!PL.host.get(id)?.rec.manifest.networks?.length || (engine.mode !== 'bridge' && !HOST && !engine.savedPairing())) return null
-  const last = lastOf(id, await storedPlugins(), next || [])
-  if (!last.length) return null
-  const at = await bridgeSum()
-  return parting(last, {
-    facts: await netFacts(),
-    get: engine.networks.get,
-    off: engine.networks.off,
-    forget: engine.networks.forget,
-    still: async ids => { const others = (await storedPlugins()).filter(p => p.id !== id); return ids.filter(x => !isNamed(x, others)) },
-    leave: at && (ids => leftQueue(async () => { const all = await PL.store.meta.get('leftOn'); await saveLeft(leftWith(all, at, [...leftAt(all, at), ...ids])) }).catch(() => toast('Mote could not note that a network may still be on at the bridge', 'bad'))),
-    why: err => bridgeError(err.status, err.message)
-  }, !!next)
-}
-// the bridge first, then the plugin; when the bridge did not do its part, the owner decides (does: 'remove' or 'turn off')
-async function afterParting (nets, forgetToo, does, name, then) {
-  const not = await nets?.end(forgetToo)
-  if (!not) return then()
-  confirmBox(`${does} ${name} anyway?`, not.lines.map(t => h('p', {}, t)), [{ label: `${does} anyway`, danger: does === 'remove', run: async () => { await not.leave(); then() } }])
+/**
+ * A plugin goes, is turned off, or is replaced (next: the networks the new version names). Called before, for what it takes
+ * with it; what it gives back, called after, tells the bridge that no plugin names those any more. Nothing is disconnected.
+ */
+async function netsGoing (id, next = null) {
+  if (!PL.host.get(id)?.rec.manifest.networks?.length || (engine.mode !== 'bridge' && !HOST && !engine.savedPairing())) return async () => {}
+  const last = lastOf(id, await storedPlugins(), next || []).map(n => n.id)
+  const at = last.length && await bridgeSum()
+  return async () => {
+    if (!at) return
+    await leftQueue(async () => { const all = await PL.store.meta.get('leftOn'); await saveLeft(leftWith(all, at, [...leftAt(all, at), ...last])) }).catch(() => toast('Mote could not note that the bridge has to be told', 'bad'))
+    await endLeftOn([id])
+  }
 }
 const leftQueue = serial()
 const saveLeft = v => Object.keys(v).length ? PL.store.meta.set('leftOn', v) : PL.store.meta.delete('leftOn')
 const bridgeSum = async () => { try { return HOST ? 'here' : await tokenSum(engine.liveToken() ?? engine.savedPairing().token) } catch { return null } } // null: no sums here (plain http)
-// Networks left on at this bridge while it did not answer: turned off now, but for one that a plugin names again, here or (the packages on
-// the bridge's disk that this browser has not got) in another browser. After each reading of its plugin store.
-let saidUnsure = false // once a visit
-const endLeftOn = () => leftQueue(async () => {
+// Networks whose last plugin left, told to the bridge once it answers: but for one that a plugin names again, here or (the packages
+// on the bridge's disk that this browser has not got) in another browser. After each reading of its plugin store, and when one goes.
+// gone: ids of plugins that just left, whose package may still lie on the bridge's disk.
+const endLeftOn = (gone = []) => leftQueue(async () => {
   const all = await PL.store.meta.get('leftOn')
   const at = all && await bridgeSum()
   const speaks = leftAt(all, at).length && networksOf(await engine.bridgeInfo())
   if (!speaks) return
   const plugins = await storedPlugins()
   const go = leftAt(all, at).filter(id => speaks.includes(id) && !isNamed(id, plugins))
-  const elsewhere = await namedElsewhere(go, { list: bridgePlugins.list, here: plugins.map(p => p.id), read: async id => { const r = await fromZip(await bridgePlugins.get(id)); return r.ok ? r.pkg.manifest : null } })
-  const r = await endLeft(go, elsewhere, { off: engine.networks.off, same: async () => await bridgeSum() === at })
-  if (!r) return // another bridge since
-  await saveLeft(leftWith(all, at, r.still))
-  if (r.unsure.length && !saidUnsure) { saidUnsure = true; const { drivers = [] } = await netFacts(); toast(USE_TEXT.unsure(r.unsure.map(id => drivers.find(d => d.id === id)?.name || quoted(id)))) }
-}).catch(err => console.warn('networks left on', err))
+  const elsewhere = await namedElsewhere(go, { list: bridgePlugins.list, here: [...plugins.map(p => p.id), ...gone], read: async id => { const r = await fromZip(await bridgePlugins.get(id)); return r.ok ? r.pkg.manifest : null } })
+  const r = await endLeft(go, elsewhere, { off: id => engine.networks.allow(id, false), same: async () => await bridgeSum() === at })
+  if (r) await saveLeft(leftWith(all, at, r.still)) // else another bridge since
+  await readNetsNow()
+}).catch(err => console.warn('networks whose plugin left', err))
+/** The bridge searches only where a page said that a plugin names the network: said from its own computer, once each. */
+function allowSearch () {
+  const nets = netList()
+  for (const n of nets) if (n.now?.search) NS.allowed.delete(n.id)
+  if (netAt().own !== true) return
+  for (const id of toAllow(nets)) if (!NS.allowed.has(id)) { NS.allowed.add(id); engine.networks.allow(id, true).then(readNetsNow, () => {}) }
+}
 async function switchPlugin (p, box) {
   const on = box.checked
-  const set = () => PL.host.setEnabled(p.id, on).catch(err => toast(err.message, 'bad'))
-  const nets = on ? null : await netParting(p.id)
-  if (!nets) return set()
-  box.checked = true // until it is agreed to, and done
-  confirmBox(`turn off ${p.rec.name}?`, nets.lines.map(t => h('p', {}, t)), [{ label: nets.anyway ? 'turn off anyway' : 'turn off', run: () => afterParting(nets, false, 'turn off', p.rec.name, set) }])
+  const gone = on ? null : await netsGoing(p.id)
+  await PL.host.setEnabled(p.id, on).catch(err => toast(err.message, 'bad'))
+  await gone?.()
 }
 
 async function removePlugin (row) {
-  const nets = await netParting(row.id)
-  const forget = nets?.forget && h('input', { type: 'checkbox', id: 'prm-account' })
+  const gone = await netsGoing(row.id)
   const model = removeModel(row)
   const also = model.added && h('input', { type: 'checkbox', id: 'prm-added' })
-  const word = nets?.anyway ? 'remove anyway' : 'remove'
-  const run = clear => () => afterParting(nets, !!forget?.checked, 'remove', row.name, () => take(clear))
+  const run = clear => () => take(clear)
   const take = async clear => {
     const p = PL.host.get(row.id)
     const drop = also?.checked ? lib.unopenedBy(row.id, onDiskByChoice) : []
@@ -10077,6 +10190,7 @@ async function removePlugin (row) {
       if (!(await PL.host.remove(row.id))) { toast(`${row.name} was not removed: it is not installed`, 'bad'); showPlugins({ quiet: true }); return }
       PLUGIN_RETURNED.forget(row.id)
     } catch (err) { toast(err.code === 'changed' ? err.message : `${row.name} could not be removed: ${err.message}. Try again.`, 'bad'); showPlugins({ quiet: true }); return }
+    await gone()
     if (clear) lib.clearAnnotations(row.id)
     for (const hh of drop) removeTorrent(hh, () => {})
     await diskQueue(async () => {
@@ -10089,10 +10203,10 @@ async function removePlugin (row) {
     toast(`${row.name} removed`)
     showPlugins({ quiet: true })
   }
-  confirmBox(model.title, [h('p', {}, model.body), ...(nets?.lines || []).map(t => h('p', {}, t)), forget && h('label', { class: 'opt', for: 'prm-account' }, forget, nets.forget.label), model.notes && h('p', {}, model.notes), also && h('label', { class: 'opt', for: 'prm-added' }, also, model.added)].filter(Boolean),
+  confirmBox(model.title, [h('p', {}, model.body), model.notes && h('p', {}, model.notes), also && h('label', { class: 'opt', for: 'prm-added' }, also, model.added)].filter(Boolean),
     model.notes
-      ? [{ label: `${word}, keep notes`, run: run(false), danger: true }, { label: `${word}, clear notes`, run: run(true), danger: true }]
-      : [{ label: word, run: run(false), danger: true }])
+      ? [{ label: 'remove, keep notes', run: run(false), danger: true }, { label: 'remove, clear notes', run: run(true), danger: true }]
+      : [{ label: 'remove', run: run(false), danger: true }])
 }
 
 // Repositories: fetched through the bridge when one with /fetch is connected (no CORS limits), else
