@@ -219,7 +219,7 @@ pub(super) struct Now {
     pub(super) retry_at: Option<Due>,
     pub(super) tries: u32,
     me: Option<String>,
-    run: Option<JoinHandle<()>>,
+    pub(super) run: Option<JoinHandle<()>>,
     gate: Option<NetGate>,
     pub(super) who: Who,
     /// Its file could not be read (`settings::Loaded::unread`).
