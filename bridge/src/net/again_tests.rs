@@ -392,6 +392,26 @@ async fn it_leaves_the_list_only_once_it_was_looked_at() {
     assert_eq!(k.net.told().1, json!([]));
 }
 
+/// What is here of a file that is looked for stays until its source failed four times.
+#[tokio::test]
+async fn one_failure_gives_no_bytes_up_for_a_song_that_is_looked_for() {
+    let k = Kit::on().await;
+    k.fake.script(|s| s.breaks = Some(400_000));
+    let h = k.wanted(Mode::Warm).await;
+    until("broken off", || k.row(&h)["status"] == "waiting").await;
+    k.copy("First.flac");
+    k.net.look_for(0, Some((h.clone(), 0)), None).await.unwrap();
+    some().await;
+    assert_eq!(k.fake.count("search"), 1);
+    assert_eq!(k.file(&h, 0)["have"], 400_000);
+    assert_eq!(k.net.told().0, json!([]));
+    // it leaves for good
+    k.leaves(WHO);
+    k.fake.script(|s| s.breaks = None);
+    k.later(60_000);
+    until("moved", || k.net.told().0 != json!([])).await;
+}
+
 /// The power went before the deletion of the old copy was on the disk: its bytes never stand behind the new one's.
 #[tokio::test]
 async fn what_nothing_is_noted_of_is_gone_at_the_next_start() {

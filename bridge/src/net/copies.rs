@@ -79,6 +79,11 @@ fn idle(f: &item::File, l: &Live) -> bool {
     !f.held && !f.full() && l.jobs.is_empty() && l.busy == 0 && l.clearing == 0
 }
 
+/// Are the bytes that are here given up? One that is only played is tried again by nobody.
+fn given_up(f: &item::File, l: &Live) -> bool {
+    f.have.sum() == 0 || f.mode == Mode::Stream || l.failed.is_some() || l.tries >= PATIENCE
+}
+
 /// Is it time for another copy? Only the owner's press gave it a `want`.
 fn stuck(f: &item::File, l: &Live) -> bool {
     let theirs = !matches!(l.why, "" | "disk" | "limit" | "gate");
@@ -253,7 +258,7 @@ impl Net {
             if let By::Itself(g) = &by {
                 // it may have gone on meanwhile, or the owner changed something
                 let still = match looked {
-                    true => idle(f, l),
+                    true => idle(f, l) && given_up(f, l),
                     false => stuck(f, l),
                 };
                 if !still || (!looked && f.want.as_ref() != Some(&g.want)) {
@@ -403,7 +408,8 @@ impl Net {
                 l.of.as_ref().is_none_or(|k| {
                     let f = st.items.get(&k.0).and_then(|x| x.files.get(k.1));
                     f.is_some_and(|f| {
-                        !f.held && !f.full() && st.live.get(k).is_none_or(|l| idle(f, l))
+                        let l = st.live.get(k);
+                        !f.held && !f.full() && l.is_none_or(|l| idle(f, l) && given_up(f, l))
                     })
                 })
             };
@@ -530,6 +536,10 @@ impl Net {
             tried.iter().any(same)
         };
         rows.retain(|(n, f)| !was(*n, &f.file.source) && !too_large(&f.file, &f.audio));
+        if g.of.is_none() {
+            // the owner has it already, bound to something else: that is his, and no longer this row
+            rows.retain(|(n, f)| self.elsewhere(*n, &f.file).is_none());
+        }
         let of = |(n, f): &(usize, Found)| {
             let fit = self.fits(*n, &g.want, f, known.as_ref());
             let far = quality(&f.file, &f.audio).map_or(9, |q| (q as u8).abs_diff(g.want.q as u8));
@@ -563,6 +573,16 @@ impl Net {
         }
     }
 
+    /// The item that has this row's file and gets it from elsewhere now, with other bytes.
+    fn elsewhere(&self, n: usize, r: &Remote) -> Option<String> {
+        let one = std::slice::from_ref(r);
+        let (h, i) = self.have_item(n, &r.source, &r.folder, one)?;
+        let st = self.st();
+        let (x, i) = (st.items.get(&h)?, *i.first()?);
+        let same = x.files[i].copy.is_none() || same_bytes(&x.remote(i)?, r);
+        (!same).then_some(h)
+    }
+
     /// A song that is looked for without a file: this row's file. When there is an item with it already, that one is the owner's: nothing
     /// but its mode changes, and not when he paused it.
     async fn new_item(
@@ -572,6 +592,7 @@ impl Net {
         limit: u64,
     ) -> Result<(String, usize), No> {
         let (who, shown) = (Asker::bridge(), (1, r.size));
+        let row_of = r.clone();
         let what = What::File(r);
         let row = {
             let mut st = self.st();
@@ -584,7 +605,12 @@ impl Net {
         let key = (h.clone(), i);
         let done = {
             let mut st = self.st();
-            let stands = g.stands(&st);
+            // the owner may have bound it to something else since
+            let is = |x: &item::Item| {
+                let copy = x.files.get(i).is_some_and(|f| f.copy.is_some());
+                !copy || x.remote(i).is_some_and(|now| same_bytes(&now, &row_of))
+            };
+            let stands = g.stands(&st) && st.items.get(&h).is_some_and(is);
             let State {
                 nets, items, live, ..
             } = &mut *st;
@@ -719,7 +745,14 @@ mod tests {
     /// The bridge finds a song in an item that the owner has already.
     #[tokio::test]
     async fn an_item_of_the_owners_stays_as_he_left_it() {
-        for what in ["paused", "failed", "stop all", "off the list", "free"] {
+        for what in [
+            "paused",
+            "failed",
+            "bound",
+            "stop all",
+            "off the list",
+            "free",
+        ] {
             let k = Kit::on().await;
             k.beat.abort();
             let (h, _) = k.fetch(Mode::Warm).await;
@@ -734,6 +767,16 @@ mod tests {
                     let l = st.live.get_mut(&(h.clone(), 0)).unwrap();
                     l.fail("gone", 0);
                 }
+                "bound" => {
+                    // whatever the owner chose, and all of it is here
+                    let mut st = k.net.st();
+                    let x = st.items.get_mut(&h).unwrap();
+                    let mut other = r.clone();
+                    (other.source, other.size) = ("example-other".into(), 500);
+                    x.bind(0, "example", other);
+                    x.files[0].have.add(0, 500);
+                    x.files[0].checked = true;
+                }
                 "stop all" => k.net.hold_all(true),
                 "off the list" => {
                     let id = l["id"].as_str().unwrap();
@@ -742,6 +785,7 @@ mod tests {
                 _ => {}
             }
             let before = k.net.st().items[&h].clone();
+            assert_eq!(k.net.elsewhere(0, &r).is_some(), what == "bound");
             let done = k.net.new_item((0, r), &g, u64::MAX).await;
             assert_eq!(k.net.st().items.get(&h), Some(&before), "{what}");
             let st = k.net.st();

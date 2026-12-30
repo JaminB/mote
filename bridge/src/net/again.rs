@@ -269,8 +269,18 @@ const OTHERS: [&str; 34] = [
     "version",
 ];
 
-fn other(all: &[String]) -> bool {
-    all.iter().any(|w| OTHERS.contains(&w.as_str()))
+/// How many such words are there? "8 bit" is one too, and "24 bit" is not.
+fn others(all: &[String]) -> usize {
+    let bit = |i: usize, w: &str| {
+        let own = w.trim_end_matches("bits").trim_end_matches("bit");
+        let n = match own {
+            "" if i > 0 => all[i - 1].as_str(),
+            _ => own,
+        };
+        own.len() < w.len() && number(n) && !sample(n)
+    };
+    let is = |(i, w): &(usize, &String)| OTHERS.contains(&w.as_str()) || bit(*i, w);
+    all.iter().enumerate().filter(is).count()
 }
 
 /// Do the folders say that it is another recording? Such a word counts as said only in a folder, or a part of its name, that is the
@@ -285,7 +295,7 @@ fn another(w: &Want, folders: &[String], stem: &str) -> bool {
         let to = p.len() - usize::from(p.last().is_some_and(|w| year(w)));
         !of.is_empty() && (0..=n).any(|n| p[n..] == *of || p.get(n..to) == Some(of))
     };
-    let mut seen = !other(&album);
+    let mut seen = others(&album) == 0;
     for (folder, name) in folders
         .iter()
         .map(|f| (true, f.as_str()))
@@ -296,18 +306,10 @@ fn another(w: &Want, folders: &[String], stem: &str) -> bool {
         seen |= is(&whole, &album) || all.iter().any(|p| is(p, &album));
         let said = |p: &[String]| told.iter().any(|t| is(p, t));
         // over the words as they stand, also those of the guests
-        if folder && other(&words(name)) && !said(&whole) {
-            let loose = all.iter().any(|p| other(p) && !said(p));
-            let lost = all
-                .iter()
-                .flatten()
-                .filter(|w| OTHERS.contains(&w.as_str()))
-                .count();
-            let had = words(name)
-                .iter()
-                .filter(|w| OTHERS.contains(&w.as_str()))
-                .count();
-            if loose || lost != had {
+        let had = others(&words(name));
+        if folder && had > 0 && !said(&whole) {
+            let loose = all.iter().any(|p| others(p) > 0 && !said(p));
+            if loose || all.iter().map(|p| others(p)).sum::<usize>() != had {
                 return true;
             }
         }
@@ -315,7 +317,8 @@ fn another(w: &Want, folders: &[String], stem: &str) -> bool {
     !seen
 }
 
-/// Is the name made of the title, and beside it of nothing but the artist, the album and a number at its front?
+/// Is the name made of the title, and beside it of nothing but the artist, the album and a number before it? One behind it is the
+/// song's ("First Song - 2").
 fn named(w: &Want, stem: &str) -> bool {
     let all: Vec<Vec<String>> = parts(stem).into_iter().map(bare).collect();
     let (title, artist) = (title(&w.title), words(&w.artist));
@@ -326,7 +329,8 @@ fn named(w: &Want, stem: &str) -> bool {
         // a title or an artist may have a dash of its own
         let next = (at + 1..=all.len().min(at + 3)).find_map(|to| {
             let all: Vec<&String> = all[at..to].iter().flatten().collect();
-            (0..=2.min(all.len())).find_map(|n| {
+            let numbers = if seen { 0 } else { 2.min(all.len()) };
+            (0..=numbers).find_map(|n| {
                 if !all[..n].iter().all(|w| number(w)) {
                     return None;
                 }
@@ -334,7 +338,7 @@ fn named(w: &Want, stem: &str) -> bool {
                 if is(&title) {
                     return Some((to, true));
                 }
-                (is(&artist) || is(&album) || n == all.len()).then_some((to, false))
+                (is(&artist) || is(&album) || (n > 0 && n == all.len())).then_some((to, false))
             })
         });
         let Some((to, t)) = next else { return false };
@@ -565,6 +569,14 @@ mod tests {
             // another song
             ("Second Song.mp3", Some(200), Some(320), No),
             ("First Song 2.mp3", Some(200), Some(320), No),
+            ("First Song - 2.mp3", Some(200), Some(320), No),
+            ("01 - First Song.mp3", Some(200), Some(320), Song),
+            (
+                "First Song - Example Artist.mp3",
+                Some(200),
+                Some(320),
+                Song,
+            ),
             ("First Song 2 [FLAC].flac", Some(200), None, No),
             ("First Song 2 (Remastered).mp3", Some(200), Some(320), No),
             ("First Song Again.mp3", Some(200), Some(320), No),
@@ -603,6 +615,10 @@ mod tests {
             ("Example Artist Junior/First Song.mp3", No),
             ("Example Artist/Live in Example Town/First Song.mp3", No),
             ("Example Artist/Karaoke Hits/First Song.mp3", No),
+            ("Example Artist/8 Bit/First Song.mp3", No),
+            ("Example Artist/Example Album (8bit)/First Song.mp3", No),
+            ("Example Artist/Example Album [24 bit]/First Song.mp3", Song),
+            ("Example Artist/24bit/First Song.mp3", Song),
         ] {
             assert_eq!(
                 fits(&want(), path, Some(200), Some(320), None),

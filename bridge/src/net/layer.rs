@@ -1831,7 +1831,7 @@ impl Net {
     }
 
     /// An item of this very folder that holds these files.
-    fn have_item(
+    pub(super) fn have_item(
         &self,
         n: usize,
         source: &str,

@@ -152,6 +152,14 @@ Only the ways that network allows are there. Nothing is sent before you press **
 
 You can sign in, see a password and forget an account only on the computer the bridge runs on. Other devices see how the network stands without the name, and can turn it off.
 
+When a song stops because its source is gone, Mote can go on with another copy of the same song. The buttons for this are not in Mote yet; this is what the bridge does with them:
+
+- Once you asked for a song to be found again, the bridge notes its artist, title, album, length and quality beside the file, on your computer. From then on it may look for another copy by itself when the source fails, at most once an hour for a file. The network gets the artist and the title, as with a search of yours.
+- It takes a copy by itself only when it is surely the same song in the quality you asked for. When there is only a lesser one, it leaves the choice to you. The other copy is fetched from its start: parts of two people's files are never mixed.
+- You can have up to 10 songs for each network looked for once an hour, also after a restart, until they are here. The list is on your computer beside the login.
+- Nobody is asked while torrent traffic is stopped, or while the network is off or signed out.
+- You can start this only on the computer the bridge runs on.
+
 While a network is on that could take music from you, the header has one mark for all networks together: a triangle with **sharing**, **not sharing** or **sharing stopped**. On a phone only the triangle is there. Press it to see how each network stands.
 
 This has been run in headless Chrome against a stand-in for the bridge only.
