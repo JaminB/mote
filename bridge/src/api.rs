@@ -1371,6 +1371,7 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     // a task of its own: a page that closes does not end it halfway, neither the writing nor the try of a proxy
     let done = tokio::spawn(async move {
         let mut trying = None;
+        let mut stored = None;
         if let Ask::Proxy(p) = &ask {
             if let Err(no) = app.gate.may_proxy() {
                 return jerr(StatusCode::CONFLICT, no.word());
@@ -1384,7 +1385,7 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
                     v["error"] = "not-stored".into();
                     return (StatusCode::UNPROCESSABLE_ENTITY, Json(v)).into_response();
                 }
-                Some(_) => {}
+                Some(t) => stored = Some((p.clone(), t)),
             }
             if shut_out(&app, &ask) {
                 return jerr(StatusCode::CONFLICT, "pairing");
@@ -1400,7 +1401,12 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         };
         drop(trying);
         match done {
-            Ok(()) => Json(app.gate.full_now(own).await).into_response(),
+            Ok(()) => {
+                if let Some((p, t)) = stored {
+                    app.gate.reached_in_try(&p, t);
+                }
+                Json(app.gate.full_now(own).await).into_response()
+            }
             Err(no @ No::NotSaved) => jerr(StatusCode::INTERNAL_SERVER_ERROR, no.word()),
             Err(no) => jerr(StatusCode::CONFLICT, no.word()),
         }
@@ -1410,7 +1416,8 @@ async fn gate_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
 }
 
 fn tried_json(t: &crate::egress::Tried) -> Value {
-    json!({ "answers": t.answers, "login": t.login, "check": t.check, "says": t.says() })
+    json!({ "answers": t.answers, "login": t.login, "check": t.check, "says": t.says(), "reach": t.reach().word(),
+        "asked": t.asked() })
 }
 
 /// Chrome holds a request back while one to the same address is under way whose answer it might keep: a stop would wait

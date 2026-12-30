@@ -1680,13 +1680,20 @@ Behind a proxy `names` is `proxy`: it looks up the names of trackers and of plug
 
 ```json
 { "host": "proxy.example.org", "port": 1080, "auth": true, "by": "owner",
-  "state": "ok", "check": "pass", "checkedAgo": 312, "maybeLogin": false }
+  "state": "ok", "check": "pass", "checkedAgo": 312, "maybeLogin": false, "reach": "web",
+  "asked": [{ "to": "mote.watch:443", "got": "open" }, { "to": "tracker.opentrackr.org:1337", "got": "reply-2" }] }
 ```
 
 `auth`: there is a login; it is never given out. `by`: `owner`, or `plugin:<id>` when a plugin proposed it. `state`: `unproven` (not asked yet, or stopped by
 hand), `ok`, `down`, `refused`, `suspect` (one of the two sites failed the check) or `tampered` (both did); the last two also while all is stopped by hand and right after a start. `check`: `caught` (with those two), `pass`, `unknown` (three
 checks in a row came to nothing) or `never`; `checkedAgo`: seconds since one last passed, or `null`. "Not caught tampering" is the most a page may
 say of `pass`. `maybeLogin`: it hangs up where the login is sent, as some do that refuse it.
+
+`reach`: where the proxy leads. `trackers`: to at least one of the five built-in trackers; `web`: to none of them, but to a site of the check on port 443; `nothing`: to neither, so it
+is not the trackers' ports; `peers`: a peer that is no other Mote was connected through it since it opened, whatever became of the trackers; `unknown`: not asked yet, or not to be told. The others speak for the built-in trackers only, not for a torrent's own or for peers. `asked`: each `CONNECT` it rests on, first the last check of
+each site, then the trackers: `open`, `reply-<n>` (the proxy's own number, RFC 1928), `closed` (it closed the connection without a reply), `silent`, `odd` (no SOCKS5) or `not-asked` (it did not take the greeting).
+While the proxy is open and something runs the bridge asks for the trackers by name, first for one of each port at once, then for the others, until one is reached (at most 10 s each, after the greeting), sends nothing to it and closes. While none
+was reached and no peer came it asks again every 5 minutes (after 30 seconds when the proxy did not take a greeting: the last answers then stay), else only once the proxy was gone. All of it is forgotten when the proxy closes, is caught or is found at another address. Each answer that is another than the last one from there is one line in the log, and so is each new result of the check at a site.
 
 `trying`: a proxy from a `PUT` is being tried out now, and is stored if it is good, also when the page that sent it is gone.
 
@@ -1749,18 +1756,18 @@ about a second (`vpn-turned`), but it has gone out by then, and with a plugin's 
 **A proxy.** `host`: an IPv4 address or a name of plain letters, no IPv6 address; `user` and `pass`: both (1 to 255 bytes each) or neither; `by`: `owner` or
 `plugin:<id>`. A home address or this computer is taken only from `owner`, a port of the bridge's own there never. The bridge looks the name up, greets the
 proxy with the login and asks two sites through it whether their certificates are still their own (`mote.watch` and `one.one.one.one`, by name, a TLS handshake
-each); at most 45 s. Nothing is stored unless it answered, took the login and failed at neither site: else `422`
+each), then for the built-in trackers (`reach`); at most 45 s in all. A proxy that leads to no tracker may be stored: plugins can still use it. Nothing is stored unless it answered, took the login and failed at neither site: else `422`
 
 ```json
 { "error": "not-stored", "answers": "yes", "login": "ok", "check": "one-failed",
-  "says": "The check of this proxy failed at one site." }
+  "says": "The check of this proxy failed at one site.", "reach": "unknown", "asked": [] }
 ```
 
 `answers`: `yes`, `no`, `not-socks5`, `no-name`, `not-allowed`. `login`: `ok` (also when none was wanted), `refused`, `needed`, `maybe` (it hung up), `unknown`.
-`check`: `pass`, `one-failed`, `failed`, `unknown`. `says`: the same as one of eleven fixed sentences. Nothing the other side sent is in it.
+`check`: `pass`, `one-failed`, `failed`, `unknown`. `says`: the same as one of thirteen fixed sentences. `reach`, `asked`: as above. Nothing the other side sent is in it but the numbers in `asked`.
 When it is stored the way closes (`starting`), the watch proves the proxy, and the bridge starts again by itself (`retie`), since its engine was made for another way.
 
-`POST /{token}/gate/test` with the same body does only that try, stores nothing and answers `200` with those four fields. For both: `403` as above, and `429` `busy`
+`POST /{token}/gate/test` with the same body does only that try, stores nothing and answers `200` with those six fields. For both: `403` as above, and `429` `busy`
 while another try runs or after six in a minute.
 
 **Looking for proxies** (for a plugin). `POST /{token}/proxy/test`, at most 4 KiB: `{"step": "greet", "list": [{"host": "203.0.113.7", "port": 1080}]}` tries one step at each address and answers

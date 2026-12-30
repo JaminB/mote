@@ -65,9 +65,13 @@ pub enum Bad {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dull {
     NoAnswer,
-    /// The proxy did not connect.
+    /// It did not come to a CONNECT, or the answer to it was no SOCKS5.
     Refused,
-    /// The connection ended early, or what came was not TLS.
+    /// The proxy did not connect, with this number of its own.
+    Reply(u8),
+    /// The proxy closed the connection without an answer.
+    Closed,
+    /// It connected, and then the connection ended early, or what came was not TLS.
     Cut,
     /// Expired or not valid yet: a wrong clock at home does this too.
     Dates,
@@ -87,7 +91,9 @@ enum End {
 fn outcome(end: &End) -> Outcome {
     match end {
         End::Proxy(SocksErr::Silent) | End::Late => Outcome::Unknown(Dull::NoAnswer),
-        End::Proxy(SocksErr::Cut) | End::Cut => Outcome::Unknown(Dull::Cut),
+        End::Cut => Outcome::Unknown(Dull::Cut),
+        End::Proxy(SocksErr::Cut) => Outcome::Unknown(Dull::Closed),
+        End::Proxy(SocksErr::Reply(n)) => Outcome::Unknown(Dull::Reply(*n)),
         End::Proxy(_) => Outcome::Unknown(Dull::Refused),
         End::Certificate(e) => certificate(e),
     }
@@ -855,7 +861,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_refused_connect_is_unknown() {
         let r = through(Manners::default(), &world().trust, LONG).await;
-        assert_eq!(r, Outcome::Unknown(Dull::Refused));
+        assert_eq!(r, Outcome::Unknown(Dull::Reply(5)));
     }
 
     #[tokio::test]
@@ -904,10 +910,10 @@ pub(super) mod tests {
             (End::Proxy(SocksErr::NotSocks5), Unknown(Dull::Refused)),
             (End::Proxy(SocksErr::NeedsLogin), Unknown(Dull::Refused)),
             (End::Proxy(SocksErr::Refused), Unknown(Dull::Refused)),
-            (End::Proxy(SocksErr::Reply(5)), Unknown(Dull::Refused)),
+            (End::Proxy(SocksErr::Reply(5)), Unknown(Dull::Reply(5))),
             (End::Proxy(SocksErr::Unsendable), Unknown(Dull::Refused)),
             (End::Proxy(SocksErr::Silent), Unknown(Dull::NoAnswer)),
-            (End::Proxy(SocksErr::Cut), Unknown(Dull::Cut)),
+            (End::Proxy(SocksErr::Cut), Unknown(Dull::Closed)),
             (End::Late, Unknown(Dull::NoAnswer)),
             (End::Cut, Unknown(Dull::Cut)),
             (End::Certificate(C::NotValidForName), NAME),

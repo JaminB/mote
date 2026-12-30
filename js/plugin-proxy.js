@@ -20,7 +20,7 @@ export const PROXY_TEXT = {
   title: 'Use this free proxy?',
   from: (at, plugin) => `${at}, suggested by ${quoted(plugin)}`,
   who: 'A free proxy is a stranger’s computer. Whoever runs it sees your address, which torrents you fetch and which sites your plugins ask, and can keep a record. Peers and trackers see its address instead of yours. It encrypts nothing.',
-  tries: 'Mote tries it first, through mote.watch and one.one.one.one. “Not caught tampering” does not mean safe.',
+  tries: 'Mote tries it first, through mote.watch, one.one.one.one and its own trackers. “Not caught tampering” does not mean safe.',
   soon: 'It will probably be slow and stop working soon. Then torrents stop; they do not go around it. A VPN or a proxy from a provider you chose is better.',
   use: 'use it',
   no: 'cancel',

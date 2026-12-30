@@ -1656,6 +1656,7 @@ mod tests {
             assert_eq!(used, t.data.len() as u64, "all of it, each byte once");
             let s = h.live().unwrap().stats_snapshot().peer_stats;
             assert_eq!((s.live, s.seen), (0, 0), "no peer of the swarm");
+            assert!(!crate::peers::any(&get), "nor is the lender one");
             eprintln!(
                 "relay_proof a: {} pieces whole from the lender in {took:?} ({:?} from the start)",
                 t.g.pieces(),
@@ -1937,6 +1938,7 @@ mod tests {
                             count(&get, &h) >= 1
                         })
                         .await;
+                        assert!(crate::peers::any(&get));
                     }
                     h.set_local_peer(Some(l.clone())).unwrap();
                     until("the failure", Duration::from_secs(30), || {
