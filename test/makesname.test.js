@@ -39,7 +39,7 @@ function make ({ drivers = [MADE], plugins = plugin(), own = true, waiting = nul
     choose: () => chosen.push(1),
     account: id => readNets(bridge.net()).find(n => n.id === id)?.account || null,
     told: { count: () => said, add: () => { said++ } },
-    address: () => 'this computer’s address'
+    way: () => ({ text: 'way words', icon: '', hold: false })
   })
   const settle = async (ms = 1000) => {
     for (let i = 0; i < 20; i++) {
@@ -96,7 +96,8 @@ describe('the search', () => {
     expect(x.searches()).toEqual([{ q: 'paper', kind: 'audio', first: 'pressed' }])
     const after = x.find.model('paper')
     expect(after.albums.length + after.songs.length).toBeGreaterThan(0)
-    expect(after.told.text).toMatch(/^Mote asks there as example-made\d+\. They see that name, this computer’s address and what you search\.$/)
+    expect(after.told.text).toMatch(/^Mote asks there as example-made\d+\. They see that name and what you search\.$/)
+    expect(after.told.way).toEqual({ text: 'way words', icon: '', hold: false })
   })
   it('is asked at once from the music page, also before the bridge was heard', async () => {
     const x = make()

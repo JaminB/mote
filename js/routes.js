@@ -5,6 +5,8 @@
 // of links already handed out; their shapes must not change.
 
 import { isPlaylistId } from './docs.js'
+import { netLink, netHash } from './codec.js'
+import { NETWORKS_OFFERED } from './plugin-manifest.js'
 
 const HEX40 = /^[0-9a-f]{40}$/i
 const QUERY_KEYS = ['sort', 'f', 'q', 'n']
@@ -89,23 +91,26 @@ function parseQuery (qs) {
 export const SHARED_MAX = 16384 // characters of shared text read; a magnet with many trackers fits easily
 
 // The fragment of one URL token, if it is a share link's. Anchored patterns on a slice: linear.
-function shareFragment (token) {
+function shareFragment (token, offered) {
   const at = token.search(/https?:\/\//i)
   if (at < 0) return null
   const hash = token.indexOf('#', at)
   if (hash < 0) return null
-  const m = /^(#m=[A-Za-z0-9_-]+|#[A-Za-z0-9_-]{27,})(?![A-Za-z0-9_=-])/.exec(token.slice(hash))
-  return m ? m[1] : null
+  const m = /^(#m=[A-Za-z0-9_-]+|#[A-Za-z0-9_-]{27,}|#l=[A-Za-z0-9_-]+)(?![A-Za-z0-9_=-])/.exec(token.slice(hash))
+  return m && (offered || !m[1].startsWith('#l=')) ? m[1] : null
 }
 
-export function sharedHash (text) {
+export function sharedHash (text, offered = NETWORKS_OFFERED) {
   // the text comes from another app or a URL: bounded, and every scan below is linear in it
   text = String(text ?? '').slice(0, SHARED_MAX)
+  // a network's own link is the whole text: a name inside it is never read as anything else
+  const own = offered && netLink(text)
+  if (own) return netHash(own)
   const magnet = /magnet:\?[^\s"'<>]+/i.exec(text)
   // keep "magnet:" literal so parseRoute recognises it; the rest is encoded once, decoded once
   if (magnet) return '#magnet:' + encodeURIComponent(magnet[0].slice(7))
   for (const token of text.split(/\s+/)) {
-    const share = shareFragment(token)
+    const share = shareFragment(token, offered)
     if (share) return share
   }
   const hex = /(?:^|[^0-9a-z])([0-9a-f]{40})(?![0-9a-z])/i.exec(text)
@@ -124,27 +129,32 @@ const LAUNCH_KEYS = ['open', 'title', 'text', 'url']
  * -> null when the query carries no launch data, else { hash: the fragment to open (null when the
  *    shared text pointed at nothing), search: what is left of the query ('' or '?…') }
  */
-export function launchHash (search) {
+export function launchHash (search, offered = NETWORKS_OFFERED) {
   const p = new URLSearchParams(String(search ?? ''))
   if (!LAUNCH_KEYS.some(k => p.has(k))) return null
-  const text = LAUNCH_KEYS.map(k => p.get(k)).filter(Boolean).join(' ')
+  const values = LAUNCH_KEYS.map(k => p.get(k)).filter(Boolean)
+  const text = values.join(' ')
+  // a title may come before the address: a network's own link is a whole field
+  const own = offered && values.map(netLink).find(Boolean)
   for (const k of LAUNCH_KEYS) p.delete(k)
   const rest = p.toString()
-  return { hash: sharedHash(text), search: rest ? '?' + rest : '' }
+  return { hash: own ? netHash(own) : sharedHash(text, offered), search: rest ? '?' + rest : '' }
 }
 
-export function parseRoute (hash = '') {
+export function parseRoute (hash = '', offered = NETWORKS_OFFERED) {
   hash = String(hash)
   // #open=<encoded text>: the magnet: protocol handler's target (manifest.webmanifest)
   if (hash.startsWith('#open=')) {
     let text
     try { text = decodeURIComponent(hash.slice(6)) } catch { return home() }
-    const inner = sharedHash(text)
-    return inner ? parseRoute(inner) : home()
+    const inner = sharedHash(text, offered)
+    return inner ? parseRoute(inner, offered) : home()
   }
   if (hash.startsWith('#b=')) return { view: 'pair', value: hash.slice(3), query: {} }
   // another bridge's join link (#j=<a>.<b>.<c>.<d>.<port>.<key>): only ever opens a dialog
   if (hash.startsWith('#j=')) return { view: 'join', value: hash.slice(3), query: {} }
+  // a network's own link, as Mote's web link carries it: only ever opens its card
+  if (offered && hash.startsWith('#l=')) return { view: 'netlink', value: hash.slice(3), query: {} }
   if (hash.startsWith('#m=')) return { view: 'share', value: hash.slice(3), query: {} }
   // current share links are the bare fragment: base64url has no '/', '=' or ':', so no other route looks like one
   if (/^#[A-Za-z0-9_-]{27,}$/.test(hash)) return { view: 'share', value: hash.slice(1), v: 2, query: {} }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, toAllow, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, FACT_LIMITS, NETWORK_TEXT } from '../js/networks.js'
+import { factsOf, driversOf, statesOf, sentencesAt, SENTENCES, networkBlocks, networkAccess, appearing, lastOf, toAllow, tellSearch, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, FACT_LIMITS, NETWORK_TEXT } from '../js/networks.js'
 import { consentModel, rowModel } from '../js/plugin-page.js'
 import { grantDiff, grantOf } from '../js/plugin-manifest.js'
 import { EXAMPLE, SHELF } from './network-facts.js'
@@ -20,19 +20,22 @@ describe('the bridge\'s facts', () => {
     sources: ['servers'], account: ['none', 'url-user-pass'], firstSignInMakesAccount: [false], newEachStart: [false], passwordReset: [true], onePlace: [false], oneAnswer: [false], lists: [false],
     nameForm: [null, { min: 2, max: 2, chars: 'word' }, { min: 1, max: 9, chars: 'any' }], unusedNameDays: [null, 1], madeUpNames: ['allowed', 'against'], clearLogin: [false], clearData: [false], checks: [true], line: [false],
     ordered: [false], listSeen: [false], sharersFirst: [false], seen: [{ operator: [], others: [] }, { operator: ['fetches'], others: ['counts', 'fetches', 'messages'] }],
-    limits: [{ searchesAMinute: 0, collect: null, signInsADay: 3, sameAddress: 1 }], hosts: [[], ['a.example.org']], talk: [{ direct: true, rooms: true }]
+    limits: [{ searchesAMinute: 0, collect: null, signInsADay: 3, sameAddress: 1 }], hosts: [[], ['a.example.org']], talk: [{ direct: true, rooms: true }],
+    link: [null, { scheme: 'ab', says: 'what' }]
   }
   const bad = {
     id: ['A', 'a', 'a-b', 7, 'a2345678901234567'], name: ['', ' ', 'x'.repeat(41), 'a\u202eb', 3], rules: ['http://a.example.org/', 'x', 'https://u:p@a.example.org/', 'https://a.example.org/' + 'x'.repeat(200), 4], foreign: ['yes', null], can: [['fly'], 'search', ['browse', 'browse', 'share']], kinds: [[], ['games']], shares: [[], ['film'], ['games'], null],
     sources: ['moon'], account: ['key'], firstSignInMakesAccount: [1], newEachStart: ['yes'], passwordReset: [null], onePlace: ['no'], oneAnswer: [0], lists: [0],
     nameForm: [{}, { min: 0, max: 3, chars: 'any' }, { min: 4, max: 3, chars: 'any' }, { min: 1, max: 3, chars: 'greek' }, 5], unusedNameDays: [0, -1, 1.5, '30'], madeUpNames: [null, 'maybe'], clearLogin: [0], clearData: ['x'], checks: [null], line: [1],
     ordered: [1], listSeen: [1], sharersFirst: [1], seen: [null, { operator: [] }, { operator: [], others: ['thoughts'] }, { operator: ['x'], others: [] }],
-    limits: [null, {}, { ...EXAMPLE.limits, collect: -1 }, { ...EXAMPLE.limits, sameAddress: '2' }], hosts: [null, ['A.example.org'], ['a b'], ['.x'], ['x'.repeat(254)], Array(9).fill('a.example.org')], talk: [null, { direct: true }, { direct: 1, rooms: false }]
+    limits: [null, {}, { ...EXAMPLE.limits, collect: -1 }, { ...EXAMPLE.limits, sameAddress: '2' }], hosts: [null, ['A.example.org'], ['a b'], ['.x'], ['x'.repeat(254)], Array(9).fill('a.example.org')], talk: [null, { direct: true }, { direct: 1, rooms: false }],
+    link: ['example', {}, { scheme: 'Ex', says: 'where' }, { scheme: 'x', says: 'where' }, { scheme: 'example', says: 'who' }]
   }
   it.each(Object.keys(EXAMPLE))('%s: what it takes, what it refuses, and that it must be there', k => {
     for (const v of good[k]) expect(factsOf({ ...EXAMPLE, [k]: v }), JSON.stringify(v)).toMatchObject({ [k]: v })
     for (const v of bad[k]) expect(factsOf({ ...EXAMPLE, [k]: v }), JSON.stringify(v)).toBe(null)
-    expect(factsOf({ ...EXAMPLE, [k]: undefined })).toBe(null)
+    // a bridge before links says nothing of them
+    expect(factsOf({ ...EXAMPLE, [k]: undefined }) === null).toBe(k !== 'link')
   })
   it('shares and the ability to share go together; anything else is no record', () => {
     expect(factsOf({ ...SHELF, can: ['share'] })).toBe(null); expect(factsOf({ ...SHELF, shares: ['film'] })).toBe(null)
@@ -181,6 +184,17 @@ describe('which networks appear', () => {
     expect(lastOf('a', [both[0]], [N('shelf')]).map(n => n.id)).toEqual(['example']) // an update that keeps one
     const net = (id, o = {}) => ({ id, plugins: ['a'], facts: { can: ['search'] }, now: { search: false }, ...o })
     expect(toAllow([net('a1'), net('b1', { plugins: [] }), net('c1', { now: { search: true } }), net('d1', { now: null }), net('e1', { facts: { can: ['browse'] } }), net('f1', { facts: null }), net('g1', { now: {} })])).toEqual(['a1', 'g1'])
+  })
+  it('tells the bridge once; one that failed is forgotten after 30 s, and said again at the next look', async () => {
+    const nets = [{ id: 'example', plugins: ['a'], facts: { can: ['search'] }, now: { search: false } }]
+    const told = new Set(); const waits = []; let calls = 0; let fail = true
+    const deps = { allow: async () => { calls++; if (fail) throw new Error('no') }, later: (f, ms) => waits.push({ f, ms }) }
+    const look = async () => { tellSearch(nets, told, deps); await new Promise(resolve => setTimeout(resolve, 0)) }
+    await look(); await look()
+    expect(calls).toBe(1); expect(waits.map(w => w.ms)).toEqual([30000])
+    fail = false; waits[0].f()
+    await look(); await look()
+    expect(calls).toBe(2); expect(waits).toHaveLength(1); expect(told.has('example')).toBe(true)
   })
   it('one, two for one network, two networks', () => {
     expect(appearing([P('b', [N('shelf')])], { drivers, states: states.slice(1) })).toMatchObject([{ id: 'shelf', name: 'Shelf Net', plugins: ['b'], state: 'ready' }])

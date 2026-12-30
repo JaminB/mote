@@ -16,17 +16,17 @@ const PART = /(?:#|%(?:25)*23)[bcjp](?:=|%(?:25)*3d)|(?:^|[^0-9a-z])p[0-9a-f]{32
 const decoded = t => t.replace(/(?:%[0-9a-f]{2})+/gi, x => { try { return decodeURIComponent(x) } catch { return x } })
 
 /** -> { kind: 'connect' | 'join' | 'remote' | 'bridge' | 'share' | 'bad', value }, or null: no Mote link in this text. Also one encoded once or twice. */
-export function linkIn (text) {
+export function linkIn (text, offered) {
   const t = String(text ?? '').slice(0, SHARED_MAX); const once = decoded(t)
   let bad = null
   for (const x of new Set([t, once, decoded(once)])) {
-    const link = plainLink(x)
+    const link = plainLink(x, offered)
     if (link && link.kind !== 'bad') return link
     bad ??= link
   }
   return bad
 }
-function plainLink (t) {
+function plainLink (t, offered) {
   const bridge = BRIDGE.exec(t)
   if (bridge) return { kind: 'bridge', value: bridge[1] }
   // before its halves: each alone would be found in it, also while it is encoded
@@ -36,7 +36,7 @@ function plainLink (t) {
   const join = parseJoin(t)
   if (join) return { kind: 'join', value: join }
   if (PART.test(t)) return { kind: 'bad', value: null }
-  const share = sharedHash(t)
+  const share = sharedHash(t, offered)
   return share && !share.startsWith('#magnet:') ? { kind: 'share', value: share } : null
 }
 

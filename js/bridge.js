@@ -685,6 +685,9 @@ export const networks = {
   results: (sid, { after, limit, wait }) => pcall(`/net/search/${sid}?after=${after}&limit=${limit}&wait=${wait}`),
   close: sid => pcall(`/net/search/${sid}`, { method: 'DELETE' }),
   browse: body => pcall('/net/browse', jbody('POST', body)),
+  // what a network's own link says (it asks nobody), and the link of an item's folder or of one of its files
+  link: link => pcall('/net/link', jbody('POST', { link })),
+  linkOf: (h, i = null) => pcall(`/t/${h}${i == null ? '' : '/' + i}/link`),
   items: body => pcall('/net/items', jbody('POST', body))
 }
 // What other Motes asked this one to download (0.11): js/wants.js reads the answers. Asked only where `_wants` was heard.

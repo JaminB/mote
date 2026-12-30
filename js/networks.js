@@ -19,7 +19,7 @@ const count = v => Number.isSafeInteger(v) && v >= 0
 const orNull = ok => v => v === null || ok(v)
 const shaped = shape => Object.assign(v => isObj(v) && Object.entries(shape).every(([k, ok]) => ok(v[k])), { shape })
 // a fact a bridge may leave out: left out it reads as no. makesName: the bridge makes the name itself at the first search
-const MAY = { makesName: bool }
+const MAY = { makesName: bool, link: v => v === null || (isObj(v) && typeof v.scheme === 'string' && /^[a-z][a-z0-9+.-]{1,31}$/.test(v.scheme) && ['where', 'what'].includes(v.says)) }
 // a key this page has no words for, also one level down
 const hasMore = (v, shape) => Object.keys(v).some(k => !Object.hasOwn(shape, k) && !(shape === FACTS && Object.hasOwn(MAY, k)) || (Object.hasOwn(shape, k) && isObj(v[k]) && shape[k].shape && hasMore(v[k], shape[k].shape)))
 function httpsAddress (v) {
@@ -68,7 +68,7 @@ export function factsOf (v) {
   if (!isObj(v) || !Object.entries(FACTS).every(([k, ok]) => ok(v[k]))) return null
   if (Object.entries(MAY).some(([k, ok]) => v[k] !== undefined && !ok(v[k]))) return null
   if (v.shares.some(k => !v.kinds.includes(k)) || v.can.includes('share') !== v.shares.length > 0) return null
-  return { ...Object.fromEntries(Object.keys(FACTS).map(k => [k, v[k]])), name: v.name.trim(), ...(v.makesName && { makesName: true }), ...(hasMore(v, FACTS) && { more: true }) }
+  return { ...Object.fromEntries(Object.keys(FACTS).map(k => [k, v[k]])), name: v.name.trim(), ...(v.makesName && { makesName: true }), ...(v.link !== undefined && { link: v.link && { scheme: v.link.scheme, says: v.link.says } }), ...(hasMore(v, FACTS) && { more: true }) }
 }
 /** The answer of GET /net/drivers, { drivers: [record] } -> the usable records, each id once. */
 export function driversOf (answer) {
@@ -291,6 +291,18 @@ export const isNamed = (id, plugins) => declaring(plugins).some(p => p.rec.manif
  * nets: netsettings.js netsOf(). -> [ids]
  */
 export const toAllow = nets => nets.filter(n => n.plugins.length && n.facts?.can.includes('search') && n.now && n.now.search !== true).map(n => n.id)
+
+/**
+ * Tells the bridge "search" of each of toAllow(nets), once. told: the ids it was said of, kept by the caller. One that failed is
+ * forgotten after `ms`, so that a later look says it again.
+ */
+export function tellSearch (nets, told, { allow, later, ms = 30000 }) {
+  for (const id of toAllow(nets)) {
+    if (told.has(id)) continue
+    told.add(id)
+    allow(id).then(null, () => later(() => told.delete(id), ms))
+  }
+}
 
 /* ---- networks whose last plugin left, which the bridge has yet to be told ---- */
 
