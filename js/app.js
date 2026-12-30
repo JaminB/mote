@@ -9852,6 +9852,10 @@ function netSignIn (id) {
   const other = h('button', { class: 'link', type: 'button', onclick: () => propose(true) }, NETSET_TEXT.otherName)
   const line = t => h('p', { class: 'small' }, t); const fold = (more, ul = h('ul', {})) => { ul.replaceChildren(...more.lines.map(t => h('li', {}, t))); return h('details', {}, h('summary', {}, more.label), ul) }
   const choices = m.kinds.length > 1 && h('fieldset', { class: 'ways', 'aria-label': NETSET_TEXT.account }, m.kinds.map(k => h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'net-kind', value: k.id, checked: k.id === kind || null, onchange: () => choose(k.id) }), h('span', {}, k.label, k.text && h('small', {}, k.text)))))
+  // the way may change while this is open, and with it who reads the password
+  const near = h('div', {}); let told = null
+  const tell = now => { const all = signInModel(now).near; if (told !== all.join('\n')) { told = all.join('\n'); near.replaceChildren(...all.map(line)) } }
+  tell(n)
   const press = h('button', { class: 'btn sm', type: 'button', data: { k: 'net-go' }, onclick: ev => go(ev) }, m.press)
   const say = (text, bad = false, acts = []) => {
     msg.classList.toggle('bad', bad); setText(msg, text)
@@ -9928,6 +9932,7 @@ function netSignIn (id) {
     if (open) say(text); else toast(text)
   }
   function follow (now) {
+    if (now) tell(now)
     if (!sent || !now) return
     if (floor === null) return pin()
     const o = outcomeOf(now, floor, netAt(), as)
@@ -9949,7 +9954,7 @@ function netSignIn (id) {
     choices,
     kind && [userRow, passRow], msg, ways, notes,
     m.share && h('div', { class: 'give' }, h('label', { class: 'opt', for: 'net-share' }, give, m.share.label), h('div', { id: 'net-share-n' }, sum, m.share.lines.map(line), line(m.share.right)), fold(m.share.more)),
-    [...m.near, m.nothing].filter(Boolean).map(line),
+    near, m.nothing && line(m.nothing),
     m.more && fold(m.more, its),
     h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'), press)))
   draw()

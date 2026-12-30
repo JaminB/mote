@@ -473,7 +473,8 @@ fn speed(got: Fetched) -> Is {
 }
 
 /// Only straight out. Through a proxy that is set, a swapped certificate could be the doing of either, and the one in
-/// use would be used to try hundreds of others; around it nothing goes. Through a held VPN `Gate::connect` has no way.
+/// use would be used to try hundreds of others; around it nothing goes. Through a held VPN `Gate::connect` takes only
+/// networks.
 fn may(gate: &Gate) -> bool {
     gate.streams(Purpose::Plugin) == (true, "direct")
 }
@@ -483,7 +484,7 @@ fn no_stream(e: &NoStream) -> Is {
     use ErrorKind::*;
     match e {
         NoStream::Gate(_) => Is::Held,
-        NoStream::Refused => Is::NotAllowed,
+        NoStream::Refused | NoStream::Home => Is::NotAllowed,
         NoStream::Timeout => Is::NoAnswer,
         NoStream::Io(TimedOut | ConnectionRefused | ConnectionReset | HostUnreachable) => {
             Is::NoAnswer
@@ -1115,7 +1116,7 @@ mod tests {
             ("a proxy that is not proved", Gate::with(proxied(), &s)),
             ("a proxy that works", Gate::behind(f.addr, None, &s)),
         ] {
-            let open = matches!(g.now().way, super::super::way::Way::Proxied(_));
+            let open = matches!(g.now().way, super::super::way::Way::Proxied(..));
             assert_eq!(open, name == "a proxy that works");
             let mut b = Book::default();
             let got = greet(&w, &g, &mut b, &[(1, 1080), (2, 1080)]).await;

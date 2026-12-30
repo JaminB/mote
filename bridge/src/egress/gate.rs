@@ -418,6 +418,14 @@ impl Gate {
         self.0.used.swap(false, Ordering::Relaxed)
     }
 
+    /// Has the proxy been greeted and checked since it last rested or was gone? Without one there is nothing to wait for.
+    /// A login that anybody on the way can read waits for this: between two looks another could stand there.
+    #[cfg_attr(not(feature = "networks"), allow(dead_code))]
+    pub fn proxy_checked(&self) -> bool {
+        let now = self.0.now.lock().unwrap();
+        !matches!(self.now().way, Way::Proxied(..)) || now.proxy.is_some_and(|t| t.fresh)
+    }
+
     /// What the watch over `w` says. It counts for that one only: what was found of one before it, or of the same before
     /// the owner set it anew, would open or close the way for a proxy that nobody has asked.
     pub fn learned(&self, w: &Watched, told: Told) {
@@ -904,7 +912,7 @@ impl Gate {
         let (way, why) = match &p.way {
             Way::Direct => ("direct", None),
             Way::Bound(_) => ("vpn", None),
-            Way::Proxied(_) => ("proxy", None),
+            Way::Proxied(..) => ("proxy", None),
             Way::Closed(why) => ("closed", Some(why.word())),
         };
         json!({ "way": way, "why": why, "n": p.n, "rev": now.rev, "set": now.counts() != Loaded::None })
@@ -1240,7 +1248,7 @@ pub enum GateErr {
     Closed(Why),
     /// The way changed meanwhile. Whatever was begun under the old one has ended.
     Changed,
-    /// The way that holds is one this kind of request cannot take: a lookup or UDP behind a proxy.
+    /// The way that holds is one this kind of request cannot take (a lookup or UDP behind a proxy), or may not.
     NoWay,
     /// Under a VPN hold there is no IPv6.
     NoV6,
@@ -1251,7 +1259,7 @@ pub enum GateErr {
 }
 
 /// How this traffic goes.
-enum By {
+pub(super) enum By {
     /// From here: by the adapter it is held to, or `None` for any.
     Here(Option<Adapter>),
     Proxy(ProxyUse),
@@ -1390,12 +1398,12 @@ impl Gate {
     }
 }
 
-fn by(who: Purpose, way: &Way) -> Result<By, GateErr> {
+pub(super) fn by(who: Purpose, way: &Way) -> Result<By, GateErr> {
     match (way::policy(who, way), way) {
         (Route::Plain, _) => Ok(By::Here(None)),
         (Route::Through, Way::Bound(a)) => Ok(By::Here(Some(a.clone()))),
-        (Route::Through, Way::Proxied(p)) => Ok(By::Proxy(p.clone())),
-        (Route::Through, _) => Err(GateErr::NoWay),
+        (Route::Through, Way::Proxied(p, _)) => Ok(By::Proxy(p.clone())),
+        (Route::Through | Route::Not, _) => Err(GateErr::NoWay),
         (Route::Refuse(why), _) => Err(GateErr::Closed(why)),
     }
 }
@@ -1462,7 +1470,7 @@ pub fn said(way: &Way) -> &'static str {
     match way {
         Way::Direct => "Torrent traffic: open",
         Way::Bound(_) => "Torrent traffic: open, only through the chosen connection",
-        Way::Proxied(_) => "Torrent traffic: open, only through the proxy",
+        Way::Proxied(..) => "Torrent traffic: open, only through the proxy",
         Way::Closed(why) => match why {
             Why::Stopped => "Torrent traffic: stopped by the owner",
             Why::Unreadable => "Torrent traffic: stopped, what was set cannot be read",
@@ -1551,11 +1559,21 @@ impl Gate {
 
     /// Behind the proxy at this address of this computer, as if the watch had just found it good.
     pub fn behind(at: SocketAddr, login: Option<(&str, &str)>, s: &Settings) -> Gate {
+        Gate::behind_by(record::By::Owner, at, login, s)
+    }
+
+    /// One that a plugin found has to be at a public address.
+    pub fn behind_by(
+        by: record::By,
+        at: SocketAddr,
+        login: Option<(&str, &str)>,
+        s: &Settings,
+    ) -> Gate {
         let p = Proxy {
             host: record::host_ok(&at.ip().to_string()).unwrap(),
             port: at.port(),
             login: login.and_then(|(u, p)| record::login_ok(u, p)),
-            by: record::By::Owner,
+            by,
             tampered: None,
             suspect: None,
         };
@@ -1570,6 +1588,14 @@ impl Gate {
         );
         g.told(ProxyNow::Ok(at));
         g
+    }
+
+    /// It is good and has not been checked lately, or it has.
+    #[cfg(feature = "networks")]
+    pub fn told_fresh(&self, at: SocketAddr, fresh: bool) {
+        let w = self.proxy().borrow().clone().unwrap();
+        let t = Told::now(ProxyNow::Ok(at));
+        self.learned(&w, Told { fresh, ..t });
     }
 
     /// The watch says this of the proxy that is set now.
@@ -1631,6 +1657,30 @@ impl Gate {
             ..First::default()
         };
         Gate::start(Loaded::Set(r), place, first, None, &Settings::default())
+    }
+
+    /// Held to the adapter that every computer has, which a look has just found.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub fn tied_here() -> Gate {
+        let a = bound::tests::loopback();
+        let mut looks = Looks::default();
+        let v = Verdict::Through(a.clone());
+        looks.add(&a.id, v, Some(1), clock::now().unwrap());
+        let first = First {
+            can: Can { tie: true },
+            looks,
+            vpn: false,
+        };
+        let place = Place {
+            dir: None,
+            mine: false,
+        };
+        let r = Loaded::Set(Record {
+            stop: false,
+            hold: Hold::Vpn(a.id),
+            ask: false,
+        });
+        Gate::start(r, place, first, None, &Settings::default())
     }
 
     /// A new installation, whose owner has not chosen yet. `stop(false)` is as good as "go on without" here.
@@ -2881,7 +2931,7 @@ mod tests {
             ..p.clone()
         };
         g.told(ProxyNow::Ok(at));
-        assert!(matches!(g.now().way, Way::Proxied(_)) && e.way_out.is_open());
+        assert!(matches!(g.now().way, Way::Proxied(..)) && e.way_out.is_open());
         for now in [
             ProxyNow::Down,
             ProxyNow::Refused,

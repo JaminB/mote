@@ -1062,6 +1062,7 @@ async fn register(
     };
     if own {
         app.store.less(&h);
+        not_shared(app, &h);
     }
     app.store.mark_dirty();
     ensure_loaded(app, &h, false, peers).await?;
@@ -1311,6 +1312,7 @@ pub async fn add_trackers(app: &Arc<App>, body: &[u8]) -> Result<Value, Fail> {
         };
         if e.own_tracker() {
             app.store.less(&h);
+            not_shared(app, &h);
         }
         app.store.mark_dirty();
         Ok(added_json(&h, &e))
@@ -1509,12 +1511,81 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
         pause(app, &h).await;
     }
     hold_prerolls(app, &h, if p.run { &p.preroll } else { &[] }).await;
-    if app.store.persistent && !p.move_to_keep.is_empty() && !app.store.any_readers(id) {
+    let moves = app.store.persistent && !p.move_to_keep.is_empty();
+    if moves && !app.store.any_readers(id) && !move_waits(app, &hx) {
         if let Err(e) = move_to_keep(app, &hx, &p.move_to_keep).await {
             elogln!("cache: keeping files of {hx}: {}", e.logged());
         }
     }
 }
+
+/// The cache is over its limit, nothing else can go, and the disk is short of room: that comes before whoever fetches something from
+/// here. What was sent goes at the next tick.
+#[cfg(feature = "networks")]
+fn end_sending(app: &App, rows: &[Row], evict: &[crate::cache::Go]) {
+    let sent = |r: &&Row| app.net.sends.going(&r.hx);
+    let goes = |r: &&Row| evict.iter().any(|g| g.hash == r.hx);
+    let stays: u64 = rows.iter().filter(|r| !goes(r)).map(|r| r.bytes).sum();
+    let Some(s) = app.space.as_ref().filter(|_| stays > app.store.limit()) else {
+        return;
+    };
+    let sent: Vec<&Row> = rows.iter().filter(sent).collect();
+    if sent.is_empty() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    s.refresh(now);
+    let free = s.cache_free(None, now).flatten();
+    if free.is_some_and(|f| f < crate::cache::DISK_MARGIN) {
+        for r in sent {
+            app.net.sends.give_up(&r.hx, app.net.ms());
+        }
+    }
+}
+
+/// Is a file of this torrent on its way to somebody on a network? Then its bytes stay where they are for now.
+#[cfg(feature = "networks")]
+pub(super) fn sending(app: &App, hx: &str) -> bool {
+    app.net.sends.going(hx)
+}
+#[cfg(not(feature = "networks"))]
+pub(super) fn sending(_: &App, _: &str) -> bool {
+    false
+}
+
+/// The same for a move to the keep directory, which waits only so long.
+#[cfg(feature = "networks")]
+fn move_waits(app: &App, hx: &str) -> bool {
+    app.net.sends.move_waits(hx, app.net.ms())
+}
+#[cfg(not(feature = "networks"))]
+fn move_waits(_: &App, _: &str) -> bool {
+    false
+}
+
+/// Files of it are moved or deleted: until this is dropped nobody on a network gets them, and what goes out is cut first.
+#[cfg(feature = "networks")]
+pub(super) fn not_sent<'a>(app: &'a App, hx: &str) -> crate::net::send::Shut<'a> {
+    app.net.shut(hx)
+}
+#[cfg(not(feature = "networks"))]
+pub(super) struct Nobody;
+#[cfg(not(feature = "networks"))]
+pub(super) fn not_sent(_: &App, _: &str) -> Nobody {
+    Nobody
+}
+
+/// It is known now that a file may not be shared, before whoever said so is answered.
+#[cfg(feature = "networks")]
+fn not_shared(app: &App, hx: &str) {
+    app.net.share.changed();
+    if app.net.sends.wanted(hx) {
+        let look = || app.net.recheck(Some(hx));
+        crate::net::on_disk(look);
+    }
+}
+#[cfg(not(feature = "networks"))]
+fn not_shared(_: &App, _: &str) {}
 
 /// PUT …/mode for some files of a torrent.
 pub async fn set_mode(
@@ -1606,6 +1677,7 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
     if app.store.any_readers(id) {
         return Err(Fail::Conflict("the torrent is being read".into()));
     }
+    let _shut = not_sent(app, hx);
     app.store.cancel_copies(hx, None);
     drop_from_session(app, id).await;
     // librqbit removes these only for a torrent it has loaded; after a session list was set aside
@@ -1679,6 +1751,7 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
             ));
         }
         drop_cache_locked(app, hx).await?;
+        let _shut = not_sent(app, hx);
         if kept == Some(KeptAction::Delete) {
             for f in &e.files {
                 delete_kept_file(app, f);
@@ -2015,6 +2088,7 @@ pub async fn tick(app: &App) {
             if app.store.saves.begun(id) {
                 continue;
             }
+            let _shut = not_sent(app, &hex(id));
             drop_from_session(app, id).await;
             app.store.index.lock().unwrap().torrents.remove(&hex(id));
             app.store.forget_runtime(id, Gone::Torrent);
@@ -2041,6 +2115,8 @@ pub async fn tick(app: &App) {
         crate::api::limit_from_disk(app);
         let rows = cache_rows(app);
         let evict = pick_evictions(&items_of(&rows), app.store.limit());
+        #[cfg(feature = "networks")]
+        end_sending(app, &rows, &evict);
         for go in evict {
             let hx = go.hash;
             if go.asked_only {
@@ -2103,7 +2179,7 @@ pub(super) fn cache_rows(app: &App) -> Vec<Row> {
             app.store.any_readers(id),
             app.store.holds_preroll(id),
             app.store.copying(&hx, None),
-        );
+        ) || sending(app, &hx);
         Some(Row {
             id,
             bytes: cached_bytes(app, id, &e),
@@ -3226,7 +3302,7 @@ mod tests {
                 ),
                 (
                     "pubasyncfntick(",
-                    "ifapp.store.saves.begun(id){continue;}drop_from_session(app,id).await;",
+                    "ifapp.store.saves.begun(id){continue;}let_shut=not_sent(app,&hex(id));drop_from_session(app,id).await;",
                 ),
                 (
                     "pub(super)fncache_rows(",

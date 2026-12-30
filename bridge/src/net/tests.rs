@@ -47,9 +47,19 @@ pub(super) fn folder() -> PathBuf {
 }
 
 pub(super) fn bridge(fake: &Fake, gate: &Gate, dir: &std::path::Path, data: bool) -> Arc<Net> {
+    bridge_to(fake.addr, gate, dir, data)
+}
+
+/// `server`: where the driver dials.
+pub(super) fn bridge_to(
+    server: std::net::SocketAddr,
+    gate: &Gate,
+    dir: &std::path::Path,
+    data: bool,
+) -> Arc<Net> {
     let login = Login::new("example-owner", "example-word");
     let slot = Slot {
-        driver: Example::new(fake.addr),
+        driver: Example::new(server),
         login: Some(login),
     };
     let places = Places {
@@ -57,7 +67,7 @@ pub(super) fn bridge(fake: &Fake, gate: &Gate, dir: &std::path::Path, data: bool
         keep: dir.join("keep"),
         data: data.then(|| dir.join("data")),
     };
-    Net::new(vec![slot], gate.clone(), places)
+    Net::new(vec![slot], gate.clone(), places).searchable()
 }
 
 pub(super) fn beating(net: &Arc<Net>, starved: &Arc<AtomicBool>) -> tokio::task::JoinHandle<()> {
@@ -79,11 +89,14 @@ pub(super) fn beating(net: &Arc<Net>, starved: &Arc<AtomicBool>) -> tokio::task:
 impl Kit {
     /// An album of three files, and one song of somebody else.
     pub async fn new() -> Kit {
-        let (fake, gate, dir) = (
-            Fake::start().await,
-            Gate::direct(&Settings::default()),
-            folder(),
-        );
+        let fake = Fake::start().await;
+        let at = fake.addr;
+        Kit::by(fake, at, Gate::direct(&Settings::default()))
+    }
+
+    /// The same by another gate, with a driver that dials `server`.
+    pub fn by(fake: Arc<Fake>, server: std::net::SocketAddr, gate: Gate) -> Kit {
+        let dir = folder();
         for (n, name) in ["01 First.flac", "02 Second.flac", "Cover.jpg"]
             .iter()
             .enumerate()
@@ -96,7 +109,7 @@ impl Kit {
             "03 First.mp3",
             b"ID3".repeat(1000),
         );
-        let net = bridge(&fake, &gate, &dir, true);
+        let net = bridge_to(server, &gate, &dir, true);
         let starved = Arc::default();
         let beat = beating(&net, &starved);
         Kit {

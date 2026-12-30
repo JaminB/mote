@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,7 +26,7 @@ const GIVEN_BYTES: usize = 1_024;
 /// Room for the ` (2)` of a name that is there already.
 const AGAIN: usize = 8;
 /// A list is made anew at most so often while nothing was changed by hand.
-const STALE: Duration = Duration::from_secs(5);
+pub const STALE: Duration = Duration::from_secs(5);
 /// What could not be read or written is tried again.
 const TRY_AGAIN: Duration = Duration::from_secs(30);
 
@@ -99,6 +99,34 @@ pub fn shareable(f: &Is) -> Result<(), Why> {
     }
 }
 
+impl Is {
+    /// What is known without its first bytes. -> and whether the file or its item is left out by itself, and for which artists
+    fn of(
+        t: &Holding,
+        i: u32,
+        f: &Its,
+        n: Option<&Named>,
+        left: Option<&Left>,
+    ) -> (Is, bool, BTreeSet<String>) {
+        let n = n.filter(|_| !t.private);
+        let itself = left.is_some_and(|l| l.has(t, None) || l.has(t, Some(i)));
+        let artists = n.into_iter().flat_map(|n| n.artists(i));
+        let by = left.map(|l| l.of(artists)).unwrap_or_default();
+        let is = Is {
+            private: t.private,
+            tracker: t.tracker,
+            untold: f.untold,
+            music: music(&f.called) && n.is_some_and(|n| n.files.contains_key(&i)),
+            whole: f.at.is_some(),
+            fits: true,
+            asked: f.asked,
+            left: itself || !by.is_empty(),
+            unsure: left.is_none(),
+        };
+        (is, itself, by)
+    }
+}
+
 // ---- names ----
 
 /// Whose it is, and where it belongs.
@@ -141,6 +169,16 @@ impl Named {
         let its = self.artists(i).next().filter(|_| its);
         let item = self.of.artist.as_deref().filter(|_| self.of.hidden);
         its.into_iter().chain(item).collect()
+    }
+
+    /// Is somebody hidden here who was not before?
+    fn hides_more(&self, was: Option<&Named>) -> bool {
+        self.files.keys().any(|i| {
+            let of = |n: &Named| -> BTreeSet<String> {
+                n.hidden(*i).into_iter().map(same_form).collect()
+            };
+            !of(self).is_subset(&was.map(of).unwrap_or_default())
+        })
     }
 }
 
@@ -607,6 +645,15 @@ pub struct List {
     /// Of these, by each artist on the list: those that nothing else leaves out.
     alone: HashMap<String, usize>,
     untold: Untold,
+    /// For those who search: each name in one form, and the song.
+    offers: std::sync::OnceLock<Vec<(String, Offered)>>,
+}
+
+/// A song as others see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offered {
+    pub name: String,
+    pub size: u64,
 }
 
 /// What would be shared too if the owner vouched for it.
@@ -633,24 +680,11 @@ impl List {
         let mut untold = BTreeSet::new();
         for t in things {
             let n = named.get(&t.h).filter(|_| !t.private);
-            let out = left.is_some_and(|l| l.has(t, None));
             for (i, f) in t.files.iter().enumerate().filter(|f| music(&f.1.called)) {
                 let i = i as u32;
                 let song = n.and_then(|n| n.files.get(&i));
                 let artists = || n.into_iter().flat_map(|n| n.artists(i));
-                let itself = out || left.is_some_and(|l| l.has(t, Some(i)));
-                let by = left.map(|l| l.of(artists())).unwrap_or_default();
-                let mut is = Is {
-                    private: t.private,
-                    tracker: t.tracker,
-                    untold: f.untold,
-                    music: song.is_some(),
-                    whole: f.at.is_some(),
-                    fits: true,
-                    asked: f.asked,
-                    left: itself || !by.is_empty(),
-                    unsure: left.is_none(),
-                };
+                let (mut is, itself, by) = Is::of(t, i, f, n, left);
                 // only of a file that is shared but for these the disk is asked
                 let read = Is {
                     untold: false,
@@ -748,6 +782,59 @@ impl List {
         self.names.get(name)
     }
 
+    pub fn same_names(&self, other: &List) -> bool {
+        self.names == other.names
+    }
+
+    /// Songs and folders.
+    pub fn counts(&self) -> (u32, u32) {
+        let small = |n: usize| n.try_into().unwrap_or(u32::MAX);
+        (small(self.names.len()), small(self.folders))
+    }
+
+    fn offers(&self) -> &[(String, Offered)] {
+        self.offers.get_or_init(|| {
+            let of = |r: &Row| {
+                let name = r.name.clone().filter(|_| r.state.is_ok())?;
+                Some((
+                    same_form(&name),
+                    Offered {
+                        name,
+                        size: r.length,
+                    },
+                ))
+            };
+            let mut all: Vec<_> = self.rows.iter().filter_map(of).collect();
+            all.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+            all
+        })
+    }
+
+    /// All of it, or what is in this folder. A folder is compared as a whole name too.
+    pub fn offered(&self, folder: Option<&str>) -> Vec<Offered> {
+        let all = self.offers().iter().map(|o| &o.1);
+        let of =
+            |o: &&Offered| folder.is_none_or(|f| o.name.rsplit_once('\\').map(|n| n.0) == Some(f));
+        all.filter(of).cloned().collect()
+    }
+
+    /// Songs with all of these words in their name; one with `-` before it must not be there.
+    pub fn with_words(&self, words: &str, max: usize) -> Vec<Offered> {
+        let words = same_form(words);
+        let words: Vec<&str> = words.split(' ').filter(|w| !w.is_empty()).collect();
+        let fits = |name: &str| {
+            words.iter().all(|w| match w.strip_prefix('-') {
+                Some(not) => not.is_empty() || !name.contains(not),
+                None => name.contains(w),
+            })
+        };
+        if words.iter().all(|w| w.starts_with('-')) {
+            return Vec::new();
+        }
+        let all = self.offers().iter().filter(|o| fits(&o.0));
+        all.take(max).map(|o| o.1.clone()).collect()
+    }
+
     /// `after`: the `next` of the page before.
     pub fn page(&self, after: Option<&str>, limit: usize) -> Option<Value> {
         let from = match after {
@@ -827,6 +914,7 @@ pub struct Sharing {
     /// One changes the names at a time.
     naming: Mutex<()>,
     changes: AtomicU64,
+    hides: AtomicBool,
     last: Mutex<Last>,
     began: Mutex<Began>,
     /// One list is made at a time.
@@ -852,6 +940,7 @@ impl Sharing {
             saving: Mutex::default(),
             naming: Mutex::default(),
             changes: AtomicU64::new(0),
+            hides: AtomicBool::new(false),
             last: Mutex::default(),
             began: Mutex::default(),
             making: Default::default(),
@@ -1002,9 +1091,21 @@ impl Sharing {
             things.insert(h, t.map(|t| t.0));
         }
         now.retain(|h, _| things.contains_key(h) || here(h));
+        let hides = things.keys().any(|h| {
+            let x = now.get(h);
+            x.is_some_and(|x| x.hides_more(was.get(h)))
+        });
         self.renamed(&was, now, |h| things.get(h).cloned().flatten())?;
+        if hides {
+            self.hides.store(true, Ordering::Relaxed);
+        }
         let f = self.files.lock().unwrap();
         Ok((n, matches!(f.names, Kept::Known(_, Disk::Same))))
+    }
+
+    /// Was an artist hidden since this was last asked? Then the names that others had before are not to be understood any more.
+    pub fn hid_somebody(&self) -> bool {
+        self.hides.swap(false, Ordering::Relaxed)
     }
 
     /// Takes the names of what is gone out of the file.
@@ -1185,6 +1286,26 @@ impl Sharing {
         })
     }
 
+    /// Which artists that were left out keep this item, or one file of it, out: as the page named them, each once.
+    pub fn kept_out_by(&self, t: &Holding, file: Option<u32>) -> Vec<String> {
+        let f = self.files();
+        let (Kept::Known(names, _), Kept::Known(left, _)) = (&f.names, &f.left) else {
+            return Vec::new();
+        };
+        let songs = (0..).zip(&t.files).filter(|(i, f)| match file {
+            Some(one) => *i == one,
+            None => music(&f.called),
+        });
+        let named = names.get(&t.h);
+        let mut all = BTreeMap::new();
+        for a in songs.flat_map(|(i, _)| named.into_iter().flat_map(move |n| n.artists(i))) {
+            if left.artist([a]) {
+                all.entry(same_form(a)).or_insert_with(|| a.to_string());
+            }
+        }
+        all.into_values().collect()
+    }
+
     /// A file goes on from another place: when the owner left it out, that place is out too, as an item of its own.
     pub fn leave_along(&self, mut t: Holding, i: u32, now: (From, String)) -> Saved {
         self.leave(|l| {
@@ -1257,16 +1378,50 @@ impl Sharing {
     }
 
     /// The list as it was made lately, when nothing was changed since.
-    pub fn recent(&self) -> Option<Arc<List>> {
+    pub fn within(&self, old: Duration) -> Option<Arc<List>> {
         let last = self.last.lock().unwrap();
         let (n, at, l) = last.as_ref()?;
-        (*n == self.changes.load(Ordering::Relaxed) && at.elapsed() < STALE).then(|| l.clone())
+        (*n == self.changes.load(Ordering::Relaxed) && at.elapsed() < old).then(|| l.clone())
     }
 
-    /// Lists these. On a thread that may wait for the disk.
-    pub fn list(&self, mut things: Vec<Holding>) -> Arc<List> {
+    /// Opens a file for others, when they may have it at this moment: everything is asked anew, and its length and first bytes are those of
+    /// what was opened. On a thread that may wait for the disk.
+    pub fn open(&self, t: &Holding, i: u32) -> Result<std::fs::File, Why> {
+        use std::io::{Read, Seek};
+        let f = t.files.get(i as usize).ok_or(Why::Other)?;
+        let mut is = {
+            let files = self.files();
+            let named = match &files.names {
+                Kept::Known(n, _) => n.get(&t.h),
+                _ => None,
+            };
+            let left = match &files.left {
+                Kept::Known(l, _) => Some(l),
+                _ => None,
+            };
+            Is::of(t, i, f, named, left).0
+        };
+        shareable(&is)?;
+        let gone = |_| Why::Part;
+        let mut file = std::fs::File::open(f.at.as_ref().ok_or(Why::Part)?).map_err(gone)?;
+        let m = file.metadata().map_err(gone)?;
+        is.whole = m.is_file() && m.len() == f.length;
+        shareable(&is)?;
+        let mut b = Vec::new();
+        (&mut file).take(4096).read_to_end(&mut b).map_err(gone)?;
+        is.fits = begins_right(&f.called, &b);
+        shareable(&is)?;
+        file.rewind().map_err(gone)?;
+        Ok(file)
+    }
+
+    /// Lists what is here. What changes from the moment on when this begins to collect it makes an old list of it. On a thread that may
+    /// wait for the disk.
+    pub fn list(&self, collect: impl FnOnce() -> Vec<Holding>) -> Arc<List> {
+        let as_of = self.changes.load(Ordering::Relaxed);
+        let mut things = collect();
         things.sort_by(|a, b| a.h.cmp(&b.h));
-        let (changes, names, left) = {
+        let (names, left) = {
             let f = self.files();
             let names = match &f.names {
                 Kept::Known(n, _) => n.clone(),
@@ -1276,7 +1431,7 @@ impl Sharing {
                 Kept::Known(l, _) => Some(l.clone()),
                 _ => None,
             };
-            (self.changes.load(Ordering::Relaxed), names, left)
+            (names, left)
         };
         let was = std::mem::take(&mut *self.began.lock().unwrap());
         let mut now = Began::new();
@@ -1302,7 +1457,7 @@ impl Sharing {
         });
         *self.began.lock().unwrap() = now;
         let l = Arc::new(l);
-        *self.last.lock().unwrap() = Some((changes, Instant::now(), l.clone()));
+        *self.last.lock().unwrap() = Some((as_of, Instant::now(), l.clone()));
         l
     }
 
