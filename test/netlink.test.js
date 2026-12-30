@@ -300,8 +300,10 @@ describe('one person’s list, from a search result', () => {
     expect(m.way.text).toBe('way words')
     expect(m.folders.length).toBeGreaterThan(0)
     expect(acts(x.c)).toEqual(['cancel'])
+    expect(x.c.model().acts[0].label).toBe(T.close) // nothing is ticked, so there is nothing to cancel
     await x.c.into(m.folders[0].folder)
     expect(x.c.model().files.length).toBeGreaterThan(0)
+    expect(x.c.model().acts[0].label).toBe(T.cancel)
     expect(x.c.model().up).toBe(true)
     expect(acts(x.c)).toContain('play')
     const before = x.asked().length
