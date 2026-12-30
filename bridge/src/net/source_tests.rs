@@ -121,12 +121,51 @@ fn imports(code: &str) -> Vec<String> {
     out
 }
 
+/// A driver's tests may read files and start a program: such a one is named `…tests.rs`, and `mod.rs` beside it builds it for tests alone.
+fn only_a_test(p: &Path) -> bool {
+    let name = p.file_name().unwrap().to_str().unwrap();
+    let Some(name) = name.strip_suffix(".rs").filter(|n| n.ends_with("tests")) else {
+        return false;
+    };
+    let code = std::fs::read_to_string(p.with_file_name("mod.rs")).unwrap();
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    let of = |i: usize| lines[i].ends_with(&format!("mod {name};"));
+    let mut all = (0..lines.len()).filter(|i| of(*i)).peekable();
+    all.peek().is_some() && all.all(|i| i > 0 && lines[i - 1] == "#[cfg(test)]")
+}
+
+#[test]
+fn what_is_only_a_test_of_a_driver() {
+    let d = std::env::temp_dir().join(format!("mote-only-a-test-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let is = |file: &str, code: &str| {
+        std::fs::write(d.join("mod.rs"), code).unwrap();
+        only_a_test(&d.join(file))
+    };
+    assert!(is("tests.rs", "mod a;\n#[cfg(test)]\nmod tests;\n"));
+    assert!(is("a_tests.rs", "#[cfg(test)]\npub mod a_tests;"));
+    for (file, code) in [
+        ("tests.rs", "mod tests;"),
+        ("tests.rs", "#[cfg(test)]\nmod a;\nmod tests;"),
+        ("tests.rs", "#[cfg(any(test, windows))]\nmod tests;"),
+        (
+            "tests.rs",
+            "#[cfg(test)]\nmod tests;\n#[cfg(not(test))]\nmod tests;",
+        ),
+        ("tests.rs", ""),
+        ("wire.rs", "#[cfg(test)]\nmod wire;"),
+    ] {
+        assert!(!is(file, code), "{code}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn a_driver_goes_by_the_layer_alone() {
     let mut all = Vec::new();
     files(&src().join("net/drivers"), &mut all);
     assert!(all.len() >= 2);
-    for p in &all {
+    for p in all.iter().filter(|p| !only_a_test(p)) {
         let code = std::fs::read_to_string(p).unwrap();
         assert_eq!(past(&code), None, "{}", p.display());
     }
@@ -230,7 +269,7 @@ fn no_generic_part_names_a_network() {
             let may = lists.iter().any(|l| l == p);
             let found = words
                 .iter()
-                .find(|w| names(&code, w) && !(may && **w == id));
+                .find(|w| names(&code, w) && !(may && w.eq_ignore_ascii_case(&id)));
             assert_eq!(found, None, "{}", p.display());
         }
     }

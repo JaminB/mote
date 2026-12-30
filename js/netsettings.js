@@ -273,7 +273,7 @@ const SEEN = ['persons', 'operatorSees', 'othersSee', 'searchesSeen', 'sharersFi
 /**
  * What the screen says before a sign-in, or before a network without an account is turned on: all from the bridge's facts.
  * In sight is what has to be known before the press, in few lines; the rest is said in full under two folds (`more`).
- * -> { title, kinds: [{ id, label, text, notes: in sight, more: in the fold }], lead, near, more: { label, lines } | null, press, nothing,
+ * -> { title, kinds: [{ id, label, text, notes: in sight, more: in the fold }], lead, near, address, more: { label, lines } | null, press, nothing,
  *      share: { label, on, lines, right, more: { label, lines } } | null }
  */
 export function signInModel (n) {
@@ -282,7 +282,7 @@ export function signInModel (n) {
   const said = saidAt('signin', f, { quiet }).filter(s => !(quiet && s.id === 'searchesSeen'))
   const pick = ids => said.filter(s => ids.includes(s.id)).map(s => s.text)
   const lead = pick(['rules', 'more'])
-  if (f.account === 'none') return { title: n.name, kinds: [], lead: [...lead, ...pick(SEEN)], near: pick(['addressSeen', 'wayReads']), nothing: T.nothingShared, more: null, press: T.turnOn }
+  if (f.account === 'none') return { title: n.name, kinds: [], lead: [...lead, ...pick(SEEN)], near: pick(['wayReads']), nothing: T.nothingShared, more: null, press: T.turnOn, address: f.seen.others.includes('address') }
   const kinds = kindsOf(f, n)
   // where Mote makes the name, only the owner's own account is typed, and nothing is shared until a tick says so
   const def = f.makesName === true
@@ -294,16 +294,19 @@ export function signInModel (n) {
     own: [pick(['password']), [...pick(['nameSeen']), T.keeps]]
   }
   const typed = saidAt('typed', f).map(s => s.text).join(' ')
-  const near = [f.seen.others.includes('address') && 'others there see your address', f.clearData && `whoever carries your connection can read ${quiet ? 'and change what passes' : 'your searches'}`].filter(Boolean).join(', and ')
+  const near = f.clearData ? `whoever carries your connection can read ${quiet ? 'and change what passes' : 'your searches'}` : ''
+  // their seeing the address is its own line, by the way things go now (gate.js othersSee)
+  const address = f.seen.others.includes('address')
   return {
     title: n.name,
     kinds: kinds.map(id => ({ id, label: T.ways[id][0], text: T.ways[id][1] || typed, notes: notes[id][0], more: notes[id][1] })),
     lead,
+    address,
     near: [near && near[0].toUpperCase() + near.slice(1) + '.', ...(n.now?.via === 'proxy' ? saidAt('ownproxy', f).map(s => s.text) : [])].filter(Boolean),
     nothing: gives ? null : T.nothingShared,
     // on when nothing was chosen before; else as the owner left it
     share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : !def, lines: [...pick(['shareNow']), T.shareWhat], right: T.shareRight, more: { label: T.shareMore, lines: [T.shareLater, T.shareUntold, T.shareNever, T.shareApart] } } : null,
-    more: { label: T.more, lines: pick(['addressSeen', 'wayReads', ...SEEN]) },
+    more: { label: T.more, lines: pick(['wayReads', ...SEEN]) },
     press: gives ? T.signInShare : T.signIn,
     pressNot: T.signInNot
   }

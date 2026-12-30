@@ -122,10 +122,10 @@ Open **settings**, then **this mote**. Each row is something you can use Mote fo
 - **Reach this Mote when I’m away from home**: the same over Tailscale. Ticking it also turns on the row above, at home too. It says **works** while the latest request of a connected Mote, or of one with your link, came over Tailscale; otherwise **what to do** shows [the steps](troubleshooting.md#reaching-this-mote-from-away). Mote takes any address from 100.64.0.0 to 100.127.255.255 for one of Tailscale's, though some internet providers and other VPNs [use them too](https://tailscale.com/docs/reference/faq/other-vpns).
 - **Use my phone as the remote**: see [Remotes](remotes.md).
 - **Keep my address from strangers** (bridge 0.11): ticking it opens the choice of a VPN or a proxy, or the proxy's form where the bridge can use only that. The tick shows what the bridge does now, wherever it was set. Unticking it sends torrents over your normal connection again, and Mote forgets the proxy's login. If you stopped torrents by hand, they stay stopped until you press **go on**, whatever you choose here. The rest is under [Torrents only through a VPN](#torrents-only-through-a-vpn) and [Torrents through a proxy](#torrents-through-a-proxy).
-- **Let my other Motes download on this computer** (bridge 0.11): with one device connected, ticking it allows that one. With several, it allows none by itself: a button allows the first, and the others are under **devices**, **sharing**. Unticking it takes the permission from all of them. See [Download for another Mote](#download-for-another-mote).
+- **Let my other Motes download on this computer** (bridge 0.11): with one device connected, ticking it allows that one. With several, it allows none by itself: tick each one in the row. Unticking the row takes the permission from all of them. See [Download for another Mote](#download-for-another-mote).
 - **Play on a TV or speaker at home**: needs a plugin, and a restart of the bridge.
 
-A row says how it stands: **off**, **waits for a device**, **checking…**, **works**, **stopped** when all torrent traffic is, or **one thing is missing** with what it is and, where Mote can do it, a button. A row that is not ticked says what ticking it opens. Mote asks only before you untick one that cuts off a connected device or a link. A tick sets the switches under **network** and the sharing under **devices** for you; every switch stays there, and one you change by hand shows here by its name. What you ticked is kept in this browser. With an older bridge some rows can be missing, and turning sharing on also makes a link for the list, which you can revoke under **devices**, **sharing**.
+A row says how it stands: **off**, **waits for a device**, **checking…**, **works**, **stopped** when all torrent traffic is, or **one thing is missing** with what it is. What a row names, you set in the row itself: a button, or a tick for each connected device (**can play from here**, **can download on this Mote**; five at once, the rest behind **more**), and **ask me each time**. A change that waits for a restart of the bridge offers the restart there, and **torrent traffic** opens over the page. A row that is not ticked says what ticking it opens. Mote asks only before you turn off something that cuts off a connected device or a link. A tick sets the switches under **network** and the sharing under **devices** for you; every switch stays there, and one you change by hand shows here by its name. What you ticked is kept in this browser. With an older bridge some rows can be missing, and turning sharing on also makes a link for the list, which you can revoke under **devices**, **sharing**.
 
 **your devices** lists the Motes and remotes that are connected, each with **remove**. **connect a device** shows a code for another Mote or a phone (bridge 0.11; with an older one it leads to the places under **devices**; see [Connect a device](devices.md#connect-a-device)).
 
@@ -164,6 +164,15 @@ Where others can fetch from you, the screen has a tick for sharing your music th
 - You are responsible for having the right to share what you share.
 
 **stop sharing** in the network's row ends it there, and **share my music** begins it again. You stay signed in either way.
+
+### A network's own link
+
+A network can have links of its own, as torrents have magnets. Paste one, drop it, or give it to **open**, and Mote shows a card: what it names, whose it is, and what opening it tells the other side. Nothing goes to the network until you press **open** there, also when the link came with a web address, another app or a plugin.
+
+- The card then lists the folder, with the file the link names marked. Tick what you want, and press **play** or **keep**.
+- It opens only on the computer the bridge runs on. Other devices show the card and say so.
+- If the person is not there, the card says so, and **try again** asks once more. Nothing is asked by itself.
+- **share** on something that came from a network gives its link instead of a magnet. The link names the person and their folder.
 
 ### What I share
 

@@ -73,11 +73,24 @@ impl Bridge {
 
     /// `network`: is one built in?
     async fn made(limit: u64, network: bool) -> Bridge {
-        Bridge::on_disk(limit, network, None).await
+        Bridge::built(limit, network, |_, _, _| {}).await
     }
 
     /// `free`: what the disk of the cache says it has.
-    async fn on_disk(limit: u64, network: bool, free: Option<Arc<AtomicU64>>) -> Bridge {
+    async fn on_disk(free: Arc<AtomicU64>) -> Bridge {
+        Bridge::built(u64::MAX, true, |a, _, _| {
+            let says = move || (free.load(Ordering::Relaxed), 0);
+            a.space = Some(crate::space::Space::counting(says));
+        })
+        .await
+    }
+
+    /// `last` changes the app before anything runs; later something always points to it.
+    async fn built(
+        limit: u64,
+        network: bool,
+        last: impl FnOnce(&mut App, SocketAddr, &Gate),
+    ) -> Bridge {
         let (fake, dir) = (Fake::start().await, folder());
         for (n, name) in ["01 First.flac", "02 Second.flac"].iter().enumerate() {
             fake.share(WHO, DIR, name, flac(MB + n, n as u8));
@@ -92,16 +105,13 @@ impl Bridge {
                 login: Some(login),
             };
             let slots = if network { vec![slot] } else { Vec::new() };
-            if let Some(free) = free {
-                let says = move || (free.load(Ordering::Relaxed), 0);
-                a.space = Some(crate::space::Space::counting(says));
-            }
             a.token = "test-token".into();
             a.origins = vec!["https://mote.example".into()];
             a.gate = gate.clone();
             a.net = super::start(slots, &gate, &a.store.dirs, true).searchable();
             std::fs::create_dir_all(&a.store.dirs.data).unwrap();
             a.library = Some(crate::library::Library::open(&a.store.dirs.data, 1).unwrap());
+            last(a, fake.addr, &gate);
         }
         let beat = tokio::spawn(super::api::run(app.clone()));
         Bridge {
@@ -690,12 +700,7 @@ async fn all_but_the_watched_is_counted_with_the_items() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_renderer_reads_an_item_by_its_ticket() {
-    let mut b = Bridge::new().await;
-    b.beat.abort();
-    let _ = (&mut b.beat).await;
-    until("alone", || Arc::strong_count(&b.app) == 1).await;
-    Arc::get_mut(&mut b.app).unwrap().lan = true;
-    b.beat = tokio::spawn(super::api::run(b.app.clone()));
+    let b = Bridge::built(u64::MAX, true, |a, _, _| a.lan = true).await;
     b.turn_on().await;
     let (h, _) = b.item("stream").await;
     let r = b.ask("POST", &format!("/t/{h}/9/ticket"), "").await;
@@ -814,6 +819,25 @@ async fn every_message_of_the_events_has_the_networks() {
     let v: Value = serde_json::from_str(text.trim().strip_prefix("data: ").unwrap()).unwrap();
     assert_eq!(v["_net"]["networks"][0]["state"], "ready");
     assert!(!text.contains("example-word"), "never the password");
+}
+
+/// The address may be the owner's own: a page elsewhere, and what every page is told all the time, do not have it.
+#[tokio::test(flavor = "multi_thread")]
+async fn where_the_network_sees_us_is_told_on_this_computer_alone() {
+    let b = Bridge::on().await;
+    until("said", || {
+        !b.app.net.json_here()["networks"][0]["seenAt"].is_null()
+    })
+    .await;
+    let here = b.own("GET", "/net", "").await.json();
+    let want = json!({ "ip": "203.0.113.9", "public": false });
+    assert_eq!(here["networks"][0]["seenAt"], want);
+    for path in ["/net", "/net/drivers"] {
+        assert!(!b.get(path).await.text().contains("203.0.113.9"), "{path}");
+    }
+    assert!(!b.app.net.json().to_string().contains("203.0.113.9"));
+    b.app.net.turn(0, false);
+    assert!(b.app.net.json_here()["networks"][0]["seenAt"].is_null());
 }
 
 const TYPED: &str = r#"{"kind":"own","share":false,"user":"example-typed","pass":"a-typed-word"}"#;
@@ -979,19 +1003,14 @@ const LINK: &str =
 
 /// A network that waits for its first press, and that no plugin names.
 async fn unasked() -> Bridge {
-    let mut b = Bridge::new().await;
-    b.beat.abort();
-    // it holds the app until it is gone
-    let _ = (&mut b.beat).await;
-    until("the app is free", || Arc::get_mut(&mut b.app).is_some()).await;
-    let a = Arc::get_mut(&mut b.app).unwrap();
-    let slot = Slot {
-        driver: Example::makes_name(b.fake.addr),
-        login: None,
-    };
-    a.net = super::start(vec![slot], &b.gate, &a.store.dirs, true);
-    b.beat = tokio::spawn(super::api::run(b.app.clone()));
-    b
+    Bridge::built(u64::MAX, true, |a, server, gate| {
+        let slot = Slot {
+            driver: Example::makes_name(server),
+            login: None,
+        };
+        a.net = super::start(vec![slot], gate, &a.store.dirs, true);
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2125,7 +2144,7 @@ async fn an_item_of_the_cache_that_is_sent_goes_when_the_owner_says_so() {
 async fn a_full_disk_comes_before_who_fetches_something() {
     const BIG: usize = 24 * MB;
     let free = Arc::new(AtomicU64::new(1 << 40));
-    let b = Bridge::on_disk(u64::MAX, true, Some(free.clone())).await;
+    let b = Bridge::on_disk(free.clone()).await;
     b.turn_on().await;
     let h = songs_of(&b, ["one.flac", "two.flac"], false, BIG).await;
     let v = json!({ &h: { "kind": "music", "artist": "Example Artist", "files": { "0": "One" } } });

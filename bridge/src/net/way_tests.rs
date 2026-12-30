@@ -163,6 +163,44 @@ async fn another_way_signs_in_anew_and_not_without_a_pause() {
     until("again", || k.fake.count("hello") == 9).await;
 }
 
+/// Too many of one address may be too many still by the next way, and what says nothing after that is no quick try either.
+#[tokio::test]
+async fn no_room_is_not_asked_again_sooner_because_the_way_changed() {
+    let (k, p) = behind(true).await;
+    let flap = async || {
+        k.gate.told(ProxyNow::Down);
+        k.state("stopped").await;
+        k.gate.told(ProxyNow::Ok(p.addr));
+        k.state("connecting").await;
+    };
+    let hellos = || k.fake.count("hello");
+    k.fake.script(|s| s.no_hello = Some(("full", 1)));
+    k.net.turn(0, true);
+    until("full", || how(&k).1 == "full").await;
+    k.fake.script(|s| s.never_answers = true);
+    flap().await;
+    k.later(280_000);
+    some().await;
+    assert_eq!(hellos(), 1);
+    assert!(k.net.json()["networks"][0]["retryAt"].is_u64());
+    k.later(21_000);
+    until("again", || hellos() == 2).await;
+    some().await;
+    k.later(30_000);
+    until("no answer", || how(&k).1 == "server").await;
+    for changes in [false, true] {
+        if changes {
+            flap().await;
+        }
+        k.later(140_000);
+        some().await;
+        assert_eq!(hellos(), 2);
+    }
+    k.fake.script(|s| s.never_answers = false);
+    k.later(21_000);
+    k.state("ready").await;
+}
+
 /// It was open all the time, but nobody has looked at it since it last carried something.
 #[tokio::test]
 async fn a_login_waits_until_the_proxy_was_checked() {

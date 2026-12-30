@@ -229,6 +229,7 @@ fn he(name: &str) -> Taker {
     Taker {
         name: name.into(),
         ip: None,
+        first: false,
     }
 }
 
@@ -471,11 +472,38 @@ async fn two_at_once_one_for_each_person_and_who_had_one_goes_behind_the_others(
     let from = |name: &str, n: u8| Taker {
         name: name.into(),
         ip: Some([203, 0, 113, n].into()),
+        first: false,
     };
     let e = ask(from("e", 1), FIRST).await.unwrap();
     let f = ask(from("f", 1), FIRST).await.unwrap();
     let g = ask(from("g", 2), FIRST).await.unwrap();
     assert_eq!([e.place(), f.place(), g.place()], [0, 1, 0]);
+}
+
+#[tokio::test]
+async fn whom_a_network_lets_go_first_goes_before_the_others_and_ends_nothing() {
+    let o = Out::new(&[3_000, 4_000]).await;
+    let s = o.shelf();
+    let ask = async |who: Taker, name: &str| s.ask(who, name.as_bytes()).await.unwrap();
+    let a = ask(he("a"), SECOND).await;
+    assert_eq!((a.place(), a.size()), (0, 4_000));
+    let b = ask(he("b"), FIRST).await;
+    let (c, d) = (ask(he("c"), FIRST).await, ask(he("d"), FIRST).await);
+    assert_eq!([b.place(), c.place(), d.place()], [0, 1, 2]);
+    let first = |name: &str| Taker {
+        first: true,
+        ..he(name)
+    };
+    let e = ask(first("e"), FIRST).await;
+    let e2 = ask(first("e"), SECOND).await;
+    let f = ask(first("f"), FIRST).await;
+    let places = [&b, &c, &d, &e, &e2, &f].map(Ticket::place);
+    assert_eq!(places, [0, 4, 5, 1, 3, 2]);
+    // one who is let go first only since he asked goes by the time he asked, among those too
+    let d2 = ask(first("d"), FIRST).await;
+    assert_eq!([&d2, &e, &f, &c].map(Ticket::place), [1, 2, 3, 5]);
+    drop(a);
+    assert_eq!([&d2, &e, &c].map(Ticket::place), [0, 1, 4]);
 }
 
 #[tokio::test]
@@ -1033,6 +1061,7 @@ async fn nobody_asks_or_lists_without_end_and_that_answer_says_nothing_of_a_name
     let from = |name: &str| Taker {
         name: name.into(),
         ip: Some([203, 0, 113, 1].into()),
+        first: false,
     };
     let ask = async |who: &str, name: &str| s.ask(from(who), name.as_bytes()).await.err();
     for _ in 0..120 {

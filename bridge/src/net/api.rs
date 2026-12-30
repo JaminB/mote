@@ -203,8 +203,12 @@ async fn drivers(State(app): S) -> Response {
     Json(app.net.drivers()).into_response()
 }
 
-async fn nets(State(app): S) -> Response {
-    Json(app.net.json()).into_response()
+async fn nets(State(app): S, Own(own): Own) -> Response {
+    Json(match own {
+        true => app.net.json_here(),
+        false => app.net.json(),
+    })
+    .into_response()
 }
 
 async fn turn(

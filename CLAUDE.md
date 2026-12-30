@@ -548,6 +548,8 @@ js/sharing.js   what I share: the names the bridge is told of the library's musi
                 beside each (`shareList`), the calls for leaving out and sharing again (`callsFor`, `backTries`), how it stands (`headOf`). app.js draws it (`SH`, `shareView`) (tested)
 js/copies.js    the rows of a network search as albums and songs: which copy is which person's, its quality from the file's own facts, the order
                 they are picked in, the words for why (pure) (tested)
+js/netlink.js     the card of a network's own link: only the bridge reads it, nothing goes to a network before the press, the list, the fetch and the words of every refusal (tested; over a stand-in bridge too)
+js/netlink-view.js  draws the card, names as text (tested)
 js/netsearch.js  the owner's search over the networks: asked only at a press, or from the music page where the bridge makes the name at the first search, stop, the words of each state, the page of a find, the
                 fetch of a copy; over given functions (tested with `test/network-bridge.js`)
 js/marks.js     where an item came from: which mark, whether any shows at all (decided once per draw), its elements; the shape from the network's facts (tested)
@@ -743,6 +745,10 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 waits for which of it, whose turn it is, and the bytes that go out: a driver has only its `Shelf`), shared.rs (its routes, and what the store
                 knows of a torrent's files), registry.rs (one line each); drivers/ one
                 directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
+                the first real network's driver, behind a feature of its own that no released build turns on: mod.rs (its facts, its links), wire.rs (how messages are written, bounded reading,
+                unpacking with a limit, names in old letters), md5.rs, session.rs (the sign-in and all the server tells), people.rs (links to people, each dialled from here, and how much one of them may have done at once), fetch.rs (files
+                and lists of others), give.rs (answers, lists and files for others, from the `Shelf`), tree.rs (the tree that passes searches down); standin_tests.rs is its server and its
+                people on 127.0.0.1. Its tests never dial another address
                 testnet.rs the scripted servers behind `example` and `shelf`, in tests and with the feature `test-drivers` only; testnet_bridge.rs a whole bridge
                 around a driver, asked over its routes (tests off Windows)
                 library.rs the page's library mirror: merge, limits, library.json (tested)

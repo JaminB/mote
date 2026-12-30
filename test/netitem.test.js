@@ -139,7 +139,10 @@ describe('a link is a torrent', () => {
   it('no way a link goes out makes one of the id of an item that is no torrent', async () => {
     const app = APP
     const open = app.slice(app.indexOf('async function openShare'), app.indexOf('\n}', app.indexOf('async function openShare')))
-    expect(open.split('\n')[1].trim()).toBe('if (netOf(hash)) return toast(NET_TEXT.share)')
+    expect(open.split('\n')[1].trim()).toBe('if (netOf(hash)) return NETWORKS_OFFERED ? shareNetLink(hash, idx) : toast(NET_TEXT.share)')
+    // the network's own link is the bridge's word alone: no magnet, no tracker, no Mote share link is made there
+    const own = app.slice(app.indexOf('async function shareNetLink'), app.indexOf('\n}', app.indexOf('async function shareNetLink')))
+    expect(own).toContain('engine.networks.linkOf(hash, idx)'); expect(own).not.toMatch(/sourceOf|magnet|makeShareUrl|shareTrackers|x\.mote/i)
     // the web link and "copy magnet" are made in that dialog and nowhere else, and no QR code is made of an item
     expect(app.match(/makeShareUrl\(/g)).toHaveLength(1); expect(open).toContain('makeShareUrl(')
     expect(app.match(/sourceOf\(\{/g)).toHaveLength(2); expect(open).toContain('sourceOf({')

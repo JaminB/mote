@@ -56,8 +56,9 @@ impl Net {
             tokio::time::sleep(LOOK).await;
         }
         // the way was shut meanwhile, be it for a moment, so it waits for the next one. That is not the owner's "off".
+        // Shut and not noted there yet counts the same.
         let waits = self.st().nets[n].who.first.waits;
-        match waits {
+        match waits || !self.gate.streams(Purpose::Net).0 {
             true => Err(No::new(409, "stopped")),
             false => Ok(()),
         }
