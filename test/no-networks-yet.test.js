@@ -7,6 +7,7 @@ import { sharers } from '../js/sharing.js'
 import { createNetSearch } from '../js/netsearch.js'
 import { networksOf } from '../js/netitem.js'
 import { toAllow } from '../js/networks.js'
+import { markDraw, factsNamed } from '../js/marks.js'
 import { EXAMPLE } from './network-facts.js'
 import { GATE_TEXT, whyWords } from '../js/gate.js'
 import { packageOf } from './pluginkit.js'
@@ -46,6 +47,12 @@ describe('no network is offered in this release', () => {
     let asked = 0
     const f = createNetSearch({ bridge: {}, facts: async () => { asked++; return { bridge: 'ok', drivers: [], states: [] } }, plugins, stopped: () => '', timers: { setTimeout, clearTimeout }, changed () {}, take () {}, play () {}, say () {} })
     f.want('paper lanterns'); f.poke(); await new Promise(resolve => setTimeout(resolve, 0)); expect(asked).toBe(0); expect(f.label('example')).toBe(''); expect(asked).toBe(0)
+  })
+  it('no mark, also not for an item that says it came from a network', () => {
+    const facts = factsNamed(netsOf(plugins(), { drivers: [EXAMPLE], states: readNets(NET), offered: NETWORKS_OFFERED }))
+    const d = markDraw({ on: false, netOf: () => 'example', facts })
+    expect(facts.size).toBe(0); expect(d.of(['a'])).toEqual([]); expect(d.net('example')).toBeNull()
+    expect(app).toContain('const on = NETWORKS_OFFERED && marking(')
   })
   it('no part under a search, and the bridge is not even asked', async () => {
     let asked = 0

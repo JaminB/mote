@@ -1965,7 +1965,7 @@ const MARKS = { draw: null, rows: false, named: '[]' }
 function marks () {
   if (MARKS.draw) return MARKS.draw
   const screen = MARKS.rows && pageRoute().view === 'search'
-  const on = marking({ entries: lib.all(), fetched: [...(DL.snap?.items || []), ...(C.state?.torrents || [])], screen, netOf })
+  const on = NETWORKS_OFFERED && marking({ entries: lib.all(), fetched: [...(DL.snap?.items || []), ...(C.state?.torrents || [])], screen, netOf })
   MARKS.draw = markDraw({ on, netOf, facts: factsNamed(netList()) })
   queueMicrotask(() => { MARKS.draw = null })
   return MARKS.draw
