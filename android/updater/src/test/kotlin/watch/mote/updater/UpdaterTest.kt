@@ -420,7 +420,7 @@ class UpdaterTest {
     val web = Web { true }
     fun word(work: () -> Unit) = try { work(); null } catch (t: Trouble) { t.word }
     val full = object : OutputStream() { override fun write(b: Int) = throw IOException("full") }
-    val at = "$base/app-v0.2.0/mote-0.2.0.apk"
+    val at = "$base/0.2.0/mote-0.2.0.apk"
     assertEquals("space", word { web.get(at, 1L shl 30, 60, full) })
     assertEquals("signature", word { web.get(at, 10, 60, Nowhere) })
     assertEquals("network", word { web.get(at, 1L shl 30, -1, Nowhere) })
