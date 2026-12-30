@@ -1629,6 +1629,7 @@ pub(super) async fn move_from_keep(app: &App, hx: &str, i: usize) -> Result<(), 
     if app.store.any_readers(id) {
         return Err(Fail::Conflict("the torrent is being read".into()));
     }
+    let _shut = not_sent(app, hx);
     let info = std::fs::read(app.store.info_path(hx)).map_err(fail_internal)?;
     let meta = parse_info(&info).map_err(fail_internal)?;
     let dst = join_inside(&app.store.torrent_dir(hx), &rel_of(&meta.files[i].0))
@@ -1706,6 +1707,7 @@ pub async fn delete_kept(app: &Arc<App>, hx: &str, i: usize) -> Result<(), Fail>
             if f.kept.is_none() {
                 return Err(Fail::NotFound("file is not kept".into()));
             }
+            let _shut = not_sent(app, hx);
             delete_kept_file(app, f);
             if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
                 t.files[i].kept = None;

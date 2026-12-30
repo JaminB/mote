@@ -857,7 +857,7 @@ async fn what_a_network_brought_is_shared_like_the_rest_once_it_is_whole() {
     let may = |h: &str| Some((k.net.holding(h)?, super::share::Own::of([])));
     k.net.share.name(named, may, |_| true).unwrap();
     let state = || {
-        let l = k.net.share.list(k.net.holdings());
+        let l = k.net.share.list(|| k.net.holdings());
         l.page(None, 1).unwrap()["items"][0].clone()
     };
     assert_eq!(state()["state"], "part");

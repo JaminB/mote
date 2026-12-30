@@ -5,11 +5,13 @@ use crate::egress::Dest;
 use crate::net::driver::*;
 use crate::net::facts::*;
 use crate::net::rules::Audio;
+use crate::net::send::{Deny, Shelf, Taker};
 use crate::net::Remote;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::task::JoinSet;
 
 const FACTS: Facts = Facts {
     id: "example",
@@ -69,25 +71,142 @@ static MAKES_NAME: Facts = Facts {
 
 /// The most of one line that is held.
 const LINE: usize = 64 * 1024;
+/// What others want from here at once; the server that passes more on is not listened to.
+const WANTS: usize = 256;
 
 pub struct Example {
     facts: &'static Facts,
     server: SocketAddr,
     gate: Mutex<Option<NetGate>>,
+    shelf: Mutex<Option<Shelf>>,
 }
 
 type Lines = BufReader<Link>;
 
 async fn line(r: &mut Lines) -> Result<Option<Value>, NetErr> {
-    let mut b = Vec::new();
-    let n = r.take(LINE as u64 + 1).read_until(b'\n', &mut b).await?;
-    if n == 0 {
+    line_into(r, &mut Vec::new()).await
+}
+
+/// What of the line is here already stands in `b`, also when this is dropped.
+async fn line_into(r: &mut Lines, b: &mut Vec<u8>) -> Result<Option<Value>, NetErr> {
+    let most = (LINE + 1 - b.len().min(LINE)) as u64;
+    r.take(most).read_until(b'\n', b).await?;
+    if b.is_empty() {
         return Ok(None);
     }
-    if n > LINE {
+    if b.len() > LINE {
         return Err(NetErr::Protocol);
     }
-    serde_json::from_slice(&b).map_err(|_| NetErr::Protocol)
+    let v = serde_json::from_slice(b).map_err(|_| NetErr::Protocol);
+    b.clear();
+    v
+}
+
+async fn write(link: &mut Link, what: Value) -> Result<(), NetErr> {
+    link.write_all(format!("{what}\n").as_bytes()).await?;
+    Ok(link.flush().await?)
+}
+
+/// Somebody wants something from here, as the server passes it on. He is called back over a link of its own.
+struct Want {
+    shelf: Shelf,
+    gate: NetGate,
+    to: SocketAddr,
+    what: Value,
+}
+
+impl Want {
+    fn word(&self, k: &str) -> String {
+        self.what[k].as_str().unwrap_or("").into()
+    }
+
+    fn taker(&self) -> Taker {
+        Taker {
+            name: self.word("who"),
+            ip: self.word("from").parse().ok(),
+        }
+    }
+
+    async fn dial(&self) -> Result<Link, NetErr> {
+        let to = Dest::Here(self.to);
+        self.gate.asker(&self.word("who"), &to).await
+    }
+
+    async fn call(&self, what: Value) -> Result<Link, NetErr> {
+        let mut link = self.dial().await?;
+        write(&mut link, what).await?;
+        Ok(link)
+    }
+
+    async fn answer(self) -> Result<(), NetErr> {
+        let id = &self.what["id"];
+        if self.what["want"] == "file" {
+            return self.file(id).await;
+        }
+        let search = self.what["want"] == "search";
+        let found = match self.what["want"].as_str() {
+            Some("search") => {
+                let never = ["example-never".to_string()];
+                self.shelf.find(&self.word("text"), &never).await
+            }
+            Some("list") => {
+                let folder = self.what["folder"].as_str().map(str::as_bytes);
+                match self.shelf.list(&self.taker(), folder).await {
+                    Ok(found) => found,
+                    // he may ask again
+                    Err(_) => return Ok(()),
+                }
+            }
+            _ => return Err(NetErr::Protocol),
+        };
+        // nobody is called for nothing, but a list may be empty
+        if found.is_empty() && search {
+            return Ok(());
+        }
+        let mut link = self.dial().await?;
+        // only now: the owner may have taken something back while the link was made
+        let rows = found.now().await;
+        if rows.is_empty() && search {
+            return Ok(());
+        }
+        let rows: Vec<Value> = rows.iter().map(|o| json!([o.name, o.size])).collect();
+        write(&mut link, json!({ "do": "found", "id": id, "files": rows })).await
+    }
+
+    async fn file(&self, id: &Value) -> Result<(), NetErr> {
+        let who = self.taker();
+        let no = |d: Deny| {
+            let why = match d {
+                Deny::NotShared => "not-shared",
+                Deny::Full => "full",
+                Deny::TooMany => "too-many",
+                Deny::Range => "range",
+                Deny::Late => "late",
+                Deny::Closed => "closed",
+            };
+            json!({ "do": "no", "id": id, "why": why })
+        };
+        let ticket = match self.shelf.ask(who, self.word("name").as_bytes()).await {
+            Ok(t) => t,
+            Err(d) => return self.call(no(d)).await.map(drop),
+        };
+        if ticket.place() > 0 {
+            self.call(json!({ "do": "place", "id": id, "place": ticket.place() }))
+                .await?;
+        }
+        if let Err(d) = ticket.turn().await {
+            return self.call(no(d)).await.map(drop);
+        }
+        let mut link = self.call(json!({ "do": "give", "id": id })).await?;
+        match ticket.send(self.what["at"].as_u64().unwrap_or(0)).await {
+            Ok(out) => {
+                write(&mut link, json!({ "size": out.size })).await?;
+                let mut link = out.over(link).await?;
+                Ok(link.shutdown().await?)
+            }
+            Err(d) => write(&mut link, no(d)).await,
+        }
+    }
 }
 
 async fn say(mut link: Link, what: Value) -> Result<Lines, NetErr> {
@@ -148,6 +267,7 @@ impl Example {
             facts,
             server,
             gate,
+            shelf: Mutex::default(),
         })
     }
 
@@ -168,6 +288,10 @@ impl Driver for Example {
         self.facts
     }
 
+    fn share(&self, shelf: Shelf) {
+        *self.shelf.lock().unwrap() = Some(shelf);
+    }
+
     fn start(&self, account: Option<Login>, gate: NetGate, up: Up) -> BoxFut<'_, NetErr> {
         Box::pin(async move {
             let go = async {
@@ -176,13 +300,45 @@ impl Driver for Example {
                 let link = gate.server(&Dest::Here(self.server)).await?;
                 let hello = json!({ "do": "hello", "user": a.user(), "pass": a.pass() });
                 let mut r = say(link, hello).await?;
-                while let Some(v) = line(&mut r).await? {
+                let shelf = self.shelf.lock().unwrap().clone().ok_or(NetErr::Refused)?;
+                let (mut b, mut wants) = (Vec::new(), JoinSet::new());
+                let (mut news, mut told, mut ready) = (shelf.changed(), (0, 0), false);
+                loop {
+                    let v = tokio::select! {
+                        v = line_into(&mut r, &mut b) => v?,
+                        _ = wants.join_next(), if !wants.is_empty() => continue,
+                        _ = news.changed(), if ready => {
+                            let now = shelf.counts();
+                            if std::mem::replace(&mut told, now) != now {
+                                let says = json!({ "do": "shares", "files": now.0, "folders": now.1 });
+                                write(r.get_mut(), says).await?;
+                            }
+                            continue;
+                        }
+                    };
+                    let Some(v) = v else { break };
+                    if v.get("want").is_some() {
+                        if wants.len() < WANTS {
+                            let (shelf, gate) = (shelf.clone(), gate.clone());
+                            let to = self.server;
+                            let want = Want {
+                                shelf,
+                                gate,
+                                to,
+                                what: v,
+                            };
+                            wants.spawn(want.answer());
+                        }
+                        continue;
+                    }
                     if let Some(e) = wrong(&v) {
                         return Err(e);
                     }
                     if let Some(me) = v["me"].as_str() {
                         up.say(Said::Me(me.into()));
                         up.say(Said::Ready);
+                        ready = true;
+                        news.mark_changed();
                     }
                     if let Some(ip) = v["seen"].as_str().and_then(|i| i.parse().ok()) {
                         up.say(Said::SeenAt(ip));

@@ -235,6 +235,14 @@ impl Stream {
         s.holds().then_some(s)
     }
 
+    /// Ends it at once: what was written and still waits here to be sent does not go out. A plain drop sends it.
+    #[cfg(feature = "networks")]
+    pub fn reset(self) {
+        if let Some(s) = locked(&self.io).socket.take() {
+            let _ = s.set_zero_linger();
+        }
+    }
+
     fn holds(&self) -> bool {
         let p = self.state.borrow();
         p.n == self.n && !matches!(p.way, Way::Closed(_)) && self.state.has_changed().is_ok()

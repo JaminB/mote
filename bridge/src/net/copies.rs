@@ -328,6 +328,10 @@ impl Net {
             l.tell();
             (l.copy, same)
         };
+        if !same {
+            // others get nothing of the old copy after this
+            self.shut_file(h, i as u32);
+        }
         {
             let gone = same
                 || match std::fs::remove_file(self.part(h, i)) {
@@ -361,6 +365,9 @@ impl Net {
         }
         // the owner may have left it out just before it was bound, and then this place is not marked yet
         let _ = self.left_out_goes_along(h, i, facts.id, &to);
+        // it may go by another name now, or not go out at all
+        self.share.changed();
+        self.recheck(Some(h));
         self.write(h, false);
         self.poke.notify_one();
         Ok(())
