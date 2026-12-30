@@ -80,9 +80,9 @@ describe('a row', () => {
     expect(no('wrong-password', {}, { ...EXAMPLE, oneAnswer: false, firstSignInMakesAccount: false }).words).toMatch(/^Example did not take the password for example-new\. The account before/)
     expect(no('bad-name').words).toMatch(/A name there has 1 to 30 plain letters/)
     expect(no('elsewhere').words).toMatch(/one place at a time/); expect(no('elsewhere', {}, { ...EXAMPLE, onePlace: false }).words).toMatch(/from another program/)
-    expect(no('silent').words).toMatch(/said nothing/); expect(no('no-name').words).toMatch(/does not go on by itself/); expect(no('newer').words).toMatch(/does not know/)
+    expect(no('silent').words).toMatch(/said nothing/); expect(no('home').words).toMatch(/in your own home.*through a VPN or a proxy/); expect(no('no-name').words).toMatch(/does not go on by itself/); expect(no('newer').words).toMatch(/does not know/)
     const many = no('too-many-names', { retryAt: NOW + 3000 }); expect(many.words).toMatch(/goes on by itself in 50 minutes/); expect(ids(many)).toEqual(['signin', 'off', 'account'])
-    for (const why of ['wrong-password', 'bad-name', 'elsewhere', 'silent', 'no-name', 'newer']) expect(ids(no(why))).toEqual(['again', 'signin', 'off', 'account'])
+    for (const why of ['wrong-password', 'bad-name', 'elsewhere', 'silent', 'home', 'no-name', 'newer']) expect(ids(no(why))).toEqual(['again', 'signin', 'off', 'account'])
     expect(ids(no('wrong-password', { account: null }))).toEqual(['signin', 'off']) // nothing to try again with
     expect(ids(row(net({ state: 'refused', why: 'silent' }, SHELF)))).toEqual(['again', 'off']) // without an account there is one all the same
     expect(no('wrong-password', { whyUser: '\u05d0\u05d1' }).words).toContain('\u2068\u05d0\u05d1\u2069') // a name from right to left turns nothing around it
@@ -145,6 +145,11 @@ describe('the sign-in screen', () => {
     expect(m.kinds[0].notes).toEqual(['Everyone there sees this name, so do not use your own.'])
     expect(signInModel(net({}, { ...EXAMPLE, clearData: false })).near).toEqual(['Others there see your address.']); expect(signInModel(net({}, { ...EXAMPLE, clearData: false, seen: { operator: [], others: [] } })).near).toEqual([])
     expect(signInModel(net({}, { ...EXAMPLE, madeUpNames: 'against' })).kinds.map(k => k.notes.some(t => /made-up/.test(t)))).toEqual([true, true, false])
+  })
+  it('says who reads the password when it goes through the owner’s proxy', () => {
+    const reads = 'Whoever runs your proxy can read the password.'
+    expect(signInModel(net({ via: 'proxy' })).near.at(-1)).toBe(reads)
+    for (const n of [net({ via: 'vpn' }), net(), net({ via: 'proxy' }, { ...EXAMPLE, clearLogin: false }), net({ via: 'proxy' }, SHELF)]) expect(said(signInModel(n))).not.toContain(reads)
   })
   it('leaves out no sentence that is true', () => {
     const f = { ...EXAMPLE, more: true, madeUpNames: 'against' }

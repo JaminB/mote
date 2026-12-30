@@ -16,7 +16,7 @@ const word = v => typeof v === 'string' && /^[a-z-]{1,32}$/.test(v) ? v : null
 // a name there: on one line, without marks that turn the text around it
 const nameOf = v => typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, 1000) || null : null // a network without a longest name takes 255 letters
 
-/** GET /net or `_net` of the stream -> [{ id, on, state, why, whyUser, since, retryAt, account, saved, leftSaved, share, shares }], null when it is no such answer. */
+/** GET /net or `_net` of the stream -> [{ id, on, state, why, via, whyUser, since, retryAt, account, saved, leftSaved, share, shares }], null when it is no such answer. */
 export function readNets (answer) {
   if (!Array.isArray(answer?.networks)) return null
   return answer.networks.filter(n => isObj(n) && typeof n.id === 'string' && NET_ID.test(n.id) && typeof n.on === 'boolean').map(n => ({
@@ -24,6 +24,7 @@ export function readNets (answer) {
     on: n.on,
     state: STATES.includes(n.state) ? n.state : 'unavailable',
     why: word(n.why),
+    ...(word(n.via) && { via: n.via }), // the way it goes: direct, vpn, proxy, closed
     whyUser: nameOf(n.whyUser),
     since: secs(n.since),
     retryAt: secs(n.retryAt),
@@ -156,6 +157,7 @@ function refusedWords (n, { own, left }) {
     'bad-name': () => `${n.name} does not take a name such as ${who}. ${formWords(n.facts)}`,
     elsewhere: () => saidAt('elsewhere', n.facts)[0]?.text || `Your name signed in to ${n.name} from another program.`,
     silent: () => `${n.name} took the connection three times and said nothing. Mote has stopped trying.`,
+    home: () => `The server of ${n.name} is in your own home, and nothing at home is reached through a VPN or a proxy. Mote tries it again once torrents connect another way.`,
     'no-name': () => 'Mote found no new name that was taken, or could not write down that it made one. It does not go on by itself.',
     'too-many-names': () => `Mote has made as many new names as it may for now. It goes on by itself ${dueWords(left)}.`
   }
@@ -263,7 +265,7 @@ export function signInModel (n) {
     title: n.name,
     kinds: kinds.map(id => ({ id, label: T.ways[id][0], text: T.ways[id][1] || typed, notes: notes[id][0], more: notes[id][1] })),
     lead,
-    near: near ? [near[0].toUpperCase() + near.slice(1) + '.'] : [],
+    near: [near && near[0].toUpperCase() + near.slice(1) + '.', ...(n.now?.via === 'proxy' ? saidAt('ownproxy', f).map(s => s.text) : [])].filter(Boolean),
     nothing: gives ? null : T.nothingShared,
     // on when nothing was chosen before; else as the owner left it
     share: gives ? { label: T.shareTick(kindWords(f.shares)), on: n.now?.account && n.now.share ? n.now.share.on : true, lines: [...pick(['shareNow']), T.shareWhat], right: T.shareRight, more: { label: T.shareMore, lines: [T.shareLater, T.shareUntold, T.shareNever, T.shareApart] } } : null,

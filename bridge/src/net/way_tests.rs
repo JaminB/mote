@@ -119,21 +119,116 @@ async fn under_a_vpn_hold_it_works_and_stops_with_it() {
 
 /// Closed and open again before anybody looked: a sign-in belongs to one way all the same.
 #[tokio::test]
-async fn another_way_signs_in_anew_at_once() {
+async fn another_way_signs_in_anew_and_not_without_a_pause() {
     let k = Kit::on().await;
-    k.gate.stop(true);
-    k.gate.stop(false);
+    let flap = || {
+        k.gate.stop(true);
+        k.gate.stop(false);
+    };
+    flap();
     until("again", || k.fake.count("hello") == 2).await;
     k.state("ready").await;
+    // nobody pressed for that one, so the next waits, and the one after it longer
+    for (secs, n) in [(15, 3), (60, 4), (300, 5)] {
+        flap();
+        some().await;
+        flap();
+        some().await;
+        assert_eq!(k.fake.count("hello"), n - 1);
+        assert_eq!(how(&k).0, "connecting");
+        assert!(k.net.json()["networks"][0]["retryAt"].is_u64());
+        k.later(secs * 1000);
+        until("again", || k.fake.count("hello") == n).await;
+        k.state("ready").await;
+    }
+    // the owner does not wait
+    flap();
+    some().await;
+    assert_eq!(k.fake.count("hello"), 5);
+    k.net.sign_in_again(0, true).await.unwrap();
+    k.state("ready").await;
+    assert_eq!(k.fake.count("hello"), 6);
     // also one that waits for its next try, which would be in 15 s
     k.fake.script(|s| s.no_hello = Some(("full", 1)));
-    k.gate.stop(true);
-    k.gate.stop(false);
+    flap();
     until("full", || how(&k).1 == "full").await;
+    k.net.at_once(0);
+    k.state("ready").await;
+    // long after the last one there is no pause left
+    k.later(600_000);
+    flap();
+    until("again", || k.fake.count("hello") == 9).await;
+}
+
+/// It was open all the time, but nobody has looked at it since it last carried something.
+#[tokio::test]
+async fn a_login_waits_until_the_proxy_was_checked() {
+    let (k, p) = behind(true).await;
+    k.gate.told_fresh(p.addr, false);
+    k.net.turn(0, true);
     some().await;
-    assert_eq!(k.fake.count("hello"), 3);
+    assert_eq!((how(&k).0, asked(&p)), ("connecting".into(), 0));
+    assert!(k.net.wants_out(), "else nobody would check it");
+    // waiting for that is no silence of the server
+    k.later(60_000);
+    some().await;
+    assert_eq!((how(&k).1, asked(&p)), (Value::Null, 0));
+    k.gate.told_fresh(p.addr, true);
+    k.state("ready").await;
+    // gone and back
+    k.gate.told(ProxyNow::Down);
+    k.state("stopped").await;
+    let n = asked(&p);
+    k.gate.told_fresh(p.addr, false);
+    some().await;
+    assert_eq!((how(&k).0, asked(&p)), ("connecting".into(), n));
+    k.gate.told_fresh(p.addr, true);
+    k.state("ready").await;
+}
+
+#[tokio::test]
+async fn a_silence_behind_a_proxy_is_not_the_servers() {
+    let (k, _p) = behind(true).await;
+    k.fake.script(|s| s.never_answers = true);
+    k.net.turn(0, true);
+    for n in 1..=5 {
+        until("asked", || k.fake.count("hello") == n).await;
+        some().await;
+        k.later(30_000);
+        until("ended", || k.net.json()["networks"][0]["retryAt"].is_u64()).await;
+        assert_eq!(
+            how(&k),
+            ("connecting".into(), "server".into(), "proxy".into())
+        );
+        k.net.at_once(0);
+    }
+}
+
+/// What was given up for the way it went is tried by another one, and only then.
+#[tokio::test]
+async fn a_new_way_wakes_what_was_silent_or_at_home() {
+    let k = Kit::new().await;
+    k.fake.script(|s| s.never_answers = true);
+    k.net.turn(0, true);
+    for n in 1..=3 {
+        until("asked", || k.fake.count("hello") == n).await;
+        some().await;
+        k.later(30_000);
+        let waits = || k.net.json()["networks"][0]["retryAt"].is_u64();
+        until("ended", || waits() || how(&k).1 == "silent").await;
+        k.net.at_once(0);
+    }
+    until("given up", || how(&k).1 == "silent").await;
+    k.fake
+        .script(|s| (s.never_answers, s.no_hello) = (false, Some(("home", 1))));
     k.gate.stop(true);
     k.gate.stop(false);
-    until("ready", || how(&k).0 == "ready").await;
+    until("home", || how(&k).1 == "home").await;
+    assert_eq!((how(&k).0, k.fake.count("hello")), ("refused".into(), 4));
+    k.later(86_400_000);
+    some().await;
     assert_eq!(k.fake.count("hello"), 4);
+    k.gate.stop(true);
+    k.gate.stop(false);
+    k.state("ready").await;
 }

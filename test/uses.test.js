@@ -728,7 +728,7 @@ describe('uses: keep my address from strangers', () => {
   })
   it('stopped by hand: whatever is chosen, torrents stay stopped until “go on”', () => {
     const stop = { way: 'closed', why: 'stopped', stop: true }
-    for (const x of [stop, { ...PROXIED, ...stop }]) expect(r(g(x)).words).toBe('You stopped all torrent traffic and plugin requests. They stay stopped until you press “go on”.')
+    for (const x of [stop, { ...PROXIED, ...stop }]) expect(r(g(x)).words).toBe('You stopped torrents, networks and plugin requests. They stay stopped until you press “go on”.')
   })
   it('says before it is unticked that the proxy’s login is forgotten', () => {
     expect(r(g({ ...PROXIED, proxy: { ...PROXIED.proxy, auth: true } })).opens).toBe(GATE_TEXT.offSays + ' Mote then forgets the proxy’s login.')
@@ -781,7 +781,7 @@ describe('uses: let my other Motes download here', () => {
   it('says the way it goes, that it asks, and when nothing starts', () => {
     const x = g => ({ ...f([lap({ fetch: true, fetchAsk: true, used: NOW - 60 })]), gate: gate(g) })
     expect(r(x(PROXIED)).words).toMatch(/through your proxy\. Mote asks you each time\./)
-    expect(r(x({ way: 'closed', why: 'stopped', stop: true }))).toMatchObject({ state: 'missing', label: 'stopped', words: expect.stringMatching(/but nothing starts now\. You stopped all torrent traffic/) })
+    expect(r(x({ way: 'closed', why: 'stopped', stop: true }))).toMatchObject({ state: 'missing', label: 'stopped', words: expect.stringMatching(/but nothing starts now\. You stopped torrents, networks/) })
     expect(r(f([lap({ fetch: true })]))).toMatchObject({ state: 'waits' })
     expect(r(share(f([lap({ fetch: true })]), { on: false, wanted: false }))).toMatchObject({ state: 'missing', setting: 'share' })
     expect(r(f([], { wishes: ['motes', 'fetch'] })).state).toBe('waits')

@@ -63,6 +63,10 @@ const UNASKED: u64 = 50_000;
 /// A sign-in that is not answered for so long is given up, and after so many nobody tries it again by himself.
 const NO_ANSWER: u64 = 30_000;
 const SILENCES: u32 = 3;
+/// Between two sign-ins that nobody pressed for, in milliseconds: a way that comes and goes is no reason for one each time.
+const PACE: [u64; 3] = [15_000, 60_000, 300_000];
+/// After so long without one the first pause counts again.
+const PACE_OVER: u64 = 600_000;
 /// Until "off" that could not be saved is tried again.
 const OWED: u64 = 10_000;
 const RETRY_MINUTES: [u64; 4] = [1, 5, 15, 60];
@@ -214,6 +218,10 @@ struct Now {
     hold: bool,
     /// So many sign-ins in a row were not answered.
     silent: u32,
+    /// The owner wants it now: the next sign-in waits for nothing.
+    wanted: bool,
+    /// When the last sign-in began that nobody pressed for, and which pause follows it.
+    unasked: Option<(u64, usize)>,
     /// When the owner signed in, looked at the password, asked for a name, and another device pressed "sign in".
     presses: [Presses; 4],
     /// When it searched.
@@ -639,6 +647,7 @@ impl Net {
             if x.on != on {
                 x.on = on;
                 (x.since, x.tries, x.retry_at) = (unix(), 0, None);
+                x.wanted = on;
             }
             if !on {
                 self.end(&mut st, n);
@@ -816,7 +825,7 @@ impl Net {
             self.end(&mut st, n);
             let x = &mut st.nets[n];
             (x.tries, x.retry_at, x.silent, x.since) = (0, None, 0, unix());
-            x.hold = true;
+            (x.hold, x.unasked, x.wanted) = (true, None, false);
             (std::mem::replace(&mut x.on, true), before)
         };
         let me = self.clone();
@@ -893,7 +902,9 @@ impl Net {
     /// The time of the next try has come.
     #[cfg(test)]
     pub fn at_once(&self, n: usize) {
-        self.st().nets[n].retry_at = None;
+        let mut st = self.st();
+        (st.nets[n].retry_at, st.nets[n].unasked) = (None, None);
+        drop(st);
         self.poke.notify_one();
     }
 
@@ -912,6 +923,7 @@ impl Net {
         self.end(&mut st, n);
         let x = &mut st.nets[n];
         x.who.pressed();
+        x.wanted = true;
         (x.tries, x.retry_at, x.silent, x.since) = (0, None, 0, unix());
         drop(st);
         self.poke.notify_one();
@@ -1116,6 +1128,10 @@ impl Net {
                             st.nets[n].who.use_name(l);
                         }
                     }
+                    // greeted and checked first. When it is gone instead, the tick ends this
+                    while !me.gate.proxy_checked() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                     Ok(tokio::select! {
                         e = slot.driver.start(l, gate, up) => e,
                         _ = me.silence(n) => NetErr::Silent,
@@ -1127,15 +1143,17 @@ impl Net {
             if mine.is_over() {
                 return;
             }
+            let other = !me.gate.streams(Purpose::Net).0 || mine.is_before(me.gate.now().n);
             // its own task is this one: only forgotten, not cut
             st.nets[n].run = None;
             me.end(&mut st, n);
             let x = &mut st.nets[n];
             x.since = unix();
-            // three times in a row: any other end came of an answer, or of no connection
+            // three times in a row: any other end came of an answer, or of no connection. Through a proxy it may be the
+            // proxy that says nothing
             x.silent = match e {
-                Ok(NetErr::Silent) => x.silent + 1,
-                Ok(NetErr::Closed) | Err(_) => x.silent,
+                Ok(NetErr::Silent) if !mine.is_proxied() => x.silent + 1,
+                Ok(NetErr::Silent | NetErr::Closed) | Err(_) => x.silent,
                 Ok(_) => 0,
             };
             let refused = match e {
@@ -1143,7 +1161,12 @@ impl Net {
                     (x.signed, x.retry_at) = (Signed::Refused(why), at.map(|at| me.due(at)));
                     return;
                 }
-                Ok(NetErr::Closed) => return,
+                // whoever says so of a gate that did not change waits as for a server
+                Ok(NetErr::Closed) if other => return,
+                Ok(NetErr::Home) => {
+                    (x.signed, x.retry_at) = (Signed::Refused("home"), None);
+                    return;
+                }
                 Ok(e @ (NetErr::Refused | NetErr::BadName | NetErr::Elsewhere)) => e,
                 Ok(NetErr::Silent) if x.silent >= SILENCES => NetErr::Silent,
                 Ok(e) => {
@@ -1193,6 +1216,14 @@ impl Net {
                 let me = self.clone();
                 tokio::task::spawn_blocking(move || me.save_settings(n));
             }
+            if other {
+                let x = &mut st.nets[n];
+                x.silent = 0;
+                // by another way somebody may answer, and a server at home may be reached
+                if matches!(x.signed, Signed::Refused("silent" | "home")) && x.run.is_none() {
+                    (x.signed, x.tries, x.retry_at) = (Signed::Out, 0, None);
+                }
+            }
             let x = &st.nets[n];
             // no sign-in outlives its way, also when the next one is there already. One that waits for its next try tries now
             let left = match &x.gate {
@@ -1215,6 +1246,18 @@ impl Net {
             let names = x.signed == Signed::Refused("too-many-names");
             let due = x.retry_at.is_none_or(|r| r.past <= past) && x.run.is_none() && !x.hold;
             if due && open && (word == "connecting" || word == "refused" && names) {
+                let x = &mut st.nets[n];
+                let last = x.unasked.filter(|_| !x.wanted);
+                let from = last.map_or(0, |(at, pause)| at + PACE[pause]);
+                if past < from {
+                    x.retry_at = Some(self.due(unix() + (from - past).div_ceil(1000)));
+                    continue;
+                }
+                x.unasked = match last {
+                    _ if std::mem::take(&mut x.wanted) => None,
+                    Some((at, pause)) if past - at < PACE_OVER => Some((past, (pause + 1).min(2))),
+                    _ => Some((past, 0)),
+                };
                 self.sign_in(&mut st, n, (around.own)(), None);
             }
         }

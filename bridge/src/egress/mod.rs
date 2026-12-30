@@ -47,7 +47,7 @@ pub use record::By;
 #[cfg(test)]
 pub(crate) use socks::testkit;
 #[cfg_attr(not(feature = "networks"), allow(unused_imports))]
-pub use stream::{Dest, Never, NoStream, Stream};
+pub use stream::{cut, Cut, Dest, Never, NoStream, Stream};
 pub use watch::AdapterId;
 #[cfg(test)]
 pub use watch::Kind;

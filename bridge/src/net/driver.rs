@@ -4,7 +4,7 @@
 use super::facts::{Facts, Sources};
 use super::rules::Audio;
 use super::Remote;
-use crate::egress::{Dest, Gate, GateErr, Never, NoStream, Purpose, Stream};
+use crate::egress::{cut, Cut, Dest, Gate, GateErr, Never, NoStream, Purpose, Stream};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::net::IpAddr;
@@ -41,6 +41,8 @@ pub enum NetErr {
     BadName,
     /// Of a sign-in only: they took the connection and said nothing.
     Silent,
+    /// Of a sign-in only: the server is at the owner's home, and all is held to a VPN or a proxy.
+    Home,
 }
 
 impl NetErr {
@@ -50,7 +52,7 @@ impl NetErr {
             NetErr::Refused | NetErr::Elsewhere | NetErr::BadName => "refused",
             NetErr::Full => "full",
             NetErr::Gone => "gone",
-            NetErr::Unreachable => "unreachable",
+            NetErr::Unreachable | NetErr::Home => "unreachable",
             NetErr::Changed => "changed",
             NetErr::Timeout | NetErr::Silent => "slow",
             NetErr::Closed => "gate",
@@ -63,7 +65,8 @@ impl NetErr {
 impl From<std::io::Error> for NetErr {
     fn from(e: std::io::Error) -> NetErr {
         match e.kind() {
-            std::io::ErrorKind::ConnectionAborted => NetErr::Closed,
+            // by kind alone it could be the system's own word for a connection that broke
+            _ if e.get_ref().is_some_and(|i| i.is::<Cut>()) => NetErr::Closed,
             std::io::ErrorKind::TimedOut => NetErr::Timeout,
             _ => NetErr::Protocol,
         }
@@ -238,8 +241,9 @@ const WAIT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct NetGate {
     gate: Gate,
-    /// The number of that way.
+    /// The number of that way, and whether it is a proxy.
     n: u64,
+    proxied: bool,
     never: Arc<Mutex<Never>>,
     people: Arc<Semaphore>,
     each: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
@@ -252,6 +256,7 @@ impl NetGate {
     pub(super) fn new(gate: Gate, never: Never) -> NetGate {
         NetGate {
             n: gate.now().n,
+            proxied: gate.streams(Purpose::Net).1 == "proxy",
             gate,
             never: Arc::new(Mutex::new(never)),
             people: Arc::new(Semaphore::new(PEOPLE)),
@@ -282,6 +287,10 @@ impl NetGate {
     /// Was it made under a way before this one?
     pub(super) fn is_before(&self, n: u64) -> bool {
         self.n < n
+    }
+
+    pub(super) fn is_proxied(&self) -> bool {
+        self.proxied
     }
 
     /// `f`, unless the sign-in ends first.
@@ -331,6 +340,7 @@ impl NetGate {
             | NoStream::Refused => NetErr::Unreachable,
             NoStream::Gate(_) => NetErr::Closed,
             NoStream::Timeout => NetErr::Timeout,
+            NoStream::Home => NetErr::Home,
         })
     }
 
@@ -404,7 +414,7 @@ impl Link {
     ) -> Poll<std::io::Result<T>> {
         let mut io = locked(&self.io);
         let Some(s) = io.stream.as_mut() else {
-            return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
+            return Poll::Ready(Err(cut()));
         };
         let r = f(Pin::new(s), cx);
         if r.is_pending() {
@@ -481,6 +491,18 @@ mod tests {
         assert!(more.is_err());
         let next = NetGate::new(gate.clone(), Never::default());
         assert!(!next.is_before(gate.now().n) && next.server(&to).await.is_ok());
+    }
+
+    #[test]
+    fn a_connection_that_the_system_aborted_is_no_closed_gate() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(NetErr::from(cut()), NetErr::Closed);
+        for e in [
+            Error::from(ErrorKind::ConnectionAborted),
+            Error::new(ErrorKind::ConnectionAborted, "the way out changed"),
+        ] {
+            assert_eq!(NetErr::from(e), NetErr::Protocol);
+        }
     }
 
     #[tokio::test]

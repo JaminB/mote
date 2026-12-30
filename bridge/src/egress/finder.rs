@@ -484,7 +484,7 @@ fn no_stream(e: &NoStream) -> Is {
     use ErrorKind::*;
     match e {
         NoStream::Gate(_) => Is::Held,
-        NoStream::Refused => Is::NotAllowed,
+        NoStream::Refused | NoStream::Home => Is::NotAllowed,
         NoStream::Timeout => Is::NoAnswer,
         NoStream::Io(TimedOut | ConnectionRefused | ConnectionReset | HostUnreachable) => {
             Is::NoAnswer

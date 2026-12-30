@@ -60,6 +60,8 @@ pub enum NoStream {
     Gate(GateErr),
     /// The place may not be dialled.
     Refused,
+    /// It is at the owner's home, and all is held to a VPN or a proxy.
+    Home,
     Timeout,
     Io(io::ErrorKind),
 }
@@ -89,6 +91,10 @@ impl Gate {
             return Err(NoStream::Gate(GateErr::Changed));
         }
         let by = may(who, &pass.way)?;
+        // its name is not told to the VPN's name server or the proxy either
+        if !matches!(by, By::Here(None)) && matches!(to, Dest::Typed { home: true, .. }) {
+            return Err(NoStream::Home);
+        }
         let made = tokio::select! {
             biased;
             _ = state.changed() => return Err(NoStream::Gate(GateErr::Changed)),
@@ -169,9 +175,8 @@ impl Gate {
         if let Some(ip) = number(name) {
             return checked(to, vec![SocketAddr::new(ip, port)], never, plain);
         }
-        // a name of the owner's home is not told to the VPN's name server
-        let home = matches!(to, Dest::Typed { home: true, .. });
-        if !plain && (home || !public_name(name)) {
+        // nor is a name that only a home knows
+        if !plain && !public_name(name) {
             return Err(NoStream::Refused);
         }
         static PLACES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(NAMES)));
@@ -290,8 +295,21 @@ fn locked(io: &Mutex<Io>) -> MutexGuard<'_, Io> {
     io.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn cut() -> io::Error {
-    io::Error::new(io::ErrorKind::ConnectionAborted, "the way out changed")
+/// Inside the error of a stream that ended with its way, or with what it was made for. The system has the same kind of
+/// error for reasons of its own (Windows, 10053), and those say nothing about the gate.
+#[derive(Debug)]
+pub struct Cut;
+
+impl std::fmt::Display for Cut {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the way out changed")
+    }
+}
+
+impl std::error::Error for Cut {}
+
+pub fn cut() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, Cut)
 }
 
 impl Stream {
@@ -349,8 +367,13 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         self.ends.abort();
-        // the task may not have been dropped yet, and holds the socket too
-        locked(&self.io).socket.take();
+        // the task may not have been dropped yet, and holds the socket too. When the way is over already, it had no turn
+        // to cut it, and a plain close would still send what waits
+        if let Some(s) = locked(&self.io).socket.take() {
+            if !self.holds() {
+                let _ = s.set_zero_linger();
+            }
+        }
     }
 }
 
@@ -486,6 +509,8 @@ mod tests {
         go(&g, &Dest::Fixed("server.example", 443)).await.unwrap();
         let named = one(Heard::ToName(1, "server.example".into(), 443));
         assert_eq!(proxy.heard()[3..], named);
+        let e = go(&g, &typed("nas.example", 5000, true)).await.err();
+        assert_eq!((e, proxy.heard().len()), (Some(NoStream::Home), 6));
     }
 
     #[tokio::test]
@@ -580,12 +605,12 @@ mod tests {
         let v6 = Dest::Heard("[2606:4700::1111]:5000".parse().unwrap());
         let e = go(&g, &v6).await.err();
         assert_eq!(e, Some(NoStream::Gate(GateErr::NoV6)));
-        for to in [
-            typed("192.168.1.2", 5000, true),
-            typed("nas.example", 5000, true),
-            typed("nas.lan", 5000, false),
+        for (to, no) in [
+            (typed("192.168.1.2", 5000, true), NoStream::Home),
+            (typed("nas.example", 5000, true), NoStream::Home),
+            (typed("nas.lan", 5000, false), NoStream::Refused),
         ] {
-            assert_eq!(go(&g, &to).await.err(), Some(NoStream::Refused), "{to:?}");
+            assert_eq!(go(&g, &to).await.err(), Some(no), "{to:?}");
         }
         g.stop(true);
         assert!(s.write_all(b"x").await.is_err());
@@ -694,6 +719,34 @@ mod tests {
         g.stop(false);
         assert_eq!(w.write_all(b"x").await.unwrap_err().kind(), gone);
         assert!(go(&g, &to).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn what_waits_is_not_sent_when_it_is_dropped_right_after_the_change() {
+        let (g, (l, to)) = (gate(), here().await);
+        for closes in [true, false] {
+            let mut s = go(&g, &to).await.unwrap();
+            let (mut p, _) = l.accept().await.unwrap();
+            // until the system takes no more
+            let full = async { while s.write(&[7; 65536]).await.is_ok() {} };
+            let _ = tokio::time::timeout(Duration::from_millis(300), full).await;
+            // nothing is awaited between these two, so the task that cuts has no turn
+            if closes {
+                g.stop(true);
+            }
+            drop(s);
+            let mut b = vec![0; 65536];
+            let end = loop {
+                let one = tokio::time::timeout(Duration::from_secs(5), p.read(&mut b));
+                match one.await.unwrap() {
+                    Ok(0) => break true,
+                    Ok(_) => {}
+                    Err(_) => break false,
+                }
+            };
+            assert_eq!(end, !closes, "a whole end only while the way holds");
+            g.stop(false);
+        }
     }
 
     #[tokio::test]

@@ -1308,10 +1308,11 @@ every other route under `/net/` answers `404` `no-driver`. What a bridge with a 
 
 Everything goes out through [the gate](#the-gate) and by no other way. While it is closed nothing is opened, streams that were open end at
 once, and the gate's change wakes a network, never a timer. A sign-in belongs to the way that held when it began: any other way, also from one open one
-to the next, cuts all its connections and signs in anew.
+to the next, cuts all its connections and signs in anew. Between two sign-ins that nobody pressed for are at least 15 s, then 60 s, then 300 s, until ten minutes passed without one; `retryAt` says when, with `why` `null`.
 Under a VPN hold every connection to a network is tied to that VPN, over IPv4 only, and names are asked through it. Through a proxy that the owner set, each is a `CONNECT` there:
 names of the driver and names the owner typed go to the proxy as they are, addresses that a server or a person named as numbers, and a name that one of them named is refused, since
-nobody here can check where it leads. Whoever runs the proxy can read what the network does not encrypt, a login too. With either, a server at home is not reached.
+nobody here can check where it leads. Whoever runs the proxy can read what the network does not encrypt, a login too. With either, a server at home is not reached: `refused` with `why` `home`.
+A login goes through the proxy only once it was greeted and [checked](#the-gate) since it last rested or was gone; until then the network is `connecting`. A network that is on keeps the proxy looked at, also with no torrent.
 A proxy that a plugin suggested carries no network: it is `stopped`, with `why` `plugin-proxy`.
 Nobody can connect to the bridge from a network (`listen`), under a VPN hold neither: two people who both cannot be reached cannot fetch from each other. What of the music here would be shared is worked out and listed (**Sharing**, below), and nothing of it is sent yet.
 
@@ -1337,8 +1338,8 @@ State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (`why`: `gate`, it 
 `account` (`null`, or `kind`, `user` and `accepted`: did the network take it yet), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
 `null`. `whyUser` is the name that was refused or got no answer, or `null`: after a new login was refused, `account` is the one before it again.
 `share.saved` is `false` while the settings (the login, on or off, and whether it shares) could not be read or written, and `share.leftSaved` while the list of what was left out could not. "Off" that could not be saved is
-tried again every 10 s, also for `share`; a bridge that ends before that signs in, or shares, again at its next start. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s),
-`no-name` (no made-up name was taken, or its time could not be written down) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`; the others wait for somebody to press.
+tried again every 10 s, also for `share`; a bridge that ends before that signs in, or shares, again at its next start. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s; behind a proxy that is not counted, and it is tried on), `home` (the server is at home, and all is held to a VPN or a proxy),
+`no-name` (no made-up name was taken, or its time could not be written down) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`, and `silent` and `home` when the way out changes; the others wait for somebody to press.
 
 **The login.** Only a page on the bridge's own computer sets, shows or forgets one, as with [the gate](#the-gate): `403` `not-this-computer` for any other. The body has always `kind` and `share`
 (`false` where the network's driver cannot share), and by kind:

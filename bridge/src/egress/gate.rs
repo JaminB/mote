@@ -411,6 +411,14 @@ impl Gate {
         self.0.used.swap(false, Ordering::Relaxed)
     }
 
+    /// Has the proxy been greeted and checked since it last rested or was gone? Without one there is nothing to wait for.
+    /// A login that anybody on the way can read waits for this: between two looks another could stand there.
+    #[cfg_attr(not(feature = "networks"), allow(dead_code))]
+    pub fn proxy_checked(&self) -> bool {
+        let now = self.0.now.lock().unwrap();
+        !matches!(self.now().way, Way::Proxied(..)) || now.proxy.is_some_and(|t| t.fresh)
+    }
+
     /// What the watch over `w` says. It counts for that one only: what was found of one before it, or of the same before
     /// the owner set it anew, would open or close the way for a proxy that nobody has asked.
     pub fn learned(&self, w: &Watched, told: Told) {
@@ -1537,6 +1545,14 @@ impl Gate {
         );
         g.told(ProxyNow::Ok(at));
         g
+    }
+
+    /// It is good and has not been checked lately, or it has.
+    #[cfg(feature = "networks")]
+    pub fn told_fresh(&self, at: SocketAddr, fresh: bool) {
+        let w = self.proxy().borrow().clone().unwrap();
+        let t = Told::now(ProxyNow::Ok(at));
+        self.learned(&w, Told { fresh, ..t });
     }
 
     /// The watch says this of the proxy that is set now.
