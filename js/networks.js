@@ -80,7 +80,7 @@ const STATES = ['off', 'signed-out', 'connecting', 'ready', 'refused', 'stopped'
 export function statesOf (answer) {
   if (!Array.isArray(answer?.networks)) return null
   return answer.networks.filter(n => isObj(n) && typeof n.id === 'string' && NET_ID.test(n.id) && bool(n.on))
-    .map(n => ({ id: n.id, on: n.on, state: STATES.includes(n.state) ? n.state : 'unavailable', account: isObj(n.account), shares: n.on && n.share?.on === true, ...(typeof n.why === 'string' && /^[a-z-]{1,32}$/.test(n.why) && { why: n.why }) }))
+    .map(n => ({ id: n.id, on: n.on, state: STATES.includes(n.state) ? n.state : 'unavailable', account: isObj(n.account), shares: n.on && n.share?.on === true, search: n.search === true, ...(typeof n.why === 'string' && /^[a-z-]{1,32}$/.test(n.why) && { why: n.why }) }))
 }
 
 /* ---- the sentences ---- */
@@ -101,7 +101,7 @@ export const SENTENCES = [
   { id: 'persons', at: ['install', 'signin'], when: f => f.sources === 'persons', say: w => `What comes from ${w.name} comes from single people’s computers.` },
   { id: 'searches', at: ['install'], when: others('searches'), say: w => `Whoever is on ${w.name}, the maker of this plugin included, can see your name there beside what is searched.` },
   { id: 'address', at: ['install'], when: others('address'), say: () => 'Whoever you fetch from, and that can be the maker of this plugin, sees your address, or your proxy’s or VPN’s.' },
-  { id: 'operatorSees', at: ['install', 'signin'], when: f => sees('operator')(f).length > 0, say: (w, f) => `Whoever runs ${w.name} can see ${and(sees('operator')(f))}.` },
+  { id: 'operatorSees', at: ['install', 'signin'], when: f => sees('operator')(f).length > 0, say: (w, f) => `Whoever runs ${w.name} can see ${and(sees('operator')(f).filter(x => !w.quiet || x !== SEES.operator.searches))}.` },
   { id: 'othersSee', at: ['install', 'signin'], when: f => sees('others')(f).length > 0, say: (w, f) => `Others there can see ${and(sees('others')(f))}.` },
   { id: 'listSeen', at: ['install'], when: f => f.listSeen, say: w => `A ${w.source} is told who looks at their list.` },
   { id: 'clearLogin', at: ['install'], when: f => f.clearLogin, say: w => `${w.name} takes your password unencrypted.` },
@@ -127,7 +127,7 @@ export const SENTENCES = [
   { id: 'shareNow', at: ['signin'], when: shares, say: w => `Anyone on ${w.name} can then see the list and fetch the files.` },
   { id: 'madeUp', at: ['fresh'], when: f => f.madeUpNames === 'against', say: w => `${w.name}’s own rules do not allow made-up names. They may close such a name or refuse this address.` },
   { id: 'unused', at: ['signin'], when: f => f.unusedNameDays !== null, say: (w, f) => `A name that is not used for ${f.unusedNameDays} ${f.unusedNameDays === 1 ? 'day' : 'days'} is given up there.` },
-  { id: 'wayReads', at: ['signin'], when: f => f.clearData, say: () => 'Whoever carries your connection can read your searches and change files on the way.' },
+  { id: 'wayReads', at: ['signin'], when: f => f.clearData, say: w => w.quiet ? 'Whoever carries your connection can read and change files on the way.' : 'Whoever carries your connection can read your searches and change files on the way.' },
   { id: 'elsewhere', at: ['elsewhere'], when: f => f.onePlace, say: w => `Your name signed in from another program. ${w.name} lets a name be in one place at a time.` },
   { id: 'looked', at: ['list'], when: f => f.listSeen, say: w => `${w.who} can see that ${w.you} looked at this list.` },
   { id: 'offered', at: ['offer'], when: f => !f.checks, say: () => 'Nobody can check it before the file is here.' },
@@ -202,8 +202,6 @@ export const networkAccess = manifest => (manifest.networks || []).map(n => `${q
  * `first` of a search: the page's word that a plugin which is on declares this network, and how the owner asked ('typed' or
  * 'pressed'). The bridge then makes a name there if it has none, so it goes only where all of this holds. -> how | undefined
  */
-/** A network's last plugin left: 'left' where Mote makes the name (not the owner's "turn off"), else 'off'. */
-export const partingCall = f => f?.makesName ? 'left' : 'off'
 export const firstWord = (how, f, named, kind) => how && f?.makesName && named && kind === 'audio' ? how : undefined
 
 /* ---- which networks there are for this page ---- */
@@ -212,11 +210,11 @@ export const firstWord = (how, f, named, kind) => how && f?.makesName && named &
 const declaring = plugins => plugins.filter(p => p.rec.enabled && p.state !== 'removing' && p.rec.manifest.networks?.length)
   .sort((a, b) => a.rec.id < b.rec.id ? -1 : 1)
 /**
- * The networks that appear: each one a plugin that is on declares, once, however many plugins do. Before a driver answered
- * it has the words of the plugin whose id sorts first, and `said` says that they are a plugin's: drawn in quotation marks (quoted). One that is on at the bridge without a plugin here has no
- * row and no search, but while it shares it stands in the header and in "what I share" (`only: 'share'`): what leaves
- * this computer is never hidden.
- * -> [{ id, name, said, about, plugins: [ids], facts, state, only }]
+ * The networks that appear: each one a plugin that is on declares, once, however many plugins do, and each one the bridge has a
+ * login for, or has on, or shares with, though no plugin here names it (`plugins` is then empty): nothing is searched there
+ * from this browser, and what is on or leaves this computer is never hidden. Before a driver answered, a plugin's network has
+ * the words of the plugin whose id sorts first, and `said` says that they are a plugin's: drawn in quotation marks (quoted).
+ * -> [{ id, name, said, about, plugins: [ids], facts, state }]
  */
 export function appearing (plugins, { drivers = [], states = [] } = {}) {
   const out = new Map()
@@ -225,10 +223,12 @@ export function appearing (plugins, { drivers = [], states = [] } = {}) {
   for (const p of declaring(plugins)) {
     for (const n of p.rec.manifest.networks) {
       if (out.has(n.id)) out.get(n.id).plugins.push(p.rec.id)
-      else out.set(n.id, { id: n.id, name: facts(n.id)?.name || n.name, said: !facts(n.id), about: n.about, plugins: [p.rec.id], facts: facts(n.id), state: state(n.id), only: null })
+      else out.set(n.id, { id: n.id, name: facts(n.id)?.name || n.name, said: !facts(n.id), about: n.about, plugins: [p.rec.id], facts: facts(n.id), state: state(n.id) })
     }
   }
-  for (const s of states) if (s.shares && !out.has(s.id)) out.set(s.id, { id: s.id, name: facts(s.id)?.name || s.id, said: false, about: null, plugins: [], facts: facts(s.id), state: s.state, only: 'share' })
+  // without a plugin a row needs the bridge's facts; sharing is said even without them
+  const kept = s => s.shares || (!!(s.account || s.on) && !!facts(s.id))
+  for (const s of states) if (!out.has(s.id) && kept(s)) out.set(s.id, { id: s.id, name: facts(s.id)?.name || s.id, said: false, about: null, plugins: [], facts: facts(s.id), state: s.state })
   return [...out.values()]
 }
 
@@ -255,7 +255,7 @@ export async function storedNow (list, here) {
  * Which of these networks a plugin of another browser names: a package on the bridge's disk that this browser has not got. One it has
  * tells nothing (the copy there may be its own). list(): the bridge's packages; here: ids installed here; read(id): that package's
  * manifest, or null when this page cannot read the package.
- * -> { named: Set, unread: how many this page cannot read, failed: how many did not come }. With any of the last two nothing may be turned off.
+ * -> { named: Set, unread: how many this page cannot read, failed: how many did not come }. With any of the last two the bridge is told nothing.
  */
 export async function namedElsewhere (ids, { list, here, read }) {
   const out = { named: new Set(), unread: 0, failed: 0 }
@@ -269,92 +269,29 @@ export async function namedElsewhere (ids, { list, here, read }) {
   return out
 }
 /**
- * Networks left on, now that the bridge answers. ids: those nobody here names; elsewhere: namedElsewhere(); off(id): turns one off at the bridge;
- * same(): is it still that bridge. -> { still: ids to try again, unsure: ids left on because a package there cannot be read } or null: another bridge
+ * Tells the bridge that no plugin names these networks. ids: those nobody here names; elsewhere: namedElsewhere(); off(id): tells it of one;
+ * same(): is it still that bridge. -> { still: ids to try again } or null: another bridge
  */
 export async function endLeft (ids, elsewhere, { off, same }) {
   const go = ids.filter(id => !elsewhere.named.has(id))
-  if (elsewhere.failed || elsewhere.unread) return { still: go, unsure: elsewhere.failed ? [] : go }
+  if (elsewhere.failed || elsewhere.unread) return { still: go }
   const still = []
   for (const id of go) {
     if (!await same()) return null
-    try { await off(id) } catch (err) { if (err.status !== 404) still.push(id) }
+    // 404: no such network there; 403: this is not the bridge's own computer, and never will be
+    try { await off(id) } catch (err) { if (err.status !== 404 && err.status !== 403) still.push(id) }
   }
-  return { still, unsure: [] }
+  return { still }
 }
 /** Whether a plugin that is on names the network. */
 export const isNamed = (id, plugins) => declaring(plugins).some(p => p.rec.manifest.networks.some(n => n.id === id))
 /**
- * What a network's last plugin leaving does and says, be it removed, turned off or (update) replaced by a version without the
- * network. last: lastOf(); states: statesOf() the bridge's answer; speaks: the ids /bridge names. A network it speaks whose
- * state this page cannot read may be on: that is said, never passed over.
- * -> { lines, names: { id: its name in a sentence }, ids, unread: [ids], forget: { label, ids } | null }
+ * The networks to tell the bridge "search" of: a plugin here names each, it can be searched, and the bridge has not heard.
+ * nets: netsettings.js netsOf(). -> [ids]
  */
-export function partingOf (last, { drivers = [], states = null, speaks = [] } = {}, update = false) {
-  const there = last.map(n => ({ ...n, f: drivers.find(d => d.id === n.id), s: states?.find(s => s.id === n.id) })).filter(n => n.s || speaks.includes(n.id))
-    .map(n => ({ ...n, name: n.f?.name || quoted(n.name) }))
-  const held = there.filter(n => n.s?.account)
-  return {
-    lines: there.map(n => {
-      const does = !n.s
-        ? 'This page could not read the bridge’s answer about it, so it may still be on there. Mote asks the bridge to turn it off.'
-        : n.s.on && `Mote ${n.f?.makesName ? 'disconnects from it' : n.s.account ? 'signs out there' : 'turns it off'}, for your other browsers too${n.f && !shares(n.f) ? '' : ', and stops sharing with it'}.`
-      return [update ? `This version no longer uses ${n.name}, and no other plugin that is on in this browser does.` : `This is the last plugin for ${n.name} in this browser.`, does, 'What has arrived stays in your library.'].filter(Boolean).join(' ')
-    }),
-    names: Object.fromEntries(there.map(n => [n.id, n.name])),
-    ids: there.map(n => n.id),
-    unread: there.filter(n => !n.s).map(n => n.id),
-    forget: held.length ? { label: `also forget the ${held.length === 1 ? 'account' : 'accounts'} on this computer`, ids: held.map(n => n.id) } : null
-  }
-}
-// later: this browser can turn it off once the bridge answers again (leftWith)
-const after = (them, later) => later ? `Mote turns ${them} off when this bridge answers this browser again, for your other browsers too, unless a plugin that is on here, or one on the bridge’s disk that this browser does not have, names ${them} by then.` : `Mote does not turn ${them} off later.`
-/** What was not done at the bridge. names: as they stand in a sentence. The owner's plugin goes all the same when he says so. */
-export const PARTING_TEXT = {
-  silent: (names, later) => names.length === 1
-    ? `The bridge is not answering, so ${names[0]} stays on there, with what it shares, if it is on now. ${after('it', later)}`
-    : `The bridge is not answering, so ${and(names)} stay on there, with what they share, if they are on now. ${after('them', later)}`,
-  notOff: (names, why, later) => `The bridge did not turn ${and(names)} off (${why}), so ${names.length === 1 ? 'it' : 'they'} may still be on there and share. ${after(names.length === 1 ? 'it' : 'them', later)}`,
-  isOff: names => `${and(names)} ${names.length === 1 ? 'is' : 'are'} already off.`,
-  notForgotten: (names, why) => `The bridge did not forget the account for ${and(names)} (${why}), so it stays on that computer.`
-}
-/**
- * The bridge's part of it, for app.js, which asks and draws. facts: { bridge, speaks, drivers }; get, off, forget: the bridge's
- * calls; still(ids): those that no other plugin names at the moment of the press; leave(ids): notes them for later, null
- * when that cannot be done; why(err): in words.
- * -> null (nothing to say or do) | { lines, forget, anyway, end(forgetToo) }. end -> null (done), or what was not done:
- * { lines, leave() }. anyway: the page does not know what is on there, and the button says so.
- */
-export async function parting (last, { facts, get, off, forget, still, leave, why }, update = false) {
-  if (!last.length || (facts.bridge === 'ok' && !last.some(n => facts.speaks.includes(n.id)))) return null
-  const note = async ids => { if (leave && ids.length) await leave(ids) }
-  const said = facts.bridge === 'ok' && await get().then(a => ({ states: statesOf(a) }), () => null)
-  if (!said) {
-    return { lines: [PARTING_TEXT.silent(last.map(n => quoted(n.name)), !!leave)], forget: null, anyway: true, end: async () => { await note(await still(last.map(n => n.id))); return null } }
-  }
-  const p = partingOf(last, { drivers: facts.drivers, states: said.states, speaks: facts.speaks }, update)
-  const ask = async (ids, call) => {
-    const out = { done: [], not: [], why: '' }
-    for (const id of ids) try { await call(id); out.done.push(id) } catch (err) { if (err.status !== 404) { out.not.push(id); out.why = why(err) } } // 404: the bridge has no such network
-    return out
-  }
-  const names = ids => ids.map(id => p.names[id])
-  return {
-    lines: p.lines,
-    forget: p.forget,
-    anyway: p.unread.length > 0,
-    end: async forgetToo => {
-      const go = await still(p.ids)
-      const on = await ask(go, off) // also one that was off when the dialog opened: it does no harm twice
-      const kept = await ask(forgetToo && p.forget ? p.forget.ids.filter(id => go.includes(id)) : [], forget)
-      if (!on.not.length && !kept.not.length) return null
-      const lines = [on.not.length && PARTING_TEXT.notOff(names(on.not), on.why, !!leave), on.done.length && PARTING_TEXT.isOff(names(on.done)), kept.not.length && PARTING_TEXT.notForgotten(names(kept.not), kept.why)]
-      return { lines: lines.filter(Boolean), leave: () => note(on.not) }
-    }
-  }
-}
+export const toAllow = nets => nets.filter(n => n.plugins.length && n.facts?.can.includes('search') && n.now && n.now.search !== true).map(n => n.id)
 
-/* ---- networks left on at a bridge that did not answer ---- */
+/* ---- networks whose last plugin left, which the bridge has yet to be told ---- */
 
 // { bridge: [ids] } in the page's own store; bridge: the sum of its token, never the token.
 /** all with these ids left on at that bridge; none: the bridge has no entry any more. */
@@ -430,9 +367,6 @@ export const USE_TEXT = {
   line: (plugin, name, query) => `${plugin} searches ${name} for: ${quoted(query)}`,
   untyped: names => `These words came with a link or an address, so they were not sent to ${names}.`,
   agree: name => `search ${name} for these words`,
-  unsure: names => names.length === 1
-    ? `${names[0]} is still on at the bridge: a plugin on its disk, which this page cannot read, may use it.`
-    : `${and(names)} are still on at the bridge: a plugin on its disk, which this page cannot read, may use them.`,
   asked: n => n === 1 ? 'one search it made for you' : `${n} searches it made for you`,
   notice: {
     unavailable: name => `${name} needs a bridge that speaks it.`,

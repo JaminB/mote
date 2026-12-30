@@ -248,7 +248,7 @@ export function tookOf (done, rows) {
 /* ---- the head ---- */
 
 /** The networks that can fetch from here and appear. */
-export const sharers = nets => nets.filter(n => n.now && (n.now.shares || (!n.only && n.facts?.can.includes('share'))))
+export const sharers = nets => nets.filter(n => n.now && (n.now.shares || n.facts?.can.includes('share')))
 /** How sharing stands, over all networks -> { is, word, text, act: { id, label, ids } | null } */
 export function headOf (nets, list, { alive = true, gate = null, own = false } = {}) {
   const say = (is, text, act = null) => ({ is, word: T.labels[is], text, act })
@@ -270,7 +270,7 @@ export function headOf (nets, list, { alive = true, gate = null, own = false } =
   if (on.some(n => n.now.state === 'stopped')) return say('stopped', `${stoppedWords(gate)} Nobody can see or fetch your music now.`, stop)
   if (on.some(n => n.now.state === 'connecting')) return say('waits', `Your list is on no network yet: ${names(on)} is not connected.`, stop)
   const inThere = can.filter(n => n.now.on && (n.now.account || n.facts?.account === 'none'))
-  if (!inThere.length && can.every(n => n.facts?.makesName && n.now.why === 'first-search')) return say('out', `Your list is on no network. ${names(can)} connects at your first search for music.`)
+  if (!inThere.length && can.every(n => n.facts?.makesName && n.now.why === 'first-use' && n.plugins?.length !== 0)) return say('out', `Your list is on no network. ${names(can)} connects at your first search for music.`)
   if (!inThere.length) return say('out', `Your list is on no network. You are not signed in to ${names(can)}.`)
   return on.length
     ? say('waits', `Your list is on no network yet: ${names(on)} did not take the sign-in.`, stop)

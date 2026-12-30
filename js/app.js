@@ -43,7 +43,7 @@ import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peer
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
 import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, backTries, sharers, headOf, placesOf, shareError, whyLine, tookOf, vouchOf, vouchCalls } from './sharing.js'
 import { NETSET_TEXT, readNets, netsOf, netRow, netMarkOf, firstDue, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
-import { driversOf, statesOf, lastOf, parting, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, partingCall, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
+import { driversOf, statesOf, lastOf, toAllow, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { createNetSearch, FIND_TEXT, begunOnMusic, sentFromMusic } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
@@ -9626,7 +9626,7 @@ async function offerPackage (pkg, source, opts = {}) {
     ? await PL.store.kv(m.id, cur.rec.data).stored().then(u => u.names.length ? u : null, () => ({ bytes: null, names: [] }))
     : null
   const nets = m.networks.length ? await netFacts() : {}
-  const ending = cur ? await netParting(m.id, m.networks) : null // networks this version drops
+  const gone = cur ? await netsGoing(m.id, m.networks) : null // networks this version drops
   const at = PL.host.get(m.id)
   if (at?.rec !== cur?.rec || (cur && at.state === 'changed')) return offerPackage(pkg, source, opts) // changed while that was read
   const model = consentModel(m, source, {
@@ -9643,7 +9643,6 @@ async function offerPackage (pkg, source, opts = {}) {
   const hand = model.dataChoice && h('input', { type: 'checkbox', id: 'pin-data', 'aria-describedby': 'pin-data-note', onchange: () => label() })
   // while the data is not handed over, the button itself says what it deletes
   const label = () => { const b = $('#pin-go'); if (b && model.confirmDrop) { b.textContent = hand.checked ? model.confirm : model.confirmDrop; b.classList.toggle('danger', !hand.checked) } }
-  const forget = ending?.forget && h('input', { type: 'checkbox', id: 'pin-account' })
   const go = async () => {
     const take = withSettings && (!choice || choice.checked) ? brings : null
     try {
@@ -9651,8 +9650,7 @@ async function offerPackage (pkg, source, opts = {}) {
       if (cur) await PL.host.update(pkg, { source, granted, settings: take, retype: absent, keepData: !!hand?.checked, seen: data?.names })
       else await PL.host.install(pkg, { source, granted, settings: take, retype: absent })
       PL.failed = null
-      const not = await ending?.end(!!forget?.checked) // after the update: one that fails keeps its networks
-      if (not) { await not.leave(); confirmBox(`${m.name} is updated`, not.lines.map(t => h('p', {}, t)), []) }
+      await gone?.() // after the update: one that fails keeps its networks
       await diskQueue(async () => {
         PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
         await saveMeta('sync', PL.sync)
@@ -9678,8 +9676,6 @@ async function offerPackage (pkg, source, opts = {}) {
       : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
     ...netParts(model.networks),
-    ...(ending?.lines || []).map(t => h('p', { class: 'notice' }, t)),
-    forget && h('label', { class: 'opt', for: 'pin-account' }, forget, ending.forget.label),
     h('p', { class: 'small' }, model.note),
     choice && h('label', { class: 'opt', for: 'pin-settings' }, choice, model.settingsChoice),
     model.settingsNote && h('p', { class: 'small' }, model.settingsNote),
@@ -9687,10 +9683,10 @@ async function offerPackage (pkg, source, opts = {}) {
     hand && h('p', { class: 'small', id: 'pin-data-note' }, model.dataNote)
   ].filter(Boolean), [{ label: model.confirm, id: 'pin-go', padNo: true, run: go }])
   label()
-  if (model.networks.length || ending) $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
+  if (model.networks.length) $('#modal').firstElementChild.scrollTop = 0 // the focus on its last line scrolled past what is to be read
 }
 
-/* What plugins name as networks (networks.js), in one place: the facts for the dialog above, its blocks, and a network's last plugin leaving. */
+/* What plugins name as networks (networks.js), in one place: the facts for the dialog above and its blocks. */
 
 // Asked only for a plugin that names one, and /net only of a bridge that says it has networks: any other is asked nothing new.
 async function netFacts () {
@@ -9705,9 +9701,11 @@ async function netFacts () {
 /* ---- networks in the settings: their rows under "this mote", the sign-in, the account, the mark (netsettings.js decides and words) ---- */
 // states: the bridge's last word (each message of the stream has it); drivers, speaks: asked once for a connection, and only when a plugin
 // names a network or one is on; busy: ids whose press the bridge has not answered; sheet: draws the open sheet anew
-const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map() }
+const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map(), allowed: new Set() }
+// a network the bridge shows something of, though no plugin here names it: a login there, on, or shared
+const keptThere = n => !!(n.on || n.account || n.shares)
 const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length)
-function resetNets () { resetShared(); NS.older.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false }); lookNets() }
+function resetNets () { resetShared(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false }); lookNets() }
 function heardNets (v) {
   // back again, perhaps as a newer one: what it knows is asked anew, and what is shown stays until it has answered
   if (v === null) { NS.bridge = ''; SH.sent.clear(); SH.told = false } else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
@@ -9717,7 +9715,7 @@ function heardNets (v) {
   lookNets()
 }
 function lookNets () {
-  if (engine.mode === 'bridge' && engine.alive() && !NS.bridge && !NS.asking && (namesNets() || NS.states?.some(n => n.shares))) askNets()
+  if (engine.mode === 'bridge' && engine.alive() && !NS.bridge && !NS.asking && (namesNets() || NS.states?.some(keptThere))) askNets()
   drawNets()
 }
 async function askNets () {
@@ -9731,12 +9729,12 @@ async function askNets () {
 async function readNetsNow () { const mine = NS.turn; const v = await engine.networks.get().then(readNets, () => null); if (v && mine === NS.turn) { NS.states = v; drawNets() } return v }
 // own: null while the bridge has not said whether this is its own computer
 const netAt = () => ({ gate: gateHere(), own: ownPage() || (!gateHere() || gateHere().brief ? null : false), alive: engine.alive(), bridge: NS.bridge, speaks: NS.speaks, now: Date.now() / 1000 })
-const netList = () => engine.mode === 'bridge' && PL.host && (namesNets() || NS.states?.some(n => n.shares)) ? netsOf(PL.host.list(), NS) : []
+const netList = () => engine.mode === 'bridge' && PL.host && (namesNets() || NS.states?.some(keptThere)) ? netsOf(PL.host.list(), NS) : []
 const netNow = id => netList().find(n => n.id === id)
 const netName = r => r.said ? quoted(r.name) : r.name
 /** The section under the uses; nothing while no network appears. */
 function netSection () {
-  const rows = netList().filter(n => !n.only).map(n => netRow(n, netAt()))
+  const rows = netList().map(n => netRow(n, netAt()))
   return rows.length > 0 && h('section', { class: 'nets', id: 'nets', tabindex: '-1', 'aria-labelledby': 'nets-h', data: { pad: 'no' } }, h('h2', { class: 'bh', id: 'nets-h' }, NETSET_TEXT.head),
     h('div', { class: 'uses' }, rows.map(r => h('div', { class: 'use', data: { net: r.id } }, h('div', {}, h('b', { dir: 'auto' }, netName(r)), netState(r),
       r.acts.length > 0 && h('p', { class: 'uact' }, r.acts.map((a, i) => h('button', { class: i ? 'link' : 'btn sm sec', type: 'button', 'aria-disabled': NS.busy.has(r.id) ? 'true' : null, 'aria-label': `${a.label}: ${netName(r)}`, data: { k: `net:${r.id}:${a.id}` }, onclick: ev => netAct(r.id, a.id, ev) }, a.label))))))))
@@ -9786,6 +9784,7 @@ function drawNets () {
   header({ net: netMarkOf(netList(), { alive: engine.alive(), gate: gateHere() }) })
   NS.sheet?.()
   sharingNow()
+  allowSearch()
   const was = document.getElementById('nets')
   if (pageRoute().view !== 'mote' || !UC.read) return
   const now = netSection() || null
@@ -10153,68 +10152,57 @@ const netParts = blocks => blocks.length
       b.end && h('p', { class: 'notice' }, b.end)))]
   : []
 const storedPlugins = () => storedNow(() => PL.store.list(), () => PL.host.list())
-/** A network's last plugin goes, is turned off, or is replaced (next: the networks the new version names) -> networks.js parting */
-async function netParting (id, next = null) {
-  if (!PL.host.get(id)?.rec.manifest.networks?.length || (engine.mode !== 'bridge' && !HOST && !engine.savedPairing())) return null
-  const last = lastOf(id, await storedPlugins(), next || [])
-  if (!last.length) return null
-  const at = await bridgeSum()
-  return parting(last, {
-    facts: await netFacts(),
-    get: engine.networks.get,
-    off: netLeft,
-    forget: engine.networks.forget,
-    still: async ids => { const others = (await storedPlugins()).filter(p => p.id !== id); return ids.filter(x => !isNamed(x, others)) },
-    leave: at && (ids => leftQueue(async () => { const all = await PL.store.meta.get('leftOn'); await saveLeft(leftWith(all, at, [...leftAt(all, at), ...ids])) }).catch(() => toast('Mote could not note that a network may still be on at the bridge', 'bad'))),
-    why: err => bridgeError(err.status, err.message)
-  }, !!next)
-}
-// the bridge first, then the plugin; when the bridge did not do its part, the owner decides (does: 'remove' or 'turn off')
-async function afterParting (nets, forgetToo, does, name, then) {
-  const not = await nets?.end(forgetToo)
-  if (!not) return then()
-  confirmBox(`${does} ${name} anyway?`, not.lines.map(t => h('p', {}, t)), [{ label: `${does} anyway`, danger: does === 'remove', run: async () => { await not.leave(); then() } }])
-}
-/** A network's last plugin left. Where Mote makes the name, that is not the owner's "turn off": the next plugin finds it as it was. */
-async function netLeft (id) {
-  const f = NS.drivers.find(d => d.id === id) || (await netFacts()).drivers?.find(d => d.id === id)
-  return engine.networks[partingCall(f)](id)
+/**
+ * A plugin goes, is turned off, or is replaced (next: the networks the new version names). Called before, for what it takes
+ * with it; what it gives back, called after, tells the bridge that no plugin names those any more. Nothing is disconnected.
+ */
+async function netsGoing (id, next = null) {
+  if (!PL.host.get(id)?.rec.manifest.networks?.length || (engine.mode !== 'bridge' && !HOST && !engine.savedPairing())) return async () => {}
+  const last = lastOf(id, await storedPlugins(), next || []).map(n => n.id)
+  const at = last.length && await bridgeSum()
+  return async () => {
+    if (!at) return
+    await leftQueue(async () => { const all = await PL.store.meta.get('leftOn'); await saveLeft(leftWith(all, at, [...leftAt(all, at), ...last])) }).catch(() => toast('Mote could not note that the bridge has to be told', 'bad'))
+    await endLeftOn([id])
+  }
 }
 const leftQueue = serial()
 const saveLeft = v => Object.keys(v).length ? PL.store.meta.set('leftOn', v) : PL.store.meta.delete('leftOn')
 const bridgeSum = async () => { try { return HOST ? 'here' : await tokenSum(engine.liveToken() ?? engine.savedPairing().token) } catch { return null } } // null: no sums here (plain http)
-// Networks left on at this bridge while it did not answer: turned off now, but for one that a plugin names again, here or (the packages on
-// the bridge's disk that this browser has not got) in another browser. After each reading of its plugin store.
-let saidUnsure = false // once a visit
-const endLeftOn = () => leftQueue(async () => {
+// Networks whose last plugin left, told to the bridge once it answers: but for one that a plugin names again, here or (the packages
+// on the bridge's disk that this browser has not got) in another browser. After each reading of its plugin store, and when one goes.
+// gone: ids of plugins that just left, whose package may still lie on the bridge's disk.
+const endLeftOn = (gone = []) => leftQueue(async () => {
   const all = await PL.store.meta.get('leftOn')
   const at = all && await bridgeSum()
   const speaks = leftAt(all, at).length && networksOf(await engine.bridgeInfo())
   if (!speaks) return
   const plugins = await storedPlugins()
   const go = leftAt(all, at).filter(id => speaks.includes(id) && !isNamed(id, plugins))
-  const elsewhere = await namedElsewhere(go, { list: bridgePlugins.list, here: plugins.map(p => p.id), read: async id => { const r = await fromZip(await bridgePlugins.get(id)); return r.ok ? r.pkg.manifest : null } })
-  const r = await endLeft(go, elsewhere, { off: netLeft, same: async () => await bridgeSum() === at })
-  if (!r) return // another bridge since
-  await saveLeft(leftWith(all, at, r.still))
-  if (r.unsure.length && !saidUnsure) { saidUnsure = true; const { drivers = [] } = await netFacts(); toast(USE_TEXT.unsure(r.unsure.map(id => drivers.find(d => d.id === id)?.name || quoted(id)))) }
-}).catch(err => console.warn('networks left on', err))
+  const elsewhere = await namedElsewhere(go, { list: bridgePlugins.list, here: [...plugins.map(p => p.id), ...gone], read: async id => { const r = await fromZip(await bridgePlugins.get(id)); return r.ok ? r.pkg.manifest : null } })
+  const r = await endLeft(go, elsewhere, { off: id => engine.networks.allow(id, false), same: async () => await bridgeSum() === at })
+  if (r) await saveLeft(leftWith(all, at, r.still)) // else another bridge since
+  await readNetsNow()
+}).catch(err => console.warn('networks whose plugin left', err))
+/** The bridge searches only where a page said that a plugin names the network: said from its own computer, once each. */
+function allowSearch () {
+  const nets = netList()
+  for (const n of nets) if (n.now?.search) NS.allowed.delete(n.id)
+  if (netAt().own !== true) return
+  for (const id of toAllow(nets)) if (!NS.allowed.has(id)) { NS.allowed.add(id); engine.networks.allow(id, true).then(readNetsNow, () => {}) }
+}
 async function switchPlugin (p, box) {
   const on = box.checked
-  const set = () => PL.host.setEnabled(p.id, on).catch(err => toast(err.message, 'bad'))
-  const nets = on ? null : await netParting(p.id)
-  if (!nets) return set()
-  box.checked = true // until it is agreed to, and done
-  confirmBox(`turn off ${p.rec.name}?`, nets.lines.map(t => h('p', {}, t)), [{ label: nets.anyway ? 'turn off anyway' : 'turn off', run: () => afterParting(nets, false, 'turn off', p.rec.name, set) }])
+  const gone = on ? null : await netsGoing(p.id)
+  await PL.host.setEnabled(p.id, on).catch(err => toast(err.message, 'bad'))
+  await gone?.()
 }
 
 async function removePlugin (row) {
-  const nets = await netParting(row.id)
-  const forget = nets?.forget && h('input', { type: 'checkbox', id: 'prm-account' })
+  const gone = await netsGoing(row.id)
   const model = removeModel(row)
   const also = model.added && h('input', { type: 'checkbox', id: 'prm-added' })
-  const word = nets?.anyway ? 'remove anyway' : 'remove'
-  const run = clear => () => afterParting(nets, !!forget?.checked, 'remove', row.name, () => take(clear))
+  const run = clear => () => take(clear)
   const take = async clear => {
     const p = PL.host.get(row.id)
     const drop = also?.checked ? lib.unopenedBy(row.id, onDiskByChoice) : []
@@ -10224,6 +10212,7 @@ async function removePlugin (row) {
       if (!(await PL.host.remove(row.id))) { toast(`${row.name} was not removed: it is not installed`, 'bad'); showPlugins({ quiet: true }); return }
       PLUGIN_RETURNED.forget(row.id)
     } catch (err) { toast(err.code === 'changed' ? err.message : `${row.name} could not be removed: ${err.message}. Try again.`, 'bad'); showPlugins({ quiet: true }); return }
+    await gone()
     if (clear) lib.clearAnnotations(row.id)
     for (const hh of drop) removeTorrent(hh, () => {})
     await diskQueue(async () => {
@@ -10236,10 +10225,10 @@ async function removePlugin (row) {
     toast(`${row.name} removed`)
     showPlugins({ quiet: true })
   }
-  confirmBox(model.title, [h('p', {}, model.body), ...(nets?.lines || []).map(t => h('p', {}, t)), forget && h('label', { class: 'opt', for: 'prm-account' }, forget, nets.forget.label), model.notes && h('p', {}, model.notes), also && h('label', { class: 'opt', for: 'prm-added' }, also, model.added)].filter(Boolean),
+  confirmBox(model.title, [h('p', {}, model.body), model.notes && h('p', {}, model.notes), also && h('label', { class: 'opt', for: 'prm-added' }, also, model.added)].filter(Boolean),
     model.notes
-      ? [{ label: `${word}, keep notes`, run: run(false), danger: true }, { label: `${word}, clear notes`, run: run(true), danger: true }]
-      : [{ label: word, run: run(false), danger: true }])
+      ? [{ label: 'remove, keep notes', run: run(false), danger: true }, { label: 'remove, clear notes', run: run(true), danger: true }]
+      : [{ label: 'remove', run: run(false), danger: true }])
 }
 
 // Repositories: fetched through the bridge when one with /fetch is connected (no CORS limits), else

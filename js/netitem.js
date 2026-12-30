@@ -33,8 +33,7 @@ export const NET_TEXT = {
   noBridge: 'This needs the bridge.',
   asking: 'This cannot be fetched now.',
   bridge: 'This needs a newer bridge.',
-  app: 'This is not available in this app.',
-  plugin: id => `This needs a plugin for ${id}.`
+  app: 'This is not available in this app.'
 }
 /**
  * Why the item cannot be fetched, a sentence. net: networkOf; bridge: is one connected; networks: networksOf its answer,
@@ -44,7 +43,7 @@ export function netNeeds (net, { bridge = false, networks, app = false } = {}) {
   if (net === UNREAD) return NET_TEXT.unread
   if (!bridge) return NET_TEXT.noBridge
   if (networks === undefined) return NET_TEXT.asking
-  if (networks?.includes(net)) return NET_TEXT.plugin(net)
+  if (networks?.includes(net)) return NET_TEXT.asking // the bridge speaks it: nothing is wanting here
   return app && networks ? NET_TEXT.app : NET_TEXT.bridge
 }
 

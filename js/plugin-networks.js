@@ -96,7 +96,7 @@ export function createPluginNetworks (deps) {
   }
   const facts = id => view.drivers.find(d => d.id === id) || null
   // where Mote makes the name, a network that was never searched is off, and a typed search is what connects it: a plugin may try
-  const unmade = id => !!facts(id)?.makesName && view.states.find(s => s.id === id)?.why === 'first-search'
+  const unmade = id => !!facts(id)?.makesName && view.states.find(s => s.id === id)?.why === 'first-use'
   const stateOf = id => {
     const state = (deps.alive() && view.bridge === 'ok' && facts(id) && view.states.find(s => s.id === id)?.state) || 'unavailable'
     return state === 'off' && unmade(id) ? 'ready' : state
