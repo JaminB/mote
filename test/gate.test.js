@@ -174,7 +174,7 @@ describe('what may be pressed', () => {
   it('must 1: a key held down presses nothing, and the choice does not begin on a connection', () => {
     for (const key of ['Enter', ' ']) { expect(heldKey({ key, repeat: true })).toBe(true); expect(heldKey({ key, repeat: false })).toBe(false) }
     for (const key of ['Tab', 'a', 'ArrowDown']) expect(heldKey({ key, repeat: true })).toBe(false)
-    const app = APP; expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect, \.waitchoose'\)\) \{ ev\.preventDefault\(\)/)
+    const app = APP; expect(app).toMatch(/keydown', ev => \{ if \(heldKey\(ev\) && ev\.target\.closest\?\.\('#gate-group, #gate-mark, #gate-note, \.nowgate, \.gate-sheet, \.howconnect, \.waitchoose, #net-mark, #nets'\)\) \{ ev\.preventDefault\(\)/)
     expect(app.match(/class: 'gate-sheet'/g)).toHaveLength(3) // the sheets, the proxy's form, and the question about one a plugin suggested
     expect(app).toMatch("querySelector('.gate-sheet [data-k=gate-close]')?.focus()")
   })
