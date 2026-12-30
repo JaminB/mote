@@ -146,7 +146,7 @@ function place (r) {
 const better = (a, b) => RANK[qualityOf(b.ext, b.bitrate)] - RANK[qualityOf(a.ext, a.bitrate)]
 
 /** One person's files of one thing, each song once (the better file where one folder has it twice). */
-function copyOf (rows) {
+function copyOf (rows, key = rows[0].copy) {
   const songs = new Map()
   for (const r of rows) {
     const t = slug(r.title) || `no-${r.no ?? r.name}`
@@ -162,11 +162,13 @@ function copyOf (rows) {
   const [one] = files
   const known = k => files.map(f => f[k]).filter(v => v != null)
   return {
+    // what stays the same while more of it arrives: the network, the person and the folder
+    key,
     net: one.net,
     from: one.from,
     fromName: one.who,
     folders: [...new Set(files.map(f => f.folder).filter(Boolean))],
-    files: files.map(f => ({ file: f.file, name: f.name, title: f.title, song: f.song, no: f.no, disc: f.disc, size: f.size, ext: f.ext, bitrate: f.bitrate, duration: f.duration, rate: f.rate, depth: f.depth })),
+    files: files.map(f => ({ file: f.file, name: f.name, title: f.title, song: f.song, no: f.no, disc: f.disc, size: f.size, ext: f.ext, bitrate: f.bitrate, duration: f.duration, rate: f.rate, depth: f.depth, folder: f.folder })),
     songs: files.length,
     // a copy is as good as its worst song
     quality: files.map(f => qualityOf(f.ext, f.bitrate)).reduce((a, b) => RANK[b] < RANK[a] ? b : a),
@@ -235,10 +237,32 @@ const peopleOf = copies => new Set(copies.map(c => `${c.net}\n${c.from || c.from
 const shown = (a, b) => b.people - a.people || RANK[b.pick.quality] - RANK[a.pick.quality] || order(a.key, b.key)
 
 /**
+ * How many songs "all the songs" means, and each copy's `songs` of them. With three people or more only a song that two of them
+ * have counts, so that one folder with extra files under the album's name does not come first; else the fullest copy.
+ */
+function countShared (copies) {
+  if (peopleOf(copies) >= 3) {
+    const holders = new Map() // song -> who has it
+    for (const c of copies) {
+      for (const f of c.files) {
+        if (!holders.has(f.song)) holders.set(f.song, new Set())
+        holders.get(f.song).add(`${c.net}\n${c.from || c.fromName}`)
+      }
+    }
+    const shared = new Set([...holders].filter(([, who]) => who.size > 1).map(([song]) => song))
+    if (shared.size) {
+      for (const c of copies) c.songs = c.files.filter(f => shared.has(f.song)).length
+      return shared.size
+    }
+  }
+  return Math.max(...copies.map(c => c.songs))
+}
+
+/**
  * answers: [{ net, items, lines }] — one for each network asked; lines: false where the network has no lines to wait in.
  * -> { albums, songs, cut, other }. An album has { key, artist, title, year, of, people, copies, pick }; a song
  * { key, artist, title, album, duration, people, copies, pick }. copies are in the order of copyOrder, pick is the first.
- * of: the songs of the fullest copy. cut: rows past the limit. other: rows that are no song.
+ * of: the songs that "all the songs" means (countShared). cut: rows past the limit. other: rows that are no song.
  */
 export function groupCopies (answers, { want = 'best' } = {}) {
   const kept = []
@@ -255,21 +279,22 @@ export function groupCopies (answers, { want = 'best' } = {}) {
   kept.sort((a, b) => order(a.key, b.key))
   const cut = Math.max(0, kept.length - COPY_LIMITS.rows)
   const rows = kept.slice(0, COPY_LIMITS.rows).map(x => place(x.r))
-  const sorted = list => [...groupBy(list, r => r.copy).values()].map(copyOf).sort(copyOrder(want))
+  const copiesOf = list => [...groupBy(list, r => r.copy).values()].map(l => copyOf(l))
 
   const albums = []
   const loose = rows.filter(r => !r.album)
   for (const [key, list] of byName(rows.filter(r => r.album), r => r.album)) {
-    const copies = sorted(list)
-    const of = Math.max(...copies.map(c => c.songs))
+    const copies = copiesOf(list)
     // nobody has two songs of it: these are songs, whatever their folders are called
-    if (of < 2) { for (const r of list) loose.push(r); continue }
+    if (Math.max(...copies.map(c => c.songs)) < 2) { for (const r of list) loose.push(r); continue }
+    const of = countShared(copies)
+    copies.sort(copyOrder(want))
     albums.push({ key, artist: usual(list.map(r => r.artist)), title: usual(list.map(r => r.album)), year: Number(usual(list.map(r => r.year && String(r.year)))) || null, of, people: peopleOf(copies), copies, pick: copies[0] })
   }
   const songs = []
   for (const [key, list] of byName(loose, r => r.title)) {
     // each file is a copy of the song by itself: a person who has it twice has two
-    const copies = list.map(r => copyOf([r])).sort(copyOrder(want))
+    const copies = list.map(r => copyOf([r], `${r.copy}\n${r.name}`)).sort(copyOrder(want))
     const lengths = list.map(r => r.duration).filter(d => d != null).sort((a, b) => a - b)
     songs.push({ key, artist: usual(list.map(r => r.artist)), title: usual(list.map(r => r.title)), album: usual(list.map(r => r.album)), duration: lengths[lengths.length >> 1] ?? null, people: peopleOf(copies), copies, pick: copies[0] })
   }

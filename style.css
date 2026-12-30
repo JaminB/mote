@@ -1673,3 +1673,23 @@ p.hline { margin-bottom: 0; }
 .how input { width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--accent); }
 .how label { display: block; min-height: 24px; }
 .how p { margin: 2px 0 0; color: var(--dim); overflow-wrap: anywhere; }
+
+/* ---- from networks: the search's section and the page of a find ---- */
+.netfind .sec-h { flex-wrap: wrap; }
+.nsub { margin: var(--s4) 0 var(--s2); font-size: var(--t-small); color: var(--faint); font-weight: var(--w-bold); }
+.row.nrow { grid-template-columns: 40px minmax(0, 1fr) auto; }
+.row.ncopy { grid-template-columns: minmax(0, 1fr) auto; }
+.nstate b { margin-right: var(--s2); }
+.ntitle { margin: 0; overflow-wrap: anywhere; }
+.nacts { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.nsongs { list-style: none; padding: 0; }
+.nsongs li { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: var(--s3); padding: var(--s2) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.nsongs .num { color: var(--faint); }
+.nwords dl { display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s3); font-size: var(--t-small); }
+.nwords dd { margin: 0; color: var(--dim); }
+@media (max-width: 560px) {
+  .row.nrow { grid-template-columns: 40px minmax(0, 1fr); }
+  .row.ncopy { grid-template-columns: minmax(0, 1fr); }
+  .row.nrow > .ract { grid-column: -2 / -1; }
+  .row.nrow .ract .btn, .nacts .btn { min-height: 44px; }
+}
