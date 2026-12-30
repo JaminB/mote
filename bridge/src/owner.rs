@@ -1024,7 +1024,8 @@ mod tests {
             loop {
                 match l.accept() {
                     Ok(c) => return c,
-                    Err(_) if t.elapsed().as_secs() < 60 => {
+                    // another account's first program takes 20 to 35 s on a CI runner, and once took more than 60
+                    Err(_) if t.elapsed().as_secs() < 300 => {
                         std::thread::sleep(std::time::Duration::from_millis(50))
                     }
                     Err(e) => panic!("nobody came: {e}"),
