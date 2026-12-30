@@ -2991,7 +2991,7 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
 <data>/bridge.pid              the process id of the bridge holding the data directory
 <data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
-<data>/net-<id>.json           a network (0.11): {"v":1,"on","account","next","made","looking"}: what is looked for there, if anything; is it on, the login as plain text, those with a made password that
+<data>/net-<id>.json           a network (0.11): {"v":1,"on","account","next","made","looking","first"}: what is looked for there, if anything; `first`, only for one without a sign-in: whether it waits for a first search, what became of the name the bridge made, and whether the owner was asked about sharing; is it on, the login as plain text, those with a made password that
                                the network has not answered yet (at most 8), and when names were made up. Owner-only (on Windows with the
                                directory's rights); written to net-<id>.json.tmp then renamed. One that makes no sense is renamed
                                net-<id>.json.unusable-<time> and the network is off; one that cannot be read stays, and is read again before
