@@ -1316,19 +1316,19 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | --- | --- |
 | `GET /{token}/net/drivers` | `{ "drivers": [facts] }`: what each network is, fixed in the driver's code. The only source for what the page says about its risks |
 | `GET /{token}/net` | `{ "networks": [state] }` |
-| `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` turns sharing on or off for the account there: for `true` `409` `signed-out` without one, `400` `share` where the driver cannot share, `403` `not-this-computer` for `true` from another device. `"on": false` holds also when `share` beside it fails. `listen` may only be `false`. `"asked": true` (only `true`, only from this computer: `400` `asked`, `403` `not-this-computer`) says that the owner has seen the question about sharing: `first` below is `false` from then on, for good. `404` `no-driver` |
+| `PUT /{token}/net/{id}` | `{ "on": bool, "seen": true }`. Answers the state. `seen` is needed to turn on a network without an account: the page showed the facts. `share` turns sharing on or off for the account there: for `true` `409` `signed-out` without one, `400` `share` where the driver cannot share, `403` `not-this-computer` for `true` from another device. `"on": false` holds also when `share` beside it fails. `listen` may only be `false`. `"left": true` beside `"on": false` (`400` `left` without it): the last plugin for it left (below). `"asked": true` (only `true`, only from this computer: `400` `asked`, `403` `not-this-computer`) says that the owner has seen the question about sharing: `first` below is `false` from then on, for good. `404` `no-driver` |
 | `PUT /{token}/net/{id}/account` | sets the login, turns the network on and signs in: below. `202` `{ "state": "connecting" }` |
 | `DELETE /{token}/net/{id}/account` | signs out, turns it off and forgets the login: at once in the memory, then in every file. `204`; `500` `not-saved` when the disk refused, so that it is still in a file there. An empty `<data>/net-<id>.forget` then keeps later starts from using it, and they try again to delete it |
 | `POST /{token}/net/{id}/account/name` | `{ "user" }`: a made-up name to begin with. Nothing is sent anywhere. 10 in a minute. `400` `kind` where a sign-in makes no account |
 | `POST /{token}/net/{id}/account/show` | `{ "pass" }` of a name that is kept, with `Cache-Control: no-store`. The only answer with a password in it. 5 in a minute. `404` `no-account` for any other |
 | `POST /{token}/net/{id}/signin` | tries the same login again; does nothing while it is `ready`. `202`, or `409` `off`, `stopped`, `signed-out`. 5 in 10 minutes and 20 in a day, counted for other devices apart from this computer |
-| `POST /{token}/net/{id}/search` | `{ "q", "kind": "audio" or "any", "for", "first" }` → `{ "search": "ns_…" }`. `first`: **on by default**, below. `409` with the state's word unless it is `ready`, `400` `no-search`, `429` with `Retry-After` after 20 in a minute (or the network's own lower number), `503` `busy` with 16 open |
+| `POST /{token}/net/{id}/search` | `{ "q", "kind": "audio" or "any", "for", "first" }` → `{ "search": "ns_…" }`. `first`: **without a sign-in**, below. `409` with the state's word unless it is `ready`, `400` `no-search`, `429` with `Retry-After` after 20 in a minute (or the network's own lower number), `503` `busy` with 16 open |
 | `GET /{token}/net/search/{sid}?after=&limit=&wait=` | `{ "items", "next", "done", "cut", "people" }`; waits up to `wait` ms (at most 10,000) for the first new row; at most 200 rows. `404` `unknown` |
 | `DELETE /{token}/net/search/{sid}` | `204` |
 | `POST /{token}/net/browse` | `{ "at": "nd_…" or "np_…" }` or `{ "network": id }`, with `after` (the `next` of the page before) and `for` → a folder's list, 500 files a page. `400` `no-top`, `404`, `502` `unreachable`, `504` `no-answer` after 30 s. One list at a time for a network: the next waits, `503` `busy` after 30 s |
 | `POST /{token}/net/items` | makes an item and begins to fetch: below |
 
-State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null` (`first-search` and `not-kept`: **on by default**, below), `via` (`direct`, `vpn`, `proxy`, `closed`) and
+State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (the gate is closed) or `refused`, with `why` as a fixed word or `null` (`first-search` and `not-kept`: **without a sign-in**, below), `via` (`direct`, `vpn`, `proxy`, `closed`) and
 `account` (`null`, or `kind`, `user`, `accepted`: did the network take it yet, and `auto`), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
 `null`. `whyUser` is the name that was refused or got no answer, or `null`: after a new login was refused, `account` is the one before it again.
 `share.saved` is `false` while the settings (the login, on or off, and whether it shares) could not be read or written, and `share.leftSaved` while the list of what was left out could not. "Off" that could not be saved is
@@ -1358,28 +1358,32 @@ The login is in `<data>/net-<id>.json` and nowhere else, as plain text, because 
 the data directory, as `pairing.json` has: whoever may read that directory can read it. Any program that runs as the owner can read it everywhere.
 Of a `fresh` name only the times are written. Nothing of a login is in the log, the library, its copy, or what another Mote gets.
 
-**On by default.** A driver may say `"byDefault": true` in its facts; none of today does. Such a network is on without a press, and connects to nothing until the
-owner looks for music. No start, no timer and no search without `first` makes a login. While none was made its state is `"on": true`, `signed-out` with
-`why` `first-search`. Turned off before that, it stays off for every browser and no name is ever made.
+**Without a sign-in.** A driver may say `"makesName": true` in its facts; none of today does. Nobody is asked to sign in to such a network: the bridge makes a name and a password at the owner's first search
+for music there. No start, no timer and no search without `first` does that. Until then its state is `"on": false`, `off`, `why` `first-search`: nothing is connected, and such a search turns it on.
+
+The bridge does not know which plugins are on: it keeps their packages and never looks into them. So **`first` is the page's word that a plugin which is on, in this browser, declares the network**. The page asks that anew each time and
+leaves `first` out otherwise. When the network's last plugin leaves, the page sends `{"on": false, "left": true}`: it is disconnected and `off` with `why` `first-search` again, its login is kept, and the next search with `first` signs in with the same name.
+A plain `{"on": false}` is the owner's own "turn off": `why` is `null`, and it stays off for every browser, also when a plugin comes or goes, until somebody turns it on (`{"on": true}`; without a login that is `first-search` again). "Forget" deletes the login and is an "off" like that.
 
 `first` in the body of a search says how the owner asked for it: `"typed"` (their own words, sent with Enter or the button) or `"pressed"` (the press that searches this network).
 The page sends it for these alone, never for a search that it or a plugin makes by itself. `400` `first` for another value, with `kind` `any`, and for `"pressed"` beside `for`: a plugin's search may be the first only with
-typed words. For a network that is not on by default it changes nothing. For one that is, and is not signed in, the bridge does this before it searches:
+typed words. For any other network it changes nothing. For one with `makesName` that is not `ready`, the bridge does this before it searches:
 
-1. `409` `off` when it is off; `403` `not-this-computer` from another device while there is no login that the network has taken.
+1. `409` `off` when the owner turned it off; `403` `not-this-computer` from another device while there is no login that the network has taken.
 2. It asks the gate. `409` `choose`: how torrents connect is not chosen yet; open that choice, and send the search once more after it. `409` `starting`: the bridge waited 5 s and still has no certain way out.
-   `409` `stopped`: any other reason (`_gate` says which). In all three no name was made and nothing was sent.
-3. It makes a `kept` name and a password, with `share` `false`, writes them down (`500` `not-saved` when it cannot: then they are not used) and signs in. A search that comes meanwhile, from this browser or another, waits for the same sign-in and makes nothing.
-4. It waits until the network has answered, at most 15 s for all of this, and searches. `409` `connecting`: not yet; send the same search once more when the state is `ready`. `409` `refused`: `why` in the state says it.
+   `409` `stopped`: any other reason (`_gate` says which). In all three no name was made, nothing was sent and nothing was turned on.
+3. It turns the network on. A login that is there is used. Without one it makes a `kept` name and a password, with `share` `false`, writes them down (`500` `not-saved` when it cannot: then they are not used) and signs in.
+   A search that comes meanwhile, from this browser or another, waits for the same sign-in and makes nothing.
+4. It waits until the network has answered, at most 15 s for all of this, and searches. `409` `connecting`: not yet; send the same search once more when the state is `ready`. `409` `refused`: `why` in the state says it. `409` `signed-out`: a login was forgotten here, and the owner has to sign in.
 
 A name that somebody has, or whose form is not taken, is replaced by itself after 15 s and again after 120 s; then the state is `refused`, `no-name`. The owner's next search may try again. A bridge makes at most 3 names in an hour and 12 in a day,
 together with the `fresh` ones and counted over restarts: `429` `too-many-names` with `Retry-After`. When the network refuses the login for any other reason the state is `refused`, `denied`, and the bridge never makes a name there again: not after a restart, an update, "off" and
-"on", or "forget". An account that the owner sets still works. A login that the network took once is never replaced, and none is made after one was forgotten: the state is then `signed-out` with `why` `null`, as for any network. A login without an answer is used again at the owner's next search, not at a start.
+"on", a plugin that comes back, or "forget". An account that the owner sets still works. A login that the network took once is never replaced, and none is made after one that the bridge made was forgotten. A login without an answer is used again at the owner's next search, not at a start.
 
-Without a place that lasts (`--no-cache`, or another bridge has the data directory) a password that nobody saw cannot be kept: the network is `off` there, with `why` `not-kept`. An account that the owner sets works for the run.
-It is also off when its record makes no sense, or cannot be read.
+Without a place that lasts (`--no-cache`, or another bridge has the data directory) a password that nobody saw cannot be kept: the network is `off` there with `why` `not-kept`, and `first` does nothing. An account that the owner sets works for the run.
+When its record makes no sense, or cannot be read, it is off as if the owner had turned it off.
 
-In a network's state `account.auto` is `true` when the bridge made the login by itself. `first` is `true` when the page should tell the owner that people there share: from the first song of this network that is whole and was looked over,
+In a network's state `account.auto` is `true` when the bridge made the login by itself, and is left out otherwise. `first` is `true` when the page should tell the owner that people there share: from the first song of this network that is whole and was looked over,
 through such a login, until `asked`; also after a restart; never while `share` is on. The bridge turns sharing on for such a login only at `"share": true` from this computer.
 
 **Sharing.** Music that is here, kept or only cached (also a song that was tried once), and only through an account whose `share` is on. One rule decides for each file, `shareable` in `net/share.rs`. `state`
