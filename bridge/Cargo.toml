@@ -18,6 +18,8 @@ self-update = []
 networks = []
 # The invented network of the tests, with its server inside, to try the page by hand. In no released build.
 test-drivers = ["networks"]
+# A network's driver. No released build has it, until its line stands in `src/net/registry.rs` too.
+driver-soulseek = ["networks"]
 
 [dependencies]
 # Names of artists in one form of each letter (`net/share.rs`). `url` brings it anyway.
