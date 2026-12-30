@@ -1345,6 +1345,8 @@ export async function applyImport ({ put = [], remove: gone = [], cols: nextCols
     const { e, files, art } = got
     delete e.u // stamped when saved: importing is a change made here
     const cur = items.get(e.h) // read now: a document that arrived from the bridge meanwhile is the one replaced
+    // ot, "opened as a torrent", is the owner's own press (codec.js, content links): a file does not press it
+    if (!exactArt) { delete e.ot; if (cur?.ot === 1) e.ot = 1 }
     if (files) {
       const had = detail.cachedFiles(e.h)
       if (had && D.canon(had) === D.canon(files)) { if (cur?.fb) e.fb = cur.fb } else detail.putFiles(e.h, files)
