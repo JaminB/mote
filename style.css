@@ -1492,6 +1492,13 @@ a.al:hover { color: var(--text); text-decoration: underline; }
 .ustate .dot.warn { background: var(--warn); }
 .ustate .dot.none { background: none; border: 2px solid var(--faint); }
 .use .uact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin-top: var(--s2); }
+.uticks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s4); margin-top: var(--s2); font-size: var(--t-small); }
+.uticks .ucap { color: var(--dim); }
+/* a label in a row is the row's name; a device's is not */
+.use .uticks label { display: flex; padding: var(--s1) 0; font-size: var(--t-small); color: var(--text); }
+.ueach { flex-basis: 100%; }
+.gate-traffic fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.gate-traffic legend { display: none; }
 .utag { align-self: start; padding: 2px var(--s2); border: 1px solid var(--line); border-radius: var(--r); color: var(--faint); font-size: var(--t-micro); text-transform: lowercase; }
 .upanel { padding: var(--s5); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
 .udevs { list-style: none; margin: var(--s3) 0 var(--s4); padding: 0; border-top: 1px solid var(--line); }
@@ -1534,7 +1541,7 @@ a.al:hover { color: var(--text); text-decoration: underline; }
   /* the scope switch and its menu (nav.js), and a place tile's actions: 44 px like the rest */
   .scope, .scope-item, .pacts .link { min-height: 44px; }
   /* media uplift: the season heading's mark-watched link and the up-next card's autoplay link */
-  .uact .link, .udevs .link, .ufirst .actions .link, .dsec-h .link, .upnext .un-auto, .lact .lpeers { min-height: 44px; }
+  .use .uticks label, .uticks .link, .uact .link, .udevs .link, .ufirst .actions .link, .dsec-h .link, .upnext .un-auto, .lact .lpeers { min-height: 44px; }
   /* the edit dialogs' fields (album artist, album, year; a film's title and year) */
   .field input, .field select { min-height: 44px; }
   input[type=range] { height: 28px; margin-block: -8px; } /* the hit area grows, the layout keeps 12 px */

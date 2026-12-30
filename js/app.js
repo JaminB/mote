@@ -104,7 +104,7 @@ import {
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading, lineItem
 } from './labels.js'
 import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
-import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, sharedRead, startPlan, switchAt, tabModel, writeWishes } from './uses.js'
+import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, sharedRead, startPlan, tabModel, tickedOf, writeWishes } from './uses.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, playsAlone, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -2644,9 +2644,9 @@ function gateAct (id, ev) {
     return openHow(true)
   }
   if (id === 'more') {
+    if (pageRoute().view !== 'network') return trafficSheet() // nobody is sent off their page: the same switches, here
     BR.focus = 'gate-group'
-    if (pageRoute().view === 'network') showBridge({ quiet: true }); else location.hash = href.network()
-    return
+    return void showBridge({ quiet: true })
   }
   if (id === 'vpn') return holdTo()
   if (id === 'proxy' || (id === 'set' && !gateHere()?.can.vpn)) return proxyForm()
@@ -2947,12 +2947,18 @@ function gateGroup () {
     said && h('p', { class: 'small bad' }, said), m.note && h('p', { class: 'small' }, m.note),
     remindRow(gateHere()) && h('p', {}, gateButtons(remindRow(gateHere()).acts, 'set')))
 }
+// The group “torrent traffic” of the tab “network” in a sheet, for a press anywhere else.
+const trafficSheet = () => gateSheet(() => [gateModel(gateHere()), stillSaid(GT.said, gateHere()), remindRow(gateHere())], close => {
+  const group = gateGroup()
+  return group && [sheetHead('torrent traffic'), h('div', { class: 'bset gate-traffic' }, group), h('div', { class: 'foot wraps' }, h('span', {}), h('span', { class: 'acts' }, sheetClose(close)))]
+})
 // The mark's sheet: what holds back, why, and what may be pressed. It follows the bridge while it is open.
 $('#gate-mark').onclick = () => { openMark(); if (gateHere()?.proxy) engine.readGate() } // how long ago it was checked is told only when it is asked
 const openMark = () => gateSheet(() => markOf(gateHere()), close => {
   const mark = markOf(gateHere()); if (!mark) return null
   return [sheetHead(mark.word), h('p', { role: 'status' }, mark.text), mark.acts.some(a => a.id === 'off') && h('p', { class: 'small' }, offWords(gateHere())),
-    h('div', { class: 'foot wraps' }, h('a', { class: 'link', href: href.network(), data: { k: 'gate-settings' }, onclick: ev => { ev.preventDefault(); close(); gateAct('more') } }, 'network settings'), h('span', { class: 'acts' }, sheetClose(close), gateButtons(mark.acts, 'sheet')))]
+    h('div', { class: 'foot wraps' },
+      h('button', { class: 'link', type: 'button', data: { k: 'gate-settings' }, onclick: ev => { close(); gateAct('more', ev) } }, 'torrent traffic'), h('span', { class: 'acts' }, sheetClose(close), gateButtons(mark.acts, 'sheet')))]
 })
 const WAY = { said: '' }
 function drawGate () {
@@ -2962,7 +2968,8 @@ function drawGate () {
   const way = JSON.stringify(othersSee(gateHere()))
   if (way !== WAY.said) { WAY.said = way; drawFinds() } // the line about what others see follows the way
   drawGateNote(); drawNow()
-  const was = document.getElementById('gate-group'); const now = pageRoute().view === 'network' && gateGroup()
+  // in a sheet the group is drawn by the sheet
+  const onTab = pageRoute().view === 'network'; const was = onTab && document.getElementById('gate-group'); const now = onTab && gateGroup()
   if (was && now) {
     const inIt = was.contains(document.activeElement); const fk = inIt && focusKeyOf(document.activeElement)
     was.replaceWith(now)
@@ -10650,6 +10657,7 @@ function showBridge ({ quiet = false } = {}) {
   const r = pageRoute()
   if (!BRIDGE_VIEWS.has(r.view)) {
     clearInterval(BR.timer); BR.timer = null
+    if (r.view === 'mote' && UC.read) showMote({ quiet: true }) // a restart asked from a row
     if (r.view === 'plugins') drawThrough() // the one bridge setting that stands with the plugins
     return
   }
@@ -10769,7 +10777,7 @@ function networkPage () {
 // The tab, the first run and the line on home. Nothing here is a remote's to press (pad-tv.js REFUSED_VIEWS, data-pad="no"),
 // and nothing is sent but by a press.
 // lost: the last read failed; paired: this page made this browser's first pairing; facts: what the first run is decided by, null while it is read; pick: its ticks.
-const UC = { timer: null, busy: false, read: false, sig: '', silent: false, paired: false, facts: null, reading: false, pick: USE_FIRST, lost: false }
+const UC = { timer: null, open: new Set(), busy: false, read: false, sig: '', silent: false, paired: false, facts: null, reading: false, pick: USE_FIRST, lost: false }
 const usesAsked = () => readWishes(lib.freshPref(USES_PREF)) // another tab may have changed it
 function useFacts () {
   if (padOk()) padLoad()
@@ -10808,7 +10816,7 @@ function showMote ({ quiet = false } = {}) {
   const { asked } = usesAsked(); const facts = useFacts()
   const m = tabModel(asked, facts); const devs = devices(facts)
   // words that change (a time, an amount) are changed in place: never a new button under a press, nor the opener of a dialog
-  const sig = JSON.stringify([m.ready, m.fewer, m.rows.map(x => ({ ...x, state: 0, label: 0, words: 0 })), devs.map(d => [d.k, d.name]), asked, UC.busy, BR.missing, BR.gone, BR.restarting, BR.info?.pending])
+  const sig = JSON.stringify([m.ready, m.fewer, m.rows.map(x => ({ ...x, state: 0, label: 0, words: 0 })), devs.map(d => [d.k, d.name]), asked, UC.busy, [...UC.open], BR.missing, BR.gone, BR.restarting, BR.info?.pending])
   if (quiet && sig === UC.sig) {
     const swap = (was, now) => { if (was && was.outerHTML !== now.outerHTML) was.replaceWith(now) }
     for (const x of m.rows) swap(view.querySelector(`[data-use="${x.key}"] .ustate`), useState(x))
@@ -10847,9 +10855,34 @@ function refreshMote () {
 }
 const useState = x => h('p', { class: 'ustate ' + x.state, id: `use-${x.key}-s` }, h('span', { class: 'dot ' + ({ works: 'live', off: 'none' }[x.state] ?? 'warn'), 'aria-hidden': 'true' }), h('b', {}, x.label), ' ', x.words)
 const deviceWords = d => h('div', {}, h('b', {}, h('span', { class: 'dot ' + d.dot, 'aria-hidden': 'true' }), d.name), h('span', {}, d.text))
+// How many devices stand in a row before “more”.
+const USE_DEVICES = 5
+// The bridge's answer turns a tick, not the press.
+function useRun (a, asked, ev) {
+  if (a.act) return gateAct(a.act, ev)
+  if (secondClick(ev) || UC.busy) return
+  // what was ticked stays ticked, also where nobody was ever asked and the last device goes
+  const run = () => doUses(a.requests, a.wishes === false ? undefined : tickedOf(asked, useFacts()))
+  if (a.ask) askLines(a.ask, run); else run()
+}
+function useMine (pid) {
+  const p = N.data?.pairs.find(p => p.pid === pid)
+  if (p) busyUses(() => sawPair(p))
+}
+function useTicks (x, ready, asked) {
+  if (!x.ticks) return null
+  const open = UC.open.has(x.key); const shown = open ? x.ticks : x.ticks.slice(0, USE_DEVICES)
+  const tick = (t, name) => h('label', { class: 'opt' },
+    h('input', { type: 'checkbox', checked: t.on || null, disabled: !ready || null, data: { k: `uk:${x.key}:${t.id}`, pad: 'no' }, 'aria-label': name, 'aria-describedby': x.opens ? `use-${x.key}-o` : null, onclick: ev => { ev.preventDefault(); useRun(t, asked, ev) } }), t.label)
+  return h('div', { class: 'uticks', role: 'group', 'aria-label': x.caption || x.name, data: { pad: 'no' } },
+    x.caption && h('span', { class: 'ucap' }, x.caption + ':'),
+    shown.map(t => tick(t, `${x.caption || x.name}: ${t.label}`)),
+    shown.length < x.ticks.length && h('button', { class: 'link', type: 'button', data: { k: 'uk-more:' + x.key }, onclick: () => { UC.open.add(x.key); showMote({ quiet: true }); byFocusKey(`k:uk:${x.key}:${x.ticks[USE_DEVICES].id}`)?.focus() } }, `${x.ticks.length - shown.length} more`),
+    x.each && h('div', { class: 'ueach' }, tick(x.each, x.each.label)))
+}
 function useRow (x, ready, asked) {
   const id = 'use-' + x.key
-  const at = switchAt(x.setting)
+  const press = (a, k) => a && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k, pad: 'no' }, onclick: ev => useRun({ wishes: false, ...a }, asked, ev) }, a.label)
   return h('div', { class: 'use' + (x.ticked || x.fixed ? '' : ' off'), data: { use: x.key } },
     x.fixed ? h('span', {}) : h('input', { type: 'checkbox', id, checked: x.ticked || null, disabled: !ready || x.locked || null, 'aria-describedby': (x.opens ? id + '-o ' : '') + id + '-s', data: { k: id }, onclick: ev => { ev.preventDefault(); x.key === 'address' ? askAddress(!x.ticked, ev) : askUse(x.key, !x.ticked, asked) } }),
     h('div', {},
@@ -10857,9 +10890,11 @@ function useRow (x, ready, asked) {
       !x.fixed && h('p', {}, x.does),
       x.opens && h('p', { class: 'opens', id: id + '-o' }, x.opens),
       useState(x),
-      (x.action || x.setting || x.guide || x.traffic) && h('p', { class: 'uact' },
-        x.action && h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: 'ua:' + x.key }, onclick: ev => x.action.act ? gateAct(x.action.act, ev) : doUses(x.action.requests) }, x.action.label),
-        x.setting && (at ? fieldLink(at, 'network', { k: 'un:' + x.key }) : h('a', { class: 'link', href: href.devices('sharing'), data: { k: 'un:' + x.key } }, 'sharing')),
+      useTicks(x, ready, asked),
+      (x.action || x.also || x.mine || x.guide || x.traffic) && h('p', { class: 'uact' },
+        press(x.action, 'ua:' + x.key),
+        press(x.also, 'ub:' + x.key),
+        x.mine?.map(p => h('button', { class: 'btn sm sec', type: 'button', disabled: !ready || null, data: { k: `um:${x.key}:${p.pid}`, pad: 'no' }, onclick: () => useMine(p.pid) }, `${p.name} ${UTEXT.mine}`)),
         x.traffic && h('button', { class: 'link', type: 'button', data: { k: 'ut:' + x.key }, onclick: ev => gateAct('more', ev) }, 'torrent traffic'),
         x.guide && h('button', { class: 'link', type: 'button', data: { k: 'ug:' + x.key }, onclick: showAwayGuide }, 'what to do'))))
 }
