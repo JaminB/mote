@@ -706,7 +706,7 @@ impl Net {
     }
 
     /// May it be searched there now, whatever its state?
-    pub fn searched(&self, st: &State, n: usize) -> Result<(), No> {
+    fn searched(&self, st: &State, n: usize) -> Result<(), No> {
         match st.nets[n].who.search {
             true => Ok(()),
             false => Err(No::new(409, "no-search")),
