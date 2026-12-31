@@ -2093,7 +2093,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `GetIpNetTable2` call, `/proc/net/arp` and the macOS sysctl (parsed from made-up data only; macOS 15's Local Network prompt may
   cover it), and two adapters on one subnet. The broadcast still goes to every home network, a VPN's too; only the single
   questions leave those out. A VPN's adapter is told as in `is_tunnel`, by name and hardware address. The round by address asks
-  one network, the one in use. A man in the middle who passes the pair's sealed list request on can still have its own address stored
+  one network at a time: the page's search the one in use, the search for a paired bridge the one its stored address is on. A man in the middle who passes the pair's sealed list request on can still have its own address stored
   as a paired bridge's: it can read nothing, only stand in the way.
   **The meeting point** (0.10, `meet.rs`, setting `meet`, off by default): the bridge's half unit-tested and over one
   socket pair on 127.0.0.1. **The page's half** (`js/pad-meet.js`): the switch is in the remotes pane and the bridge's settings, only with a

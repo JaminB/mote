@@ -3652,6 +3652,7 @@ async fn run_search(
         }
         None => run.await?,
     }
+    cell.lock().unwrap().record_rows(all.clone());
     Ok(all)
 }
 

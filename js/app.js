@@ -84,7 +84,7 @@ import {
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeFound, typeDigits, outWords, TRIES, TEXT as NTEXT
+  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeHeard, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
@@ -12148,7 +12148,7 @@ function askRemove (x) {
 const N = {
   data: null, asking: 0, fresh: 0, loading: null, at: 0, // GET /nearby; fresh: the devices a code let in, not acknowledged (_new)
   reads: newest(() => engine.nearby.get()), // every change goes through reads.after, so an older read cannot undo it on screen
-  found: [], searches: 0, opened: 0, last: 0, busy: false, off: false, // searches, while the bridges view is open
+  found: [], searches: 0, run: 0, opened: 0, last: 0, busy: false, off: false, // searches, while the bridges view is open
   starting: null, mine: new Set(), // the asks this page started: it says so when one is allowed
   sig: '', prompt: '', rid: null, shownAt: 0, answering: false,
   boxed: null, // { rid, on }: "share files with it" on the card, as it stands
@@ -12173,10 +12173,11 @@ function drawNearby () {
 
 function loadNearby () {
   const asked = N.at = Date.now()
+  const run = N.run
   N.loading ||= N.reads.load().then(j => {
     N.data = checkNearby(j); R.used.read(asked)
     // answers show as they come in
-    if (N.busy && N.data?.search) N.found = mergeFound(N.found, N.data.search.found)
+    N.found = mergeHeard(N.found, N.data?.search, { asked: run, now: N.run, busy: N.busy })
   }, () => {}).finally(() => {
     N.loading = null
     for (const o of N.data?.out || []) if (N.mine.has(o.id) && o.state !== 'wait') {
@@ -12221,6 +12222,7 @@ setInterval(() => {
 
 async function searchNearby () {
   N.busy = true
+  N.run++
   try {
     N.found = checkFound(await engine.nearby.search())
     N.searches++

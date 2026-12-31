@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
-  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound
+  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound, mergeHeard
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -377,5 +377,14 @@ describe('answers as they come (0.11.2)', () => {
     expect(mergeFound([a], [{ bid: 'b' }, { bid: 'a', name: 'new' }])).toEqual([{ bid: 'a', name: 'new' }, { bid: 'b' }])
     expect(mergeFound([a], [])).toEqual([a])
     expect(mergeFound([], Array.from({ length: 30 }, (_, i) => ({ bid: String(i) })))).toHaveLength(16)
+  })
+
+  it('takes a poll only of the search that is under way', () => {
+    const shown = [{ bid: 'a', addr: 'new' }]
+    const search = { running: true, found: [{ bid: 'a', addr: 'old' }] }
+    expect(mergeHeard(shown, search, { asked: 2, now: 2, busy: true })).toEqual([{ bid: 'a', addr: 'old' }])
+    expect(mergeHeard(shown, search, { asked: 1, now: 2, busy: true })).toBe(shown)
+    expect(mergeHeard(shown, search, { asked: 2, now: 2, busy: false })).toBe(shown)
+    expect(mergeHeard(shown, null, { asked: 2, now: 2, busy: true })).toBe(shown)
   })
 })

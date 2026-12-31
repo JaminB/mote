@@ -94,6 +94,15 @@ export function mergeFound (shown, heard) {
   return [...by.values()].slice(0, 16)
 }
 
+/**
+ * The rows with what a poll heard during a search. A poll asked in another search than the one
+ * under way (`asked` is not `now`), or answered when none is, changes nothing: it would bring back
+ * what that search's own answer replaced.
+ */
+export function mergeHeard (shown, search, { asked, now, busy }) {
+  return busy && search && asked === now ? mergeFound(shown, search.found) : shown
+}
+
 export const TEXT = {
   here: 'on this network',
   allowed: 'allowed',

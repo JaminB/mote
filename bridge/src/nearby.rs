@@ -2936,6 +2936,12 @@ impl Nearby {
         self.seen.drain(..over);
     }
 
+    /// After a search: each bridge at the address its row shows (`one_each`), so that a press asks there.
+    pub fn record_rows(&mut self, all: Vec<Found>) {
+        let rows = one_each(all, &self.data.hosts);
+        self.record(&rows);
+    }
+
     pub fn found(&self, bid: &str) -> Option<Found> {
         self.seen.iter().find(|f| f.bid == bid).cloned()
     }
@@ -3890,6 +3896,19 @@ mod tests {
             added: 5,
             pair: None,
         }
+    }
+
+    #[test]
+    fn a_press_asks_the_address_the_row_shows() {
+        let mut n = host();
+        let heard = vec![at("192.168.1.33"), at("10.0.0.5")];
+        n.record(&heard);
+        assert_eq!(n.found(BID).unwrap().ip, ip("10.0.0.5"));
+        n.record_rows(heard.clone());
+        assert_eq!(n.found(BID).unwrap().ip, ip("192.168.1.33"));
+        n.data.hosts.push(stored("10.0.0.5"));
+        n.record_rows(heard);
+        assert_eq!(n.found(BID).unwrap().ip, ip("10.0.0.5"));
     }
 
     #[test]
