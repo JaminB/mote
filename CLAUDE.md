@@ -338,6 +338,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`100.64.0.0/10`) IPv4 literal that is not this machine (no names, no DNS, no IPv6 or public address),
    without proxy, redirects, cookies or `Referer`, and only a JSON object of at most 16 MiB is passed back to the page; a
    piece goes only to librqbit, through its local peer.
+   When no connection comes about, a request to a bridge that allowed this one (its list, pieces, a download request) goes once more from the home network card, past a VPN (`beside.rs`): only to an address stored for that pair,
+   private and on that card's own subnet; never for a link, a knock, a claim or an address a search found, and never for anything of the gate.
    A search asks only on this machine's own home subnets, by broadcast and one by one the addresses its neighbour table holds or
    that answered before: when the page asks, or by itself when a paired bridge answers nowhere (with `discover` on, once in 5 minutes;
    its new address is kept only once its sealed list opened there). When that found no Mote (for a page on this computer), or did not
@@ -394,7 +396,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `Pull::forget_host` / `Motes::forgotten_since` / `Motes::back` in `relay_pull.rs`, the local peer's
    `fits` / `handshake_ok` / `parse_message` / `Asks` (never a cancelled block, never an unverified piece) in `relay_peer.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` / `parse_fetch` / `set_fetch` / `check_want` / `fetching` in `nearby.rs`, `Request::parse` / `parse_op` / `parse_file` and every bound of `Wants` in `wants.rs`, `is_want` / `request_ok` / `Host::admit` / `answer` (the MAC before the body is opened) / `settle` in `want_host.rs`, `begin` / `clear_one` / `undo` / `warm` in `store/asked.rs`, `asked_room` / `watched_out` / `unasked` in `cache.rs`, `parse_told` / `takes_old` / `plays_again` / `known` in `store/watched.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` / `send_want` in
-   `remotes.rs`, `ask_body` / `check_book` / `Asker::ask` / `Asker::forget` in `want_ask.rs`, `stays_here` in `store/asked.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
+   `remotes.rs`, `card` / `differs` / `either` / `Memory` in `beside.rs`, `is_there` / `client_on` in `remotes.rs`, `vpn_there` in `nearby.rs`,
+   `ask_body` / `check_book` / `Asker::ask` / `Asker::forget` in `want_ask.rs`, `stays_here` in `store/asked.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
