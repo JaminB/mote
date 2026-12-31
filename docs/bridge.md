@@ -165,7 +165,7 @@ In an album, a queue or a playlist, a song whose turn comes and has to wait does
 
 ### On without a sign-in
 
-For some networks there is nothing to sign in to. Mote makes a name and a password there itself, once, at your first search for music on the computer the bridge runs on:
+For some networks there is nothing to sign in to. Mote makes a name and a password there itself, once, at your first search for music on the computer the bridge runs on, or when you first press **open** on one of its [links](#a-networks-own-link):
 
 - That is your own search on Mote's search page (see [Searching](#searching-on-networks)), or a plugin's search with words you typed. A start of Mote sends nothing, and neither does a page that is opened again.
 - What goes to the network then is the made name, this computer's address (or your proxy's or VPN's) and what you search.

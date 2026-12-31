@@ -895,9 +895,10 @@ async fn cut_in_line(k: &mut Kit, how: &str, no: &'static str) -> String {
         k.fake
             .script(|s| (s.queued, s.until, s.no) = (None, None, Some(no)));
     };
-    match how.trim_end_matches(", arriving") {
+    let case = how.trim_end_matches(", arriving");
+    match case {
         "stop all" | "paused" | "the rest stopped" => {
-            match how {
+            match case {
                 "stop all" => k.net.hold_all(true),
                 "paused" => k.net.hold(&h, Some(0), true).unwrap(),
                 _ => assert_eq!(k.net.hold_unwatched(&nobody), (1, 0)),

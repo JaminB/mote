@@ -10177,8 +10177,10 @@ async function askNets () {
   Object.assign(NS, { at: Date.now(), asking: false, bridge: f.bridge, speaks: f.speaks, drivers: f.drivers || [], states: NS.states || readNets(f.raw) })
   sayNetworks(NS.states?.length)
   drawNets()
-  // a plugin's row says when the bridge is too old for its network
-  if ((was === 'old') !== (f.bridge === 'old') && pageRoute().view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
+  // a plugin's row says when the bridge is too old for its network; a dialog that is open goes first
+  if ((was === 'old') === (f.bridge === 'old') || pageRoute().view !== 'plugins') return
+  const draw = () => showPlugins({ quiet: true })
+  if ($('#modal').hidden) draw(); else $('#modal').firstElementChild?.addEventListener('closed', () => setTimeout(draw), { once: true })
 }
 /** What a press or a sheet has to know at once, not a second later. -> the states, or null */
 async function readNetsNow () { const mine = NS.turn; const raw = await engine.networks.get().catch(() => null); const v = readNets(raw); if (v && mine === NS.turn) { NS.states = v; NS.seen = readSeen(raw); drawNets() } return v }
