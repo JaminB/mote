@@ -2,7 +2,7 @@
 //!
 //! Off by default. While sharing is on (`--share`, or the owner's `PUT /share`, saved in
 //! `share.json`), a second listener, the share listener, binds every interface on its own port. Its
-//! router holds exactly five routes. `GET`/`HEAD /guest/{key}/list` (a link) needs a live share key
+//! router holds exactly seven routes. `GET`/`HEAD /guest/{key}/list` (a link) needs a live share key
 //! (128 bits from the OS RNG, at most 8, revocable), an IPv4-literal `Host` with the share port, a
 //! private, CGNAT or loopback peer and no `Origin`; no CORS headers are ever sent. `POST /knock` (a
 //! bridge nearby asks for access) and `GET`/`HEAD /pair/{pid}/list` (an allowed one reads the list,

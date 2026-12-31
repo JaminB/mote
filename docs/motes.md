@@ -59,9 +59,27 @@ With bridge 0.11 on both, one of your other Motes can download something for you
 
 A private torrent cannot be asked for. A Mote you only have a link to cannot be asked.
 
+## Keep in step
+
+With bridge 0.11.3 on both, two of your Motes can keep one library: what you add, remove and watch, your places in films and books, and your playlists. Open **devices** on each of the two computers, and tick **keep in step with** the other one. Nothing is sent until both are ticked. It can be changed only on the computer Mote runs on.
+
+- The first time, both libraries are put together. Nothing is taken away by that.
+- After that a change is on the other one within about a minute while both run, else once they see each other again. Under the tick Mote says when both were last in step and how many changes wait.
+- **Files are not sent.** A film that comes from the other library plays as any other does. See above for playing it from the other Mote.
+- **What you remove goes there too, but only the entry.** No file is ever deleted by it. When a lot goes at once (more than a quarter of the library or 20 things in a day), nothing goes on the other Mote until you say **remove here too** or **keep them** there.
+- When both changed the same thing, the later change stays. A computer whose clock is wrong does not win by that.
+- What is not sent: names you gave by hand, chosen covers, tags, what came from a network beside torrents, plugins, and every setting.
+- **Private torrents** stay out of it, unless that Mote can see them in your list anyway. The line under the tick says how many stay here.
+
+Untick it on either of the two, or remove the device, and it ends at once. Both libraries stay as they are.
+
+With somebody else’s Mote, think first: both of you then get everything of the other’s library, also what comes from a third Mote that one of you keeps in step with.
+
+This has been run only in tests on one computer, not yet between two real ones.
+
 ## What the other Mote learns
 
-The bridge that lends learns which of its torrents you play, change or resume, when, and which pieces you fetch from it. It learns nothing else: not what you watch from the swarm, not your library.
+The bridge that lends learns which of its torrents you play, change or resume, when, and which pieces you fetch from it. It learns nothing else: not what you watch from the swarm, not your library, unless you both turned on [Keep in step](#keep-in-step).
 
 ## What the swarm can see
 

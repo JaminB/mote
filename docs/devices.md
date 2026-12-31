@@ -121,6 +121,10 @@ While pieces come from your other Mote, the player says so where it names peers:
 
 With bridge 0.11, a device you connected can be allowed to download on this computer: tick **can download on this Mote** beside it, under **devices**, **sharing**. It is off for every device until you do. What it means is under [Download for another Mote](bridge.md#download-for-another-mote).
 
+## Keep two libraries the same
+
+With bridge 0.11.3 on both, tick **keep in step with** a device under **devices**, on both computers. What it does and what stays out of it is under [Keep in step](motes.md#keep-in-step).
+
 ## What each side learns
 
 - A computer with a link, or one you allowed: the names, file lists and magnet links of every torrent this bridge knows, this computer's name and addresses, and when it asks.
@@ -130,6 +134,8 @@ With bridge 0.11, a device you connected can be allowed to download on this comp
 - The computer that lends, with **can play from here**: which of its torrents you play, change or resume, when, and which parts you fetch.
 - The computer that plays from it: which torrents of that list the other has downloaded, and how much of each.
 - The computer that downloads for another: what that device asked for, and when. The device learns how far it is, or why it did not start, and nothing about what else is there.
+
+- With **keep in step** ticked on both: each learns the other's library, what is watched there and how far, and the playlists; not the private torrents, unless the list shows them anyway.
 
 The list goes over plain HTTP, only to private addresses: your home network or Tailscale. A list read with a link is not sealed: someone who can watch your home network or your Tailscale network could read it. Between bridges nearby that you allowed, the list and the pieces are sealed with the pair's own key: someone watching sees that two computers exchange data, how much and when, not which torrent. [Privacy](privacy.md#the-bridge) has the rest.
 

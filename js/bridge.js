@@ -704,6 +704,13 @@ export const wants = {
   // id: a request's, or the hash of what is left of one; data: what it fetched goes too
   remove: (id, data = false) => pcall('/wants/' + encodeURIComponent(id) + (data ? '?data=1' : ''), { method: 'DELETE' })
 }
+// Keeping in step with linked Motes (0.11.3): js/instep.js reads the answers. Changes only from the bridge's own computer.
+export const instep = {
+  get: () => pcall('/sync'),
+  set: (id, on) => pcall('/sync/' + encodeURIComponent(id), jbody('PUT', { on: !!on })),
+  // take: what others removed goes here too; n: how many the owner was shown
+  word: (take, n) => pcall('/sync/held', jbody('POST', { take: !!take, n }))
+}
 export const nearby = {
   get: () => pcall('/nearby'),
   set: change => pcall('/nearby', jbody('PUT', change)),

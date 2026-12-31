@@ -651,6 +651,7 @@ js/connect.js   connect a device: the link `#c=` that holds a play code and a re
                 which half a device takes, what each press gives (its words), the other way round after four digits, the answer; app.js draws
                 it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
 js/wants.js     what other Motes ask this one to download, for its owner: the pair's box with its sentence, the notice, the question, the list, every word of it (tested)
+js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, the question about removals (tested)
 js/there.js     asking another Mote to download there: which can be asked, the requests, its book and every word for the device that asks (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
@@ -818,6 +819,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 wants.rs what other Motes asked this one to download: the wire, the book and its states, wants.json (tested)
                 want_host.rs the door for such a request (`POST /pair/{pid}/want`), and the one place that keeps the book and saves it
                 want_ask.rs asking another Mote to download there: sealed, only where its list said `fetch`, its book checked before the page gets it (tested on 127.0.0.1)
+                instep.rs linked Motes keep in step (#446): the ledger (`sync.json`), the records, the merge and its bounds; pure (tested)
+                instep_run.rs its door (`POST /pair/{pid}/sync`), its runner, the owner's routes (tested with two bridges in one process on 127.0.0.1)
                 steady.rs sharing and the UDP port come up by themselves: when to try again, what to log, `waiting` (tested)
                 playlink.rs play links: a code that makes one device a pair that may play; both sides' protocol (tested)
                 meet.rs the meeting point: which STUN request is answered, to whom, how often, `/bridge`'s `meet` (tested)
@@ -2715,6 +2718,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never put back for data the bridge itself moved (`Resume::Discard`: a moved cache, a kept file moved back). Data changed
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
+* Keeping in step (#446, `instep.rs`, `instep_run.rs`, `js/instep.js`, `Y` in `js/app.js`): run in tests with two bridges in one process and in headless Chrome against a stand-in
+  bridge, never between two real Motes, over Tailscale, beside a VPN or on Android. Locks: `nearby`, then the ledger, then the library; the switch is read under the first at every step. On the
+  disk the library comes before the ledger. A browser that was behind when it changed the same item (no `seen`, or an older one) cannot clear a mark that came from
+  another Mote: it is put back. A song or torrent that did not fit (`full`) is not told again until the pair is turned off and on. A library file that was lost is not filled again from the other Mote either.
 * Download on another Mote (#280): the asked side is there (`wants.rs`, `want_host.rs`, `store/asked.rs`), with the cache's order for what is asked for (`cache.rs`).
   The page gives the permission and shows the requests (`js/wants.js`, `W` in `js/app.js`), only where the events carry `_wants`; run in headless Chrome against a stand-in
   bridge, never with a real one, a phone or a TV remote. The asking side is `want_ask.rs`, `js/there.js` and `TH` in `js/app.js`: offered only where this bridge says `asks` (`/state`, `remotes`) and that Mote's list `fetch`,

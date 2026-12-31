@@ -8,6 +8,9 @@
 //             PUSH_DELAY for real changes, QUIET_DELAY for resume points and last-opened times
 //   remote    the events stream's `_lib` revision ahead of ours: pull `since` it (no attachments).
 //             A revision lower than ours means the bridge's library was reset: full push again.
+//             Pushes say `seen`, the revision this page knows: where the bridge keeps in step with another Mote, what
+//             came from there later is then not read as taken away here. A document that was newer here than what a pull
+//             brought (`behind`) goes without it.
 //   failures  409 / 404: the bridge keeps no library (--no-cache, another bridge holds its data
 //             directory, an older bridge): this browser only. 413: split the batch. A document the
 //             bridge rejects: reported once, kept here. Anything else: retried with backoff, and a
@@ -62,6 +65,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
   let queue = Promise.resolve()
   let wantFull = false
   let wantRev = null // a pull that failed: the revision it was after, so the retry pulls again
+  const behind = new Set() // changed here while the bridge's copy moved on: that copy was not adopted
   const toRestore = new Set() // torrents whose file list is still to fetch; kept across retries and handshakes
 
   const set = patch => { Object.assign(st, patch); onStatus({ ...st }) }
@@ -96,15 +100,15 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
     return true
   }
 
-  // Push docs (not full), splitting on 413. -> { rejected, items } gathered from every answer.
-  async function pushDocs (docs) {
+  // Push docs (not full), splitting on 413. known: the revision they were made from. -> { rejected, items } gathered from every answer.
+  async function pushDocs (docs, known = -1) {
     const out = { rejected: [], items: [], rev: null }
     const tooBig = docs.filter(d => size(d) > ITEM_MAX_BYTES)
     for (const d of tooBig) out.rejected.push({ h: d.h, why: 'too large to send (over 256 KiB)' })
     const go = async list => {
       if (!list.length) return
       let r
-      try { r = await transport.push({ full: false, items: list }) } catch (err) {
+      try { r = await transport.push({ full: false, items: list, ...(known >= 0 && { seen: known }) }) } catch (err) {
         if (err?.status !== 413) throw err
         if (list.length === 1) { out.rejected.push({ h: list[0].h, why: 'too large for the bridge' }); return }
         const mid = list.length >> 1
@@ -161,6 +165,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         }
         if (g !== gen) return
         seen = Number.isFinite(rev) ? rev : 0
+        behind.clear()
         failures = 0
         set({ state: 'synced', at: now(), arrived: st.arrived + arrived, error: null })
         for (const h of came) toRestore.add(h)
@@ -220,9 +225,15 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
       pending.clear()
       const docs = ids.map(id => lib.wireDoc(id)).filter(Boolean)
       const sent = new Map(docs.map(d => [d.h, d.u ?? null]))
+      const late = docs.filter(d => behind.has(d.h))
       try {
-        const r = await pushDocs(docs)
+        const r = await pushDocs(docs.filter(d => !behind.has(d.h)), seen)
+        if (late.length) {
+          const l = await pushDocs(late)
+          r.rejected.push(...l.rejected); r.items.push(...l.items); r.rev = l.rev ?? r.rev
+        }
         if (g !== gen) return
+        for (const d of late) behind.delete(d.h)
         report(r.rejected)
         if (!checkRev(r.rev)) { full(); return }
         adopt(r.items, sent)
@@ -253,6 +264,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         const r = await transport.pull(seen, 0)
         if (g !== gen) return
         if (!checkRev(r?.rev)) { full(); return }
+        for (const i of r?.items || []) if (pending.has(i?.h)) behind.add(i.h)
         adopt(r?.items)
         seen = Math.max(seen, r?.rev ?? seen)
         if (wantRev != null && wantRev <= seen) wantRev = null

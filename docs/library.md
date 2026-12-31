@@ -99,6 +99,10 @@ A wrong match is still possible when the site's answer holds only an unrelated w
 
 Your lists are part of the library: with the bridge every paired browser has them, and a library file saves them under **edits**. If two browsers change the same list at the same moment, one of the two changes is lost. There can be 200 lists of 1,000 songs each, as far as the browser's storage has room. When it has none, the page says so: such a list is gone when you close the page, unless you use the bridge. The torrents go first: when your library grows and takes the room of a list that was stored, Mote tells you once, wherever you are, and offers the **backup** page. A library file keeps the list; removing torrents or songs makes room.
 
+## The same library on another computer
+
+Two computers that run the bridge can keep one library: see [Keep in step](motes.md#keep-in-step).
+
 ## What it does not do
 
 - It does not scan folders on your disk: only torrents you open.

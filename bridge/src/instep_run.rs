@@ -825,7 +825,8 @@ mod tests {
 }
 
 /// Two whole bridges in one process, one asking the other's own share routes on 127.0.0.1.
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
+#[cfg(not(windows))]
 mod with_two {
     use super::*;
     use crate::{
