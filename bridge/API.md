@@ -2875,7 +2875,7 @@ Times are ms. For each value the later time wins. At the same time removed wins,
   days, and longer until each linked bridge has heard of them.
 - **Private torrents.** Told only when the pair's list shows the torrent, when this bridge knows that it is not private, or when the other bridge named it first. The others are counted
   (`kept`). A song of such a torrent is left out of a playlist, and stays in it here when the other's version comes. Items of [networks](#networks) are never told.
-- **Limits.** Nothing is added beyond 5,000 torrents, 200 playlists or 8 MiB of library text. 1,000 songs in a list, 4,000 values in a torrent.
+- **Limits.** Nothing is added beyond 5,000 torrents, 200 playlists or 8 MiB of library text, and what is there does not grow beyond 16 MiB. 1,000 songs in a list, 4,000 values in a torrent.
 
 What one linked bridge told is told to another one, too.
 
@@ -2883,17 +2883,17 @@ What one linked bridge told is told to another one, too.
 
 ```json
 { "devices": [ { "id": "p3f9c0a6", "name": "Laptop", "on": true, "new": false, "asks": true, "state": "ok", "last": 1800000000, "waits": 0, "kept": 1, "full": 0 } ],
-  "held": { "n": 25, "gone": 24, "from": ["Laptop"], "items": ["Sintel"] } }
+  "held": { "id": "<16 hex>", "n": 25, "gone": 24, "from": ["Laptop"], "items": ["Sintel"] } }
 ```
 
 One row for each device of `/nearby`'s `pairs` and each bridge that let this one in. `asks`: this bridge is one that asks. `state`: `off`, `never` (not yet), `ok`, `silent`, `refused` (not turned on
 there, or an older bridge), `clock` (over a day apart), `bad`. `last`: when both had everything (seconds, 0: never). `waits`: changes it has not
-got. `kept`: torrents it is not told of. `full`: things from there that did not fit. `held`: what waits for the owner, `gone` of them whole entries, the first 50 names; else `null`.
+got. `kept`: torrents it is not told of. `full`: things from there that did not fit. `held`: what waits for the owner, `gone` of them whole entries, the first 50 names, and an `id` that changes with any of it; else `null`.
 `409` without a data directory, `404` from an older bridge.
 
 #### `PUT /{token}/sync/{id}` and `POST /{token}/sync/held`
 
-`{"on": bool}` for one device, both directions of it. `{"take": bool, "n": 25}`: do what waits, or keep it all; `409` when it is not `n` any more. What is kept is not told
+`{"on": bool}` for one device, both directions of it. `{"take": bool, "id": "<16 hex>"}`: do what waits, or keep it all; `409` when it is not what `id` stood for any more. What is kept is not told
 back. Both answer as `GET`, only for a page on the computer the bridge runs on (else `403`). `409` for a new device that was not acknowledged, `404` for an unknown one.
 Turned off, or with the device removed, an exchange under way is cut, what was known of that device is forgotten, and both libraries stay as they are.
 

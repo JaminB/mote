@@ -25,8 +25,8 @@ mod healthnet;
 mod hello;
 #[allow(dead_code)] // the program has no host
 pub mod host;
-mod install;
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
+mod install;
 mod instep;
 mod instep_run;
 mod library;

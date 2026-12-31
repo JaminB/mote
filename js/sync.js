@@ -138,8 +138,8 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
       const docs = lib.syncDocs()
       const sent = new Map(docs.map(d => [d.h, d.u ?? null]))
       for (const id of sent.keys()) pending.delete(id)
-      let arrived = 0; const came = []
-      const take = (items, sentMap) => { const r = adopt(items, sentMap); arrived += r.arrived; came.push(...(r.arrivedIds || [])) }
+      let arrived = 0; const came = []; const refused = []
+      const take = (items, sentMap) => { const r = adopt(items, sentMap); arrived += r.arrived; came.push(...(r.arrivedIds || [])); refused.push(...(r.refused || [])) }
       try {
         let rev
         const total = docs.reduce((n, d) => n + size(d) + 1, 0)
@@ -166,6 +166,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         if (g !== gen) return
         seen = Number.isFinite(rev) ? rev : 0
         behind.clear()
+        for (const h of refused) behind.add(h) // changed here while the answer was on its way
         failures = 0
         set({ state: 'synced', at: now(), arrived: st.arrived + arrived, error: null })
         for (const h of came) toRestore.add(h)
@@ -233,10 +234,11 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
           r.rejected.push(...l.rejected); r.items.push(...l.items); r.rev = l.rev ?? r.rev
         }
         if (g !== gen) return
-        for (const d of late) behind.delete(d.h)
+        const not = new Set(r.rejected.map(x => x?.h))
+        for (const d of late) if (!not.has(d.h)) behind.delete(d.h)
         report(r.rejected)
         if (!checkRev(r.rev)) { full(); return }
-        adopt(r.items, sent)
+        for (const h of adopt(r.items, sent).refused || []) behind.add(h)
         failures = 0
         set({ state: 'synced', at: now(), error: null })
         if (fileLists) await backupFileLists(g)
@@ -265,7 +267,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         if (g !== gen) return
         if (!checkRev(r?.rev)) { full(); return }
         for (const i of r?.items || []) if (pending.has(i?.h)) behind.add(i.h)
-        adopt(r?.items)
+        for (const h of adopt(r?.items).refused || []) behind.add(h)
         seen = Math.max(seen, r?.rev ?? seen)
         if (wantRev != null && wantRev <= seen) wantRev = null
         set({ state: 'synced', at: now(), error: null })

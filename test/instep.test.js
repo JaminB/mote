@@ -11,23 +11,23 @@ describe('what the bridge says of keeping in step', () => {
       devices: [{ id: 'p0000001', name: 'Laptop', on: true, isNew: false, asks: true, state: 'ok', last: NOW / 1000 - 120, waits: 0, kept: 0, full: 0 }],
       held: null
     })
-    expect(checkSync({ devices: [], held: { n: 3, gone: 2, from: ['Laptop'], items: ['A', 'B', ''] } }).held)
-      .toEqual({ n: 3, gone: 2, from: ['Laptop'], items: ['A', 'B'] })
+    expect(checkSync({ devices: [], held: { id: 'ab12ab12ab12ab12', n: 3, gone: 2, from: ['Laptop'], items: ['A', 'B', ''] } }).held)
+      .toEqual({ id: 'ab12ab12ab12ab12', n: 3, gone: 2, from: ['Laptop'], items: ['A', 'B'] })
   })
   it('is nothing when it is no such answer', () => {
     for (const bad of [null, undefined, [], {}, { devices: {} }, 'x']) expect(checkSync(bad)).toBe(null)
   })
   it('leaves out rows it cannot tell, and takes odd fields for nothing', () => {
-    const rows = checkSync({ devices: [null, 5, dev({ id: '../x' }), dev({ id: 5 }), dev({ state: 'fine' }), dev({ on: 'yes', name: 7, waits: -1, last: 'x', kept: 1.5 })], held: { n: 'x' } })
+    const rows = checkSync({ devices: [null, 5, dev({ id: '../x' }), dev({ id: 5 }), dev({ state: 'fine' }), dev({ on: 'yes', name: 7, waits: -1, last: 'x', kept: 1.5 })], held: { id: 'ab12ab12ab12ab12', n: 'x' } })
     expect(rows.held).toBe(null)
     expect(rows.devices).toHaveLength(1)
     expect(rows.devices[0]).toMatchObject({ on: false, name: TEXT.noName, waits: 0, last: 0, kept: 0 })
     expect(checkSync({ devices: Array(99).fill(dev()) }).devices).toHaveLength(24)
-    expect(checkSync({ devices: [], held: { n: 2, gone: 9, from: 'x', items: null } }).held).toEqual({ n: 2, gone: 2, from: [], items: [] })
+    expect(checkSync({ devices: [], held: { id: 'ab12ab12ab12ab12', n: 2, gone: 9, from: 'x', items: null } }).held).toEqual({ id: 'ab12ab12ab12ab12', n: 2, gone: 2, from: [], items: [] })
   })
   it('cleans names from other devices', () => {
     expect(one({ name: 'Lap\u202Etop\n' }).name).toBe('Laptop')
-    expect(checkSync({ devices: [], held: { n: 1, gone: 1, from: ['\u0000'], items: ['x'.repeat(900)] } }).held).toMatchObject({ from: [TEXT.noName], items: ['x'.repeat(120)] })
+    expect(checkSync({ devices: [], held: { id: 'ab12ab12ab12ab12', n: 1, gone: 1, from: ['\u0000'], items: ['x'.repeat(900)] } }).held).toMatchObject({ from: [TEXT.noName], items: ['x'.repeat(120)] })
   })
 })
 

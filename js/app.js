@@ -12274,7 +12274,7 @@ setInterval(() => {
   if (engine.mode !== 'bridge') return
   if (document.getElementById('asked-list') && !document.hidden && Date.now() - W.at >= 3000) loadWants()
   const r = pageRoute()
-  if (Y.data?.devices.length && onLibraries() && !document.hidden && Date.now() - Y.at >= 5000) loadSteps()
+  if (!Y.none && onLibraries() && !document.hidden && Date.now() - Y.at >= (Y.data?.devices.length ? 5000 : 30000)) loadSteps()
   // searching only while the nearby pane is open; the sharing pane still reads who was let in (allowParts)
   const here = r.view === 'bridges' && r.tab === 'nearby'
   const reading = here || (r.view === 'bridges' && r.tab === 'sharing')
@@ -12437,11 +12437,12 @@ const ownPage = () => gateHere()?.editable === true
 const fetchRow = p => pairFetchRow(p, { own: ownPage() })
 
 /* ---- linked Motes that keep in step (js/instep.js decides and words) ---- */
-const Y = { data: null, at: 0, loading: null, sig: '', reads: newest(() => engine.instep.get()) }
+// none: this bridge has nothing of it; turn: changes go one after the other, so that the last answer is the last press
+const Y = { data: null, none: false, at: 0, loading: null, turn: Promise.resolve(), sig: '', reads: newest(() => engine.instep.get()) }
 const onLibraries = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'libraries' }
 function loadSteps () {
   Y.at = Date.now()
-  Y.loading ||= Y.reads.load().then(j => { Y.data = checkSync(j) }, e => { if (cannotStep(e.status)) Y.data = null })
+  Y.loading ||= Y.reads.load().then(j => { Y.data = checkSync(j); Y.none = !Y.data }, e => { if (cannotStep(e.status)) { Y.data = null; Y.none = true } })
     .finally(() => { Y.loading = null; if (onLibraries() && $('#modal').hidden && Y.sig !== stepsSig()) showBridges({ quiet: true }) })
   return Y.loading
 }
@@ -12464,12 +12465,13 @@ function stepsPart () {
       linesOf(d).map(t => h('p', { class: 'small' }, t))))),
     h('p', { class: 'small' }, own ? STEP_TEXT.passes : STEP_TEXT.notHere))
 }
-async function changeSteps (p, said) {
-  try { Y.data = checkSync(await Y.reads.after(p)); toast(said) } catch (e) { toast(switchError(e.status ?? 0, e.message), 'bad'); await loadSteps() }
+const changeSteps = (ask, said) => { Y.turn = Y.turn.then(() => changeStep(ask, said)); return Y.turn }
+async function changeStep (ask, said) {
+  try { Y.data = checkSync(await Y.reads.after(ask())); toast(said) } catch (e) { toast(switchError(e.status ?? 0, e.message), 'bad'); await loadSteps() }
   if (onLibraries() && $('#modal').hidden) showBridges({ quiet: true })
 }
-const setStep = (d, on) => changeSteps(engine.instep.set(d.id, on), (on ? STEP_TEXT.started : STEP_TEXT.stopped)(d.name))
-const stepWord = take => changeSteps(engine.instep.word(take, Y.data.held.n), take ? STEP_TEXT.taken : STEP_TEXT.kept)
+const setStep = (d, on) => changeSteps(() => engine.instep.set(d.id, on), (on ? STEP_TEXT.started : STEP_TEXT.stopped)(d.name))
+const stepWord = (take, id = Y.data.held.id) => changeSteps(() => engine.instep.word(take, id), take ? STEP_TEXT.taken : STEP_TEXT.kept)
 
 const onSharing = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'sharing' }
 

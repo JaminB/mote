@@ -33,11 +33,12 @@ export function checkSync (json) {
       full: num(get(x, 'full'))
     }
   }
-  const h = get(json, 'held'); const n = num(get(h, 'n'))
+  const h = get(json, 'held'); const what = get(h, 'id')
+  const n = typeof what === 'string' && /^[0-9a-f]{16}$/.test(what) ? num(get(h, 'n')) : 0
   const list = (k, max) => (Array.isArray(get(h, k)) ? h[k] : []).slice(0, max).map(v => text(v, MAX.name))
   return {
     devices: devices.slice(0, MAX.devices).map(row).filter(Boolean),
-    held: n ? { n, gone: Math.min(n, num(get(h, 'gone'))), from: list('from', MAX.devices).map(s => s || TEXT.noName), items: list('items', MAX.items).filter(Boolean) } : null
+    held: n ? { id: what, n, gone: Math.min(n, num(get(h, 'gone'))), from: list('from', MAX.devices).map(s => s || TEXT.noName), items: list('items', MAX.items).filter(Boolean) } : null
   }
 }
 

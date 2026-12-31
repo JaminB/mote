@@ -129,6 +129,8 @@ impl Kept {
 pub struct Steps {
     dir: PathBuf,
     kept: Mutex<Kept>,
+    /// Held for the whole of a save, before `kept`: the later state is written last.
+    saving: Mutex<()>,
     visits: Mutex<HashMap<String, Visits>>,
     all: Arc<Semaphore>,
     epoch: [u8; 8],
@@ -197,6 +199,7 @@ impl Steps {
                 ledger,
                 save_by: None,
             }),
+            saving: Mutex::default(),
             visits: Mutex::default(),
             all: Arc::new(Semaphore::new(IN_FLIGHT)),
             epoch: rand::random(),
@@ -312,6 +315,7 @@ impl Steps {
 
     /// Writes the ledger when it is time, or now.
     fn save(&self, lib: &crate::library::Library, now: bool) {
+        let _one = self.saving.lock().unwrap();
         // the bytes first: what the library gets after them is noted again at the next start
         let bytes = {
             let mut k = self.kept.lock().unwrap();
@@ -698,14 +702,14 @@ pub fn view(app: &App) -> Option<Value> {
             .collect();
         let gone = names.iter().filter(|(_, all)| *all).count();
         let first: Vec<&String> = names.iter().map(|(n, _)| n).take(NAMES).collect();
-        json!({ "n": names.len(), "gone": gone, "from": from, "items": first })
+        json!({ "id": l.held_id(), "n": names.len(), "gone": gone, "from": from, "items": first })
     });
     let held = held.filter(|h| h["n"] != 0);
     Some(json!({ "devices": rows, "held": held }))
 }
 
-/// The owner's word on what waits, if it is still `n` things. -> was it?
-pub fn decide(app: &App, take: bool, n: usize) -> bool {
+/// The owner's word on what waits, if it is still what he was shown (`held_id`). -> was it?
+pub fn decide(app: &App, take: bool, id: &str) -> bool {
     let (Some(s), Some(lib)) = (&app.instep, &app.library) else {
         return false;
     };
@@ -725,7 +729,7 @@ pub fn decide(app: &App, take: bool, n: usize) -> bool {
     let mut k = s.kept.lock().unwrap();
     let Some(l) = &mut k.ledger else { return false };
     let done = lib.with(|lib| {
-        let same = l.held(lib).len() == n && n > 0;
+        let same = !l.held_from().is_empty() && l.held_id() == id;
         if same {
             let tell = |key: &str, h: &str| may.get(key).is_some_and(|m| m.contains(h));
             l.decide(lib, take, &tell, now_ms());
@@ -1012,8 +1016,9 @@ mod with_two {
             (&held["from"], &held["items"][0]),
             (&json!(["Desk"]), &json!("Film 2"))
         );
-        assert!(!decide(&b, true, 2), "it is not what was shown");
-        assert!(decide(&b, false, 3) && !decide(&b, false, 3));
+        let shown = held["id"].as_str().unwrap();
+        assert!(!decide(&b, true, "0"), "it is not what was shown");
+        assert!(decide(&b, false, shown) && !decide(&b, false, shown));
         assert_eq!((live(&b), &view(&b).unwrap()["held"]), (3, &Value::Null));
 
         // written, and read again by the next run

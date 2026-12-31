@@ -666,7 +666,7 @@ describe('library: applying documents from elsewhere', () => {
     lib.upsert(H(1), { n: 'local' }); await lib.flush()
     const u = lib.get(H(1)).u
     const r = lib.applyRemote([doc(1, u + 10), doc(2, 5), { h: 'bad', u: 1 }, null, { h: H(3) + '.fl', u: 1, files: [] }])
-    expect(r).toEqual({ applied: [H(1), H(2)], arrived: 1, arrivedIds: [H(2)] })
+    expect(r).toEqual({ applied: [H(1), H(2)], arrived: 1, arrivedIds: [H(2)], refused: [] })
     expect(lib.get(H(1)).n).toBe('remote 1')
     await lib.flush()
     expect(stamps).toHaveBeenCalledTimes(1) // only the local upsert

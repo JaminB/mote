@@ -3938,6 +3938,8 @@ async fn keep_host(app: &App, id: &str, f: &crate::nearby::Found, pid: String, s
     let links = links_kept(app);
     let mut n = cell.lock().unwrap();
     n.keep(id, h, links, |d| save_nearby(app, d));
+    drop(n);
+    crate::instep_run::follow(app); // connected anew, its switch is off
 }
 
 async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
@@ -4186,16 +4188,16 @@ async fn sync_held(State(app): S, Own(own): Own, body: Bytes) -> Response {
     #[serde(deny_unknown_fields)]
     struct Word {
         take: bool,
-        n: usize,
+        id: String,
     }
     if !own {
         return jerr(StatusCode::FORBIDDEN, NOT_THIS);
     }
-    let Ok(Word { take, n }) = serde_json::from_slice(&body) else {
-        let m = r#"body must be {"take": bool, "n": how many wait}"#;
+    let Ok(Word { take, id }) = serde_json::from_slice(&body) else {
+        let m = r#"body must be {"take": bool, "id": of what was shown}"#;
         return jerr(StatusCode::BAD_REQUEST, m);
     };
-    match crate::instep_run::decide(&app, take, n) {
+    match crate::instep_run::decide(&app, take, &id) {
         true => sync_json(&app),
         false => jerr(StatusCode::CONFLICT, "what waits has changed: look again"),
     }
@@ -6971,7 +6973,7 @@ mod tests {
                 Bytes::from_static(body.as_bytes()),
             )
         };
-        let yes = r#"{"take":true,"n":1}"#;
+        let yes = r#"{"take":true,"id":"0000000000000000"}"#;
         assert_eq!(word(false, yes).await.status(), StatusCode::FORBIDDEN);
         assert_eq!(word(true, "{}").await.status(), StatusCode::BAD_REQUEST);
         assert_eq!(

@@ -1432,11 +1432,11 @@ export function wireDoc (id) {
  * A document replaces ours when it is strictly newer (docs.js `wins`), or when it answers what we
  * sent: `sent` maps id -> the u we sent, and the bridge's reply to it (a newer copy, a clamped
  * future stamp, the stored side of a tie) is adopted as long as ours has not changed since.
- * -> { applied: [ids], arrived, arrivedIds: the torrents this browser did not have }
+ * -> { applied: [ids], arrived, arrivedIds: the torrents this browser did not have, refused: [ids] whose copy here stays another one }
  */
 export function applyRemote (docs, sent = null) {
-  const applied = []; const arrivedIds = []
-  if (readOnly || !store) return { applied, arrived: 0, arrivedIds }
+  const applied = []; const arrivedIds = []; const refused = []
+  if (readOnly || !store) return { applied, arrived: 0, arrivedIds, refused }
   for (const got of Array.isArray(docs) ? docs : []) {
     if (!isObj(got) || !D.isDocId(got.h) || D.isAttachmentId(got.h)) continue
     const id = got.h
@@ -1448,7 +1448,10 @@ export function applyRemote (docs, sent = null) {
     if (!answer && !D.wins(d, local)) {
       // The other way round: this page made the bare copy, on its way to an address before the bridge had answered, and theirs
       // knows better. What was done here since stays, what only they know is filled in, and it goes out stamped past both.
-      if (home !== store || d.nw == null || D.isTomb(d) || !local || D.isTomb(local) || local.nw != null) continue
+      if (home !== store || d.nw == null || D.isTomb(d) || !local || D.isTomb(local) || local.nw != null) {
+        if (local && D.canon(D.wire(local)) !== D.canon(D.wire(d))) refused.push(id)
+        continue
+      }
       const has = Object.fromEntries(Object.entries(local).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length)))
       const ours = { ...D.wire(d), ...has, nw: d.nw, u: D.stamp(Math.max(local.u || 0, d.u || 0)) }
       home.put(id, ours); adopt(id, ours); applied.push(id)
@@ -1480,7 +1483,7 @@ export function applyRemote (docs, sent = null) {
     applied.push(id)
   }
   if (applied.length) { rev++; emit(); schedule(400) }
-  return { applied, arrived: arrivedIds.length, arrivedIds }
+  return { applied, arrived: arrivedIds.length, arrivedIds, refused }
 }
 
 /** Entries whose full file list the bridge does not have a backup of yet. */

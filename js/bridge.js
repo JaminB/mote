@@ -708,8 +708,8 @@ export const wants = {
 export const instep = {
   get: () => pcall('/sync'),
   set: (id, on) => pcall('/sync/' + encodeURIComponent(id), jbody('PUT', { on: !!on })),
-  // take: what others removed goes here too; n: how many the owner was shown
-  word: (take, n) => pcall('/sync/held', jbody('POST', { take: !!take, n }))
+  // take: what others removed goes here too; id: of what the owner was shown
+  word: (take, id) => pcall('/sync/held', jbody('POST', { take: !!take, id }))
 }
 export const nearby = {
   get: () => pcall('/nearby'),

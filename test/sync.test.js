@@ -290,6 +290,30 @@ describe('sync: changes', () => {
     expect(bodies.at(-1).seen).toBe(bridge.rev - 3) // it was sent once: from here on as any other
   })
 
+  it('does not say that it has read what it did not take: an edit during the handshake, one not settled before a pull, one the bridge refused', async () => {
+    const bodies = []; let during = null
+    wire({ transport: { push: async b => { bodies.push(b); const r = await bridge.push(b); during?.(); during = null; return r }, pull: (s, a) => bridge.pull(s, a), get: id => bridge.get(id) } })
+    lib.upsert(H(1), { n: 'a' }); lib.upsert(H(2), { n: 'b' }); await lib.flush()
+    // the bridge's copy has a mark this browser has not; edited here before the answer came
+    bridge.put({ h: H(1), u: Date.now() + 1, n: 'a', added: 1, opened: 1, w: { 0: 5 } })
+    during = () => { vi.setSystemTime(Date.now() + 5000); lib.upsert(H(1), { n: 'mine' }) }
+    await sync.connect({ available: true })
+    await lib.flush(); await sync.flush()
+    expect(bodies.at(-1)).toMatchObject({ full: false, items: [{ h: H(1), n: 'mine' }] })
+    expect('seen' in bodies.at(-1)).toBe(false)
+    // changed here and not yet settled when the pull comes
+    bridge.put({ ...bridge.docs.get(H(2)), u: Date.now() + 1, w: { 0: 5 } })
+    vi.setSystemTime(Date.now() + 5000)
+    lib.upsert(H(2), { n: 'mine too' })
+    await sync.remoteRev(bridge.rev)
+    // refused for its size: it stays as it was, and the next one says nothing of a revision either
+    lib.upsert(H(2), { n: 'x'.repeat(300 * 1024) }); await lib.flush(); await sync.flush()
+    vi.setSystemTime(Date.now() + 5000)
+    lib.upsert(H(2), { n: 'short' }); await lib.flush(); await sync.flush()
+    expect(bodies.at(-1)).toMatchObject({ items: [{ h: H(2), n: 'short' }] })
+    expect('seen' in bodies.at(-1)).toBe(false)
+  })
+
   it('pulls when the events stream says the bridge is ahead, and only then', async () => {
     bridge.put({ h: H(5), u: 9, n: 'from another browser', added: 1, opened: 1 })
     await sync.remoteRev(sync.seen) // not ahead: nothing
