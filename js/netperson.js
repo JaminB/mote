@@ -68,7 +68,7 @@ export function createNetPerson (deps) {
       const r = await deps.bridge.messages(who.net, who.at)
       if (mine !== turn) return
       S.messages = (Array.isArray(r?.messages) ? r.messages : []).map(m => ({ text: said(m?.text), cut: m?.cut === true, at: m?.at })).filter(m => m.text)
-      S.hidden = r?.hidden === true
+      S.hidden ||= r?.hidden === true // an answer from before the press to hide does not undo it
     } catch (e) {
       if (mine !== turn) return
       S.problem = personWords(e)
@@ -116,12 +116,14 @@ export function createNetWriters (deps) {
   const nets = new Map() // network id -> { serial, from, open }
 
   function ask (id, n) {
+    const mine = n.asked = (n.asked || 0) + 1 // only the latest question's answer counts
+    const late = () => nets.get(id) !== n || n.asked !== mine
     return deps.wrote(id).then(r => {
-      if (nets.get(id) !== n) return
+      if (late()) return
       n.from = (Array.isArray(r?.from) ? r.from : []).filter(w => said(w?.at) && said(w.name)).map(w => ({ at: w.at, name: w.name }))
       if (!n.from.length) n.open = false
       deps.changed()
-    }, () => { if (nets.get(id) === n) n.serial = null })
+    }, () => { if (!late()) n.serial = null })
   }
 
   return {

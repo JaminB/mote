@@ -176,12 +176,20 @@ pub async fn read_part(
     Ok(Some((code, (most > 0 || keep.is_some()).then_some(b))))
 }
 
-/// A text of which only the beginning may be here: what there is of it.
+/// A text of which only the beginning may be here: what there is of it. A letter of UTF-8 that the cut went through is left out,
+/// or `text` would take the whole beginning for an old kind of text.
 pub fn start_of(i: &mut In<'_>) -> Option<Vec<u8>> {
-    let n = usize::try_from(i.num()?).ok()?;
-    let n = n.min(i.0.len());
-    let (a, b) = i.0.split_at(n);
+    let said = usize::try_from(i.num()?).ok()?;
+    let n = said.min(i.0.len());
+    let (mut a, b) = i.0.split_at(n);
     i.0 = b;
+    if n < said {
+        if let Err(e) = std::str::from_utf8(a) {
+            if e.error_len().is_none() {
+                a = &a[..e.valid_up_to()];
+            }
+        }
+    }
     Some(a.to_vec())
 }
 

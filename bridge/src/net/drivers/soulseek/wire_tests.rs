@@ -236,3 +236,17 @@ fn bytes_of_nobody() {
         reason(&b);
     }
 }
+
+#[test]
+fn a_cut_through_a_letter_leaves_the_rest_as_it_was() {
+    // a text that says it is longer than what is here: cut inside the second letter
+    let mut cut = 9u32.to_le_bytes().to_vec();
+    cut.extend(&"€€".as_bytes()[..4]);
+    assert_eq!(start_of(&mut In(&cut)), Some("€".as_bytes().to_vec()));
+    // whole, or wrong for another reason: as it came
+    for bytes in [&b"ab\xe2"[..], b"\x93now\x94"] {
+        let mut whole = (bytes.len() as u32).to_le_bytes().to_vec();
+        whole.extend(bytes);
+        assert_eq!(start_of(&mut In(&whole)), Some(bytes.to_vec()));
+    }
+}

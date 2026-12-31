@@ -15,8 +15,9 @@ export function netWritersView (h, id, m, on) {
 /** on: { again(), hide(), close() } */
 export function netPersonView (h, on) {
   const button = (k, label, run, cls) => h('button', { class: cls, type: 'button', data: { k, pad: 'no' }, onclick: once(run) }, label)
-  const words = (text, cut, label) => [
-    h('p', { class: 'nsaid', dir: 'auto', tabindex: '0', 'aria-label': label }, text),
+  // k: what has the keyboard keeps it when the sheet is drawn anew
+  const words = (text, cut, label, k) => [
+    h('p', { class: 'nsaid', dir: 'auto', tabindex: '0', 'aria-label': label, data: { k } }, text),
     cut && h('p', { class: 'small' }, T.more)
   ]
   return m => {
@@ -28,13 +29,13 @@ export function netPersonView (h, on) {
       // what came to you first: it is what would else go unnoticed
       m.messages.length > 0 && [
         h('h4', {}, T.sent),
-        m.messages.map(x => [x.when && h('p', { class: 'small' }, x.when), words(x.text, x.cut, T.sent)])
+        m.messages.map((x, i) => [x.when && h('p', { class: 'small' }, x.when), words(x.text, x.cut, T.sent, `npe-sent-${i}`)])
       ],
       a && [
         h('h4', {}, T.about),
         a.busy && h('p', { class: 'quietline', role: 'status' }, T.asking),
         a.problem && h('p', { class: 'quietline', role: 'status' }, a.problem, ' ', button('npe-again', T.again, on.again, 'link')),
-        !a.busy && !a.problem && (a.text ? words(a.text, a.cut, T.about) : h('p', { class: 'quietline' }, T.nothing))
+        !a.busy && !a.problem && (a.text ? words(a.text, a.cut, T.about, 'npe-about') : h('p', { class: 'quietline' }, T.nothing))
       ],
       !m.hidden && h('p', { class: 'small' }, T.answer),
       h('div', { class: 'foot wraps' }, button('npe-close', T.close, on.close, 'btn sm sec'),

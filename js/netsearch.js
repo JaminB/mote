@@ -186,7 +186,7 @@ export function createNetSearch (deps) {
     if (deps.own?.() !== true) return
     for (const d of known?.drivers || []) {
       const serial = state(d.id)?.wrote || 0
-      if (!d.messages || !serial || wrote.get(d.id)?.serial === serial) continue
+      if (!(d.messages || d.profile) || !serial || wrote.get(d.id)?.serial === serial) continue
       const mine = turn
       const now = { serial, from: wrote.get(d.id)?.from || new Set(), hidden: wrote.get(d.id)?.hidden || new Set() }
       wrote.set(d.id, now)

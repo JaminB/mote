@@ -2183,8 +2183,10 @@ impl Net {
     pub fn hide(&self, n: usize, at: &str) -> Result<(), No> {
         let st = &mut *self.st();
         let source = self.source_of(st, n, at)?;
-        st.nets[n].notes.hide(&source);
-        Ok(())
+        match st.nets[n].notes.hide(&source) {
+            true => Ok(()),
+            false => Err(No::new(409, "full")),
+        }
     }
 
     /// What somebody wrote about himself, asked of him now, at the owner's press.

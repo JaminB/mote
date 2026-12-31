@@ -9729,7 +9729,9 @@ function drawPerson () {
   const m = PERSON.model()
   if (!root || !m) return
   const at = root.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  const title = root.querySelector('h3')?.id // the dialog is named by it (modal, ui.js)
   root.replaceChildren(...personDraw(m))
+  if (title) root.querySelector('h3').id = title
   if (at) (root.querySelector(`[data-k="${CSS.escape(at)}"]`) || root.querySelector('[data-k="npe-close"]'))?.focus()
 }
 /* ---- the picture of that search (netpicture.js): the band over its results, and the small round one while a song loads ---- */

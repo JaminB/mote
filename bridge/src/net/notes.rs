@@ -167,17 +167,19 @@ impl Notes {
         self.hidden.iter().map(String::as_str)
     }
 
-    /// Nothing of him is kept or taken until the bridge ends.
-    pub fn hide(&mut self, source: &str) {
+    /// Nothing of him is kept or taken until the bridge ends. false: as many are hidden as can be, and he is not.
+    pub fn hide(&mut self, source: &str) -> bool {
         if self.is_hidden(source) {
-            return;
+            return true;
         }
+        // one who was hidden stays so: no other takes his place
         if self.hidden.len() >= HIDDEN {
-            self.hidden.remove(0);
+            return false;
         }
         self.hidden.push(source.into());
         self.from.retain(|f| f.source != source);
         self.serial += 1;
+        true
     }
 }
 
@@ -276,9 +278,11 @@ mod tests {
         assert_eq!(n.of("two").len(), 1);
         n.owner("somebody else");
         assert!(n.of("two").is_empty() && n.is_hidden("one"));
-        for i in 0..HIDDEN + 1 {
-            n.hide(&i.to_string());
+        for i in 1..HIDDEN {
+            assert!(n.hide(&i.to_string()));
         }
+        assert!(!n.hide("one too many") && !n.is_hidden("one too many"));
+        assert!(n.hide("one") && n.is_hidden("one"));
         assert_eq!(n.hidden().count(), HIDDEN);
     }
 }

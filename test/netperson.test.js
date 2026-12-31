@@ -49,6 +49,14 @@ describe('what a person wrote', () => {
     expect(y.p.model().problem).toBe('The bridge did not answer.')
     for (const [err, words] of [[no(503, 'busy'), 'Somebody else is still being asked.'], [no(404, 'unknown'), 'This is no longer known. Search again.'], [no(429, 'limit'), 'That was pressed too often. Try again in a moment.'], [no(409, 'stopped'), 'Mote is not signed in there right now.'], [no(502, 'else'), 'They did not answer.']]) expect(personWords(err)).toBe(words)
   })
+  it('stays hidden when an earlier read answers late', async () => {
+    let answer
+    const x = make({ messages: () => new Promise(resolve => { answer = resolve }) })
+    x.p.open(who); await settle()
+    await x.p.hide()
+    answer({ messages: [{ text: 'a', at: 1 }], hidden: false }); await settle()
+    expect(x.p.model()).toMatchObject({ hidden: true, messages: [] })
+  })
   it('hides a person, and says so when it could not', async () => {
     const x = make({ hide: no(500, 'x'), messages: { messages: [{ text: 'a', at: 1 }] } })
     x.p.open(who); await settle()
@@ -157,6 +165,16 @@ describe('who wrote, in the network’s row', () => {
     x.w.reset()
     x.w.reread()
     expect(x.asked).toHaveLength(3)
+  })
+  it('takes the latest answer alone, whichever comes first', async () => {
+    const waiting = []
+    const w = createNetWriters({ wrote: () => new Promise(resolve => waiting.push(resolve)), changed: () => {} })
+    w.heard('example', 1)
+    w.heard('example', 2)
+    waiting[1]({ from: [one] })
+    waiting[0]({ from: [] })
+    await settle()
+    expect(w.of('example').from).toEqual([one])
   })
   it('tries again after an answer that did not come', async () => {
     let fail = true

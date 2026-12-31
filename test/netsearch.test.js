@@ -515,6 +515,7 @@ describe('the icon beside a person', () => {
     const x = await searched(only, { wrote: 3, from: firstFrom })
     const all = reads(await x.model())
     expect(x.asked).toContain('example')
+    expect(all.length).toBeGreaterThan(0)
     expect(all.every(r => r.wrote && !r.profile)).toBe(true)
   })
   it('is not there for one who is hidden, without the facts, or on another computer', async () => {
