@@ -1509,6 +1509,7 @@ pub fn why<'a>(
     names_it: impl Iterator<Item = &'a Known>,
     private: impl FnOnce() -> bool,
     on: bool,
+    too_big: bool,
     stand: Option<Stand>,
     list_failed: bool,
     list_since: bool,
@@ -1526,6 +1527,10 @@ pub fn why<'a>(
     }
     if !on {
         return Some("off-here");
+    }
+    // never asked, so no word about an answer can fit
+    if too_big {
+        return Some("too-big");
     }
     match stand {
         Some(Stand::Holds) => None,
@@ -1640,6 +1645,9 @@ pub struct Pull {
     /// Torrents asked for while a bridge had given no list in this run (`no_list`): only for these is
     /// it said, never for a whole library.
     unlisted: Mutex<HashSet<Hash>>,
+    /// Torrents whose pieces are too big to be lent (`fits`): nobody is asked for one, and this is
+    /// why (`fromMotes.why` `too-big`).
+    too_big: Mutex<HashSet<Hash>>,
     /// Torrents a prepare is under way for: a second request uses what is known, at once.
     preparing: Mutex<HashSet<Hash>>,
     /// The generation the newest list had, or not had, was asked for at.
@@ -1670,6 +1678,7 @@ impl Pull {
             asked: Mutex::default(),
             list_fails: Mutex::default(),
             unlisted: Mutex::default(),
+            too_big: Mutex::default(),
             preparing: Mutex::default(),
             tried: Mutex::default(),
             relisting: Mutex::default(),
@@ -1868,6 +1877,7 @@ impl Pull {
             return;
         };
         if !fits(&g) {
+            self.too_big.lock().unwrap().insert(hash);
             return;
         }
         let pieces = g.pieces();
@@ -2098,6 +2108,7 @@ impl Pull {
         let (pieces, bytes) = self.motes.counts(hash).unwrap_or((0, 0));
         let stand = self.motes.stand(hash);
         let unlisted = self.unlisted.lock().unwrap().contains(hash);
+        let too_big = self.too_big.lock().unwrap().contains(hash);
         let why = {
             let known = self.known.lock().unwrap();
             let fails = self.list_fails.lock().unwrap();
@@ -2122,7 +2133,7 @@ impl Pull {
             if unlisted {
                 (!private()).then_some("no-list")
             } else {
-                why(names, private, self.on(), stand, failed, since)
+                why(names, private, self.on(), too_big, stand, failed, since)
             }
         };
         let attached = stand == Some(Stand::Holds);
@@ -3412,7 +3423,15 @@ mod tests {
                 Some("not-held"),
             ),
         ] {
-            let got = why(names.iter().copied(), || private, on, stand, failed, false);
+            let got = why(
+                names.iter().copied(),
+                || private,
+                on,
+                false,
+                stand,
+                failed,
+                false,
+            );
             assert_eq!(got, want, "{names:?} {private} {on} {stand:?} {failed}");
         }
         // refused after it held some: (its list since: had, not had) -> the word
@@ -3425,11 +3444,32 @@ mod tests {
                 [&yes].into_iter(),
                 || false,
                 true,
+                false,
                 Some(Stand::Barred),
                 not,
                 had,
             );
             assert_eq!(got, want, "{had} {not}");
+        }
+        // too big: after what must change first, before every word about an answer
+        for (names, private, on, stand, failed, want) in [
+            (&yes, false, true, None, false, "too-big"),
+            (&yes, false, true, Some(Stand::Away), true, "too-big"),
+            (&yes, false, false, None, false, "off-here"),
+            (&yes, true, true, None, false, "private"),
+            (&no, false, true, None, false, "not-allowed"),
+            (&before, false, true, None, false, "old-bridge"),
+        ] {
+            let got = why(
+                [names].into_iter(),
+                || private,
+                on,
+                true,
+                stand,
+                failed,
+                false,
+            );
+            assert_eq!(got, Some(want), "{names:?} {private} {on}");
         }
         // what the page knows (`js/playlink.js` whyNot): never a word it cannot say
         let page = include_str!("../../js/playlink.js");
@@ -3438,6 +3478,7 @@ mod tests {
             "not-allowed",
             "old-bridge",
             "off-here",
+            "too-big",
             "unreachable",
             "not-held",
             "no-list",
@@ -3483,6 +3524,17 @@ mod tests {
             pull.set_on(false);
             assert_eq!(word(&pull), "off-here");
         }
+        // pieces too big to lend: its lender is named and never asked
+        let (port, asked) = counting(false).await;
+        let lender_of_big = host("127.0.0.1", None, port, "p1234567", [7; 32]);
+        let pull = Arc::new(Pull::with(true, Scope::TestLoopback));
+        pull.note_list(&lender_of_big.id, lends(&t).as_bytes());
+        let over = crate::relay::MAX_PIECE * 2;
+        let big = Geometry::new(over, over, &[0; 20]).unwrap();
+        pull.prepare(t.id.0, false, move || Some(big), vec![lender_of_big])
+            .await;
+        assert_eq!(word(&pull), "too-big");
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
         // one that closes every connection
         let (port, _) = counting(false).await;
         let gone = host("127.0.0.1", None, port, "p7654321", [7; 32]);

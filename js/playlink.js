@@ -222,6 +222,7 @@ export function whyNot (fromMotes, name, here = false) {
   switch (fromMotes.why) {
     case 'not-allowed': return { text: `${Who} shares its list with this device but does not let this device play.`, act: { id: 'how', label: 'how to allow it' } }
     case 'off-here': return { text: 'Playing from your other Motes is switched off on this device.', act: { id: 'on', label: 'turn on' } }
+    case 'too-big': return { text: 'This torrent’s pieces are too big to play from another Mote. Playing from peers.', act: null }
     case 'not-held': return { text: `${Who} has not downloaded this one. Playing from peers.`, act: null }
     case 'unreachable': return { text: `${Who} is not answering. Playing from peers.`, act: { id: 'again', label: 'try again' } }
     case 'private': return { text: 'Private torrents are never fetched from another Mote.', act: null }

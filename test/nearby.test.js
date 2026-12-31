@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
-  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound, mergeHeard
+  seenLine, pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound, mergeHeard
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -46,6 +46,7 @@ describe('checkNearby', () => {
       held: 0,
       lends: false,
       timed: false,
+      left: null,
       search: null,
       pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103', stream: false, via: null, isNew: false, back: false, fetch: false, fetchAsk: false, fetchRoom: null }],
       blocked: [{ bid: B, name: 'x', at: 7 }],
@@ -64,7 +65,7 @@ describe('checkNearby', () => {
     for (const v of [null, 7, [], {}, { available: false }, JSON.parse('{"__proto__":{"available":true}}')]) expect(checkNearby(v)).toBe(null)
   })
   it('stands anything missing or odd', () => {
-    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, elsewhere: false, port: false, held: 0, lends: false, timed: false, search: null, pairs: [], blocked: [], asking: [], out: [] })
+    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, elsewhere: false, port: false, held: 0, lends: false, timed: false, left: null, search: null, pairs: [], blocked: [], asking: [], out: [] })
     expect(model({ name: 7, net: [], held: -1, visible: 1, pairs: {}, blocked: 'x' })).toMatchObject({ name: '', here: false, held: 0, visible: false, pairs: [], blocked: [] })
   })
   it('leaves out requests it could not show honestly', () => {
@@ -131,7 +132,55 @@ describe('searches and asks', () => {
   })
 })
 
+describe('seenLine: can others find this computer', () => {
+  const on = { available: true, on: true }
+  const near = over => checkNearby({ available: true, visible: false, asks: true, port: true, left: null, net: { here: '192.168.1.0/24', allowed: false }, ...over })
+  const line = (over, more) => seenLine(near(over), { share: on, ...more })
+  it('offers to be visible for 10 minutes, and only by a press', () => {
+    expect(line({})).toMatchObject({ text: 'Others cannot find this computer.', acts: [{ label: 'make visible for 10 minutes', change: { here: true, for: 600 } }] })
+  })
+  it('says the time left while visible, with hide', () => {
+    const seen = { visible: true, net: { here: '192.168.1.0/24', allowed: true } }
+    expect(line({ ...seen, left: 481 })).toMatchObject({ text: 'Others can find this computer for 9 more min.', acts: [{ label: 'hide', change: { visible: false } }] })
+    expect(line(seen).text).toBe('Others can find this computer.')
+  })
+  it('says visible elsewhere only, and offers both', () => {
+    expect(line({ visible: true, net: { here: '192.168.1.0/24', allowed: false, elsewhere: true } }).acts.map(a => a.label)).toEqual(['make visible for 10 minutes', 'hide'])
+  })
+  it('turns sharing on only by its own press, and says whom that lets in again', () => {
+    expect(line({}, { share: { available: true, on: false }, back: 'This turns sharing on again, also for Desk.' }))
+      .toEqual({ text: 'Others cannot find this computer: sharing is off.', note: 'This turns sharing on again, also for Desk.', acts: [{ id: 'share', label: 'turn sharing on' }] })
+  })
+  it('gives the other reasons it cannot be found', () => {
+    expect(line({ port: false }).acts).toEqual([])
+    expect(line({ net: {} })).toMatchObject({ text: 'This computer is on no home network now.', acts: [] })
+    expect(line({ asks: false }).acts).toMatchObject([{ label: 'take requests', change: { asks: true } }])
+  })
+  it('presses nothing from a page that is not on this computer', () => {
+    for (const share of [on, { available: true, on: false }]) expect(line({}, { share, lan: true }).acts).toEqual([])
+  })
+  it('says nothing where it cannot tell, or cannot be done', () => {
+    expect(seenLine(null, { share: on })).toBe(null)
+    expect(seenLine(near({}), { share: null })).toBe(null)
+    expect(seenLine(near({}), { share: { available: false } })).toBe(null)
+    expect(seenLine(checkNearby({ available: true }), { share: on })).toBe(null) // before 0.11: no time
+  })
+  it('reads the time left', () => {
+    expect([near({ left: 5 }).left, near({ left: -1 }).left, near({ left: 'x' }).left]).toEqual([5, null, null])
+  })
+})
+
 describe('nearbyRows', () => {
+  it('shows a linked Mote that no search found, as already connected', () => {
+    const remotes = [{ id: 'a1b2c3d4', name: 'Den', addr: '192.168.1.40:6683' }]
+    expect(nearbyRows({ remotes })).toEqual([{ bid: null, linked: true, name: 'Den', addr: '192.168.1.40', state: 'known', text: 'already connected', note: '', act: 'open', id: 'a1b2c3d4' }])
+    expect(nearbyRows({ remotes, revoked: new Set(['a1b2c3d4']) })).toEqual([])
+    const found = [{ bid: A, name: 'Den', addr: '192.168.1.40:6683', known: null }]
+    expect(nearbyRows({ remotes, found })).toHaveLength(1)
+    expect(nearbyRows({ remotes, found: [{ ...found[0], addr: '192.168.1.41:6683', known: 'a1b2c3d4' }] })).toHaveLength(1)
+    // one being asked has its own row
+    expect(nearbyRows({ remotes, out: [checkOut(ask({ addr: '192.168.1.40:6683' }))] })).toHaveLength(1)
+  })
   const found = [{ bid: A, name: 'DESK-PC', addr: '192.168.1.20:6683', known: null }]
   const row = over => nearbyRows({ found, ...over })
   it('offers to ask', () => {
@@ -140,7 +189,7 @@ describe('nearbyRows', () => {
   })
   it('opens one that is connected, by its id or a link to its address', () => {
     const remotes = [{ id: 'a1b2c3d4', addr: '192.168.1.20:6683' }]
-    expect(row({ remotes })[0]).toMatchObject({ state: 'known', text: 'connected', act: 'open', id: 'a1b2c3d4' })
+    expect(row({ remotes })[0]).toMatchObject({ state: 'known', text: 'already connected', act: 'open', id: 'a1b2c3d4' })
     const moved = [{ id: 'a1b2c3d4', addr: '192.168.1.9:6683' }]
     expect(row({ remotes: moved })[0].act).toBe('ask')
     expect(nearbyRows({ found: [{ ...found[0], known: 'a1b2c3d4' }], remotes: moved })[0].act).toBe('open')

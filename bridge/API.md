@@ -485,6 +485,7 @@ a restart (of the page or of the bridge).
   | `not-allowed` | one has it, and none that has it allowed this one to play from it (also a library linked with a share link); or the one that did refuses now, and refuses its list too or no longer says there that this bridge may play |
   | `old-bridge` | the same, and every one that has it is from before 0.10 |
   | `off-here` | one allows it, and `fromMotes` is off here |
+  | `too-big` (0.11.2) | one allows it, and the torrent cannot be lent for its size: pieces over 16 MiB (or more of them than a peer's bitfield holds). Nobody is asked for it; only for a torrent that was played (or kept, or resumed) meanwhile |
   | `unreachable` | one allows it, and does not answer (or failed too often) |
   | `not-held` | one allows it and answered, and holds no piece of it; or it refuses it after it held some, and its list, read again since, still allows it |
   | `no-list` (0.10.1) | no list names it, and that of a paired bridge could not be had in this run, so nobody can say whether that one has it; only for a torrent that was played (or kept, or resumed) meanwhile |

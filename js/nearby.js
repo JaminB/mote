@@ -3,7 +3,7 @@
 //
 // Names come from other computers on the network: they are read strictly, cleaned, and always drawn as
 // text. The page never gives the bridge an address: it asks by the id a search returned.
-import { cleanName, isPrivate, day, ago } from './remotes.js'
+import { cleanName, isPrivate, day, ago, shareState } from './remotes.js'
 import { ROOMS } from './wants.js'
 import { onStep } from './otherstep.js'
 
@@ -50,6 +50,7 @@ export function checkNearby (json) {
     // 0.9: an allowed bridge may stream from this one (`stream` per pair; off until the owner ticks it)
     lends: own(json, 'lends') === true,
     timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
+    left: Number.isSafeInteger(own(json, 'left')) && own(json, 'left') > 0 ? own(json, 'left') : null, // seconds of that time
     search: readSearch(own(json, 'search')),
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
@@ -142,6 +143,10 @@ export const TEXT = {
   streamOff: name => `${name} no longer plays from here`,
   blockedToast: name => `${name} is blocked`,
   connected: name => `Connected to ${name}`,
+  show: 'make visible for 10 minutes',
+  noPort: 'Another program uses the discovery port, so others cannot find this computer.',
+  unseenShare: 'Others cannot find this computer: sharing is off.',
+  linked: 'already connected',
   qr: 'For another device that runs the bridge: a computer, or Android with Termux. A phone without the bridge cannot use this code: pair it here, under devices, then remotes.'
 }
 
@@ -157,6 +162,26 @@ export function nearbyLine (n) {
   if (!n.allowed) return { text: 'Not visible on this network.', act: here }
   const as = n.name ? `Visible as ${n.name}` : 'Visible by its address'
   return { text: n.elsewhere ? `${as}, on this network and on another one this computer is on, which may be a VPN’s. Bridges there can ask; you allow or deny. “hide” ends both.` : `${as}. Bridges here can ask; you allow or deny.`, act: hide }
+}
+
+/**
+ * "nearby": can others find this computer, and the press that changes it, here and never in the settings.
+ * -> { text, note, acts: [{ label, id?: 'share', change?: PUT /nearby body }] }, or null where that cannot be told or a
+ * bridge before 0.11 has no time for it. share: GET /share; back: connect.js comesBack(); lan: the page is not on the
+ * bridge's own computer, so it presses nothing.
+ */
+export function seenLine (n, { share, back = '', lan = false } = {}) {
+  if (!n?.timed || share?.available !== true) return null
+  const line = (text, acts = [], note = '') => ({ text, note, acts: lan ? [] : acts })
+  const show = { label: TEXT.show, change: { here: true, for: 600 } }
+  const hide = { label: 'hide', change: { visible: false } }
+  if (!n.port) return line(TEXT.noPort)
+  if (shareState(share) === 'off') return line(TEXT.unseenShare, [{ id: 'share', label: 'turn sharing on' }], back)
+  if (!n.asks) return line('Not taking requests.', [{ label: 'take requests', change: { asks: true } }])
+  if (!n.here) return line('This computer is on no home network now.')
+  if (n.visible && n.allowed) return line(n.left ? `Others can find this computer for ${Math.ceil(n.left / 60)} more min.` : 'Others can find this computer.', [hide])
+  if (n.visible && n.elsewhere) return line('Visible on another network only, which may be a VPN’s.', [show, hide])
+  return line('Others cannot find this computer.', [show])
 }
 
 /** An allowed bridge's line. now: Unix seconds. */
@@ -254,12 +279,16 @@ export function nearbyRows ({ found = [], out = [], remotes = [], revoked = new 
     const o = out.find(x => x.bid === f.bid && x.state !== 'yes')
     const id = remotes.find(r => r.id === f.known || r.addr === f.addr)?.id
     // connected since, by a link or from another page: how an earlier ask ended does not matter then
-    if (id && !revoked.has(id) && o?.state !== 'wait') return { ...base, state: 'known', text: 'connected', act: 'open', id }
+    if (id && !revoked.has(id) && o?.state !== 'wait') return { ...base, state: 'known', text: TEXT.linked, act: 'open', id }
     if (o) { const w = outWords(o, timed); return { ...base, ...w, state: o.state, id: w.act === 'cancel' ? o.id : null } }
     return { ...base, state: 'found', text: '', act: 'ask' }
   }
   const missed = out.filter(o => o.state === 'wait' && !found.some(f => f.bid === o.bid))
-  return [...found, ...missed].map(row)
+  const seen = [...found, ...missed]
+  // linked ones that no search found: visible or not, the owner sees where they are
+  const linked = remotes.filter(r => !revoked.has(r.id) && !seen.some(f => f.known === r.id || f.addr === r.addr))
+    .map(r => ({ bid: null, linked: true, name: r.name, addr: r.addr.split(':')[0], state: 'known', text: TEXT.linked, note: '', act: 'open', id: r.id }))
+  return [...seen.map(row), ...linked]
 }
 
 /** The line where rows would be, or '' when there are some. searches: how many came back. */

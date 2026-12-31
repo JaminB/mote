@@ -122,6 +122,7 @@ describe('why a torrent is not played from another Mote', () => {
     expect(w('not-allowed')).toMatchObject({ text: 'Desk shares its list with this device but does not let this device play.', act: { id: 'how' } })
     expect(w('off-here').act.id).toBe('on')
     expect(w('unreachable').act.id).toBe('again')
+    expect(w('too-big')).toEqual({ text: 'This torrent’s pieces are too big to play from another Mote. Playing from peers.', act: null })
     for (const y of ['not-held', 'private', 'old-bridge', 'not-here']) expect(w(y)).toMatchObject({ text: expect.stringMatching(/\.$/), act: null })
     expect(w('old-bridge').steps.map(stepText)).toEqual(['On Desk: settings, bridge, press “check for updates”.'])
     expect(w('not-held', '').text).toMatch(/^Your other Mote /)
