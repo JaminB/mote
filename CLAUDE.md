@@ -800,8 +800,10 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 share.rs sharing the list with other bridges: links, share.json, the guest checks (tested)
                 remotes.rs other bridges: remotes.json, addresses, asking for their lists (tested in
                 process against 127.0.0.1 through a cfg(test)-only scope)
-                nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
+                nearby.rs bridges on the home network: finding (who is asked and when, "search harder"), asking
+                (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
+                neighbours.rs the system's neighbour table, read only (parsers tested)
                 wants.rs what other Motes asked this one to download: the wire, the book and its states, wants.json (tested)
                 want_host.rs the door for such a request (`POST /pair/{pid}/want`), and the one place that keeps the book and saves it
                 want_ask.rs asking another Mote to download there: sealed, only where its list said `fetch`, its book checked before the page gets it (tested on 127.0.0.1)
@@ -2080,6 +2082,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   presses hide. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
+  **Finding** (0.11.2, #378; `ask_directly`, `neighbours.rs`, `usual_errands`, `sweep_errands`): a search also asks, one by one, the
+  neighbour table's addresses and those that answered before, and **search harder** each address around this computer's own.
+  Unit-tested over the pure parts and two sockets on 127.0.0.1; the handlers are checked as source text. Never run: any search on a
+  real network, so not the unicasts, the Windows firewall letting their answers in, the ARP requests a run of 256 causes, the
+  `GetIpNetTable2` call, `/proc/net/arp` and the macOS sysctl (parsed from made-up data only; macOS 15's Local Network prompt may
+  cover it), and two adapters on one subnet. The broadcast still goes to every home network, a VPN's too; only the single
+  questions leave those out. A VPN's adapter is told as in `is_tunnel`, by name and hardware address. "Search harder" asks the
+  one network in use. A man in the middle who passes the pair's sealed list request on can still have its own address stored
+  as a paired bridge's: it can read nothing, only stand in the way.
   **The meeting point** (0.10, `meet.rs`, setting `meet`, off by default): the bridge's half unit-tested and over one
   socket pair on 127.0.0.1. **The page's half** (`js/pad-meet.js`): the switch is in the remotes pane and the bridge's settings, only with a
   bridge that reports `meet`. While it is on, the pairing link carries `&h=<hint>` (an older remote reads the link without it), both ends

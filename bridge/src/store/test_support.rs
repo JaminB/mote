@@ -205,6 +205,8 @@ pub(crate) async fn test_app(d: &Path, limit: u64) -> Arc<App> {
         follow: Default::default(),
         nearby_task: Default::default(),
         search_slot: sem(1),
+        sweep: Default::default(),
+        hearing: Default::default(),
         clock: std::time::Instant::now(),
         viewers: Default::default(),
         quit: Default::default(),

@@ -18,7 +18,7 @@
 //! Everything here is pure (time, addresses and interfaces are passed in); the socket is in `api.rs`.
 
 use crate::{
-    nearby::{home_nets, on_link, tailscale_ip, Iface, Net, Window},
+    nearby::{asked_nets, home_nets, on_link, tailscale_ip, Iface, Net, Window},
     netguard::v4_private,
     share::v4_cgnat,
 };
@@ -64,6 +64,8 @@ pub fn stun_answer(id: &[u8; 12], to: SocketAddrV4) -> [u8; ANSWER_LEN] {
 #[derive(Clone, Debug, Default)]
 pub struct Here {
     pub nets: Vec<Net>,
+    /// Those of them that are no VPN's or virtual switch's: what an answer to a search may name.
+    pub asked: Vec<Net>,
     own: Vec<Ipv4Addr>,
     tailscale: bool,
 }
@@ -72,6 +74,7 @@ impl Here {
     pub fn of(ifaces: &[Iface]) -> Here {
         Here {
             nets: home_nets(ifaces),
+            asked: asked_nets(ifaces),
             own: ifaces.iter().map(|i| i.ip).collect(),
             tailscale: tailscale_ip(ifaces).is_some(),
         }

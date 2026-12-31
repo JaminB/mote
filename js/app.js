@@ -84,7 +84,7 @@ import {
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, typeDigits, outWords, TRIES, TEXT as NTEXT
+  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeFound, harderLine, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
@@ -12149,6 +12149,7 @@ const N = {
   data: null, asking: 0, fresh: 0, loading: null, at: 0, // GET /nearby; fresh: the devices a code let in, not acknowledged (_new)
   reads: newest(() => engine.nearby.get()), // every change goes through reads.after, so an older read cannot undo it on screen
   found: [], searches: 0, opened: 0, last: 0, busy: false, off: false, // searches, while the bridges view is open
+  harder: false, // this page's "search harder" is under way
   starting: null, mine: new Set(), // the asks this page started: it says so when one is allowed
   sig: '', prompt: '', rid: null, shownAt: 0, answering: false,
   boxed: null, // { rid, on }: "share files with it" on the card, as it stands
@@ -12164,7 +12165,9 @@ const nearbyModel = () => nearbyRows({
   revoked: new Set(R.list.filter(x => R.status.get(x.id) === 'revoked').map(x => x.id))
 })
 // what the view shows of it: redrawn only when that changes, so a press never lands on a replaced button
-const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream, p.isNew, W.can && fetchRow(p)]), N.data.lends, N.data.blocked]])
+// "search harder" is for a press on the bridge's own computer
+const harderNow = () => harderLine(N.data, { nothing: !nearbyModel().length && N.searches >= 2, here: !overLan(location), running: N.harder })
+const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), harderNow(), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream, p.isNew, W.can && fetchRow(p)]), N.data.lends, N.data.blocked]])
 function drawNearby () {
   drawAsk()
   const typing = view.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]), select')
@@ -12173,7 +12176,11 @@ function drawNearby () {
 
 function loadNearby () {
   const asked = N.at = Date.now()
-  N.loading ||= N.reads.load().then(j => { N.data = checkNearby(j); R.used.read(asked) }, () => {}).finally(() => {
+  N.loading ||= N.reads.load().then(j => {
+    N.data = checkNearby(j); R.used.read(asked)
+    // answers show as they come in
+    if ((N.busy || N.harder) && N.data?.search) N.found = mergeFound(N.found, N.data.search.found)
+  }, () => {}).finally(() => {
     N.loading = null
     for (const o of N.data?.out || []) if (N.mine.has(o.id) && o.state !== 'wait') {
       N.mine.delete(o.id)
@@ -12208,7 +12215,8 @@ setInterval(() => {
   // searching only while the nearby pane is open; the sharing pane still reads who was let in (allowParts)
   const here = r.view === 'bridges' && r.tab === 'nearby'
   const reading = here || (r.view === 'bridges' && r.tab === 'sharing')
-  if (here && nearbyOn() && searchDue({ now: Date.now(), opened: N.opened, last: N.last, visible: !document.hidden, busy: N.busy, off: N.off })) searchNearby()
+  if (here && nearbyOn() && searchDue({ now: Date.now(), opened: N.opened, last: N.last, visible: !document.hidden, busy: N.busy || N.harder, off: N.off })) searchNearby()
+  if ((N.busy || N.harder) && N.data?.search && !document.hidden && Date.now() - N.at >= 500) loadNearby()
   if (r.view === 'bridges' && r.tab === 'sharing' && shareDue(R.share, { now: Date.now(), at: R.shareAt, visible: !document.hidden })) loadShare({ changed: true })
   const wait = N.asking > 0 || N.mine.size > 0 ? 2000 : reading && nearbyOn() ? 5000 : pairsDue(N.fresh, N.data?.pairs) ? 3000 : CN.owed ? 5000 : 0
   if (wait && (!document.hidden || N.mine.size) && Date.now() - N.at >= wait) loadNearby()
@@ -12225,6 +12233,26 @@ async function searchNearby () {
   } catch (e) { if (e.status === 409) N.off = true } // 429: another page is searching
   N.busy = false; N.last = Date.now()
   drawNearby()
+}
+
+async function searchHarder () {
+  if (N.harder) return
+  N.harder = true; drawNearby()
+  try {
+    const found = checkFound(await engine.nearby.harder())
+    N.found = mergeFound(N.found, found)
+  } catch (e) { toast(e.message, 'bad') }
+  N.harder = false; N.last = Date.now()
+  await loadNearby()
+}
+const stopHarder = () => engine.nearby.stopHarder().catch(e => toast(e.message, 'bad'))
+
+function harderParts () {
+  const l = harderNow()
+  if (!l) return []
+  return [h('p', { class: 'quietline', role: 'status' }, l.text, ' ', l.act === 'stop'
+    ? h('button', { class: 'btn sec sm', type: 'button', data: { k: 'near-harder-stop' }, onclick: stopHarder }, NTEXT.stop)
+    : h('button', { class: 'btn sec sm', type: 'button', data: { k: 'near-harder' }, onclick: searchHarder }, NTEXT.harder))]
 }
 
 async function askNearby (bid, name) {
@@ -12269,8 +12297,8 @@ function nearbyList () {
   if (N.off) return [h('p', { class: 'quietline' }, NTEXT.off, ' ', fieldLink('discover', 'settings', { k: 'near-settings' }))]
   const rows = nearbyModel()
   const none = emptyLine(rows.length, N.searches)
-  if (none) return [h('p', { class: 'quietline', role: 'status' }, none, none === NTEXT.nothing && stepLine(NTEXT.nothingStep)), h('p', { class: 'quietline' }, NTEXT.onlyBridges, ' ', h('a', { class: 'link', href: href.devices('remotes') }, 'remotes'), '.')]
-  return [h('div', { class: 'list' }, rows.map(x => h('div', { class: 'row', data: { near: x.state } },
+  if (none) return [h('p', { class: 'quietline', role: 'status' }, none, none === NTEXT.nothing && stepLine(NTEXT.nothingStep)), ...harderParts(), h('p', { class: 'quietline' }, NTEXT.onlyBridges, ' ', h('a', { class: 'link', href: href.devices('remotes') }, 'remotes'), '.')]
+  return [...harderParts(), h('div', { class: 'list' }, rows.map(x => h('div', { class: 'row', data: { near: x.state } },
     h('div', { class: 'ficon' }, h('span', { class: 'dot ' + (x.state === 'wait' ? 'wait' : x.state === 'known' ? 'live' : ''), 'aria-hidden': 'true' })),
     h('div', { class: 'rmain' }, h('span', { class: 'rt' }, x.name),
       h('div', { class: 'rs' }, h('span', x.text ? { role: 'status' } : { class: 'mono addr' }, x.text || x.addr)),

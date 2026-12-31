@@ -2387,6 +2387,7 @@ pub mod testkit {
             ip: "127.0.0.1".parse().unwrap(),
             port: 6683,
             pk: n.public_key(),
+            also: Vec::new(),
         };
         let mut a = Asker::new(&f, "bbbbbbbbbbbbbbbb", "anna-laptop").unwrap();
         let mut turn = |n: &mut Nearby, now| {

@@ -327,6 +327,23 @@ const MAY_SYSTEM: &[(&str, &[&str])] = &[
     ("hello.rs", &["setsockopt"]),
     ("lib.rs", &["RLIMIT_NOFILE", "getrlimit", "rlimit"]),
     (
+        "neighbours.rs",
+        &[
+            "AF_INET",
+            "CTL_NET",
+            "FreeMibTable",
+            "GetIpNetTable2",
+            "NET_RT_FLAGS",
+            "NlnsIncomplete",
+            "PF_ROUTE",
+            "RTF_LLINFO",
+            "c_uint",
+            "rt_msghdr",
+            "size_t",
+            "sysctl",
+        ],
+    ),
+    (
         "owner.rs",
         &[
             "GetCurrentProcess",

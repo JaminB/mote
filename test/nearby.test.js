@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
-  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits
+  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound, harderLine
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -46,6 +46,7 @@ describe('checkNearby', () => {
       held: 0,
       lends: false,
       timed: false,
+      search: null,
       pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103', stream: false, via: null, isNew: false, back: false, fetch: false, fetchAsk: false, fetchRoom: null }],
       blocked: [{ bid: B, name: 'x', at: 7 }],
       asking: [{ rid: 'a1b2c3d4', name: 'anna-laptop', ip: '192.168.1.33', code: '4827', clash: false }],
@@ -63,7 +64,7 @@ describe('checkNearby', () => {
     for (const v of [null, 7, [], {}, { available: false }, JSON.parse('{"__proto__":{"available":true}}')]) expect(checkNearby(v)).toBe(null)
   })
   it('stands anything missing or odd', () => {
-    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, elsewhere: false, port: false, held: 0, lends: false, timed: false, pairs: [], blocked: [], asking: [], out: [] })
+    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, elsewhere: false, port: false, held: 0, lends: false, timed: false, search: null, pairs: [], blocked: [], asking: [], out: [] })
     expect(model({ name: 7, net: [], held: -1, visible: 1, pairs: {}, blocked: 'x' })).toMatchObject({ name: '', here: false, held: 0, visible: false, pairs: [], blocked: [] })
   })
   it('leaves out requests it could not show honestly', () => {
@@ -352,5 +353,48 @@ describe('answerBody', () => {
     expect(TEXT.streamNote).not.toMatch(/instead|Nothing else/)
     expect(TEXT.streamOn('x')).toContain('x')
     expect(TEXT.streamOff('x')).toContain('x')
+  })
+})
+
+describe('answers as they come, and "search harder" (0.11.2)', () => {
+  const bridge = search => checkNearby({ available: true, ...(search !== undefined && { search }) })
+  const row = bid => ({ bid, name: 'Desk', addr: '192.168.1.33:6683', known: null })
+
+  it('reads nothing of either from a bridge before', () => {
+    expect(bridge().search).toBe(null)
+    for (const bad of [null, 1, 'x', []]) expect(bridge(bad).search).toBe(null)
+    expect(harderLine(bridge(), { nothing: true })).toBe(null)
+    expect(harderLine(null, { nothing: true })).toBe(null)
+  })
+
+  it('takes rows and the facts strictly', () => {
+    const s = bridge({ running: true, found: [row('aaaaaaaaaaaaaaaa'), { bid: 'x' }, { ...row('bbbbbbbbbbbbbbbb'), addr: '203.0.113.7:6683' }], harder: { can: true, running: 1, part: 'yes' } }).search
+    expect(s.found.map(f => f.bid)).toEqual(['aaaaaaaaaaaaaaaa'])
+    expect(s.running).toBe(true)
+    expect(s.harder).toEqual({ can: true, running: false, part: false })
+    expect(bridge({}).search).toEqual({ running: false, found: [], harder: { can: false, running: false, part: false } })
+  })
+
+  it('adds what was heard to what is shown, one row for a bridge, at most 16', () => {
+    const a = { bid: 'a', name: 'old' }
+    expect(mergeFound([a], [{ bid: 'b' }, { bid: 'a', name: 'new' }])).toEqual([{ bid: 'a', name: 'new' }, { bid: 'b' }])
+    expect(mergeFound([a], [])).toEqual([a])
+    expect(mergeFound([], Array.from({ length: 30 }, (_, i) => ({ bid: String(i) })))).toHaveLength(16)
+  })
+
+  it('offers the button when no one was found, on this computer only, and says when only part is asked', () => {
+    const n = harder => bridge({ harder })
+    expect(harderLine(n({ can: true }), { nothing: true })).toEqual({ text: TEXT.harderAll, act: 'start' })
+    expect(harderLine(n({ can: true, part: true }), { nothing: true }).text).toMatch(/256/)
+    expect(harderLine(n({ can: true }), { nothing: false })).toBe(null)
+    expect(harderLine(n({ can: true }), { nothing: true, here: false })).toBe(null)
+    expect(harderLine(n({ can: false }), { nothing: true })).toBe(null)
+  })
+
+  it('offers stop while a run is under way, this page’s or another’s', () => {
+    const stop = { text: TEXT.harderRunning, act: 'stop' }
+    expect(harderLine(bridge({ harder: { can: true } }), { running: true })).toEqual(stop)
+    expect(harderLine(bridge({ harder: { can: true, running: true } }), {})).toEqual(stop)
+    expect(harderLine(bridge({ harder: { running: true } }), { here: false })).toBe(null)
   })
 })

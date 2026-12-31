@@ -703,6 +703,9 @@ export const nearby = {
   get: () => pcall('/nearby'),
   set: change => pcall('/nearby', jbody('PUT', change)),
   search: () => pcall('/nearby/search', { method: 'POST' }),
+  // 0.11.2, offered only where GET /nearby says `search.harder`
+  harder: () => pcall('/nearby/search/harder', { method: 'POST' }),
+  stopHarder: () => call('/nearby/search/harder', { method: 'DELETE' }),
   ask: bid => pcall('/nearby/ask', jbody('POST', { bid })),
   cancel: id => call('/nearby/ask/' + encodeURIComponent(id), { method: 'DELETE' }),
   // body: answerBody in js/nearby.js

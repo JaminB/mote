@@ -76,6 +76,14 @@ The code is for another device that runs the bridge. Opened on a phone where no 
 
 With bridge 0.11, **share files with it** on the card is ticked: that computer can then play what this one has downloaded, and this one asks for the same in return if the other shares too. Untick it to share the list only. The card waits 10 minutes for an answer. Finding bridges nearby needs the bridge's **find devices** setting on, on the computer that looks. Only devices running the bridge on this network appear there: never a phone without the bridge, which is paired under **remotes**, and never a computer that only has Mote's page open. With one bridge at home the list stays empty. Bridges are never found over Tailscale, though an allowed one keeps working over it. A bridge on Android can look and ask, but cannot be found.
 
+#### How a Mote is looked for
+
+While **nearby** is open, the bridge asks several times over about three seconds, and a Mote shows as soon as it answers. It asks the whole home network at once, and from bridge 0.11.2 also these, one by one: the devices your computer has already talked to on that network, and Motes that answered before. Some Wi-Fi drops questions sent to everyone, and some phones sleep through them; a question to one address still gets there. Android does not let an app see which devices the phone has talked to, so a bridge there goes without that.
+
+When no one is found, **search harder** asks each address on your network once, in a few seconds. It runs only when you press it, on the computer the bridge runs on, and **stop** ends it. On a network with more than 256 addresses, only the 256 around this computer's own are asked. It does not help on a guest Wi-Fi that keeps devices apart (a [link](#with-a-link) over Tailscale does), past a firewall on the other computer that blocks Mote, or past a VPN that blocks your devices from each other.
+
+An allowed Mote that stops answering at its address is looked for in the same way, without **search harder**. Its new address is kept only after it has proved that it is the same one.
+
 Bridges you allowed are listed under **allowed** in **sharing**, each with **remove**; blocked ones under **blocked**, with **unblock**. Up to 16 can be allowed, and one computer remembers up to 8 other libraries.
 
 ### A code that may also play from here
