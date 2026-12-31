@@ -1777,6 +1777,8 @@ p.hline { margin-bottom: 0; }
 .nread .fill { fill: currentColor; stroke: none; }
 .nread.sent { color: var(--accent); }
 .nread:hover { color: var(--text); }
+.uwrote ul { list-style: none; margin: var(--s2) 0 0; padding: 0; }
+.uwrote li { margin: 0 0 var(--s2); overflow-wrap: anywhere; }
 .netperson h4 { margin: var(--s4) 0 var(--s1); }
 .netperson .nsaid { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; margin: var(--s1) 0 var(--s3); }
 .row.trk.pl.marked { grid-template-columns: 28px 28px 40px minmax(0, 1fr) minmax(0, .6fr) auto auto auto; }

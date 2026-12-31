@@ -3,9 +3,17 @@
 import { PERSON_TEXT as T } from './netperson.js'
 import { secondClick } from './gate.js'
 
+const once = run => ev => { if (!secondClick(ev)) run() }
+
+/** The line in a network's row, and the names under it once pressed. m: createNetWriters().of(id); on: { toggle(), pick({ at, name }) } */
+export function netWritersView (h, id, m, on) {
+  return h('div', { class: 'uwrote' },
+    h('p', {}, T.writers(m.from.length), ' ', h('button', { class: 'link', type: 'button', 'aria-expanded': String(m.open), data: { k: `net:${id}:wrote` }, onclick: once(on.toggle) }, T.read)),
+    m.open && h('ul', {}, m.from.map(w => h('li', {}, h('button', { class: 'link', type: 'button', dir: 'auto', data: { k: `net:${id}:w:${w.at}` }, onclick: once(() => on.pick(w)) }, w.name)))))
+}
+
 /** on: { again(), hide(), close() } */
 export function netPersonView (h, on) {
-  const once = run => ev => { if (!secondClick(ev)) run() }
   const button = (k, label, run, cls) => h('button', { class: cls, type: 'button', data: { k, pad: 'no' }, onclick: once(run) }, label)
   const words = (text, cut, label) => [
     h('p', { class: 'nsaid', dir: 'auto', tabindex: '0', 'aria-label': label }, text),

@@ -49,8 +49,8 @@ import { createNetCard, noLinkWords, LINK_TEXT as NL_TEXT } from './netlink.js'
 import { netCardView, wayLine } from './netlink-view.js'
 import { createNetSearch, FIND_TEXT } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
-import { createNetPerson } from './netperson.js'
-import { netPersonView } from './netperson-view.js'
+import { createNetPerson, createNetWriters } from './netperson.js'
+import { netPersonView, netWritersView } from './netperson-view.js'
 import { newNet, geometry, resize as resizeNet, begin as beginNet, answer as answerNet, fetched as fetchedNet, outRead, setState as setNet, moving as netMoving, draw as drawNet, fetchesOf, checkUploads, uploadsDue, loaderWords, FRAME_MS as NET_FRAME_MS } from './netpicture.js'
 import { netBand, fillAround } from './netpicture-view.js'
 import { netWait, holdOver, PROBE_MS } from './netwait.js'
@@ -9687,8 +9687,20 @@ const PERSON = createNetPerson({
   bridge: { messages: (id, at) => engine.networks.messages(id, at), about: (id, at) => engine.networks.about(id, at), hide: (id, at) => engine.networks.hideSource(id, at) },
   when: at => new Date(at * 1000).toLocaleDateString(),
   changed: () => drawPerson(),
-  hid: () => FIND.reread()
+  hid: () => { FIND.reread(); WRITERS.reread() }
 })
+// who wrote, for a network's row in the settings: on the bridge's own computer alone
+const WRITERS = createNetWriters({ wrote: id => engine.networks.wrote(id), changed: () => drawNets() })
+function netWriters (id) {
+  const n = netNow(id)
+  if (netAt().own !== true || !n?.facts?.messages) return null
+  WRITERS.heard(id, n.now?.wrote)
+  const m = WRITERS.of(id)
+  return m && netWritersView(h, id, m, {
+    toggle: () => WRITERS.toggle(id),
+    pick: w => openPerson({ net: id, at: w.at, name: w.name, profile: !!n.facts.profile && netNow(id)?.now?.state === 'ready' })
+  })
+}
 /** A speech bubble, with a dot in it when something was sent to the owner. */
 const personGlyph = sent => svgNode('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' }, [
   svgNode('path', { d: 'M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z' }),
@@ -9705,7 +9717,12 @@ function openPerson (who) {
   drawPerson()
   const shut = PERSON_SHEET.shut = modal(root)
   // closed by the owner, or another dialog took its place
-  root.closest('.dlg').addEventListener('closed', () => { if (PERSON_SHEET.shut !== shut) return; PERSON_SHEET.shut = PERSON_SHEET.root = null; PERSON.close() }, { once: true })
+  root.closest('.dlg').addEventListener('closed', () => {
+    if (PERSON_SHEET.shut !== shut) return
+    PERSON_SHEET.shut = PERSON_SHEET.root = null; PERSON.close()
+    // what opened it can be gone by now: a person who was hidden
+    setTimeout(() => { if (document.activeElement === document.body) (byFocusKey(`k:net:${who.net}:wrote`) || document.getElementById('nets') || view).focus({ preventScroll: true }) }, 0)
+  }, { once: true })
 }
 function drawPerson () {
   const { root } = PERSON_SHEET
@@ -10192,10 +10209,10 @@ const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', 
 const keptThere = n => !!(n.on || n.account || n.shares)
 // and, once networks are offered, one the bridge keeps something of; until then only what a plugin names, or what is shared
 const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length) || (NETWORKS_OFFERED && !!NS.states?.some(keptThere))
-function resetNets () { sayNetworks(false); resetShared(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false, seen: {}, seenAsked: '', seenTurn: NS.seenTurn + 1 }); lookNets() }
+function resetNets () { sayNetworks(false); resetShared(); WRITERS.reset(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false, seen: {}, seenAsked: '', seenTurn: NS.seenTurn + 1 }); lookNets() }
 function heardNets (v) {
   // back again, perhaps as a newer one: what it knows is asked anew, and what is shown stays until it has answered
-  if (v === null) { NS.bridge = ''; SH.sent.clear(); SH.told = false } else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
+  if (v === null) { NS.bridge = ''; SH.sent.clear(); SH.told = false; WRITERS.reset() } else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
   if (v === null) return lookNets()
   NS.states = readNets(v) || NS.states
   sayNetworks(NS.states?.length)
@@ -10245,7 +10262,7 @@ function netSection () {
   const rows = netList().map(n => netRow(n, netAt()))
   return rows.length > 0 && h('section', { class: 'nets', id: 'nets', tabindex: '-1', 'aria-labelledby': 'nets-h', data: { pad: 'no' } }, h('h2', { class: 'bh', id: 'nets-h' }, NETSET_TEXT.head),
     h('div', { class: 'uses' }, rows.map(r => h('div', { class: 'use', data: { net: r.id } }, h('div', {}, h('b', { dir: 'auto' }, netName(r)), netState(r),
-      r.acts.length > 0 && h('p', { class: 'uact' }, r.acts.map((a, i) => h('button', { class: i ? 'link' : 'btn sm sec', type: 'button', 'aria-disabled': NS.busy.has(r.id) ? 'true' : null, 'aria-label': `${a.label}: ${netName(r)}`, data: { k: `net:${r.id}:${a.id}` }, onclick: ev => netAct(r.id, a.id, ev) }, a.label))))))))
+      r.acts.length > 0 && h('p', { class: 'uact' }, r.acts.map((a, i) => h('button', { class: i ? 'link' : 'btn sm sec', type: 'button', 'aria-disabled': NS.busy.has(r.id) ? 'true' : null, 'aria-label': `${a.label}: ${netName(r)}`, data: { k: `net:${r.id}:${a.id}` }, onclick: ev => netAct(r.id, a.id, ev) }, a.label))), netWriters(r.id))))))
 }
 const netState = r => h('p', { class: 'ustate ' + r.state, dir: 'auto' }, h('span', { class: 'dot ' + ({ works: 'live', off: 'none' }[r.state] ?? 'warn'), 'aria-hidden': 'true' }), h('b', {}, r.label), ' ', r.words)
 /* ---- the one notice after the first song from a network where Mote made the name ---- */
@@ -10309,7 +10326,7 @@ function drawNets () {
   const now = netSection() || null
   if (!was || !now) { if (!was !== !now && $('#modal').hidden && !UC.busy) { UC.sig = ''; showMote({ quiet: true }) } return }
   // the buttons stay while they are the same ones: words that change with the time never take a press away
-  const shape = el => [...el.querySelectorAll('[data-net]')].map(x => [x.dataset.net, x.querySelector('b').textContent, ...[...x.querySelectorAll('button')].map(b => b.dataset.k + b.textContent + b.getAttribute('aria-disabled'))].join()).join('|')
+  const shape = el => [...el.querySelectorAll('[data-net]')].map(x => [x.dataset.net, x.querySelector('b').textContent, x.querySelector('.uwrote')?.textContent, ...[...x.querySelectorAll('button')].map(b => b.dataset.k + b.textContent + b.getAttribute('aria-disabled'))].join()).join('|')
   if (shape(was) === shape(now)) {
     for (const el of was.querySelectorAll('[data-net]')) { const a = el.querySelector('.ustate'); const b = now.querySelector(`[data-net="${el.dataset.net}"] .ustate`); if (a.outerHTML !== b.outerHTML) a.replaceWith(b) }
     return

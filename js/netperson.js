@@ -14,7 +14,9 @@ export const PERSON_TEXT = {
   close: 'close',
   unhidden: 'Mote could not hide them. Try again.',
   open: name => `what ${name} wrote`,
-  wrote: name => `${name} sent you a message`
+  wrote: name => `${name} sent you a message`,
+  writers: n => `${n} ${n === 1 ? 'person' : 'people'} wrote to you`,
+  read: 'read'
 }
 const T = PERSON_TEXT
 
@@ -104,4 +106,44 @@ export function createNetPerson (deps) {
     }
   }
   return { open, again: ask, hide, model, close: () => { turn++; S = null } }
+}
+
+/**
+ * Who wrote, for the row of a network in the settings: whoever is in no search result is found there.
+ * deps: wrote(id) -> { from: [{ at, name }] }; changed(): draw again.
+ */
+export function createNetWriters (deps) {
+  const nets = new Map() // network id -> { serial, from, open }
+
+  function ask (id, n) {
+    return deps.wrote(id).then(r => {
+      if (nets.get(id) !== n) return
+      n.from = (Array.isArray(r?.from) ? r.from : []).filter(w => said(w?.at) && said(w.name)).map(w => ({ at: w.at, name: w.name }))
+      if (!n.from.length) n.open = false
+      deps.changed()
+    }, () => { if (nets.get(id) === n) n.serial = null })
+  }
+
+  return {
+    /** serial: the network's `wrote` number; asked anew when it is another one. */
+    heard (id, serial) {
+      if (!serial) return void nets.delete(id)
+      const n = nets.get(id) || { serial: null, from: [], open: false }
+      if (n.serial === serial) return
+      n.serial = serial
+      nets.set(id, n)
+      ask(id, n)
+    },
+    /** null: nobody wrote. */
+    of: id => { const n = nets.get(id); return n?.from.length ? { from: n.from, open: n.open } : null },
+    toggle (id) {
+      const n = nets.get(id)
+      if (!n) return
+      n.open = !n.open
+      deps.changed()
+      if (n.open) ask(id, n) // handles end when nobody uses them
+    },
+    reread: () => { for (const [id, n] of nets) ask(id, n) },
+    reset: () => nets.clear()
+  }
 }

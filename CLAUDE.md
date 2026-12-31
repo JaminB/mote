@@ -567,7 +567,7 @@ js/netpicture.js  the picture of that search: who answered, around this Mote, fe
 js/netpicture-view.js  the band's elements, pointing by pointer, keyboard and remote; app.js draws frames only while something moves (tested)
 js/netwait.js   a network's song whose bytes are not here: in line, asked, refused, gone, stopped, in words; the player never takes that
                 for a format it cannot play; which song goes on while one in turn waits (`holdOver`) (tested)
-js/netperson.js what a person on a network wrote, about themselves (asked at the press) and to the owner: reading only, hiding, and the words; netperson-view.js draws it as plain text (both tested)
+js/netperson.js what a person on a network wrote, about themselves (asked at the press) and to the owner: reading only, hiding, who wrote (the line in the network's row in the settings), and the words; netperson-view.js draws it as plain text (both tested)
 js/netsearch-view.js  draws it: the "from networks" section of the search and the page of an album or song, names as text (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,
                 net rows; over given functions, so tested with `test/network-bridge.js`, a scripted stand-in of the bridge's layer (tested)
@@ -1071,7 +1071,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   He has since used it in the Android app on a phone (a search), opened a copied link and turned it off.
   Not seen there: somebody fetching from us. Whoever cannot be called is out of reach, both to fetch from and to give to. Not known: how the server refuses a sixth
   program of one address (taken for "no room"). A list of what is shared is packed anew for each who asks.
-  What a person wrote (#429): run against the stand-ins only, on the page in headless Chrome with a stand-in bridge; never with a real person's profile or message.
+  What people write (#429): run against stand-ins only, on the page in headless Chrome with a stand-in bridge; never with a real person's profile or message.
 * **Networks through a VPN or a proxy** (`egress/stream.rs`, `net/layer.rs`): run in tests only, with a stand-in network, the fake proxy and the loopback adapter. A proxy that a plugin found carries none until the owner decides otherwise (`policy`).
   Nobody can connect in. Whoever runs the owner's proxy reads what a network does not encrypt, a login too, and a typed name can lead to a home address from there.
 * **The search for free proxies** (`egress/finder.rs`): run in tests against fake proxies on 127.0.0.1, and by hand once (2026-12-29, Windows): the plugin listed more than ten, and a film loaded through one of them, too slowly to play.

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { El } from './fakedom.js'
-import { createNetPerson, personWords, PERSON_TEXT as T } from '../js/netperson.js'
-import { netPersonView } from '../js/netperson-view.js'
+import { createNetPerson, createNetWriters, personWords, PERSON_TEXT as T } from '../js/netperson.js'
+import { netPersonView, netWritersView } from '../js/netperson-view.js'
 
 const hostile = '<img src=x onerror=alert(1)> http://example.org/'
 const no = (status, word) => Object.assign(new Error(word), { status })
@@ -112,5 +112,73 @@ describe('its drawing', () => {
     expect(gone.textContent).toContain(T.hidden)
     expect(gone.all().filter(e => e.tagName === 'BUTTON')).toHaveLength(1)
     expect(draw({ problem: 'x' }).all().some(e => e.getAttribute('role') === 'alert')).toBe(true)
+  })
+})
+
+describe('who wrote, in the network’s row', () => {
+  const one = { at: 'np_1', name: 'one-person' }
+  function make (answer) {
+    const asked = []
+    let changes = 0
+    const w = createNetWriters({ wrote: async id => { asked.push(id); const v = answer(); if (v instanceof Error) throw v; return v }, changed: () => { changes++ } })
+    return { w, asked, changes: () => changes }
+  }
+  it('asks only when something was written, and again when that number is another', async () => {
+    const x = make(() => ({ from: [one, { at: 'np_2' }, { name: 'nobody' }] }))
+    x.w.heard('example')
+    x.w.heard('example', 0)
+    expect(x.asked).toEqual([])
+    expect(x.w.of('example')).toBeNull()
+    x.w.heard('example', 3)
+    x.w.heard('example', 3)
+    await settle()
+    expect(x.asked).toEqual(['example'])
+    expect(x.w.of('example')).toEqual({ from: [one], open: false })
+    x.w.heard('example', 4); await settle()
+    expect(x.asked).toHaveLength(2)
+    x.w.heard('example', 0)
+    expect(x.w.of('example')).toBeNull()
+  })
+  it('opens and shuts the names, asking anew as they open', async () => {
+    let from = [one]
+    const x = make(() => ({ from }))
+    x.w.toggle('example')
+    x.w.heard('example', 1); await settle()
+    x.w.toggle('example'); await settle()
+    expect(x.w.of('example').open).toBe(true)
+    expect(x.asked).toHaveLength(2)
+    x.w.toggle('example')
+    expect(x.w.of('example').open).toBe(false)
+    expect(x.asked).toHaveLength(2)
+    // the last one was hidden: no line
+    from = []
+    x.w.reread(); await settle()
+    expect(x.w.of('example')).toBeNull()
+    x.w.reset()
+    x.w.reread()
+    expect(x.asked).toHaveLength(3)
+  })
+  it('tries again after an answer that did not come', async () => {
+    let fail = true
+    const x = make(() => fail ? new Error('x') : {})
+    x.w.heard('example', 2); await settle()
+    fail = false
+    x.w.heard('example', 2); await settle()
+    expect(x.asked).toHaveLength(2)
+    expect(x.w.of('example')).toBeNull()
+  })
+  it('draws one line, and under it the names as text', () => {
+    const got = []
+    const on = { toggle: () => got.push('toggle'), pick: w => got.push(w) }
+    const press = el => { for (const b of el.all().filter(e => e.tagName === 'BUTTON')) b.dispatch('click', { detail: 1 }) }
+    const shut = netWritersView(h, 'example', { from: [one], open: false }, on)
+    expect(shut.textContent).toContain('1 person wrote to you')
+    expect(shut.all().some(e => e.tagName === 'LI')).toBe(false)
+    press(shut)
+    const two = netWritersView(h, 'example', { from: [one, { at: 'np_2', name: hostile }], open: true }, on)
+    expect(two.textContent).toContain('2 people wrote to you')
+    expect(two.all().some(e => e.tagName === 'IMG' || e.tagName === 'A')).toBe(false)
+    press(two)
+    expect(got).toEqual(['toggle', 'toggle', one, { at: 'np_2', name: hostile }])
   })
 })

@@ -109,7 +109,7 @@ function searchLine (n, e, stopped) {
  * | null. For a network where Mote makes the name at the first search (facts.makesName): own() -> is this the bridge's own
  * computer (null: not known); account(id) ->
  * { kind, user } | null; told: { count(), add() }; way() -> gate.js othersSee(), what they see of the address.
- * Where a network has `facts.messages`, bridge.wrote(id) -> { from, hidden }: handles of who wrote to the owner and whom he hid.
+ * Where a network has `facts.messages`, bridge.wrote(id) -> { from: [{ at, name }], hidden }: who wrote to the owner, and the handles of whom he hid.
  */
 export function createNetSearch (deps) {
   let turn = 0 // another bridge: what was asked of the one before is dropped
@@ -192,7 +192,7 @@ export function createNetSearch (deps) {
       wrote.set(d.id, now)
       deps.bridge.wrote(d.id).then(r => {
         if (mine !== turn || wrote.get(d.id) !== now) return
-        now.from = new Set(r?.from); now.hidden = new Set(r?.hidden)
+        now.from = new Set((r?.from || []).map(w => w?.at)); now.hidden = new Set(r?.hidden)
         deps.changed()
       }, () => { if (wrote.get(d.id) === now) now.serial = null })
     }

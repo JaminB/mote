@@ -1331,7 +1331,7 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `POST /{token}/net/{id}/account/name` | `{ "user" }`: a made-up name to begin with. Nothing is sent anywhere. 10 in a minute. `400` `kind` where a sign-in makes no account |
 | `POST /{token}/net/{id}/account/show` | `{ "pass" }` of a name that is kept, with `Cache-Control: no-store`. The only answer with a password in it. 5 in a minute. `404` `no-account` for any other |
 | `POST /{token}/net/{id}/signin` | tries the same login again; does nothing while it is `ready`. `202`, or `409` `off`, `stopped`, `signed-out`. 5 in 10 minutes and 20 in a day, counted for other devices apart from this computer |
-| `GET /{token}/net/{id}/wrote` | `{ "from": [handle], "hidden": [handle] }`: who wrote to the owner there, and whom they hid: [what a source wrote](#what-a-source-wrote), below |
+| `GET /{token}/net/{id}/wrote` | `{ "from": [{ "at", "name" }], "hidden": [handle] }`: who wrote to the owner there (nobody hidden), and whom they hid: [what a source wrote](#what-a-source-wrote), below |
 | `POST /{token}/net/{id}/wrote/read`, `…/wrote/hide` | `{ "at": "np_…" }`: what that source sent; or hides them: below |
 | `POST /{token}/net/{id}/about` | `{ "at": "np_…" }`: what that source wrote about themselves, asked of them now: below |
 | `POST /{token}/net/{id}/search` | `{ "q", "kind": "audio" or "any", "for", "first" }` → `{ "search": "ns_…" }`. `first`: **without a sign-in**, below. `409` with the state's word unless it is `ready`, `409` `no-search` while its state says `"search": false`, whatever else holds, `400` `no-search` where the driver has none, `429` with `Retry-After` after 20 in a minute (or the network's own lower number), `503` `busy` with 16 open |

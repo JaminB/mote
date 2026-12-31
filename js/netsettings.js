@@ -32,6 +32,7 @@ export function readNets (answer) {
     saved: n.share?.saved !== false,
     ...(n.search === true && { search: true }),
     leftSaved: n.share?.leftSaved !== false, // what was left out of sharing: is it on the disk?
+    ...(secs(n.wrote) > 0 && { wrote: n.wrote }), // another number whenever something was written to the owner
     ...(n.first === true && { first: true }), // a first file from there is here and whole, and nothing was asked about sharing yet
     share: isObj(n.share) ? { on: n.share.on === true, why: word(n.share.why), songs: secs(n.share.files) ?? 0 } : null,
     shares: n.on && n.share?.on === true

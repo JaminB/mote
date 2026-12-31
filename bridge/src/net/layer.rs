@@ -2140,7 +2140,7 @@ impl Net {
 
     // ---- what a source wrote ----
 
-    /// Who wrote and who is hidden, by the handles that the rows of the owner's own screen have.
+    /// Who wrote, with the name, and who is hidden, by the handles that the rows of the owner's own screen have.
     pub fn wrote(&self, n: usize) -> Value {
         let now = self.ms();
         let st = &mut *self.st();
@@ -2150,7 +2150,11 @@ impl Net {
             let what = What::Source(s.into());
             handles.give(&Asker::default(), Thing { net: n, what }, now)
         };
-        let from: Vec<String> = notes.writers().map(&mut give).collect();
+        // a name is kept only when it passed the rules for names, as one in a search result does
+        let from: Vec<Value> = notes
+            .writers()
+            .map(|s| json!({ "at": give(s), "name": s }))
+            .collect();
         let hidden: Vec<String> = notes.hidden().map(&mut give).collect();
         json!({ "from": from, "hidden": hidden })
     }

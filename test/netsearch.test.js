@@ -483,7 +483,7 @@ describe('the icon beside a person', () => {
       bridge: {
         ...bridge.networks,
         results: async (...a) => { const r = await bridge.networks.results(...a); rows = rows.concat(r.items); return r },
-        wrote: async id => { asked.push(id); return { from: from(rows), hidden: hidden(rows) } }
+        wrote: async id => { asked.push(id); return { from: from(rows).map(at => ({ at, name: 'somebody' })), hidden: hidden(rows) } }
       },
       facts: async () => ({ bridge: 'ok', drivers, states: states() }),
       plugins: () => plugin(['example']),

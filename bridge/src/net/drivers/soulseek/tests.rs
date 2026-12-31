@@ -1308,8 +1308,10 @@ fn got(w: &World) -> Vec<u32> {
 
 /// Handles of those who wrote.
 fn writers(w: &World) -> Vec<String> {
-    let all = w.net.wrote(0)["from"].clone();
-    serde_json::from_value(all).unwrap()
+    let all = w.net.wrote(0)["from"].as_array().unwrap().clone();
+    all.iter()
+        .map(|x| x["at"].as_str().unwrap().into())
+        .collect()
 }
 
 fn texts(w: &World, at: &str) -> Vec<String> {
@@ -1352,6 +1354,15 @@ async fn what_is_written_to_the_owner_is_kept_cut_and_said_to_have_come() {
     until("seven", || got(&w).len() == 7).await;
     until("both", || writers(&w).len() == 2).await;
     assert_ne!(w.now()["wrote"], before);
+    // each with the name, for one who is in no search result
+    let mut named: Vec<String> = w.net.wrote(0)["from"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].as_str().unwrap().into())
+        .collect();
+    named.sort();
+    assert_eq!(named, ["one", "two"]);
     let all = writers(&w);
     let of_one = all.iter().find(|h| texts(&w, h).len() == 2).unwrap();
     let kept = w.net.messages(0, of_one).unwrap();
