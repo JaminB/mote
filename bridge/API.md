@@ -2867,7 +2867,7 @@ that cannot be read is passed over.
 
 Times are ms. For each value the later time wins. At the same time removed wins, then the larger value.
 
-- **Clocks.** When the clocks are over 2 minutes apart, the times in a message are moved by the difference. A time that is still in the future is stored as now. Over a day apart
+- **Clocks.** When the clocks are over 2 minutes apart, the times in a message are moved by the difference. A time that is still ahead (by over 2 minutes, where the clocks agree) is stored as now. Over a day apart
   nothing is exchanged. A change made here is always later than the value it changes.
 - **Removals.** Only the library's entry goes, never a file. A removal from before the switch was turned on here counts for nothing, so turning it on takes nothing away.
   In 24 hours all other bridges together take away at most a quarter of the entries, at least 3 and at most 20, never the last one; ten cleared marks or lost songs count as one
