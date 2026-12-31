@@ -2722,6 +2722,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   bridge, never between two real Motes, over Tailscale, beside a VPN or on Android. Locks: `nearby`, then the ledger, then the library; the switch is read under the first at every step. On the
   disk the library comes before the ledger. A browser that was behind when it changed the same item (no `seen`, or an older one) cannot clear a mark that came from
   another Mote: it is put back. A song or torrent that did not fit (`full`) is not told again until the pair is turned off and on. A library file that was lost is not filled again from the other Mote either.
+  Among three Motes, where two clocks are over 2 minutes apart, a time that is later by less than that is not passed on (`How::later`: small shifts would go round for ever): when the third changed
+  the same value in between, it keeps its own until the value changes again.
 * Download on another Mote (#280): the asked side is there (`wants.rs`, `want_host.rs`, `store/asked.rs`), with the cache's order for what is asked for (`cache.rs`).
   The page gives the permission and shows the requests (`js/wants.js`, `W` in `js/app.js`), only where the events carry `_wants`; run in headless Chrome against a stand-in
   bridge, never with a real one, a phone or a TV remote. The asking side is `want_ask.rs`, `js/there.js` and `TH` in `js/app.js`: offered only where this bridge says `asks` (`/state`, `remotes`) and that Mote's list `fetch`,

@@ -12451,14 +12451,15 @@ function stepsPart () {
   Y.sig = stepsSig()
   if (!Y.data?.devices.length) return null
   const own = ownPage(); const q = Y.data.held && heldWords(Y.data.held)
+  const shown = Y.data.held?.id // the word is on what is drawn here, not on what was read since
   return h('section', { class: 'dsec', id: 'steps' }, h('h2', {}, STEP_TEXT.title),
     h('p', { class: 'small' }, STEP_TEXT.intro, ' ', docsLink('more', 'motes', 'keep-in-step', 'step-more')),
     q && h('div', { class: 'notice stepheld', role: 'group', 'aria-label': q.title, data: { pad: 'no' } },
       h('p', {}, q.text), q.items && h('p', { class: 'small' }, q.items),
       own
         ? h('div', { class: 'actions' },
-          h('button', { class: 'btn sec sm', type: 'button', data: { k: 'st-keep' }, onclick: () => stepWord(false) }, STEP_TEXT.keep),
-          h('button', { class: 'link danger', type: 'button', data: { k: 'st-take' }, onclick: () => stepWord(true) }, STEP_TEXT.take))
+          h('button', { class: 'btn sec sm', type: 'button', data: { k: 'st-keep' }, onclick: () => stepWord(false, shown) }, STEP_TEXT.keep),
+          h('button', { class: 'link danger', type: 'button', data: { k: 'st-take' }, onclick: () => stepWord(true, shown) }, STEP_TEXT.take))
         : h('p', { class: 'small' }, STEP_TEXT.notHere)),
     h('div', { class: 'steprows', data: { pad: 'no' } }, Y.data.devices.map(d => h('div', { class: 'steprow' },
       h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: d.on || null, disabled: !own || (d.isNew && !d.on) || null, data: { k: 'st:' + d.id }, onchange: ev => setStep(d, ev.target.checked) }), STEP_TEXT.box(d.name)),
@@ -12471,7 +12472,7 @@ async function changeStep (ask, said) {
   if (onLibraries() && $('#modal').hidden) showBridges({ quiet: true })
 }
 const setStep = (d, on) => changeSteps(() => engine.instep.set(d.id, on), (on ? STEP_TEXT.started : STEP_TEXT.stopped)(d.name))
-const stepWord = (take, id = Y.data.held.id) => changeSteps(() => engine.instep.word(take, id), take ? STEP_TEXT.taken : STEP_TEXT.kept)
+const stepWord = (take, id) => changeSteps(() => engine.instep.word(take, id), take ? STEP_TEXT.taken : STEP_TEXT.kept)
 
 const onSharing = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'sharing' }
 

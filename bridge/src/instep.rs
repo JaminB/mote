@@ -1170,9 +1170,12 @@ impl Ledger {
         lib: &mut Lib,
         how: &mut How,
         id: &str,
-        d: Map<String, Value>,
+        mut d: Map<String, Value>,
         there: bool,
     ) -> Option<u64> {
+        // `write` sets both: they count too
+        d.insert("h".into(), id.into());
+        d.insert("u".into(), how.now.into());
         let old = lib.items.get(id).map_or(0, |i| i.doc.get().len());
         let new = serde_json::to_string(&d).map_or(usize::MAX, |s| s.len());
         let ok = how.room.grow(old, new, there);
