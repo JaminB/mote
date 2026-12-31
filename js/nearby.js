@@ -50,6 +50,7 @@ export function checkNearby (json) {
     // 0.9: an allowed bridge may stream from this one (`stream` per pair; off until the owner ticks it)
     lends: own(json, 'lends') === true,
     timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
+    search: readSearch(own(json, 'search')),
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
       return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...asks(get) }
@@ -66,6 +67,9 @@ export function checkNearby (json) {
   }
 }
 
+// 0.11.2: what the searches under way have heard; null on a bridge before
+const readSearch = v => plain(v) ? { running: own(v, 'running') === true, found: checkFound(v) } : null
+
 function readOut (get) {
   const id = ID(get('id')); const bid = BID(get('bid')); const at = addr(get('addr'))
   if (!id || !bid || !at) return null
@@ -81,6 +85,22 @@ export function checkFound (json) {
     const bid = BID(get('bid')); const at = addr(get('addr'))
     return bid && at && { bid, name: named(get, at.split(':')[0]), addr: at, known: ID(get('known')) }
   })
+}
+
+/** Rows of a search under way, added to those on screen: by bridge, the newer word for one that was there. */
+export function mergeFound (shown, heard) {
+  const by = new Map(shown.map(f => [f.bid, f]))
+  for (const f of heard) by.set(f.bid, f)
+  return [...by.values()].slice(0, 16)
+}
+
+/**
+ * The rows with what a poll heard during a search. A poll asked in another search than the one
+ * under way (`asked` is not `now`), or answered when none is, changes nothing: it would bring back
+ * what that search's own answer replaced.
+ */
+export function mergeHeard (shown, search, { asked, now, busy }) {
+  return busy && search && asked === now ? mergeFound(shown, search.found) : shown
 }
 
 export const TEXT = {

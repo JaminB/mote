@@ -30,6 +30,7 @@ mod library;
 mod licenses;
 mod meet;
 mod nearby;
+mod neighbours;
 #[cfg(feature = "networks")]
 mod net;
 mod netguard;
@@ -224,6 +225,10 @@ pub(crate) struct App {
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One search at a time.
     pub search_slot: tokio::sync::Semaphore,
+    /// The rounds that ask each address: which runs, and when each network had its last.
+    pub sweep: Mutex<nearby::Sweeps>,
+    /// What the page's searches under way have heard so far.
+    pub hearing: Mutex<nearby::Hearing>,
     /// What `nearby` measures its limits with (never set back, unlike the system's clock).
     pub clock: std::time::Instant,
     /// The pages' viewing leases (`PUT /viewing`), memory only.
@@ -1084,6 +1089,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         follow: Mutex::default(),
         nearby_task: Mutex::new(None),
         search_slot: tokio::sync::Semaphore::new(1),
+        sweep: Mutex::default(),
+        hearing: Mutex::default(),
         clock: std::time::Instant::now(),
         viewers: Mutex::default(),
         quit: tokio::sync::Notify::new(),

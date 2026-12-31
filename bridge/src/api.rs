@@ -1941,6 +1941,9 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.session.ratelimits.set_upload_bps(bps(s.up_limit));
     app.fetch_on.store(s.fetch, Ordering::Relaxed);
     app.discover_on.store(s.discover, Ordering::Relaxed);
+    if !s.discover {
+        stop_sweep(app);
+    }
     app.health.on.store(s.health, Ordering::Relaxed);
     crate::tracklist::set_on(app, s.tracker_list);
     app.pull.set_on(s.from_motes);
@@ -2908,7 +2911,14 @@ fn answer_to(
     }
     let mut n = app.nearby.as_ref()?.lock().unwrap();
     n.settle(play_now(app));
-    n.discovery(mono(app), b, *src.ip(), &here.nets, name, port?)
+    n.discovery(
+        mono(app),
+        b,
+        *src.ip(),
+        (&here.nets, &here.asked),
+        name,
+        port?,
+    )
 }
 
 /// Close the share listener. A connection kept open is refused at its next request (`share_guard`).
@@ -3444,9 +3454,60 @@ fn nearby_json(app: &App) -> Response {
         nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
     };
+    let search = heard_json(app);
     let mut n = cell.lock().unwrap();
     n.settle(play_now(app));
-    Json(n.view(mono(app), &facts)).into_response()
+    let mut v = n.view(mono(app), &facts);
+    v["search"] = search;
+    Json(v).into_response()
+}
+
+/// What the page's searches under way have heard, as rows of the same form as their answer's.
+fn heard_json(app: &App) -> Value {
+    let (running, found) = {
+        let h = app.hearing.lock().unwrap();
+        (h.running(), h.found().to_vec())
+    };
+    let hosts = app
+        .nearby
+        .as_ref()
+        .map_or_else(Vec::new, |n| n.lock().unwrap().data.hosts.clone());
+    let found = crate::nearby::showable(&found, &hosts);
+    json!({ "running": running, "found": found_rows(app, found, &hosts) })
+}
+
+/// One row for each bridge that answered. A paired one that answered only from another address than its
+/// stored one is `known` only after it proved itself there (`follow_moved`).
+fn found_rows(
+    app: &App,
+    all: Vec<crate::nearby::Found>,
+    hosts: &[crate::nearby::Host],
+) -> Vec<Value> {
+    use crate::nearby as nb;
+    let links = app
+        .remotes
+        .as_ref()
+        .map(|r| r.lock().unwrap().list.clone())
+        .unwrap_or_default();
+    nb::one_each(all.clone(), hosts)
+        .iter()
+        .map(|f| {
+            let known = match nb::known_host(hosts, f) {
+                Some(h) => nb::stands(h, &all).then(|| h.id.clone()),
+                None => links
+                    .iter()
+                    .find(|r| (r.ip, r.port) == (f.ip, f.port))
+                    .map(|r| r.id.clone()),
+            };
+            // a link's bridge at an address the link does not have: only said, never asked with the key
+            let moved = links
+                .iter()
+                .find(|r| known.is_none() && r.bid.as_ref() == Some(&f.bid))
+                .map(|r| r.id.clone());
+            json!({ "bid": f.bid, "name": f.name, "addr": format!("{}:{}", f.ip, f.port),
+                    "known": known, "moved": moved })
+        })
+        .collect()
 }
 
 async fn nearby_get(State(app): S) -> Response {
@@ -3490,10 +3551,14 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
     nearby_json(&app)
 }
 
-/// Broadcast on this machine's own home networks and list what answers. A bridge that already
-/// allowed this one and now answers from another address is asked for its list there: only the real one can
-/// seal it, and only then is the new address kept.
-async fn nearby_search(State(app): S, body: Bytes) -> Response {
+/// Ask on this machine's own home networks and list what answers: by broadcast, and directly the
+/// addresses the system knows there and those that answered before (`nb::direct_targets`). When that
+/// found no Mote and the page is this computer's, each address of the network in use too (`ask_each`).
+async fn nearby_search(
+    State(app): S,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Response {
     use crate::nearby as nb;
     let cell = match nearby(&app) {
         Ok(c) => c,
@@ -3508,42 +3573,143 @@ async fn nearby_search(State(app): S, body: Bytes) -> Response {
     let Ok(_slot) = app.search_slot.try_acquire() else {
         return jerr(StatusCode::TOO_MANY_REQUESTS, "a search is already running");
     };
-    let bid = cell.lock().unwrap().data.bid.clone();
-    let all = match nb::search(&home_nets(), &bid).await {
+    let _hearing = Heard::start(&app);
+    let ifaces = crate::nearby::ifaces().unwrap_or_default();
+    let nets = nb::home_nets(&ifaces);
+    let errands = nb::usual_errands(&nets, &ask_directly(cell, &ifaces));
+    let mut all = match run_search(&app, cell, errands, &nets, None).await {
         Ok(f) => f,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
     };
-    let hosts = cell.lock().unwrap().data.hosts.clone();
-    let found = nb::one_each(all, &hosts);
-    cell.lock().unwrap().record(&found);
-    let links = app
-        .remotes
-        .as_ref()
-        .map(|r| r.lock().unwrap().list.clone())
-        .unwrap_or_default();
-    let mut out = Vec::new();
-    for f in &found {
-        let known = match nb::known_host(&hosts, f) {
-            Some(h) if (h.ip, h.port) == (f.ip, f.port) => Some(h.id.clone()),
-            Some(h) => follow_host(&app, h, f.ip, f.port)
-                .await
-                .then(|| h.id.clone()),
-            None => links
-                .iter()
-                .find(|r| (r.ip, r.port) == (f.ip, f.port))
-                .map(|r| r.id.clone()),
-        };
-        // a link's bridge at an address the link does not have: only said, never asked with the key
-        let moved = links
-            .iter()
-            .find(|r| known.is_none() && r.bid.as_ref() == Some(&f.bid))
-            .map(|r| r.id.clone());
-        out.push(
-            json!({ "bid": f.bid, "name": f.name, "addr": format!("{}:{}", f.ip, f.port),
-                         "known": known, "moved": moved }),
-        );
+    if all.is_empty() && crate::share::same_machine(peer) {
+        let net = nb::here(&nb::asked_nets(&ifaces), crate::lan_ip());
+        if let Some(net) = net {
+            all = ask_each(&app, cell, net, &nets).await;
+        }
     }
-    Json(json!({ "found": out })).into_response()
+    // whoever answers with a paired bridge's id can hold each proof to its own time limit, and the page
+    // gives up on the search after a minute
+    let _ = tokio::time::timeout(PROVE_WITHIN, follow_moved(&app, &all, true)).await;
+    let hosts = cell.lock().unwrap().data.hosts.clone();
+    Json(json!({ "found": found_rows(&app, all, &hosts) })).into_response()
+}
+
+/// Whom a search asks directly, besides by broadcast: what the system's neighbour table holds and what
+/// answered before, where that may be asked.
+fn ask_directly(
+    cell: &Mutex<crate::nearby::Nearby>,
+    ifaces: &[crate::nearby::Iface],
+) -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    let mut known = cell.lock().unwrap().seen_addresses();
+    known.extend(crate::neighbours::neighbours());
+    let asked = crate::nearby::asked_nets(ifaces);
+    crate::nearby::direct_targets(&asked, known, route_to)
+}
+
+/// From which address of its own this computer would send to `a`. Nothing is sent to find that out.
+fn route_to(a: Ipv4Addr) -> Option<std::net::IpAddr> {
+    crate::tickets::local_ip_toward(SocketAddr::from((a, crate::nearby::UDP_PORT)))
+}
+
+/// A search of the page's, while it runs: what it hears is in `GET /nearby`.
+struct Heard(Arc<App>);
+
+impl Heard {
+    fn start(app: &Arc<App>) -> Heard {
+        app.hearing.lock().unwrap().start();
+        Heard(app.clone())
+    }
+}
+
+impl Drop for Heard {
+    fn drop(&mut self) {
+        self.0.hearing.lock().unwrap().end();
+    }
+}
+
+/// Run the errands of a search, until `stop` if there is one, and give what answered. Each answer is
+/// recorded and told as it comes.
+async fn run_search(
+    app: &App,
+    cell: &Mutex<crate::nearby::Nearby>,
+    errands: Vec<crate::nearby::Errand>,
+    nets: &[crate::nearby::Net],
+    stop: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Vec<crate::nearby::Found>, String> {
+    let bid = cell.lock().unwrap().data.bid.clone();
+    let mut all = Vec::new();
+    let run = crate::nearby::search(errands, nets, &bid, |f| {
+        cell.lock().unwrap().record_heard(f, &all);
+        app.hearing.lock().unwrap().hear(f);
+        all.push(f.clone());
+    });
+    match stop {
+        Some(stop) => {
+            tokio::select! {
+                r = run => r?,
+                () = stop.cancelled() => {}
+            }
+        }
+        None => run.await?,
+    }
+    Ok(all)
+}
+
+/// The one round by address under way, until it is dropped (`nb::Sweeps` says when one may start).
+struct Sweeping<'a>(&'a App);
+
+impl Drop for Sweeping<'_> {
+    fn drop(&mut self) {
+        self.0.sweep.lock().unwrap().end();
+    }
+}
+
+fn stop_sweep(app: &App) {
+    app.sweep.lock().unwrap().stop();
+}
+
+/// The question once to each address around this computer's own on `net`, 256 at most, unless a round
+/// runs or `net` had one in the last 5 minutes. What answered.
+async fn ask_each(
+    app: &App,
+    cell: &Mutex<crate::nearby::Nearby>,
+    net: crate::nearby::Net,
+    nets: &[crate::nearby::Net],
+) -> Vec<crate::nearby::Found> {
+    use crate::nearby as nb;
+    let Some(stop) = app.sweep.lock().unwrap().start(mono(app), &net) else {
+        return Vec::new();
+    };
+    let _run = Sweeping(app);
+    // turned off before there was a round for that to stop
+    if !app.discover_on.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    let direct = nb::direct_targets(&[net], nb::sweep_addresses(&net), route_to);
+    run_search(app, cell, nb::sweep_errands(&direct), nets, Some(&stop))
+        .await
+        .unwrap_or_default()
+}
+
+/// How long a search of the page's waits for moved bridges to prove themselves.
+const PROVE_WITHIN: Duration = Duration::from_secs(20);
+
+/// Every paired bridge that did not answer where it is stored is asked for its list where its id did
+/// (`nb::moved`), and its new address is kept only when that opens. `named`: one that says its stored
+/// address is still among its own is left alone. The ids of those that proved a new address.
+async fn follow_moved(app: &App, all: &[crate::nearby::Found], named: bool) -> Vec<String> {
+    let mut done: Vec<String> = Vec::new();
+    let Some(cell) = &app.nearby else { return done };
+    let mut hosts = cell.lock().unwrap().data.hosts.clone();
+    if named {
+        hosts.retain(|h| !crate::nearby::stands(h, all));
+    }
+    for (h, ip, port) in crate::nearby::moved(all, &hosts) {
+        if !done.contains(&h.id) && follow_host(app, &h, ip, port).await {
+            done.push(h.id);
+        }
+    }
+    done
 }
 
 /// A paired bridge may be at `ip:port` now: kept once its list, asked for only there with the pair's
@@ -3569,30 +3735,36 @@ async fn follow_host(app: &App, h: &crate::nearby::Host, ip: Ipv4Addr, port: u16
 
 /// A paired bridge does not answer where it is stored: one search on the home networks, as the page's
 /// (only while `discover` is on, at most one in 5 minutes), and what answers with a pair's id is
-/// tried. Never for a link: its key goes to no address a search found.
-async fn find_hosts_again(app: Arc<App>) {
+/// tried. When that does not bring `sought`, `ask_each` on the network of its stored address. Never for a link: its key goes to no address a search found.
+async fn find_hosts_again(app: Arc<App>, sought: crate::nearby::Host) {
     use crate::nearby as nb;
     let Some(cell) = &app.nearby else { return };
     let nets = home_nets();
     if nets.is_empty() || !app.discover_on.load(Ordering::Relaxed) {
         return;
     }
-    let bid = cell.lock().unwrap().data.bid.clone();
-    let all = {
+    let (all, ifaces) = {
         let Ok(_slot) = app.search_slot.try_acquire() else {
             return;
         };
         if !app.follow.lock().unwrap().search(mono(&app)) {
             return;
         }
-        nb::search(&nets, &bid).await.unwrap_or_default()
+        let ifaces = crate::nearby::ifaces().unwrap_or_default();
+        let errands = nb::usual_errands(&nets, &ask_directly(cell, &ifaces));
+        let all = run_search(&app, cell, errands, &nets, None).await;
+        (all.unwrap_or_default(), ifaces)
     };
-    let hosts = cell.lock().unwrap().data.hosts.clone();
-    let mut done: Vec<String> = Vec::new();
-    for (h, ip, port) in nb::moved(&all, &hosts) {
-        if !done.contains(&h.id) && follow_host(&app, &h, ip, port).await {
-            done.push(h.id);
-        }
+    // its stored address just failed, so what it says about it does not count
+    let proven = follow_moved(&app, &all, false).await;
+    if nb::brought(&sought, &all, &proven) {
+        return;
+    }
+    // each address, but only on the network it was stored on: never on another one
+    let asked = nb::asked_nets(&ifaces);
+    if let Some(net) = nb::net_of(&asked, crate::lan_ip(), sought.ip) {
+        let all = ask_each(&app, cell, net, &nets).await;
+        follow_moved(&app, &all, false).await;
     }
 }
 
@@ -4559,7 +4731,7 @@ async fn remotes_relay_list(
                 }
             }
             Err(RelayErr::Unreachable | RelayErr::Blocked) => {
-                tokio::spawn(find_hosts_again(app.clone()));
+                tokio::spawn(find_hosts_again(app.clone(), h.clone()));
             }
             Err(_) => {}
         }
@@ -4903,7 +5075,13 @@ mod tests {
             "letopen=||share_port(&app).is_some();crate::relay_host::answer(app.lender.clone(),cell,holder,open,at,asked).await",
             "letat=play_now(app);s.settle(at);letplays=s.plays.clone();",
             "s.settle(facts.now);",
-            "matchnb::known_host(&hosts,f){",
+            // a Mote's new address is kept only once it proved itself there, and a run is one at a time, by this computer's page
+            "let_=tokio::time::timeout(PROVE_WITHIN,follow_moved(&app,&all,true)).await;lethosts=cell.lock().unwrap().data.hosts.clone();Json(json!({\"found\":found_rows(&app,all,&hosts)})).into_response()",
+            // each address is asked only when a search found no Mote, for this computer's page, or for a paired bridge
+            // on the network it was stored on
+            "ifall.is_empty()&&crate::share::same_machine(peer){",
+            "ifnb::brought(&sought,&all,&proven){return;}",
+            "ifletSome(net)=nb::net_of(&asked,crate::lan_ip(),sought.ip){letall=ask_each(&app,cell,net,&nets).await;",
             // a play key goes to a page on this computer only, and comes from one only
             "Some(New::Play{stream})ifown=>returnplay_link_new(&app,cell,stream),Some(_)=>returnjerr(StatusCode::FORBIDDEN,NOT_HERE),",
             "if!crate::share::same_machine(peer){returnjerr(StatusCode::FORBIDDEN,NOT_HERE);}letn=matchcrate::remotes::parse_play(&body)",
@@ -5816,7 +5994,7 @@ mod tests {
             "leton=ifstun{app.meet.lock().unwrap().on()}else{port.is_some()};if!on{returnNone;}",
             "ifstun{letmutm=app.meet.lock().unwrap();returnm.answer(mono(app),b,src,here).map(Vec::from);}",
             // a time to be visible for is over by either clock before anyone is answered, and ends in the file
-            "n.settle(play_now(app));n.discovery(mono(app),b,*src.ip(),&here.nets,name,port?)",
+            "n.settle(play_now(app));n.discovery(mono(app),b,*src.ip(),(&here.nets,&here.asked),name,port?,)",
             "letsharing=share_port(app).is_some()&&app.nearby.is_some();",
             "app.meet.lock().unwrap().set_on(s.meet);",
             "r.meet=s.meet;",

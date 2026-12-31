@@ -2471,14 +2471,37 @@ interface that is neither internal nor Tailscale's. "On-link" means: another mac
 | | |
 | --- | --- |
 | Question | exactly 300 bytes: `MOTE-FIND 1 <16 hex nonce>`, padded with spaces, ending in `\n` |
-| Answer | at most 300 bytes, to the sender: `MOTE-HERE 1 <nonce> {"bid":"<16 hex>","name":"…","port":6683,"pk":"<64 hex>"}` |
+| Answer | at most 300 bytes, to the sender: `MOTE-HERE 1 <nonce> {"bid":"<16 hex>","name":"…","port":6683,"pk":"<64 hex>"}`, from 0.11.2 with `"ips":["192.168.1.20","192.168.7.4"]` too |
 
-- The question goes to the broadcast address of each home network, twice (0 and 300 ms); answers are taken for
-  1.5 s. Nothing is ever announced unasked, and an answer is never longer than its question.
+- **Who is asked, and when (0.11.2).** A search (a page's `POST /nearby/search`, or the bridge's own for a paired
+  bridge that answers nowhere) sends the question at 0, 300, 1000 and 2000 ms and takes answers until 3000 ms, to:
+  the broadcast address of each home network; each address the system's neighbour (ARP) table holds; and each that
+  answered an earlier search of this run. An address that answered is not asked again within the search. Before
+  0.11.2: the broadcast address alone, at 0 and 300 ms, for 1.5 s.
+- **One by one** only addresses of other machines on a home network of an adapter that is no VPN's, modem's,
+  virtual switch's or Tailscale's, and only when the system would send there from this machine's address on that
+  network; at most 256 in a search. The neighbour table is read with `GetIpNetTable2` (Windows), `/proc/net/arp`
+  (Linux) or the `NET_RT_FLAGS` sysctl (macOS), without admin rights and without starting a program; Android and
+  the other systems go without it, as does any on which the reading fails.
+- **Each address, by itself**, when those questions found no Mote: the question once to each address of one home
+  network, one every 12 ms (a little over 3 s), then 1.5 s of listening; nothing to a broadcast address. On a network
+  with more than 256 addresses, only the 256 around this machine's own. One run at a time, each network at most once
+  in 5 minutes (kept by the bridge, this run's memory; opening a page or searching again starts none sooner), and it
+  ends when `discover` is turned off. It follows:
+  - a page's `POST /nearby/search` that got no answer from any Mote, for a request from this machine: the network in
+    use;
+  - the bridge's own search for a paired bridge that answers nowhere, when that bridge answered neither from its
+    stored address nor from one it then proved: only the network its stored address is on.
+- Nothing is ever announced unasked, and an answer is never longer than its question.
 - A host answers only while sharing is on, it is visible, the network is one its owner made it visible on
   (remembered by subnet, at most 4), and the sender is on-link; at most 1 answer a second per address and 20 in all.
-- A seeker takes an answer only with its nonce, from an on-link address, with exactly those four
-  fields, and not its own `bid`; at most 16. The address is the one the answer came from.
+- A seeker takes an answer only with its nonce, from an on-link address, with exactly those four fields, or
+  those and `ips`, and not its own `bid`; at most 16. The address is the one the answer came from.
+- `ips`: the host's addresses on the networks it was made visible on, when there are two to four (more are left
+  out). It is sent only to a question whose nonce starts with `6d6f7465`, which is how a 0.11.2 seeker says it reads
+  the field (an older one takes exactly four fields, and its nonce is random). A seeker takes only private addresses
+  there, and uses them for one thing: a paired bridge whose stored address is among them has not moved. A name that
+  would not fit in 300 bytes beside them is cut.
 - `bid` is a random id of this install, `pk` an X25519 key made at each start and kept in memory.
 - When UDP 6683 is taken by another program the bridge cannot be found (`"port": false`); links still work.
 
@@ -2881,8 +2904,15 @@ After an update from 0.6 a bridge is not visible until its owner says so.
 No body. `{"found": [{"bid", "name", "addr", "known", "moved"}]}`; `known` is the id of a bridge already connected. `moved` (0.10): the
 id of a link whose bridge has this `bid` but another address stored, else `null`: it says it has a new address, which anyone who
 heard the id can say, so nothing is asked there and nothing changes; offer to ask it, or a new link. One at a time
-(`429`); `409` while `discover` is off. A bridge that allowed this one and answers from a new address is asked for its
-sealed list there; only when that opens is the new address stored. A link is never sent to an address found this way.
+(`429`); `409` while `discover` is off. A bridge that allowed this one and answers from a new address (and does not
+name its stored one among its own) is asked for its sealed list there, at most 3 places; only when that opens is the
+new address stored, and the answer waits at most 20 s for those checks. A link is never sent to an address found this way. Takes a little over 3 s; what has answered so
+far is in `GET /nearby` meanwhile. With the round by address it takes about 8 s, and up to 20 s more while moved bridges
+prove themselves.
+
+`GET /nearby` has, from 0.11.2, `"search": {"running": bool, "found": […as above]}`. `found` holds what the searches
+under way have heard, and is empty when none of the page's runs (a paired bridge at a new address is not in it before it
+has proved itself). A page takes its absence as a bridge that answers only at the end.
 
 #### `POST /{token}/nearby/ask` and `DELETE /{token}/nearby/ask/{id}`
 
