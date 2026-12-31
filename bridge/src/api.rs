@@ -3639,7 +3639,7 @@ async fn run_search(
     let bid = cell.lock().unwrap().data.bid.clone();
     let mut all = Vec::new();
     let run = crate::nearby::search(errands, nets, &bid, |f| {
-        cell.lock().unwrap().record(std::slice::from_ref(f));
+        cell.lock().unwrap().record_heard(f, &all);
         app.hearing.lock().unwrap().hear(f);
         all.push(f.clone());
     });
@@ -3652,7 +3652,6 @@ async fn run_search(
         }
         None => run.await?,
     }
-    cell.lock().unwrap().record_rows(all.clone());
     Ok(all)
 }
 

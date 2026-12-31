@@ -2936,10 +2936,17 @@ impl Nearby {
         self.seen.drain(..over);
     }
 
-    /// After a search: each bridge at the address its row shows (`one_each`), so that a press asks there.
-    pub fn record_rows(&mut self, all: Vec<Found>) {
-        let rows = one_each(all, &self.data.hosts);
-        self.record(&rows);
+    /// One answer of a search that had heard `earlier`: a press must ask at the address its row shows,
+    /// which is `one_each`'s: the first, or a stored one.
+    pub fn record_heard(&mut self, f: &Found, earlier: &[Found]) {
+        let stored = self
+            .data
+            .hosts
+            .iter()
+            .any(|h| h.bid == f.bid && h.ip == f.ip);
+        if stored || !earlier.iter().any(|x| x.bid == f.bid) {
+            self.record(std::slice::from_ref(f));
+        }
     }
 
     pub fn found(&self, bid: &str) -> Option<Found> {
@@ -3901,14 +3908,17 @@ mod tests {
     #[test]
     fn a_press_asks_the_address_the_row_shows() {
         let mut n = host();
-        let heard = vec![at("192.168.1.33"), at("10.0.0.5")];
-        n.record(&heard);
-        assert_eq!(n.found(BID).unwrap().ip, ip("10.0.0.5"));
-        n.record_rows(heard.clone());
+        let (a, b) = (at("192.168.1.33"), at("10.0.0.5"));
+        n.record_heard(&a, &[]);
+        n.record_heard(&b, std::slice::from_ref(&a));
         assert_eq!(n.found(BID).unwrap().ip, ip("192.168.1.33"));
         n.data.hosts.push(stored("10.0.0.5"));
-        n.record_rows(heard);
+        n.record_heard(&b, std::slice::from_ref(&a));
         assert_eq!(n.found(BID).unwrap().ip, ip("10.0.0.5"));
+        // a later search starts again with what it hears first
+        n.data.hosts.clear();
+        n.record_heard(&a, &[]);
+        assert_eq!(n.found(BID).unwrap().ip, ip("192.168.1.33"));
     }
 
     #[test]

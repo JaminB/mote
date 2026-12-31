@@ -12226,6 +12226,7 @@ async function searchNearby () {
   try {
     N.found = checkFound(await engine.nearby.search())
     N.searches++
+    N.run++ // a poll of this search still under way must not bring back what this answer replaced
     // a bridge that did not answer is here again, perhaps at a new address
     const back = N.found.filter(f => f.known && R.status.get(f.known) === 'offline')
     if (back.length) { await loadRemotes(); for (const f of back) askListing(f.known) }
