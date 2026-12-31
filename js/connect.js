@@ -7,7 +7,7 @@
 // the other. It holds keys: motelink.js takes it out of the address, and it is never a search.
 import { onStep } from './otherstep.js'
 import { b64uDecode, b64uEncode } from './codec.js'
-import { cleanName, isPrivate, isTailscale, joinLink, parseJoin, shareChange, shareLink, shareState } from './remotes.js'
+import { TEXT as BRIDGES, cleanName, isPrivate, isTailscale, joinLink, parseJoin, shareChange, shareLink, shareState } from './remotes.js'
 import { pairLink, parsePair } from './pad-pair.js'
 import { isPlayKey } from './playlink.js'
 
@@ -264,9 +264,9 @@ const HERE = 'If this computer asks whether the bridge may use the network, allo
  * takes: this one from the other: 'asking' | 'plays' | 'list' (it lets this one see only) | 'off' (switched off here) |
  *   'offline' | null (no such direction). gives: the other from this one: 'plays' | 'list' | 'quiet' (allowed, has not
  *   asked yet) | 'mine' (its owner presses "it is mine" there) | 'card' (its digits come up here) | 'sharing' | 'allowed' |
- *   'full' (why it could not be noted) | null.
+ *   'full' (why it could not be noted) | null. vpn: remotes.js vpnNear, of the last try.
  */
-export function answer ({ name, takes, gives, reached = '', mine = '' }) {
+export function answer ({ name, takes, gives, reached = '', mine = '', vpn = false }) {
   const lines = []; let state = 'works'
   const worse = s => { const order = ['works', 'waits', 'missing']; if (order.indexOf(s) > order.indexOf(state)) state = s }
   if (takes === 'asking') return { state: 'asking', title: TEXT.connecting, lines: [TEXT.half], away: '' }
@@ -275,7 +275,7 @@ export function answer ({ name, takes, gives, reached = '', mine = '' }) {
     if (takes === 'plays') lines.push(`This Mote plays from ${name}.`)
     if (takes === 'list') lines.push(`This Mote sees ${name}’s list, but cannot play from ${name}.`)
     if (takes === 'off') { lines.push(`This Mote sees ${name}’s list, but “play from your other Motes” is off here, under settings, network.`); worse('missing') }
-    if (takes === 'offline') { lines.push(`This Mote does not reach ${name} yet.`, FIREWALL(name), 'Then press “try again”.'); worse('missing') }
+    if (takes === 'offline') { lines.push(`This Mote does not reach ${name} yet.`, ...(vpn ? [BRIDGES.vpnMay] : []), FIREWALL(name), 'Then press “try again”.'); worse('missing') }
     if (gives === 'plays') lines.push(`${name} plays from this Mote.`)
     if (gives === 'list') lines.push(`${name} sees this Mote’s list, and cannot play from it.`)
     if (gives === 'quiet') { lines.push(`${name} may play from this Mote, but has not reached it yet. ${HERE}`); worse('waits') }

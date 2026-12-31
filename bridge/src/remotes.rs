@@ -378,6 +378,9 @@ pub enum Scope {
     Lan,
     #[cfg(test)]
     TestLoopback,
+    /// Loopback too, where the usual way leads nowhere, as beside a VPN (`beside.rs`).
+    #[cfg(test)]
+    TestBeside,
 }
 
 pub fn dest_allowed(scope: Scope, ip: Ipv4Addr, port: u16) -> bool {
@@ -388,7 +391,7 @@ pub fn dest_allowed(scope: Scope, ip: Ipv4Addr, port: u16) -> bool {
             crate::tickets::local_ip_toward(std::net::SocketAddr::from((ip, port))),
         ),
         #[cfg(test)]
-        Scope::TestLoopback => ip.is_loopback(),
+        Scope::TestLoopback | Scope::TestBeside => ip.is_loopback(),
     }
 }
 
@@ -661,9 +664,24 @@ pub fn client() -> Result<reqwest::Client, RelayErr> {
 /// sends from that address or not at all (a bind to an address this machine does not hold fails, and so
 /// does the request).
 pub(crate) fn client_from(from: Option<Ipv4Addr>) -> Result<reqwest::Client, RelayErr> {
-    reqwest::Client::builder()
-        .local_address(from.map(IpAddr::V4))
-        .no_proxy()
+    made(from, None)
+}
+
+/// The same client tied to the home network card, for a pair's bridge beside a VPN: only `beside.rs` makes a `Card`.
+pub(crate) fn client_on(card: &crate::beside::Card) -> Result<reqwest::Client, RelayErr> {
+    made(None, Some(card))
+}
+
+fn made(
+    from: Option<Ipv4Addr>,
+    card: Option<&crate::beside::Card>,
+) -> Result<reqwest::Client, RelayErr> {
+    let b = reqwest::Client::builder();
+    let b = match card {
+        Some(c) => crate::egress::tied_to(b, c.ip(), c.name()),
+        None => b.local_address(from.map(IpAddr::V4)),
+    };
+    b.no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
         .http1_only()
@@ -805,6 +823,7 @@ pub async fn fetch_any(
 /// pair's key, opened and checked here. Anything not made with that key is a bad answer, and like a
 /// 404, which anybody can give, it counts only when the other address gave no list either (as in `send_want`).
 /// `within` covers both addresses and the second try. -> the list and the address it came from.
+/// `h` as it is stored: at home it may be reached beside a VPN (`beside.rs`).
 pub async fn fetch_sealed(
     scope: Scope,
     h: &crate::nearby::Host,
@@ -812,17 +831,35 @@ pub async fn fetch_sealed(
     etag: Option<&str>,
     within: Duration,
 ) -> Result<(Vec<u8>, Ipv4Addr), RelayErr> {
+    sealed_list(scope, h, tailscale, etag, within, true).await
+}
+
+/// Is the bridge of this pair at an address that is not stored yet? `there`: the pair with that address. The usual way
+/// only: past a VPN goes nothing but what is for an address the pair already has.
+pub async fn is_there(scope: Scope, there: &crate::nearby::Host, within: Duration) -> bool {
+    let got = sealed_list(scope, there, None, None, within, false).await;
+    got.is_ok()
+}
+
+async fn sealed_list(
+    scope: Scope,
+    h: &crate::nearby::Host,
+    tailscale: Option<bool>,
+    etag: Option<&str>,
+    within: Duration,
+    stored: bool,
+) -> Result<(Vec<u8>, Ipv4Addr), RelayErr> {
     let addrs = attempts(h.ip, h.alt, tailscale);
     // what came instead of a list: a 404 goes before anything else
     let other = std::sync::Mutex::new(None);
     let got = first_of(&addrs, within, |ip| {
         let other = &other;
         async move {
-            let mut r = sealed_once(scope, h, ip, etag, within).await;
+            let mut r = sealed_once(scope, h, ip, etag, within, stored).await;
             if matches!(r, Err(None)) {
                 // one request a second per pair: two pages asked at once
                 tokio::time::sleep(Duration::from_millis(1100)).await;
-                r = sealed_once(scope, h, ip, etag, within).await;
+                r = sealed_once(scope, h, ip, etag, within, stored).await;
             }
             r.map_err(|e| match e.unwrap_or(RelayErr::Unreachable) {
                 e if no_answer(&e) => e,
@@ -847,6 +884,7 @@ async fn sealed_once(
     ip: Ipv4Addr,
     etag: Option<&str>,
     within: Duration,
+    stored: bool,
 ) -> Result<Vec<u8>, Option<RelayErr>> {
     use crate::nearby::{hex, list_path, open, random, SEAL_EXTRA};
     if !dest_allowed(scope, ip, h.port) {
@@ -858,7 +896,16 @@ async fn sealed_once(
         h.port,
         list_path(&h.secret, &h.pid, &n, etag)
     );
-    let (status, body, truncated) = get(url, LIST_MAX_BYTES + SEAL_EXTRA, within).await?;
+    let send = async {
+        match stored {
+            true => crate::beside::send(scope, h, ip, |c| c.get(&url)).await,
+            false => {
+                let c = crate::beside::usual(scope)?;
+                c.get(&url).send().await.map_err(|e| transport(&e))
+            }
+        }
+    };
+    let (status, body, truncated) = read(send, LIST_MAX_BYTES + SEAL_EXTRA, within).await?;
     match status {
         200 if !truncated => {}
         404 => return Err(Some(RelayErr::Refused)),
@@ -920,13 +967,13 @@ pub async fn send_want(
                 hex(&r.nonce),
                 hex(&r.tag(&h.secret)),
             );
-            let mut res = client()?
-                .post(url)
-                .header("content-type", "application/octet-stream")
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| transport(&e))?;
+            // the same sealed request by the other way too: that is only for one that was never sent
+            let mut res = crate::beside::send(scope, h, ip, |c| {
+                c.post(&url)
+                    .header("content-type", "application/octet-stream")
+                    .body(body.clone())
+            })
+            .await?;
             let status = res.status().as_u16();
             let mut out = Vec::new();
             while let Some(c) = res.chunk().await.map_err(|e| transport(&e))? {
@@ -984,23 +1031,27 @@ fn base(r: &Remote) -> String {
     format!("http://{}:{}/guest/{}", r.ip, r.port, r.key)
 }
 
-/// One GET, read up to `cap`. -> (status, body of a 200, was it cut)
-async fn get(url: String, cap: usize, within: Duration) -> Result<(u16, Vec<u8>, bool), RelayErr> {
-    get_from(url, cap, within, None).await
-}
-
 async fn get_from(
     url: String,
     cap: usize,
     within: Duration,
     from: Option<Ipv4Addr>,
 ) -> Result<(u16, Vec<u8>, bool), RelayErr> {
+    let send = async {
+        let r = client_from(from)?.get(url).send().await;
+        r.map_err(|e| transport(&e))
+    };
+    read(send, cap, within).await
+}
+
+/// The answer to one GET, read up to `cap`. -> (status, body of a 200, was it cut)
+async fn read(
+    send: impl std::future::Future<Output = Result<reqwest::Response, RelayErr>>,
+    cap: usize,
+    within: Duration,
+) -> Result<(u16, Vec<u8>, bool), RelayErr> {
     let go = async {
-        let mut res = client_from(from)?
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| transport(&e))?;
+        let mut res = send.await?;
         let status = res.status().as_u16();
         let mut out = Vec::new();
         if status == 200 {
@@ -1018,7 +1069,7 @@ async fn get_from(
         .unwrap_or(Err(RelayErr::Unreachable))
 }
 
-fn transport(e: &reqwest::Error) -> RelayErr {
+pub(crate) fn transport(e: &reqwest::Error) -> RelayErr {
     if e.is_redirect() {
         RelayErr::BadAnswer
     } else {

@@ -318,6 +318,12 @@ export function statusOf (result) {
   return 'bad'
 }
 
+/**
+ * Did the bridge say, with a list it could not have, that a VPN is on here (bridge 0.11.2)? That may be why; nobody can know.
+ * e: the error of a call (bridge.js).
+ */
+export const vpnNear = e => e?.status === 502 && e.vpn === true
+
 export const STATE_DOT = { asking: 'wait', online: 'live', offline: '', revoked: '', bad: '', gone: '', nobridge: '' }
 export const PIVOT_OFF = new Set(['offline', 'revoked', 'bad', 'gone', 'nobridge'])
 
@@ -368,6 +374,7 @@ export const TEXT = {
   shareUnread: 'The bridge did not say how sharing stands. Asking again…',
   noData: 'This bridge runs without its data directory (--no-cache), so it cannot share its list or remember links or other bridges.',
   unknown: 'That bridge is not connected here.',
+  vpnMay: 'Your VPN may block devices at home. Allow local devices (LAN) in its settings, on both sides.',
   footerLends: name => `Opening one adds it to your library, and this computer fetches it. What ${name} has downloaded can come from there while “play from your other Motes” is on; the rest comes from peers.`,
   footer: name => `Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from ${name}.`,
   removeAsk: name => `remove ${name}?`,
@@ -395,8 +402,12 @@ export function joinOnPhone (platform) {
   return { title: TEXT.phoneAsk, lines: [TEXT.phoneBody, ...TEXT.phoneSteps, TEXT.phoneRemote, ...(platform === 'android' ? [TEXT.phoneAndroid] : [])] }
 }
 
-/** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count, via } */
-export function stateWords (state, { name = '', addr = '', count = 0, via = 'link' } = {}) {
+/** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count, via, vpn (vpnNear) } */
+export function stateWords (state, { vpn = false, ...facts } = {}) {
+  const words = wordsOf(state, facts)
+  return vpn && state === 'offline' ? { ...words, vpn: TEXT.vpnMay } : words
+}
+function wordsOf (state, { name = '', addr = '', count = 0, via = 'link' }) {
   if (via === 'nearby' && state === 'offline') return { row: 'not answering', view: `${name} is not answering. It may be off or on another network.`, hint: 'If it has a new address on this network, open devices, then nearby: it is found again by itself.' }
   if (via === 'nearby' && state === 'revoked') return { row: 'no longer allowed', view: `${name} no longer allows this computer.` }
   switch (state) {

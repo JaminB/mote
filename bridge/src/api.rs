@@ -3715,15 +3715,14 @@ async fn follow_moved(app: &App, all: &[crate::nearby::Found], named: bool) -> V
 /// A paired bridge may be at `ip:port` now: kept once its list, asked for only there with the pair's
 /// MAC, opens under the pair's key. No secret goes to an address that is not it.
 async fn follow_host(app: &App, h: &crate::nearby::Host, ip: Ipv4Addr, port: u16) -> bool {
-    use crate::remotes::{fetch_sealed, Scope, ADD_TIMEOUT};
+    use crate::remotes::{is_there, Scope, ADD_TIMEOUT};
     let there = crate::nearby::Host {
         ip,
         port,
         alt: None,
         ..h.clone()
     };
-    let proven = fetch_sealed(Scope::Lan, &there, None, None, ADD_TIMEOUT).await;
-    proven.is_ok()
+    is_there(Scope::Lan, &there, ADD_TIMEOUT).await
         && change_nearby(app, |d| {
             for x in d.hosts.iter_mut().filter(|x| x.id == h.id) {
                 (x.ip, x.port) = (ip, port);
@@ -4775,8 +4774,22 @@ async fn remotes_relay_list(
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             res
         }
+        Err(RelayErr::Unreachable) => {
+            let ifaces = crate::nearby::ifaces().unwrap_or_default();
+            not_reached(crate::nearby::vpn_on(&ifaces))
+        }
         Err(e) => relay_err(e),
     }
+}
+
+/// `vpn`: one seems to be on here, which may be why. Nobody can know.
+fn not_reached(vpn: bool) -> Response {
+    let e = crate::remotes::RelayErr::Unreachable;
+    (
+        e.status(),
+        Json(json!({ "error": e.message(), "vpn": vpn })),
+    )
+        .into_response()
 }
 
 /// One request to download on another Mote (`want_ask.rs`), and that Mote's book. A link's bridge has no way to be
@@ -4891,6 +4904,17 @@ mod tests {
             json!({ "down": 0, "up": 0, "fetched": 0, "uploaded": 0, "peers": 0,
                     "connecting": 0, "connects": { "tried": 0, "made": 0 } })
         );
+    }
+
+    #[tokio::test]
+    async fn a_mote_not_reached_says_whether_a_vpn_is_on_and_no_address() {
+        for vpn in [true, false] {
+            let r = not_reached(vpn);
+            assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
+            let b = axum::body::to_bytes(r.into_body(), 1000).await.unwrap();
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(v, json!({ "error": "unreachable", "vpn": vpn }));
+        }
     }
 
     #[test]

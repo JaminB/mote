@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, vpnTick, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, mergeListing, LIST_LIMITS, entryOf, shelves, statusOf,
-  stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
+  stateWords, joinError, joinDone, joinOnPhone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, diskShareLine, linkLine, remoteLine, vpnNear, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
 import { fmtBytes } from '../js/format.js'
@@ -492,6 +492,18 @@ describe('states and words', () => {
     const on = { ...W, on: true, waiting: null }
     expect(shareDue(on, { now: 4999, at: 0 })).toBe(false)
     expect(shareDue(on, { now: 5000, at: 0 })).toBe(true)
+  })
+
+  it('says that a VPN may be why, only where one was not reached while the bridge sees a VPN', () => {
+    expect(vpnNear({ status: 502, vpn: true })).toBe(true)
+    for (const e of [{ status: 502, vpn: false }, { status: 502, vpn: 'yes' }, { status: 502 }, { status: 403, vpn: true }, new Error('no bridge'), undefined]) expect(vpnNear(e)).toBe(false)
+    const text = 'Your VPN may block devices at home. Allow local devices (LAN) in its settings, on both sides.'
+    for (const via of ['nearby', 'link']) {
+      const plain = stateWords('offline', { name: 'attic', via })
+      expect(stateWords('offline', { name: 'attic', via, vpn: true })).toEqual({ ...plain, vpn: text })
+      expect(plain.vpn).toBeUndefined()
+    }
+    for (const s of ['online', 'asking', 'revoked', 'bad', 'gone', 'nobridge']) expect(stateWords(s, { vpn: true }).vpn, s).toBeUndefined()
   })
 
   it('words a link\'s use', () => {

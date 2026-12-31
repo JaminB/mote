@@ -53,6 +53,9 @@ const NETWORK: &[&str] = &[
     "fetch::get_capped_if",
     "remotes::client",
     "remotes::client_from",
+    // past a VPN, by the home network card: for a pair's bridge alone
+    "remotes::client_on",
+    "beside::send",
     // Java's, from the Android app's library: a class by its name can be a socket
     "find_class",
     "load_class",
@@ -84,6 +87,12 @@ const MAY_NETWORK: &[Row] = &[
         &["TcpListener", "UdpSocket", "fetch::run"],
         "M, P",
         "the share listener and UDP 6683; `POST /fetch`, a plugin's",
+    ),
+    (
+        "beside.rs",
+        &["Client", "remotes::client", "remotes::client_on"],
+        "M",
+        "to a bridge that let this one in, at home: from the home network card when the usual way leads nowhere",
     ),
     (
         "egress/bound.rs",
@@ -171,13 +180,13 @@ const MAY_NETWORK: &[Row] = &[
     ),
     (
         "relay_pull.rs",
-        &["remotes::client"],
+        &["beside::send"],
         "M",
         "pieces from the owner's other Motes",
     ),
     (
         "remotes.rs",
-        &["Client"],
+        &["Client", "beside::send"],
         "M",
         "the client for other bridges",
     ),
@@ -970,6 +979,36 @@ fn no_net_code_opens_a_socket() {
         "async fn f(g: &Gate) { g.connect(to, who).await }"
     )
     .is_empty());
+}
+
+/// The way past a VPN (`beside.rs`) is for a request to a Mote that let this one in. What makes a client for it, what
+/// goes by it and the card itself have one place each, and none of them is the gate's, a plugin's or a network's.
+#[test]
+fn nothing_but_a_linked_motes_connection_goes_beside_a_vpn() {
+    let all = sources();
+    let who = |w: &str| -> Vec<&str> {
+        let its = all.iter().filter(|(_, c)| holds(&c.t, w));
+        its.map(|(f, _)| &f[..]).collect()
+    };
+    assert_eq!(who("beside::send"), ["relay_pull.rs", "remotes.rs"]);
+    assert_eq!(who("remotes::client_on"), ["beside.rs"]);
+    // what ties a client to an adapter: the gate's own file, and the one client above
+    assert_eq!(
+        who("tied_to"),
+        ["egress/http.rs", "egress/mod.rs", "remotes.rs"]
+    );
+    let c = &all["beside.rs"].t;
+    let made = c
+        .windows(3)
+        .filter(|w| w[0] == "Card" && w[1] == "{" && w[2] == "ip");
+    // the type, whose fields nobody else can fill in, and the one place that decides
+    assert_eq!(made.count(), 2);
+    assert!(holds(c, "h: &Host"), "it takes a pair");
+    let gate = all.iter().filter(|(f, _)| f.starts_with("egress/"));
+    assert!(gate.clone().count() > 10);
+    for (f, c) in gate {
+        assert!(!holds(&c.t, "beside"), "{f}");
+    }
 }
 
 /// The gate's ages come from `egress/clock.rs`, which counts sleep. `decide` gets ages and never a time.

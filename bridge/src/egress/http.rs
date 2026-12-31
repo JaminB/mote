@@ -3,7 +3,7 @@
 use super::watch::Adapter;
 use hyper_util::client::legacy::connect::HttpInfo;
 use reqwest::dns::{Name, Resolve, Resolving};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 /// reqwest's resolver for every name we did not pin: refuse.
@@ -48,14 +48,23 @@ pub fn client(
         b = b.resolve_to_addrs(n, addrs);
     }
     if let Some(a) = on {
-        // on Windows the address alone holds a TCP connection (tried); elsewhere it takes both
-        b = b.local_address(IpAddr::V4(a.v4));
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            b = b.interface(&a.id.name);
-        }
+        b = tied_to(b, a.v4, &a.id.name);
     }
     made(b)
+}
+
+/// Its connections leave by the adapter called `name`, which has the address `v4`, or not at all. For the gate, and for
+/// a linked Mote at home (`beside.rs`).
+pub fn tied_to(b: reqwest::ClientBuilder, v4: Ipv4Addr, name: &str) -> reqwest::ClientBuilder {
+    // on Windows the address alone holds a TCP connection (tried); elsewhere it takes both
+    let b = b.local_address(IpAddr::V4(v4));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return b.interface(name);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = name;
+        b
+    }
 }
 
 /// The same through the proxy at `url` (`proxied::url`), and by nothing else. It gets the names as names: the resolver

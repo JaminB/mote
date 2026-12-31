@@ -259,6 +259,21 @@ fn is_tunnel(ifaces: &[Iface], i: &Iface) -> bool {
         }
 }
 
+/// Does a VPN seem to be on here? By its adapter, so one that runs elsewhere (on the router) is not seen, nor one whose
+/// adapter has a hardware address and an ordinary name; and somebody's own VPN counts as well. Not Tailscale's,
+/// whatever its adapter is called, nor an adapter that only stands ready (169.254/16).
+pub fn vpn_on(ifaces: &[Iface]) -> bool {
+    let tailscale = tailscale_ip(ifaces);
+    ifaces.iter().any(|i| {
+        let other = i.internal || i.ip.is_link_local() || Some(i.ip) == tailscale;
+        !other
+            && !named_tailscale(&i.name)
+            && !named_line(&i.name)
+            && !is_virtual(i)
+            && is_tunnel(ifaces, i)
+    })
+}
+
 /// The home networks this machine is on: a private (RFC 1918) address with a /16 to /30 mask, on an
 /// interface that is neither internal nor Tailscale's. Every address inside such a network is
 /// private too, which `on_link` relies on. Real networks come first, then VPNs (`is_tunnel`; the owner's
@@ -1270,7 +1285,8 @@ impl Host {
     pub fn to_json(&self, reached: Option<Ipv4Addr>) -> Value {
         json!({ "id": self.id, "name": self.name, "addr": self.addr(), "added": self.added,
                 "via": "nearby", "addrs": crate::remotes::shown_addrs(self.ip, self.alt),
-                "reached": reached.map(|r| r.to_string()), "pair": self.pair })
+                "reached": reached.map(|r| r.to_string()), "pair": self.pair,
+                "way": crate::beside::way(self) })
     }
 }
 
@@ -3464,6 +3480,39 @@ mod tests {
         assert_eq!(at("203.0.113.7"), ShareAddrs::default());
         assert_eq!(at("::1"), ShareAddrs::default());
         assert_eq!(share_addrs_from(None, None), ShareAddrs::default());
+    }
+
+    #[test]
+    fn a_vpn_that_is_on_is_told_by_its_adapter() {
+        let nic = |name: &str, i: &str| Iface {
+            mac: Some("10ff00aabbcc".into()),
+            ..iface(name, i, "255.255.255.0")
+        };
+        let on = |i: Iface| vpn_on(&[nic("Wi-Fi", "192.168.50.23"), i]);
+        let one = |name: &str, i: &str| iface(name, i, "255.255.255.255");
+        assert!(on(one("tun0", "10.8.0.2")));
+        assert!(on(one("Home VPN", "10.8.0.2")));
+        assert!(on(one("utun4", "10.8.0.2")));
+        let tap = Iface {
+            mac: Some("00ff10203040".into()),
+            ..one("Ethernet 3", "10.8.0.2")
+        };
+        assert!(on(tap));
+        // Android says no hardware address of any adapter
+        let phone = [iface("wlan0", "192.168.50.24", "255.255.255.0")];
+        assert!(!vpn_on(&phone));
+        assert!(vpn_on(&[phone[0].clone(), one("tun0", "10.8.0.2")]));
+        for (no, why) in [
+            (nic("Ethernet", "192.168.50.24"), "a card"),
+            (one("Tailscale", "100.101.102.103"), "Tailscale"),
+            (one("utun5", "100.101.102.103"), "Tailscale on a Mac"),
+            (one("rmnet0", "10.20.30.40"), "mobile data"),
+            (one("tun0", "169.254.7.8"), "not connected"),
+            (nic("vEthernet (WSL)", "172.20.0.1"), "a virtual switch"),
+        ] {
+            assert!(!on(no), "{why}");
+        }
+        assert!(!vpn_on(&[]));
     }
 
     /// A VPN that takes the default route, as Windows lists each kind: the address given to others stays
