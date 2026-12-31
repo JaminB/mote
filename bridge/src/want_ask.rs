@@ -437,6 +437,29 @@ pub(crate) mod tests {
         assert_eq!(m.lists.load(Ordering::Relaxed), 1);
     }
 
+    /// Its list and the request both, where the usual way leads nowhere; an address that is not stored never goes so.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_linked_mote_is_asked_beside_a_vpn() {
+        let (m, h) = mote(fine).await;
+        let beside = Scope::TestBeside;
+        let within = Duration::from_secs(4);
+        assert!(!remotes::is_there(beside, &h, within).await);
+        assert_eq!(m.lists.load(Ordering::Relaxed), 0, "nothing came there");
+        let a = Asker::default();
+        let b = a.ask(beside, &h, Some(false), &look(), a.now()).await;
+        assert_eq!(b.unwrap()["wants"][0]["state"], "fetching");
+        assert_eq!(m.asked.load(Ordering::Relaxed), 2, "409, then the answer");
+        assert_eq!(h.to_json(None)["way"], "beside");
+        // whoever has not the pair's key gives nothing that counts there either
+        let wrong = Host {
+            secret: [8; 32],
+            ..h.clone()
+        };
+        let got = remotes::fetch_sealed(beside, &wrong, None, None, within).await;
+        assert_eq!(got, Err(RelayErr::BadAnswer));
+    }
+
     #[tokio::test]
     async fn a_mote_without_fetch_in_its_list_is_never_asked() {
         for list in [
@@ -761,7 +784,7 @@ pub(crate) mod tests {
         let to = &to[..to.find("\n}\n").unwrap()];
         for yes in [
             "dest_allowed(scope, ip, h.port)",
-            "client()?",
+            "crate::beside::send(scope, h, ip, ",
             "attempts(h.ip, h.alt, tailscale)",
             "first_of(&addrs, within, ask)",
         ] {

@@ -39,7 +39,7 @@ mod way;
 pub use ask::{own_computer, parse_ask, Ask, No, BODY_LIMIT};
 pub use bound::{first, watch, HOLD};
 pub use gate::{follow, opens, said, Gate, GateErr, Made, Place};
-pub use http::{own_client, tls, NoDns};
+pub use http::{own_client, tied_to, tls, NoDns};
 pub use names::places;
 pub use proxied::{keep, pin_of, url, Tried};
 pub use reach::Asked;

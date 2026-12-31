@@ -8,7 +8,8 @@
 //! handle it was set, and why one has none (`fromMotes.why`).
 //!
 //! Every request goes to a stored private or CGNAT IPv4 literal that is not this machine
-//! (`remotes::dest_allowed`; loopback only under the `cfg(test)` scope), over a fresh connection
+//! (`remotes::dest_allowed`; loopback only under the `cfg(test)` scope), beside a VPN when the usual
+//! way leads nowhere (`beside.rs`), over a fresh connection
 //! (the lender cuts every connection 90 s after accepting it), without proxy, redirects, cookies
 //! or `Referer`, with its own time limits and a size cap on everything read. At most
 //! `PER_PAIR` requests at once to one bridge (its own limit). A bridge that refuses waits; one
@@ -22,7 +23,7 @@ use crate::relay::{
     bit, have_cap, have_ok, piece_ok, piece_timeout, tid, Ask, Geometry, Pid, Request, SLOWEST_BPS,
 };
 use crate::relay_peer::{fits, Hash, Lender, PieceSource, Shared};
-use crate::remotes::{attempts, dest_allowed, Scope};
+use crate::remotes::{attempts, dest_allowed, RelayErr, Scope};
 use librqbit::{LocalPace, LocalPeer, ManagedTorrent};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -354,9 +355,9 @@ impl Come<'_> {
     }
 }
 
-/// One GET on a connection of its own. `path`: the bytes that ever came from this lender.
+/// One GET on a connection of its own, sent by `send`. `path`: the bytes that ever came from this lender.
 async fn get(
-    url: String,
+    send: impl Future<Output = Result<reqwest::Response, RelayErr>>,
     cap: usize,
     headers: Duration,
     body: Duration,
@@ -366,9 +367,7 @@ async fn get(
     let asked = Instant::now();
     // another address of the same lender starts again
     come.bytes.store(0, Ordering::Relaxed);
-    let c = crate::remotes::client().ok()?;
-    let req = c.get(url).header(reqwest::header::CONNECTION, "close");
-    let mut res = timeout(headers, req.send()).await.ok()?.ok()?;
+    let mut res = timeout(headers, send).await.ok()?.ok()?;
     let status = res.status().as_u16();
     if outcome_of(status).is_some() {
         return Some((status, Vec::new(), NO_PACE));
@@ -1127,7 +1126,15 @@ impl Motes {
         let reached = *peer.reached.lock().unwrap();
         for ip in addrs_of(self.scope, &peer.host, self.tailscale, reached) {
             let url = format!("http://{ip}:{}{path}", peer.host.port);
-            let got = get(url, cap, self.waits.headers, body, &peer.path, come).await;
+            let still = || !peer.gone() && self.on();
+            let send = crate::beside::send(
+                self.scope,
+                &peer.host,
+                ip,
+                |c| c.get(&url).header(reqwest::header::CONNECTION, "close"),
+                still,
+            );
+            let got = get(send, cap, self.waits.headers, body, &peer.path, come).await;
             if let Some(got) = got {
                 *peer.reached.lock().unwrap() = Some(ip);
                 return Ok(got);
@@ -2606,6 +2613,24 @@ mod tests {
         assert!(!m.attached(&t.id.0) && m.have(&t.id.0).is_none());
         assert!(m.want(t.id.0, 0).await.is_err(), "detached");
         assert_eq!(m.counts(&t.id.0), None);
+    }
+
+    /// The usual way leads nowhere (a VPN took it): what it holds and its pieces come by the card.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn pieces_come_beside_a_vpn() {
+        let d = testkit::dir("pull-beside");
+        let t = three();
+        let (h, _b) = lender(&d.0, &t, &[0, 1], true).await;
+        let m = Motes::new(Scope::TestBeside, None, Waits::default());
+        assert!(
+            m.attach(t.id.0, geometry(&t), std::slice::from_ref(&h))
+                .await
+        );
+        let p = m.want(t.id.0, 1).await.unwrap();
+        assert_eq!(p, testkit::piece_of(&t, 1));
+        assert_eq!(crate::beside::way(&h), Some("beside"));
+        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0);
     }
 
     /// Rule 9, the destination and the pair's key, against the real lender: a loopback lender
@@ -5164,7 +5189,14 @@ mod tests {
         let (h, b) = (ms(2_000), ms(5_000));
         let (path, begun) = (AtomicU64::new(0), AtomicBool::new(false));
         let come = Come::new(&begun);
-        let get = |url, cap, h, b| get(url, cap, h, b, &path, &come);
+        let get = |url: String, cap, h, b| {
+            let send = async move {
+                let c = crate::remotes::client()?;
+                let r = c.get(url).send().await;
+                r.map_err(|_| RelayErr::Unreachable)
+            };
+            get(send, cap, h, b, &path, &come)
+        };
         let ok = body_server(vec![vec![1; 50], vec![2; 50]], false, None).await;
         assert_eq!(
             get(ok, 100, h, b).await.map(|(s, v, _)| (s, v.len())),
