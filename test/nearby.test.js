@@ -151,6 +151,11 @@ describe('seenLine: can others find this computer', () => {
     expect(line({}, { share: { available: true, on: false }, back: 'This turns sharing on again, also for Desk.' }))
       .toEqual({ text: 'Others cannot find this computer: sharing is off.', note: 'This turns sharing on again, also for Desk.', acts: [{ id: 'share', label: 'turn sharing on' }] })
   })
+  it('offers sharing before any word about the port: without sharing no port is open', () => {
+    expect(line({ port: false }, { share: { available: true, on: false } }).acts).toMatchObject([{ id: 'share' }])
+    expect(line({ port: false, net: {} }).text).toBe('This computer is on no home network now.')
+    expect(line({ port: false }, { share: { available: true, on: false, wanted: true, waiting: 'port' } }).text).toBe('Others cannot find this computer yet: sharing has not started.')
+  })
   it('gives the other reasons it cannot be found', () => {
     expect(line({ port: false }).acts).toEqual([])
     expect(line({ net: {} })).toMatchObject({ text: 'This computer is on no home network now.', acts: [] })
@@ -171,6 +176,11 @@ describe('seenLine: can others find this computer', () => {
 })
 
 describe('nearbyRows', () => {
+  it('keeps the linked ones when the search is off, whatever it found before', () => {
+    const remotes = [{ id: 'a1b2c3d4', name: 'Den', addr: '192.168.1.40:6683' }]
+    const found = [{ bid: A, name: 'Den', addr: '192.168.1.40:6683', known: 'a1b2c3d4' }]
+    expect(nearbyRows({ remotes, found, off: true })).toMatchObject([{ linked: true, id: 'a1b2c3d4' }])
+  })
   it('shows a linked Mote that no search found, as already connected', () => {
     const remotes = [{ id: 'a1b2c3d4', name: 'Den', addr: '192.168.1.40:6683' }]
     expect(nearbyRows({ remotes })).toEqual([{ bid: null, linked: true, name: 'Den', addr: '192.168.1.40', state: 'known', text: 'already connected', note: '', act: 'open', id: 'a1b2c3d4' }])

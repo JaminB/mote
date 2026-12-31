@@ -12223,7 +12223,7 @@ const askbar = $('#askbar')
 
 const revokedIds = () => new Set(R.list.filter(x => R.status.get(x.id) === 'revoked').map(x => x.id))
 const nearbyModel = () => nearbyRows({
-  found: N.found, out: N.data?.out, remotes: R.list, starting: N.starting, timed: !!N.data?.timed, revoked: revokedIds()
+  found: N.found, off: N.off, out: N.data?.out, remotes: R.list, starting: N.starting, timed: !!N.data?.timed, revoked: revokedIds()
 })
 const seenNow = () => seenLine(N.data, { share: R.share, back: comesBack(R.share, N.data), lan: overLan(location) })
 // what the view shows of it: redrawn only when that changes, so a press never lands on a replaced button
@@ -12353,7 +12353,7 @@ async function shareHere () {
 }
 
 function nearbyList () {
-  const rows = nearbyModel().filter(x => !N.off || x.linked)
+  const rows = nearbyModel()
   const none = N.off ? '' : emptyLine(rows.filter(x => !x.linked).length, N.searches)
   return [
     N.off && h('p', { class: 'quietline' }, NTEXT.off, ' ', fieldLink('discover', 'settings', { k: 'near-settings' })),

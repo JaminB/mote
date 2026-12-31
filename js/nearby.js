@@ -175,10 +175,11 @@ export function seenLine (n, { share, back = '', lan = false } = {}) {
   const line = (text, acts = [], note = '') => ({ text, note, acts: lan ? [] : acts })
   const show = { label: TEXT.show, change: { here: true, for: 600 } }
   const hide = { label: 'hide', change: { visible: false } }
-  if (!n.port) return line(TEXT.noPort)
+  // the port is open only while sharing is, so what is said of it comes after that
   if (shareState(share) === 'off') return line(TEXT.unseenShare, [{ id: 'share', label: 'turn sharing on' }], back)
-  if (!n.asks) return line('Not taking requests.', [{ label: 'take requests', change: { asks: true } }])
   if (!n.here) return line('This computer is on no home network now.')
+  if (!n.port) return line(shareState(share) === 'waiting' ? 'Others cannot find this computer yet: sharing has not started.' : TEXT.noPort)
+  if (!n.asks) return line('Not taking requests.', [{ label: 'take requests', change: { asks: true } }])
   if (n.visible && n.allowed) return line(n.left ? `Others can find this computer for ${Math.ceil(n.left / 60)} more min.` : 'Others can find this computer.', [hide])
   if (n.visible && n.elsewhere) return line('Visible on another network only, which may be a VPN’s.', [show, hide])
   return line('Others cannot find this computer.', [show])
@@ -272,7 +273,8 @@ export function outWords ({ state, name, code }, timed = true) {
  * that no longer let it in; starting: the bid being asked right now, before there is an answer.
  * -> [{ bid, name, addr, state, text, note, act, id }]; act: 'ask' | 'cancel' | 'open' | null, id: what it acts on
  */
-export function nearbyRows ({ found = [], out = [], remotes = [], revoked = new Set(), starting = null, timed = true }) {
+export function nearbyRows ({ found: heard = [], off = false, out = [], remotes = [], revoked = new Set(), starting = null, timed = true }) {
+  const found = off ? [] : heard // what was found before the search was turned off says nothing now
   const row = f => {
     const base = { bid: f.bid, name: f.name, addr: f.addr.split(':')[0], note: '', act: null, id: null }
     if (starting === f.bid) return { ...base, state: 'wait', text: `Asking ${f.name}…` }
