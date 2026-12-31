@@ -926,7 +926,7 @@ pub enum Wanted {
     Bare(u16),
 }
 
-/// One request to download there (`want_ask.rs`), over the addresses its list is asked at, `first` (the one that
+/// One request to download there (`want_ask.rs`) or to keep in step (`instep_run.rs`), over the addresses its list is asked at, `first` (the one that
 /// answered last) before the other. Each address gets a request of its own (`sealed`: its counter goes up). An answer
 /// that does not open for its request ends nothing: at that address may be somebody else, and the other is still asked.
 pub async fn send_want(
@@ -959,9 +959,10 @@ pub async fn send_want(
             }
             let (r, body) = made.ok_or(RelayErr::Unreachable)?;
             let url = format!(
-                "http://{ip}:{}/pair/{}/want?e={}&c={}&n={}&m={}",
+                "http://{ip}:{}/pair/{}/{}?e={}&c={}&n={}&m={}",
                 h.port,
                 h.pid,
+                r.door.word(),
                 hex(&r.epoch),
                 r.counter,
                 hex(&r.nonce),
@@ -977,7 +978,7 @@ pub async fn send_want(
             let status = res.status().as_u16();
             let mut out = Vec::new();
             while let Some(c) = res.chunk().await.map_err(|e| transport(&e))? {
-                if out.len() + c.len() > crate::wants::ANSWER_MAX + SEAL_EXTRA {
+                if out.len() + c.len() > r.door.answer_max() + SEAL_EXTRA {
                     return Err(unsealed(0));
                 }
                 out.extend_from_slice(&c);
@@ -1699,6 +1700,7 @@ mod tests {
             name: "DESK".into(),
             added: 0,
             pair: None,
+            sync: false,
         };
         let t = std::time::Instant::now();
         let got = fetch_sealed(Scope::TestLoopback, &h, None, None, ms(300)).await;

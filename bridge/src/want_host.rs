@@ -9,7 +9,7 @@ use crate::{
     nearby::{hex, SEAL_EXTRA},
     relay::Window64,
     store::Store,
-    wants::{parse_op, Op, Request, Rid, Taken, Wants, BODY_MAX},
+    wants::{parse_op, Door as At, Op, Request, Rid, Taken, Wants, BODY_MAX},
     App,
 };
 use axum::{
@@ -66,10 +66,13 @@ struct Door {
     looked: HashMap<String, u64>,
 }
 
-/// Is this the path of a request?
+/// Is this the path of a sealed request of a pair, here or to keep in step (`instep_run.rs`)? Both have one form and one
+/// check (`request_ok`).
 pub fn is_want(path: &str) -> bool {
     let mut s = path.strip_prefix("/pair/").unwrap_or("").split('/');
-    s.next().is_some_and(|p| !p.is_empty()) && s.next() == Some("want") && s.next().is_none()
+    s.next().is_some_and(|p| !p.is_empty())
+        && matches!(s.next(), Some("want" | "sync"))
+        && s.next().is_none()
 }
 
 /// What `share_guard` checks of one: `POST` only, sealed bytes, then what a pair's list asks (`Host`, peer, no
@@ -370,7 +373,7 @@ pub async fn answer(
     let Ok(Ok(sealed)) = tokio::time::timeout(BODY_WITHIN, read).await else {
         return nothing();
     };
-    let Some((r, mac)) = Request::parse(&pid, query.as_deref(), &sealed) else {
+    let Some((r, mac)) = Request::parse(At::Want, &pid, query.as_deref(), &sealed) else {
         return nothing();
     };
     let Ok(secret) = cell.lock().unwrap().check_want(&r, &mac) else {
@@ -457,11 +460,12 @@ fn serve(app: &App, pid: &str, op: Op) -> Option<(StatusCode, Value)> {
 /// After any change to a pair, to sharing, and at a start: whoever may not ask now has nothing waiting or running
 /// here any more. The first time it also says what is still the asked one's (`Wants::settle`).
 pub fn pairs_changed(app: &App) {
+    crate::instep_run::follow(app);
     settle(app, shared(app));
 }
 
 /// Has the owner sharing on, whether or not the network lets it run now?
-fn shared(app: &App) -> bool {
+pub fn shared(app: &App) -> bool {
     let saved = app.shares.as_ref().is_some_and(|s| s.lock().unwrap().on);
     saved || app.keep.lock().unwrap().share.wanted()
 }
@@ -560,7 +564,7 @@ mod tests {
 
     #[test]
     fn only_a_sealed_post_to_that_path_is_a_request() {
-        for p in ["/pair/p0000001/want", "/pair/x/want"] {
+        for p in ["/pair/p0000001/want", "/pair/x/want", "/pair/x/sync"] {
             assert!(is_want(p), "{p}");
         }
         for p in [
@@ -569,6 +573,8 @@ mod tests {
             "/pair//want",
             "/pair/want",
             "/pair/p0000001/list",
+            "/pair/p0000001/sync/x",
+            "/pair//sync",
             "/want",
             "",
         ] {
@@ -605,6 +611,7 @@ mod tests {
     fn a_counter_once_and_two_places_for_each_pair() {
         let h = Host::with(Path::new("nowhere"), Wants::default());
         let r = |pid: &str, epoch, counter| Request {
+            door: At::Want,
             pid: crate::relay::Pid::parse(pid).unwrap(),
             epoch,
             counter,

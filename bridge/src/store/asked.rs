@@ -1138,7 +1138,7 @@ mod tests {
         use crate::{
             nearby::{hex as hexs, Data, Nearby, Pair, PairChange},
             relay::Pid,
-            wants::{seal_request, Request},
+            wants::{seal_request, Door, Request},
         };
         use axum::{
             body::Body,
@@ -1165,6 +1165,7 @@ mod tests {
                 fetch: true,
                 fetch_ask: false,
                 fetch_room: None,
+                sync: false,
                 back: None,
             }
         }
@@ -1239,7 +1240,8 @@ mod tests {
         fn sealed(pid: &str, e: [u8; 8], c: u64, op: &Value) -> (Request, Vec<u8>, String) {
             let secret = [pid.as_bytes()[7] - b'0'; 32];
             let id = Pid::parse(pid).unwrap();
-            let (r, b) = seal_request(&secret, id, e, c, op.to_string().as_bytes()).unwrap();
+            let (r, b) =
+                seal_request(Door::Want, &secret, id, e, c, op.to_string().as_bytes()).unwrap();
             let q = format!(
                 "/pair/{pid}/want?e={}&c={c}&n={}&m={}",
                 hexs(&e),

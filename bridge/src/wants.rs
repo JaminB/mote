@@ -72,10 +72,45 @@ const LEN_MAX: u64 = 1 << 50;
 
 // ---- the wire ----
 
+/// Which sealed door of the share listener a request is for: its path, its keys and its sizes hang on it, so nothing made
+/// for one opens at the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Door {
+    /// Downloads (`want_host.rs`).
+    Want,
+    /// Keeping in step (`instep_run.rs`).
+    Sync,
+}
+
+impl Door {
+    /// Its last word in the path, and in every message that is signed.
+    pub fn word(self) -> &'static str {
+        match self {
+            Door::Want => "want",
+            Door::Sync => "sync",
+        }
+    }
+    /// The most one request may hold, opened.
+    pub fn body_max(self) -> usize {
+        match self {
+            Door::Want => BODY_MAX,
+            Door::Sync => crate::instep::MESSAGE_MAX,
+        }
+    }
+    /// The most one answer may hold, opened.
+    pub fn answer_max(self) -> usize {
+        match self {
+            Door::Want => ANSWER_MAX,
+            Door::Sync => crate::instep::MESSAGE_MAX,
+        }
+    }
+}
+
 /// One request as both sides spell it for the MAC and the sealing. Every field has one fixed spelling with no
 /// newline in it, so no two requests share a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
+    pub door: Door,
     pub pid: Pid,
     pub epoch: [u8; 8],
     pub counter: u64,
@@ -92,13 +127,19 @@ pub fn sha256(b: &[u8]) -> [u8; 32] {
 
 impl Request {
     /// From a path's pair, its query (`e`, `c`, `n` and `m`, each once) and the body as it came. -> the request and
-    /// its MAC as text, which `Nearby::check_want` checks before anything is opened.
-    pub fn parse(pid: &str, query: Option<&str>, body: &[u8]) -> Option<(Request, String)> {
-        if body.len() <= SEAL_EXTRA || body.len() > BODY_MAX + SEAL_EXTRA {
+    /// its MAC as text, which `Nearby::check_want` (`check_sync`) checks before anything is opened.
+    pub fn parse(
+        door: Door,
+        pid: &str,
+        query: Option<&str>,
+        body: &[u8],
+    ) -> Option<(Request, String)> {
+        if body.len() <= SEAL_EXTRA || body.len() > door.body_max() + SEAL_EXTRA {
             return None;
         }
         let [e, c, n, m] = crate::relay_host::query(query)?;
         let r = Request {
+            door,
             pid: Pid::parse(pid)?,
             epoch: unhex(e)?,
             counter: number(c)?,
@@ -111,7 +152,8 @@ impl Request {
     /// What the body is sealed to: the request without the body's own hash.
     pub fn aad(&self) -> Vec<u8> {
         format!(
-            "want\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}",
+            self.door.word(),
             self.pid.as_str(),
             hex(&self.epoch),
             self.counter,
@@ -129,11 +171,11 @@ impl Request {
 
     /// Under a key of its own, never the list's or lending's.
     pub fn tag(&self, secret: &[u8; 32]) -> [u8; 32] {
-        mac(&mac(secret, b"want"), &self.msg())
+        mac(&mac(secret, self.door.word().as_bytes()), &self.msg())
     }
 
     pub fn tag_ok(&self, secret: &[u8; 32], tag: &[u8]) -> bool {
-        mac_ok(&mac(secret, b"want"), &self.msg(), tag)
+        mac_ok(&mac(secret, self.door.word().as_bytes()), &self.msg(), tag)
     }
 
     /// An answer is sealed to its status and to the whole request.
@@ -149,7 +191,7 @@ impl Request {
     }
 
     pub fn open_answer(&self, secret: &[u8; 32], status: u16, sealed: &[u8]) -> Option<Vec<u8>> {
-        if sealed.len() > ANSWER_MAX + SEAL_EXTRA {
+        if sealed.len() > self.door.answer_max() + SEAL_EXTRA {
             return None;
         }
         open_for(secret, &self.answer_aad(status), sealed)
@@ -163,16 +205,18 @@ impl Request {
 
 /// The asking side: a sealed body and the request that goes with it.
 pub fn seal_request(
+    door: Door,
     secret: &[u8; 32],
     pid: Pid,
     epoch: [u8; 8],
     counter: u64,
     plain: &[u8],
 ) -> Option<(Request, Vec<u8>)> {
-    if plain.is_empty() || plain.len() > BODY_MAX {
+    if plain.is_empty() || plain.len() > door.body_max() {
         return None;
     }
     let mut r = Request {
+        door,
         pid,
         epoch,
         counter,
@@ -2123,10 +2167,33 @@ mod tests {
         assert_eq!(parse_op(fits.as_bytes()), Some(Op::Look));
     }
 
+    const LOOK: &[u8] = br#"{"v":1,"op":"look"}"#;
+
+    /// The same request at the two doors: neither its MAC, its body nor its answer passes at the other.
+    #[test]
+    fn nothing_made_for_one_door_opens_at_the_other() {
+        let (s, r, body) = sent();
+        let other = Request {
+            door: Door::Sync,
+            ..r
+        };
+        assert!(!other.tag_ok(&s, &r.tag(&s)));
+        assert_eq!(other.open_body(&s, &body), None);
+        let a = r.seal_answer(&s, 200, &json!({ "v": 1 })).unwrap();
+        assert_eq!(other.open_answer(&s, 200, &a), None);
+        // each has its own size
+        let big = vec![0; SEAL_EXTRA + BODY_MAX + 1];
+        let q = query(&r, "00");
+        assert!(Request::parse(Door::Want, A, Some(&q), &big).is_none());
+        assert!(Request::parse(Door::Sync, A, Some(&q), &big).is_some());
+        let big = vec![0; SEAL_EXTRA + Door::Sync.body_max() + 1];
+        assert!(Request::parse(Door::Sync, A, Some(&q), &big).is_none());
+    }
+
     fn sent() -> ([u8; 32], Request, Vec<u8>) {
         let s = [9; 32];
         let pid = Pid::parse(A).unwrap();
-        let (r, body) = seal_request(&s, pid, [1; 8], 5, br#"{"v":1,"op":"look"}"#).unwrap();
+        let (r, body) = seal_request(Door::Want, &s, pid, [1; 8], 5, LOOK).unwrap();
         (s, r, body)
     }
 
@@ -2143,7 +2210,7 @@ mod tests {
     fn a_request_is_read_as_it_was_sent() {
         let (s, r, body) = sent();
         let m = hex(&r.tag(&s));
-        let (got, tag) = Request::parse(A, Some(&query(&r, &m)), &body).unwrap();
+        let (got, tag) = Request::parse(Door::Want, A, Some(&query(&r, &m)), &body).unwrap();
         assert_eq!((got, &tag), (r, &m));
         assert!(got.tag_ok(&s, &unhex::<32>(&tag).unwrap()));
         let plain = got.open_body(&s, &body).unwrap();
@@ -2154,10 +2221,11 @@ mod tests {
     fn a_request_out_of_its_form_is_refused() {
         let (_, r, body) = sent();
         let q = query(&r, "00");
-        let parse = |pid: &str, q: &str, b: &[u8]| Request::parse(pid, Some(q), b).is_some();
+        let parse =
+            |pid: &str, q: &str, b: &[u8]| Request::parse(Door::Want, pid, Some(q), b).is_some();
         assert!(parse(A, &q, &body));
         assert!(!parse("p00", &q, &body));
-        assert!(Request::parse(A, None, &body).is_none());
+        assert!(Request::parse(Door::Want, A, None, &body).is_none());
         for (a, b) in [
             ("c=5", "c=05"),
             ("c=5", "c=+5"),
@@ -2174,7 +2242,9 @@ mod tests {
         assert!(parse(A, &q, &[0; SEAL_EXTRA + BODY_MAX]));
         assert!(!parse(A, &q, &[0; SEAL_EXTRA + BODY_MAX + 1]));
         let pid = Pid::parse(A).unwrap();
-        assert!(seal_request(&[9; 32], pid, [1; 8], 5, &[b' '; BODY_MAX + 1]).is_none());
+        assert!(
+            seal_request(Door::Want, &[9; 32], pid, [1; 8], 5, &[b' '; BODY_MAX + 1]).is_none()
+        );
     }
 
     #[test]
@@ -2183,7 +2253,7 @@ mod tests {
         let m = hex(&r.tag(&s));
         for i in [0, 12, body.len() - 1] {
             body[i] ^= 1;
-            let (got, _) = Request::parse(A, Some(&query(&r, &m)), &body).unwrap();
+            let (got, _) = Request::parse(Door::Want, A, Some(&query(&r, &m)), &body).unwrap();
             assert!(!got.tag_ok(&s, &unhex::<32>(&m).unwrap()), "byte {i}");
             assert!(got.open_body(&s, &body).is_none());
             body[i] ^= 1;
@@ -2226,6 +2296,7 @@ mod tests {
     #[test]
     fn the_message_has_one_spelling() {
         let r = Request {
+            door: Door::Want,
             pid: Pid::parse(A).unwrap(),
             epoch: [1; 8],
             counter: 5,

@@ -9,7 +9,7 @@ use crate::{
     relay_pull::{conflict_ok, Counter},
     remotes::{self, RelayErr, Scope, Wanted},
     share::clean_text,
-    wants::{self, seal_request},
+    wants::{self, seal_request, Door},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -194,7 +194,7 @@ impl There {
         for _ in 0..4 {
             let sent = || {
                 let (epoch, c) = self.counter.lock().unwrap().take()?;
-                seal_request(&h.secret, pid, epoch, c, plain.as_bytes())
+                seal_request(Door::Want, &h.secret, pid, epoch, c, plain.as_bytes())
             };
             let first = *self.at.lock().unwrap();
             let got = remotes::send_want(scope, h, tailscale, first, sent, within()).await?;
@@ -334,6 +334,7 @@ pub(crate) mod tests {
             name: "Desk".into(),
             added: 0,
             pair: None,
+            sync: false,
         }
     }
 
@@ -360,7 +361,7 @@ pub(crate) mod tests {
         type M = State<Arc<Mote>>;
         async fn want(State(m): M, RawQuery(q): RawQuery, body: Bytes) -> (StatusCode, Vec<u8>) {
             m.asked.fetch_add(1, Ordering::Relaxed);
-            let (r, mac) = Request::parse("p0000001", q.as_deref(), &body).unwrap();
+            let (r, mac) = Request::parse(Door::Want, "p0000001", q.as_deref(), &body).unwrap();
             assert_eq!(mac, crate::nearby::hex(&r.tag(&SECRET)));
             let (code, v) = if r.epoch != [9; 8] {
                 let next = r.counter + 5;
@@ -561,7 +562,7 @@ pub(crate) mod tests {
             body: Bytes,
         ) -> (StatusCode, Vec<u8>) {
             let Says(ms, code, seal) = both[n.fetch_add(1, Ordering::Relaxed)];
-            let (r, _) = Request::parse("p0000001", q.as_deref(), &body).unwrap();
+            let (r, _) = Request::parse(Door::Want, "p0000001", q.as_deref(), &body).unwrap();
             tokio::time::sleep(Duration::from_millis(ms)).await;
             let key = if seal == Seal::Right { SECRET } else { [8; 32] };
             let sealed = match seal {
@@ -580,7 +581,8 @@ pub(crate) mod tests {
         let counter = Mutex::new(Counter::default());
         let sent = || {
             let (epoch, c) = counter.lock().unwrap().take()?;
-            seal_request(&SECRET, Pid::parse("p0000001")?, epoch, c, b"{}")
+            let pid = Pid::parse("p0000001")?;
+            seal_request(Door::Want, &SECRET, pid, epoch, c, b"{}")
         };
         let within = Duration::from_secs(4);
         remotes::send_want(Scope::TestLoopback, &h, Some(false), None, sent, within).await

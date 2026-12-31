@@ -1245,6 +1245,9 @@ pub struct Pair {
     pub fetch_ask: bool,
     /// The most bytes its requests may hold here, one of `ROOMS`; `None`: no limit of its own.
     pub fetch_room: Option<u64>,
+    /// This Mote and that one keep in step (`instep.rs`): off until the owner turns it on. As with `fetch`, a file
+    /// without the key and a bridge that does not know it mean off.
+    pub sync: bool,
     /// Its claim offered the other direction (0.11): this bridge may play from it too, once the owner says it
     /// is theirs (`Nearby::mine`). Kept here and not among `hosts`, so nothing can ask it before, and a bridge
     /// that does not know the field drops it.
@@ -1277,6 +1280,8 @@ pub struct Host {
     pub added: u64,
     /// The pair here made by the same claim (0.11): the same device, the other way round. It may be gone.
     pub pair: Option<String>,
+    /// As `Pair::sync`: this bridge is the one that asks.
+    pub sync: bool,
 }
 
 impl Host {
@@ -1375,7 +1380,7 @@ impl Data {
                 json!({ "pid": p.pid, "secret": hex(&p.secret), "name": p.name, "bid": p.bid,
                         "ip": p.ip.to_string(), "made": p.made, "stream": p.stream,
                         "via": p.via, "new": p.new, "fetch": p.fetch,
-                        "fetchAsk": p.fetch_ask, "fetchRoom": p.fetch_room,
+                        "fetchAsk": p.fetch_ask, "fetchRoom": p.fetch_room, "sync": p.sync,
                         "back": p.back.as_ref().map(Back::to_json) })
             })
             .collect();
@@ -1391,7 +1396,7 @@ impl Data {
                 json!({ "id": h.id, "pid": h.pid, "secret": hex(&h.secret), "bid": h.bid,
                         "ip": h.ip.to_string(), "port": h.port,
                         "alt": h.alt.map(|a| a.to_string()), "name": h.name, "added": h.added,
-                        "pair": h.pair })
+                        "pair": h.pair, "sync": h.sync })
             })
             .collect();
         let brief = self
@@ -1569,6 +1574,11 @@ fn parse_fetch(e: &Value, new: bool) -> (bool, bool, Option<u64>) {
     }
 }
 
+/// `sync` of a stored entry: only `true` is on.
+fn parse_sync(e: &Value) -> bool {
+    e.get("sync") == Some(&Value::Bool(true))
+}
+
 fn parse_pair(e: &Value) -> Option<Pair> {
     let new = match e.get("new") {
         None => false,
@@ -1597,6 +1607,7 @@ fn parse_pair(e: &Value) -> Option<Pair> {
         fetch,
         fetch_ask,
         fetch_room,
+        sync: parse_sync(e) && !new,
         // one that cannot be read is none: less access, and no reason to lose the pairs
         back: e.get("back").and_then(Back::parse),
     })
@@ -1634,6 +1645,7 @@ fn parse_host(e: &Value) -> Option<Host> {
             .and_then(Value::as_str)
             .filter(|p| pid_ok(p))
             .map(str::to_string),
+        sync: parse_sync(e),
     })
 }
 
@@ -2545,6 +2557,7 @@ impl Nearby {
             fetch: false,
             fetch_ask: false,
             fetch_room: None,
+            sync: false,
             back,
         };
         if spend(&link.id).is_err() {
@@ -2636,6 +2649,7 @@ impl Nearby {
                     name: p.name,
                     added: secs,
                     pair: Some(p.pid),
+                    sync: false,
                 });
             }
             Ok(())
@@ -2704,6 +2718,7 @@ impl Nearby {
                 fetch: false,
                 fetch_ask: false,
                 fetch_room: None,
+                sync: false,
                 back: None,
             };
             crate::share::commit(
@@ -2837,6 +2852,56 @@ impl Nearby {
         let p = self.data.pairs.iter().find(may).ok_or(404u16)?;
         let tag = unhex::<32>(m).ok_or(404u16)?;
         r.tag_ok(&p.secret, &tag).then_some(p.secret).ok_or(404)
+    }
+
+    /// A request to keep in step (`instep_run.rs`), as `check_want`: a live pair with that switch on.
+    pub fn check_sync(&self, r: &crate::wants::Request, m: &str) -> Result<[u8; 32], u16> {
+        let may = |p: &&Pair| p.pid == r.pid.as_str() && p.sync && !p.new;
+        let p = self.data.pairs.iter().find(may).ok_or(404u16)?;
+        let tag = unhex::<32>(m).ok_or(404u16)?;
+        r.tag_ok(&p.secret, &tag).then_some(p.secret).ok_or(404)
+    }
+
+    /// The owner's switch for keeping in step with one device, saved first. `who`: a bridge that let this one in
+    /// (`Host::id`) or a pair (`Pair::pid`); what the same claim made the other way round goes with it. The route that
+    /// calls it must take it only from this bridge's own computer.
+    pub fn set_sync<E>(
+        &mut self,
+        who: &str,
+        on: bool,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<FetchSet, E> {
+        let host = self.data.hosts.iter().find(|h| h.id == who);
+        let pid = host.map_or(Some(who), |h| h.pair.as_deref());
+        let pid = pid.map(str::to_string);
+        let its = |p: &&Pair| Some(&p.pid) == pid.as_ref();
+        let pair = self.data.pairs.iter().find(its);
+        if host.is_none() && pair.is_none() {
+            return Ok(FetchSet::Missing);
+        }
+        if on && pair.is_some_and(|p| p.new) {
+            return Ok(FetchSet::New);
+        }
+        let set = |d: &mut Data| {
+            let there: Vec<String> = d.pairs.iter().map(|p| p.pid.clone()).collect();
+            for h in &mut d.hosts {
+                if h.id == who || (h.pair.is_some() && h.pair == pid) {
+                    h.sync = on;
+                    // that pair was taken away: from now on it is this direction alone
+                    if h.pair.as_ref().is_some_and(|p| !there.contains(p)) {
+                        h.pair = None;
+                    }
+                }
+            }
+            for p in &mut d.pairs {
+                if Some(&p.pid) == pid.as_ref() {
+                    p.sync = on;
+                }
+            }
+            Ok(())
+        };
+        crate::share::commit(&mut self.data, set, save)?;
+        Ok(FetchSet::Done)
     }
 
     /// The pairs that may ask this bridge to download now.
@@ -3953,6 +4018,7 @@ mod tests {
             name: "DESK-PC".into(),
             added: 5,
             pair: None,
+            sync: false,
         }
     }
 
@@ -4844,6 +4910,7 @@ mod tests {
             fetch: false,
             fetch_ask: false,
             fetch_room: None,
+            sync: false,
             back: Some(Back {
                 pid: "p7777777".into(),
                 port: 7001,
@@ -4857,6 +4924,7 @@ mod tests {
         d.hosts.push(Host {
             alt: Some(ip("100.101.102.103")),
             pair: Some("p2222222".into()),
+            sync: false,
             ..stored("192.168.1.40")
         });
         d.hosts.push(Host {
@@ -5611,6 +5679,7 @@ mod tests {
                 fetch: false,
                 fetch_ask: false,
                 fetch_room: None,
+                sync: false,
                 back: None,
             });
         }
@@ -6012,6 +6081,43 @@ mod tests {
     }
 
     #[test]
+    fn keeping_in_step_is_off_until_it_is_turned_on_for_that_device() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        n.data.pairs[0].new = false;
+        let saved = |_: &Data| Ok::<_, u8>(());
+        let mut h = crate::want_ask::tests::host_at(6683, [5; 32], "p0000009");
+        h.id = "a1b2c3d4".into();
+        h.bid = BID.into();
+        h.ip = "192.168.1.20".parse().unwrap();
+        h.pair = Some("p3f9c0a6".into());
+        n.data.hosts.push(h);
+        let on = |n: &Nearby| (n.data.hosts[0].sync, n.data.pairs[0].sync);
+        assert_eq!(on(&n), (false, false));
+        assert_eq!(n.set_sync("a1b2c3d4", true, |_| Err(7)), Err(7));
+        assert_eq!(on(&n), (false, false), "not saved, not changed");
+        assert_eq!(n.set_sync("p0000000", true, saved), Ok(FetchSet::Missing));
+        // both directions of one device, whichever is named
+        for who in ["a1b2c3d4", "p3f9c0a6"] {
+            assert_eq!(n.set_sync(who, true, saved), Ok(FetchSet::Done));
+            assert_eq!(on(&n), (true, true));
+            let d = Data::parse_file(&n.data.file_bytes()).unwrap();
+            assert!(d.hosts[0].sync && d.pairs[0].sync);
+            assert_eq!(n.set_sync(who, false, saved), Ok(FetchSet::Done));
+            assert_eq!(on(&n), (false, false));
+        }
+        // a device nobody acknowledged gets nothing, and only `true` in the file is on
+        n.data.pairs[0].new = true;
+        assert_eq!(n.set_sync("a1b2c3d4", true, saved), Ok(FetchSet::New));
+        n.data.pairs[0].sync = true;
+        assert!(!Data::parse_file(&n.data.file_bytes()).unwrap().pairs[0].sync);
+        assert!(parse_sync(&json!({ "sync": true })));
+        for v in [json!({}), json!({ "sync": 1 }), json!({ "sync": "true" })] {
+            assert!(!parse_sync(&v));
+        }
+    }
+
+    #[test]
     fn a_new_play_pair_cannot_be_given_fetch() {
         let mut n = host();
         n.data.pairs = full_data().pairs; // from a play link, not acknowledged
@@ -6105,9 +6211,34 @@ mod tests {
         }
     }
 
-    fn want(pid: &str, body: &[u8]) -> crate::wants::Request {
+    fn asked(door: crate::wants::Door, pid: &str, body: &[u8]) -> crate::wants::Request {
         let q = format!("e={}&c=5&n={}&m=x", "01".repeat(8), "02".repeat(12));
-        crate::wants::Request::parse(pid, Some(&q), body).unwrap().0
+        let r = crate::wants::Request::parse(door, pid, Some(&q), body);
+        r.unwrap().0
+    }
+    fn want(pid: &str, body: &[u8]) -> crate::wants::Request {
+        asked(crate::wants::Door::Want, pid, body)
+    }
+
+    #[test]
+    fn check_sync_needs_its_own_switch_and_its_own_key() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        n.data.pairs[0].new = false;
+        n.data.pairs[0].fetch = true;
+        let r = asked(crate::wants::Door::Sync, "p3f9c0a6", &[0; 40]);
+        let m = hex(&r.tag(&[3; 32]));
+        assert_eq!(n.check_sync(&r, &m), Err(404), "off, though it may ask");
+        n.data.pairs[0].sync = true;
+        assert_eq!(n.check_sync(&r, &m), Ok([3; 32]));
+        let w = want("p3f9c0a6", &[0; 40]);
+        assert_eq!(n.check_sync(&r, &hex(&w.tag(&[3; 32]))), Err(404));
+        assert_eq!(n.check_sync(&r, &hex(&r.tag(&[4; 32]))), Err(404));
+        assert_eq!(n.check_sync(&r, "00"), Err(404));
+        let other = asked(crate::wants::Door::Sync, "p0000000", &[0; 40]);
+        assert_eq!(n.check_sync(&other, &m), Err(404));
+        n.data.pairs[0].new = true;
+        assert_eq!(n.check_sync(&r, &m), Err(404), "not acknowledged");
     }
 
     #[test]
