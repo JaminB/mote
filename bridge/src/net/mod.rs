@@ -16,6 +16,7 @@ mod id;
 mod item;
 mod layer;
 mod link;
+mod notes;
 mod ranges;
 mod registry;
 mod rules;

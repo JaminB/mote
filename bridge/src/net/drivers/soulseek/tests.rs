@@ -132,7 +132,7 @@ async fn it_signs_in_and_says_that_nobody_can_call() {
     assert_eq!(s.hears(28, 1).await, [2, 0, 0, 0]);
     assert_eq!(s.hears(35, 1).await, [0; 8], "nothing is shared");
     assert_eq!(s.hears(100, 1).await, [0]);
-    // a letter: the word that it came, and nothing else becomes of it
+    // a letter: the word that it came
     s.send(message(22, |o| {
         o.num(41).num(1).text("one").text("hello").flag(true);
     }));
@@ -1215,6 +1215,11 @@ async fn all_of_it_goes_through_the_owners_proxy() {
     assert_eq!(c.what.as_deref(), Ok("P"));
     c.wants(43).await;
     run.abort();
+    // and what is asked about him goes the same way, on that link
+    let at = writer(&w, "one").await;
+    let ask = about(&w, &at);
+    c.wants(15).await;
+    ask.abort();
     let heard = p.heard();
     let asked = |is: &dyn Fn(&Heard) -> bool| heard.iter().filter(|h| is(h)).count();
     assert_eq!(
@@ -1287,6 +1292,213 @@ fn links() {
     assert_eq!(d.parts("a\\b/c\\\\d"), ["a", "b/c", "d"]);
 }
 
+// ---- what people write ----
+
+fn letter(id: u32, at: u32, who: &str, words: &[u8]) -> Vec<u8> {
+    message(22, |o| {
+        o.num(id).num(at).text(who).text(words).flag(true);
+    })
+}
+
+/// The numbers of the letters that were said to have come.
+fn got(w: &World) -> Vec<u32> {
+    let all = w.server.told(23);
+    all.iter().map(|b| In(b).num().unwrap()).collect()
+}
+
+/// Handles of those who wrote.
+fn writers(w: &World) -> Vec<String> {
+    let all = w.net.wrote(0)["from"].clone();
+    serde_json::from_value(all).unwrap()
+}
+
+fn texts(w: &World, at: &str) -> Vec<String> {
+    let all = w.net.messages(0, at).unwrap();
+    let all = all["messages"].as_array().unwrap().clone();
+    let text = |m: &Value| m["text"].as_str().unwrap().to_string();
+    all.iter().map(text).collect()
+}
+
+#[tokio::test]
+async fn what_is_written_to_the_owner_is_kept_cut_and_said_to_have_come() {
+    let w = World::on().await;
+    assert_eq!(writers(&w), Vec::<String>::new());
+    let before = w.now()["wrote"].clone();
+    let s = &w.server;
+    // a name that is none, our own, one that breaks off, words of nothing: said to have come, and not kept
+    s.send(letter(1, 5, "", b"hi"));
+    s.send(letter(2, 5, ME, b"hi"));
+    s.send(message(22, |o| {
+        o.num(3).num(5);
+    }));
+    s.send(letter(4, 5, "one", b" \x00\x1b "));
+    until("four", || got(&w) == [1, 2, 3, 4]).await;
+    assert!(writers(&w).is_empty() && w.now()["wrote"] == before);
+    // old letters, and one far longer than any that is kept
+    s.send(letter(
+        5,
+        7,
+        "one",
+        b"please share\r\nsomething too \x93now\x94",
+    ));
+    let long = vec![b'a'; 3 << 20];
+    s.send(letter(6, 8, "one", &long));
+    s.send(letter(
+        7,
+        9,
+        "two",
+        "\u{202e}<b>http://example.org/</b>".as_bytes(),
+    ));
+    until("seven", || got(&w).len() == 7).await;
+    until("both", || writers(&w).len() == 2).await;
+    assert_ne!(w.now()["wrote"], before);
+    let all = writers(&w);
+    let of_one = all.iter().find(|h| texts(&w, h).len() == 2).unwrap();
+    let kept = w.net.messages(0, of_one).unwrap();
+    let kept = &kept["messages"];
+    assert_eq!(
+        kept[0]["text"],
+        "please share\nsomething too \u{201c}now\u{201d}"
+    );
+    assert_eq!(
+        (&kept[0]["at"], &kept[0]["cut"]),
+        (&json!(7), &json!(false))
+    );
+    let n = kept[1]["text"].as_str().unwrap().len();
+    assert!(n == 1_000 && kept[1]["cut"] == true, "{n}");
+    let of_two = all.iter().find(|h| *h != of_one).unwrap();
+    assert_eq!(texts(&w, of_two), ["<b>http://example.org/</b>"]);
+    // nothing of it ended the sign-in
+    assert_eq!(s.logins.lock().unwrap().len(), 1);
+    assert_eq!(w.now()["state"], "ready");
+    // what every page is told has no word and no name of it
+    let told = w.net.json().to_string();
+    assert!(
+        !told.contains("please share") && !told.contains("\"one\""),
+        "{told}"
+    );
+    // one that is hidden: gone, and what comes from him still counts as come
+    w.net.hide(0, of_one).unwrap();
+    assert!(texts(&w, of_one).is_empty());
+    assert_eq!(w.net.wrote(0)["hidden"], json!([of_one]));
+    s.send(letter(8, 10, "one", b"once more"));
+    until("eight", || got(&w).len() == 8).await;
+    assert!(texts(&w, of_one).is_empty() && writers(&w) == [of_two.clone()]);
+    assert!(w.net.messages(0, "np_nothing").is_err());
+    assert!(w.net.hide(0, "np_nothing").is_err());
+    // off: all of it goes
+    w.net.turn(0, false);
+    assert!(writers(&w).is_empty());
+}
+
+#[tokio::test]
+async fn very_many_letters_are_all_said_to_have_come() {
+    let w = World::on().await;
+    for n in 0..1_200 {
+        w.server
+            .send(letter(n, 1, &format!("who{}", n % 400), b"hello"));
+    }
+    until("all", || got(&w).len() == 1_200).await;
+    assert_eq!(got(&w), (0..1_200).collect::<Vec<_>>());
+    until("a hundred people", || writers(&w).len() == 100).await;
+}
+
+/// An answer about somebody, with a picture behind it.
+fn says(words: &[u8], picture: usize) -> Vec<u8> {
+    message(16, |o| {
+        o.text(words).flag(picture > 0);
+        if picture > 0 {
+            o.text(vec![7; picture]);
+        }
+        o.num(3).num(0).flag(true);
+    })
+}
+
+/// The handle of somebody who wrote.
+async fn writer(w: &World, who: &str) -> String {
+    w.server.send(letter(900, 1, who, b"hello"));
+    until("a letter", || !writers(w).is_empty()).await;
+    writers(w).remove(0)
+}
+
+type Asked = JoinHandle<Result<Value, crate::net::layer::No>>;
+
+fn about(w: &World, at: &str) -> Asked {
+    let (net, at) = (w.net.clone(), at.to_string());
+    tokio::spawn(async move { net.about(0, &at).await })
+}
+
+#[tokio::test]
+async fn what_somebody_says_about_himself_is_asked_for_and_the_picture_left() {
+    let w = World::on().await;
+    let at = writer(&w, "one").await;
+    let mut one = w.person("one").await;
+    some().await;
+    assert!(one.nobody_called(), "nothing before the press");
+    let run = about(&w, &at);
+    let mut c = one.called("P").await;
+    c.wants(15).await;
+    // one at a time
+    let other = w.net.about(0, &at).await.unwrap_err();
+    assert_eq!((other.0, other.1), (503, "busy"));
+    c.write(&says(
+        b"My records.\x00\n\n\n\nSee http://example.org/",
+        3 << 20,
+    ))
+    .await;
+    let v = soon("an answer", run).await.unwrap().unwrap();
+    let want = "My records.\n\nSee http://example.org/";
+    assert_eq!(v, json!({ "about": want, "cut": false }));
+    // far longer than any that is shown, on the link that is there
+    let run = about(&w, &at);
+    c.wants(15).await;
+    c.write(&says(&vec![b'a'; 200_000], 0)).await;
+    let v = soon("an answer", run).await.unwrap().unwrap();
+    assert_eq!(v["about"].as_str().unwrap().len(), 4_000);
+    assert_eq!(v["cut"], true);
+    // one that says it is longer than what came has what came
+    let run = about(&w, &at);
+    c.wants(15).await;
+    c.write(&message(16, |o| {
+        o.num(1_000).byte(b'h').byte(b'i');
+    }))
+    .await;
+    let v = soon("an answer", run).await.unwrap().unwrap();
+    assert_eq!(v["about"], "hi");
+    // one that nobody asked for is passed over
+    c.try_write(&says(b"again", 0)).await;
+    c.write(&asks(43, SONG)).await;
+    c.wants(50).await;
+    // past the bound the link ends, and there is no answer
+    let run = about(&w, &at);
+    c.wants(15).await;
+    c.try_write(&says(b"big", 9 << 20)).await;
+    c.is_closed().await;
+    let no = soon("a no", run).await.unwrap().unwrap_err();
+    assert_eq!((no.0, no.1), (502, "unreachable"));
+    assert_eq!(w.now()["state"], "ready");
+}
+
+#[tokio::test]
+async fn nobody_is_asked_about_himself_without_a_way_or_a_handle() {
+    let w = World::on().await;
+    let at = writer(&w, "one").await;
+    let no = w.net.about(0, "np_nothing").await.unwrap_err();
+    assert_eq!((no.0, no.1), (404, "unknown"));
+    // somebody who is not there
+    let no = w.net.about(0, &at).await.unwrap_err();
+    assert_eq!((no.0, no.1), (404, "gone"));
+    let mut one = w.person("one").await;
+    w.gate.stop(true);
+    w.state("stopped").await;
+    let no = w.net.about(0, &at).await.unwrap_err();
+    assert_eq!((no.0, no.1), (409, "stopped"));
+    some().await;
+    assert!(one.nobody_called());
+    // what had come is still there to read
+    assert_eq!(texts(&w, &at), ["hello"]);
+}
+
 /// Everything above in short, in a process of its own whose whole log and output are then looked through.
 #[test]
 fn no_name_path_or_password_is_in_the_log() {
@@ -1322,6 +1534,8 @@ fn no_name_path_or_password_is_in_the_log() {
         "8.8.4.",
         "slsk:",
         "some words",
+        "secret letter",
+        "secret words",
     ] {
         assert!(!all.contains(never), "{never} in {all}");
     }
@@ -1350,6 +1564,14 @@ async fn talks_with_a_log(dir: &std::path::Path) {
     takes(&mut p, &mut c, 0).await;
     c.try_write(&[255; 8]).await;
     c.is_closed().await;
+    w.server.send(letter(1, 1, &p.name, b"a secret letter"));
+    until("a letter", || !writers(&w).is_empty()).await;
+    let at = writers(&w).remove(0);
+    let ask = about(&w, &at);
+    let mut c = p.called("P").await;
+    c.wants(15).await;
+    c.write(&says(b"my secret words", 10)).await;
+    assert!(ask.await.unwrap().is_ok());
     assert!(w
         .driver
         .read_link("one-secret-person/Some%20Album/")

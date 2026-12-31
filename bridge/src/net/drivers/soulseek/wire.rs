@@ -131,6 +131,18 @@ pub async fn read(
     most: impl Fn(u32) -> usize,
     beat: impl Fn(),
 ) -> Result<Option<(u32, Option<Vec<u8>>)>, NetErr> {
+    read_part(r, wide, most, |_| None, beat).await
+}
+
+/// The same, where of some messages only the beginning is wanted: `keep` says how much. The rest is passed over unread, and such
+/// a message is wanted also where `most` says 0, which sets no other bound than `LONGEST` then.
+pub async fn read_part(
+    r: &mut (impl AsyncRead + Unpin),
+    wide: bool,
+    most: impl Fn(u32) -> usize,
+    keep: impl Fn(u32) -> Option<usize>,
+    beat: impl Fn(),
+) -> Result<Option<(u32, Option<Vec<u8>>)>, NetErr> {
     let mut len = [0; 4];
     if r.read(&mut len[..1]).await? == 0 {
         return Ok(None);
@@ -143,7 +155,7 @@ pub async fn read(
     let mut code = [0; 4];
     r.read_exact(&mut code[..head]).await?;
     let (code, len) = (u32::from_le_bytes(code), len - head);
-    let most = most(code);
+    let (most, keep) = (most(code), keep(code));
     if most > 0 && len > most {
         return Err(NetErr::Protocol);
     }
@@ -154,13 +166,23 @@ pub async fn read(
         if n == 0 {
             return Err(NetErr::Protocol);
         }
-        if most > 0 {
-            b.extend_from_slice(&buf[..n]);
+        let room = keep.map_or(n, |k| k.saturating_sub(b.len()).min(n));
+        if most > 0 || keep.is_some() {
+            b.extend_from_slice(&buf[..room]);
             beat();
         }
         left -= n;
     }
-    Ok(Some((code, (most > 0).then_some(b))))
+    Ok(Some((code, (most > 0 || keep.is_some()).then_some(b))))
+}
+
+/// A text of which only the beginning may be here: what there is of it.
+pub fn start_of(i: &mut In<'_>) -> Option<Vec<u8>> {
+    let n = usize::try_from(i.num()?).ok()?;
+    let n = n.min(i.0.len());
+    let (a, b) = i.0.split_at(n);
+    i.0 = b;
+    Some(a.to_vec())
 }
 
 /// What stands for the bytes 0x80 to 0x9f in Windows-1252, which programs from before UTF-8 wrote; the empty places are themselves.

@@ -260,3 +260,17 @@ describe('which networks appear', () => {
   })
 })
 
+
+describe('what a source wrote', () => {
+  it('is a fact a bridge may leave out, and a number of its state', () => {
+    for (const k of ['profile', 'messages']) {
+      expect(factsOf({ ...EXAMPLE, [k]: true })[k]).toBe(true)
+      expect(factsOf({ ...EXAMPLE, [k]: false })).not.toHaveProperty(k)
+      expect(factsOf({ ...EXAMPLE, [k]: false })).not.toHaveProperty('more')
+      expect(factsOf({ ...EXAMPLE, [k]: 'yes' })).toBe(null)
+    }
+    const wrote = v => statesOf({ networks: [{ id: 'example', on: true, state: 'ready', wrote: v }] })[0].wrote
+    expect(wrote(4)).toBe(4)
+    for (const v of [0, -1, 1.5, '4', undefined]) expect(wrote(v)).toBeUndefined()
+  })
+})

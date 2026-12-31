@@ -1,7 +1,7 @@
 // One sign-in: the link to the server, what it tells, and all that lives no longer than it.
 
 use super::people::{Ask, Person};
-use super::wire::{message, read, In};
+use super::wire::{message, read, read_part, start_of, text, In};
 use super::{Soulseek, FACTS};
 use crate::egress::Dest;
 use crate::net::driver::*;
@@ -27,6 +27,8 @@ const NO_PORT: u32 = 0;
 const PING: Duration = Duration::from_secs(300);
 /// So many sign-ins in a row that end without an answer can be no room. After that the server has something against this program.
 const CLOSES: u32 = 3;
+/// Of a message somebody wrote, what is kept: more than the layer takes of it.
+const LETTER: usize = 16 * 1024;
 const ADDRESS: Duration = Duration::from_secs(15);
 const ADDRESS_KEPT: Duration = Duration::from_secs(600);
 /// Questions for an address at once, addresses that are remembered, and phrases.
@@ -92,6 +94,8 @@ pub struct State {
     known: HashMap<String, (SocketAddr, Instant)>,
     pub people: HashMap<String, Arc<Person>>,
     pub lists: HashMap<String, Ask>,
+    /// Whose words about himself are waited for.
+    pub abouts: HashMap<String, oneshot::Sender<Vec<u8>>>,
     pub wants: HashMap<Key, (u32, mpsc::Sender<Word>)>,
     /// Transfers we said yes to, by who sends and their number.
     pub comes: HashMap<(String, u32), Vec<u8>>,
@@ -115,6 +119,8 @@ pub struct Session {
     pub me: String,
     pub shelf: Option<Shelf>,
     out: mpsc::Sender<Vec<u8>>,
+    /// To the layer: what somebody wrote.
+    up: Up,
     run: mpsc::UnboundedSender<Job>,
     quick: Arc<Semaphore>,
     gives: Arc<Semaphore>,
@@ -159,7 +165,7 @@ pub fn refused(why: &[u8]) -> NetErr {
 /// How long a message of the server may be. 0: it is not for us.
 fn most(code: u32) -> usize {
     match code {
-        1 | 22 | 160 => 64 * 1024,
+        1 | 160 => 64 * 1024,
         3 | 18 | 26 | 93 | 102 => 4 * 1024,
         41 | 104 | 130 => 64,
         69 => 4 << 20,
@@ -223,6 +229,7 @@ impl Soulseek {
             me: a.user().into(),
             shelf: self.shelf.lock().unwrap().clone(),
             out,
+            up,
             run,
             quick: Arc::new(Semaphore::new(QUICK)),
             gives: Arc::new(Semaphore::new(GIVES)),
@@ -246,8 +253,8 @@ impl Soulseek {
         s.send(message(28, |o| {
             o.num(2);
         }));
-        up.say(Said::Me(s.me.clone()));
-        up.say(Said::Ready);
+        s.up.say(Said::Me(s.me.clone()));
+        s.up.say(Said::Ready);
         let (hears, writes) = tokio::io::split(link);
         tokio::select! {
             r = s.hear(hears) => r,
@@ -370,9 +377,14 @@ impl Session {
     }
 
     async fn hear(self: &Arc<Self>, mut r: impl AsyncRead + Unpin) -> Result<(), NetErr> {
-        while let Some((code, b)) = read(&mut r, true, most, || {}).await? {
+        // a message for the owner, however long: one that was not taken would come again each time
+        let keep = |code| (code == 22).then_some(LETTER);
+        while let Some((code, b)) = read_part(&mut r, true, most, keep, || {}).await? {
             if let Some(b) = b {
-                self.told(code, &b).ok_or(NetErr::Protocol)??;
+                match code {
+                    22 => self.written(&b).await.ok_or(NetErr::Protocol)?,
+                    _ => self.told(code, &b).ok_or(NetErr::Protocol)??,
+                }
             }
         }
         Err(NetErr::Protocol)
@@ -396,13 +408,6 @@ impl Session {
                     self.goes_first(&who, first);
                     self.called(who, &what, at, token);
                 }
-            }
-            // a message for the owner. It is not shown yet; without the word that it came it would come again each time
-            22 => {
-                let id = i.num()?;
-                self.send(message(23, |o| {
-                    o.num(id);
-                }));
             }
             26 => self.searched(&mut i)?,
             41 => return Some(Err(NetErr::Elsewhere)),
@@ -448,6 +453,29 @@ impl Session {
             _ => {}
         }
         Some(Ok(()))
+    }
+
+    /// Somebody wrote to the owner: the word that it came goes first, whatever the rest is worth. It waits for its turn on the
+    /// way out, so that none of many is lost.
+    async fn written(&self, b: &[u8]) -> Option<()> {
+        let mut i = In(b);
+        let id = i.num()?;
+        let got = message(23, |o| {
+            o.num(id);
+        });
+        let _ = self.out.send(got).await;
+        let letter = || {
+            let (at, who) = (i.num()?, i.name()?);
+            Some((at, who, start_of(&mut i)?))
+        };
+        if let Some((at, who, words)) = { letter }().filter(|l| is_name(&l.1)) {
+            self.up.say(Said::Wrote {
+                source: who,
+                text: text(&words).0,
+                at: Some(at.into()),
+            });
+        }
+        Some(())
     }
 
     fn goes_first(&self, who: &str, yes: bool) {

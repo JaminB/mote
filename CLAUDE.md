@@ -567,6 +567,7 @@ js/netpicture.js  the picture of that search: who answered, around this Mote, fe
 js/netpicture-view.js  the band's elements, pointing by pointer, keyboard and remote; app.js draws frames only while something moves (tested)
 js/netwait.js   a network's song whose bytes are not here: in line, asked, refused, gone, stopped, in words; the player never takes that
                 for a format it cannot play; which song goes on while one in turn waits (`holdOver`) (tested)
+js/netperson.js what a person on a network wrote, about themselves (asked at the press) and to the owner: reading only, hiding, and the words; netperson-view.js draws it as plain text (both tested)
 js/netsearch-view.js  draws it: the "from networks" section of the search and the page of an album or song, names as text (tested)
 js/plugin-networks.js  `mote.networks` for plugins, the page's side: budgets, searches, folders, the sheet's model, downloads and their events,
                 net rows; over given functions, so tested with `test/network-bridge.js`, a scripted stand-in of the bridge's layer (tested)
@@ -752,7 +753,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 VPN hold, asked through it and never of the system; tested)
                 net/ networks beside BitTorrent (#293), the feature `networks`: layer.rs does the work for all of them (sign-in, searches,
                 lists, items, the one place that fetches their files, waiting reads), first.rs the login the bridge makes at the first press, api.rs the routes and where the rest of the bridge asks
-                it, driver.rs the trait and all that a driver gets, facts.rs what a network is and which endings may be fetched, rules.rs the limits on what strangers send,
+                it, notes.rs (what a source wrote: cut, cleaned, in memory only, with its limits), driver.rs the trait and all that a driver gets, facts.rs what a network is and which endings may be fetched, rules.rs the limits on what strangers send,
                 again.rs (is a row another copy of a song? pure, a table of cases), copies.rs (the layer: binding a file to another copy, finding one, what is looked for each hour),
                 link.rs (a network's own link: which schemes, its limits, what it leads to; the driver reads and writes it), handles.rs, id.rs, item.rs (`<cache>/<id>/item.json`), ranges.rs, account.rs (whose login a sign-in uses, names made from words.txt and their
                 limits; given_names.txt is for its test), settings.rs (`<data>/net-<id>.json`), share.rs (what of
@@ -761,8 +762,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 knows of a torrent's files), registry.rs (one line each); drivers/ one
                 directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
                 the first real network's driver (Soulseek), behind a feature of its own that is on in every released build (`default` in bridge/Cargo.toml; `drivers` in android/bridge-jni/Cargo.toml): mod.rs (its facts, its links), wire.rs (how messages are written, bounded reading,
-                unpacking with a limit, names in old letters), md5.rs, session.rs (the sign-in and all the server tells), people.rs (links to people, each dialled from here, and how much one of them may have done at once), fetch.rs (files
-                and lists of others), give.rs (answers, lists and files for others, from the `Shelf`), tree.rs (the tree that passes searches down); standin_tests.rs is its server and its
+                unpacking with a limit, names in old letters), md5.rs, session.rs (the sign-in and all the server tells), people.rs (links to people, each dialled from here, and how much one of them may have done at once), fetch.rs (files,
+                lists and the words about themselves of others), give.rs (answers, lists and files for others, from the `Shelf`), tree.rs (the tree that passes searches down); standin_tests.rs is its server and its
                 people on 127.0.0.1. Its tests never dial another address
                 testnet.rs the scripted servers behind `example` and `shelf`, in tests and with the feature `test-drivers` only; testnet_bridge.rs a whole bridge
                 around a driver, asked over its routes (tests off Windows)
@@ -1070,6 +1071,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   He has since used it in the Android app on a phone (a search), opened a copied link and turned it off.
   Not seen there: somebody fetching from us. Whoever cannot be called is out of reach, both to fetch from and to give to. Not known: how the server refuses a sixth
   program of one address (taken for "no room"). A list of what is shared is packed anew for each who asks.
+  What a person wrote (#429): run against the stand-ins only, on the page in headless Chrome with a stand-in bridge; never with a real person's profile or message.
 * **Networks through a VPN or a proxy** (`egress/stream.rs`, `net/layer.rs`): run in tests only, with a stand-in network, the fake proxy and the loopback adapter. A proxy that a plugin found carries none until the owner decides otherwise (`policy`).
   Nobody can connect in. Whoever runs the owner's proxy reads what a network does not encrypt, a login too, and a typed name can lead to a home address from there.
 * **The search for free proxies** (`egress/finder.rs`): run in tests against fake proxies on 127.0.0.1, and by hand once (2026-12-29, Windows): the plugin listed more than ten, and a film loaded through one of them, too slowly to play.

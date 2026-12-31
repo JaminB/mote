@@ -20,7 +20,7 @@ const count = v => Number.isSafeInteger(v) && v >= 0
 const orNull = ok => v => v === null || ok(v)
 const shaped = shape => Object.assign(v => isObj(v) && Object.entries(shape).every(([k, ok]) => ok(v[k])), { shape })
 // a fact a bridge may leave out: left out it reads as no. makesName: the bridge makes the name itself at the first search
-const MAY = { makesName: bool, link: v => v === null || (isObj(v) && typeof v.scheme === 'string' && /^[a-z][a-z0-9+.-]{1,31}$/.test(v.scheme) && ['where', 'what'].includes(v.says)) }
+const MAY = { makesName: bool, profile: bool, messages: bool, link: v => v === null || (isObj(v) && typeof v.scheme === 'string' && /^[a-z][a-z0-9+.-]{1,31}$/.test(v.scheme) && ['where', 'what'].includes(v.says)) }
 // a key this page has no words for, also one level down
 const hasMore = (v, shape) => Object.keys(v).some(k => !Object.hasOwn(shape, k) && !(shape === FACTS && Object.hasOwn(MAY, k)) || (Object.hasOwn(shape, k) && isObj(v[k]) && shape[k].shape && hasMore(v[k], shape[k].shape)))
 function httpsAddress (v) {
@@ -69,7 +69,7 @@ export function factsOf (v) {
   if (!isObj(v) || !Object.entries(FACTS).every(([k, ok]) => ok(v[k]))) return null
   if (Object.entries(MAY).some(([k, ok]) => v[k] !== undefined && !ok(v[k]))) return null
   if (v.shares.some(k => !v.kinds.includes(k)) || v.can.includes('share') !== v.shares.length > 0) return null
-  return { ...Object.fromEntries(Object.keys(FACTS).map(k => [k, v[k]])), name: v.name.trim(), ...(v.makesName && { makesName: true }), ...(v.link !== undefined && { link: v.link && { scheme: v.link.scheme, says: v.link.says } }), ...(hasMore(v, FACTS) && { more: true }) }
+  return { ...Object.fromEntries(Object.keys(FACTS).map(k => [k, v[k]])), name: v.name.trim(), ...(v.makesName && { makesName: true }), ...(v.profile && { profile: true }), ...(v.messages && { messages: true }), ...(v.link !== undefined && { link: v.link && { scheme: v.link.scheme, says: v.link.says } }), ...(hasMore(v, FACTS) && { more: true }) }
 }
 // The first released bridge that speaks a network. To an older one the page says this and shows nothing else of networks.
 export const NETS_SINCE = '0.11.1'
@@ -87,7 +87,7 @@ const STATES = ['off', 'signed-out', 'connecting', 'ready', 'refused', 'stopped'
 export function statesOf (answer) {
   if (!Array.isArray(answer?.networks)) return null
   return answer.networks.filter(n => isObj(n) && typeof n.id === 'string' && NET_ID.test(n.id) && bool(n.on))
-    .map(n => ({ id: n.id, on: n.on, state: STATES.includes(n.state) ? n.state : 'unavailable', account: isObj(n.account), shares: n.on && n.share?.on === true, search: n.search === true, ...(typeof n.why === 'string' && /^[a-z-]{1,32}$/.test(n.why) && { why: n.why }) }))
+    .map(n => ({ id: n.id, on: n.on, state: STATES.includes(n.state) ? n.state : 'unavailable', account: isObj(n.account), shares: n.on && n.share?.on === true, search: n.search === true, ...(count(n.wrote) && n.wrote > 0 && { wrote: n.wrote }), ...(typeof n.why === 'string' && /^[a-z-]{1,32}$/.test(n.why) && { why: n.why }) }))
 }
 
 /* ---- the sentences ---- */

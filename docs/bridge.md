@@ -146,6 +146,7 @@ While a plugin that names a network is on, Mote's search asks that network by it
 - While torrents are stopped, or before you have chosen how they connect, nothing is asked, and nothing is sent later by itself. Press Enter once that is done.
 - **search again** asks once more, and **stop** ends the search. When the bridge has had too many searches in a minute, the page waits and asks your last words once.
 - Press a person's name in a result to see the list of what they share, in a card like the one for a link. That works on the computer Mote runs on. They can see that you looked, where the network tells them.
+- A small speech bubble beside a person's name opens what they wrote about themselves and their collection, and what they sent you, for example asking you to share something too. It has a dot, in another colour, when they sent you something. Only messages from people you see in a search are shown. You can read, not answer. **hide this person** drops what they sent until the bridge restarts. The bubble is there on the computer Mote runs on, for networks that have such texts.
 - Once you are connected, the row under **networks** says which address the network sees: yours, your VPN's or your proxy's.
 
 Above the results, a picture shows who answered. The square is this Mote, each dot a person. Inside the ring are those who can start now, outside it those with a line, further out the longer it is. A brighter dot has more of what you searched for, and three dots together are a whole album. More than 100 people are shown as a soft band with a number.

@@ -2,7 +2,7 @@
 
 use super::fetch::reason;
 use super::session::{Session, Word};
-use super::wire::{answer, message, read, short, unpack, In};
+use super::wire::{answer, message, read_part, short, unpack, In};
 use crate::net::driver::*;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -34,6 +34,11 @@ const FOUND: usize = 4 << 20;
 const FOLDER_PACKED: usize = 2 << 20;
 /// Somebody's whole list. On a phone there is less room.
 const LIST_PACKED: usize = if cfg!(target_os = "android") { 8 } else { 16 } << 20;
+
+/// What somebody says about himself: the whole answer, which may bring a picture, and how much of its beginning is kept. The
+/// picture is passed over unread.
+const ABOUT: usize = 8 << 20;
+const ABOUT_KEPT: usize = 4 + 64 * 1024;
 
 /// A list that somebody was asked for: all of it, or the folder asked for under a number.
 pub struct Ask {
@@ -279,8 +284,9 @@ impl Session {
             let st = self.st();
             let of = |k: &String| *k == who;
             let comes = st.comes.keys().any(|k| of(&k.0));
+            let asked = st.lists.contains_key(&who) || st.abouts.contains_key(&who);
             // whom the owner wants something of, and not only somebody who may have found something
-            let waits = st.wants.keys().any(|k| of(&k.0)) || st.lists.contains_key(&who);
+            let waits = st.wants.keys().any(|k| of(&k.0)) || asked;
             let ours = waits || !st.searches.is_empty();
             match what {
                 "F" if comes => (true, true, true),
@@ -343,7 +349,8 @@ impl Session {
     async fn talk(self: Arc<Self>, p: Arc<Person>, mut r: ReadHalf<Link>) {
         let hear = async {
             let most = |code| self.most(&p, code);
-            while let Some((code, b)) = read(&mut r, true, most, || p.beat()).await? {
+            let keep = |code| (code == 16 && most(code) > 0).then_some(ABOUT_KEPT);
+            while let Some((code, b)) = read_part(&mut r, true, most, keep, || p.beat()).await? {
                 if let Some(b) = b {
                     p.beat();
                     // many wishes at once are no fault: the next is read when an answer before it is out
@@ -365,6 +372,7 @@ impl Session {
         if st.people.get(&p.name).is_some_and(|x| Arc::ptr_eq(x, &p)) {
             st.people.remove(&p.name);
             st.lists.remove(&p.name);
+            st.abouts.remove(&p.name);
         }
     }
 
@@ -379,6 +387,7 @@ impl Session {
         match code {
             4 => 64,
             5 if asked(false) => LIST_PACKED,
+            16 if self.st().abouts.contains_key(&p.name) => ABOUT,
             37 if asked(true) => FOLDER_PACKED,
             9 if !self.st().searches.is_empty() => FOUND_PACKED,
             36 | 40 | 41 | 43 | 44 | 46 | 50 | 51 => 8 * 1024,
@@ -399,6 +408,12 @@ impl Session {
                 let ask = self.st().lists.remove(&p.name);
                 if let Some(a) = ask {
                     let _ = a.says.send(b);
+                }
+            }
+            16 => {
+                let ask = self.st().abouts.remove(&p.name);
+                if let Some(a) = ask {
+                    let _ = a.send(b);
                 }
             }
             9 => {

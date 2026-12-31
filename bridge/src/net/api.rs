@@ -81,6 +81,13 @@ fn work(to: Router<Arc<App>>) -> Router<Arc<App>> {
         .route("/{token}/net/{id}/account/name", post(account_name))
         .route("/{token}/net/{id}/account/show", post(show_password))
         .route("/{token}/net/{id}/signin", post(sign_in))
+        .route("/{token}/net/{id}/wrote", get(wrote))
+        .route(
+            "/{token}/net/{id}/wrote/read",
+            post(messages).layer(small()),
+        )
+        .route("/{token}/net/{id}/wrote/hide", post(hide).layer(small()))
+        .route("/{token}/net/{id}/about", post(about).layer(small()))
         .route(
             "/{token}/net/search/{sid}",
             get(results).delete(delete_search),
@@ -425,6 +432,61 @@ async fn sign_in(State(app): S, Own(own): Own, Path((_t, id)): Path<(String, Str
         Ok(()) => connecting(),
         Err(no) => no.into_response(),
     }
+}
+
+// ---- what a source wrote: the owner's own screen alone ----
+
+/// `{ "at" }`: the handle of a source, as a row of the owner's own screen has it. -> the network and it
+fn whose(app: &App, own: bool, id: &str, b: &[u8]) -> Result<(usize, String), No> {
+    let n = owners(app, own, id)?;
+    let o = body(b, &["at"])?;
+    Ok((n, text(&o, "at")?.into()))
+}
+
+/// Strangers' words are not for a browser to keep.
+fn unkept(r: Result<Value, No>) -> Response {
+    match r {
+        Ok(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(),
+        Err(no) => no.into_response(),
+    }
+}
+
+async fn wrote(State(app): S, Own(own): Own, Path((_t, id)): Path<(String, String)>) -> Response {
+    unkept(owners(&app, own, &id).map(|n| app.net.wrote(n)))
+}
+
+async fn messages(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
+    unkept(whose(&app, own, &id, &b).and_then(|(n, at)| app.net.messages(n, &at)))
+}
+
+async fn hide(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
+    match whose(&app, own, &id, &b).and_then(|(n, at)| app.net.hide(n, &at)) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(no) => no.into_response(),
+    }
+}
+
+async fn about(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    b: Bytes,
+) -> Response {
+    let (n, at) = match whose(&app, own, &id, &b) {
+        Ok(v) => v,
+        Err(no) => return no.into_response(),
+    };
+    unkept(app.net.about(n, &at).await)
 }
 
 // ---- search and browse ----

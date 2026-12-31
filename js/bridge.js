@@ -683,6 +683,11 @@ export const networks = {
   // for: the key of the plugin whose handles they are (js/plugin-networks.js); left out for the owner's own screens
   search: (id, body) => pcall(`/net/${id}/search`, jbody('POST', body)),
   uploads: id => pcall(`/net/${id}/uploads`),
+  // what a source wrote: the owner's own screen alone; at: the source's handle in a row
+  wrote: id => pcall(`/net/${id}/wrote`),
+  messages: (id, at) => pcall(`/net/${id}/wrote/read`, jbody('POST', { at })),
+  hideSource: (id, at) => pcall(`/net/${id}/wrote/hide`, jbody('POST', { at })),
+  about: (id, at) => pcall(`/net/${id}/about`, jbody('POST', { at })),
   results: (sid, { after, limit, wait }) => pcall(`/net/search/${sid}?after=${after}&limit=${limit}&wait=${wait}`),
   close: sid => pcall(`/net/search/${sid}`, { method: 'DELETE' }),
   browse: body => pcall('/net/browse', jbody('POST', body)),

@@ -118,3 +118,35 @@ describe('the band over the results', () => {
     expect(box(views.section(model())).all().some(e => e.attrs.role === 'status')).toBe(true)
   })
 })
+
+describe('the icon beside a person', () => {
+  const seen = []
+  const views = netViews(h, { href: () => '#', person: p => seen.push(['list', p.name]), read: w => seen.push(['read', w.name]), readIcon: sent => new El(sent ? 'b' : 'i') })
+  const who = (over = {}) => card(1, { lead: 'FLAC', name: 'one-person', tail: '', person: { name: 'one-person' }, read: { name: 'one-person', wrote: false }, ...over })
+  const icon = el => el.all().find(e => e.attrs['data-k'] === 'n1:read:11')
+  it('stands after the name, says whose words it opens, and another one when they wrote', () => {
+    const el = box(views.section(model({ songs: [who()] })))
+    expect(icon(el).attrs['aria-label']).toBe('what one-person wrote')
+    expect(icon(el).attrs.class).toBe('nread')
+    expect(el.querySelector('.nline').textContent).toBe('FLAC · from one-person · 1 other copy')
+    icon(el).listeners.click({ detail: 1 })
+    expect(seen).toEqual([['read', 'one-person']])
+    const sent = icon(box(views.section(model({ songs: [who({ read: { name: 'one-person', wrote: true } })] }))))
+    expect(sent.attrs['aria-label']).toBe('one-person sent you a message')
+    expect(sent.attrs.class).toBe('nread sent')
+    expect(sent.all().map(e => e.tagName)).toEqual(['B'])
+  })
+  it('stands beside a name that cannot be pressed too, and nowhere without something to read', () => {
+    const el = box(views.section(model({ songs: [who({ person: null })] })))
+    expect(el.querySelector('.nline').textContent).toBe('FLAC · from one-person · 1 other copy')
+    expect(icon(el)).toBeTruthy()
+    expect(el.all().filter(e => e.attrs.class === 'link nperson')).toHaveLength(0)
+    expect(icon(box(views.section(model({ songs: [who({ read: null })] }))))).toBeUndefined()
+  })
+  it('is on the page of copies too, and keeps the focus’s place', () => {
+    const p = { id: 1, title: 't', artist: 'a', sub: '', picked: '', facts: '', songs: [], copy: {}, copyId: 2, more: 0, copies: [{ key: 'k', id: 5, who: 'one-person', name: 'one-person', tail: '', line: 'x', picked: true, read: { name: 'one-person', wrote: false } }] }
+    expect(box(views.page(p)).all().some(e => e.attrs['data-k'] === 'nread:5')).toBe(true)
+    expect(refocus(['n1'], 'n1:read:11')).toBe('n1')
+    expect(refocus(['nback'], 'nread:5')).toBe('nback')
+  })
+})

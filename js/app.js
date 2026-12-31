@@ -49,6 +49,8 @@ import { createNetCard, noLinkWords, LINK_TEXT as NL_TEXT } from './netlink.js'
 import { netCardView, wayLine } from './netlink-view.js'
 import { createNetSearch, FIND_TEXT } from './netsearch.js'
 import { netViews, refocus } from './netsearch-view.js'
+import { createNetPerson } from './netperson.js'
+import { netPersonView } from './netperson-view.js'
 import { newNet, geometry, resize as resizeNet, begin as beginNet, answer as answerNet, fetched as fetchedNet, outRead, setState as setNet, moving as netMoving, draw as drawNet, fetchesOf, checkUploads, uploadsDue, loaderWords, FRAME_MS as NET_FRAME_MS } from './netpicture.js'
 import { netBand, fillAround } from './netpicture-view.js'
 import { netWait, holdOver, PROBE_MS } from './netwait.js'
@@ -9673,11 +9675,46 @@ const FINDS = netViews(h, {
   get about () { return docsHref('bridge', 'on-without-a-sign-in') },
   off: id => netDo(id, 'off', () => engine.networks.off(id)),
   person: who => NETCARD.person(who),
+  read: who => openPerson(who),
+  readIcon: sent => personGlyph(sent),
   back: () => history.back(),
   glyph: () => wayGlyph(),
   hold: ev => gateAct('vpn', ev),
   get settings () { return href.mote() }
 })
+/* ---- what a person wrote (netperson.js decides, netperson-view.js draws) ---- */
+const PERSON = createNetPerson({
+  bridge: { messages: (id, at) => engine.networks.messages(id, at), about: (id, at) => engine.networks.about(id, at), hide: (id, at) => engine.networks.hideSource(id, at) },
+  when: at => new Date(at * 1000).toLocaleDateString(),
+  changed: () => drawPerson(),
+  hid: () => FIND.reread()
+})
+/** A speech bubble, with a dot in it when something was sent to the owner. */
+const personGlyph = sent => svgNode('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' }, [
+  svgNode('path', { d: 'M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z' }),
+  ...(sent ? [svgNode('circle', { cx: '8', cy: '7', r: '2', class: 'fill' })] : [])
+])
+const personDraw = netPersonView(h, { again: () => PERSON.again(), hide: () => PERSON.hide(), close: () => PERSON_SHEET.shut?.() })
+const PERSON_SHEET = { shut: null, root: null }
+function openPerson (who) {
+  const root = h('div', { class: 'netsheet netperson' })
+  PERSON.close()
+  PERSON_SHEET.root = null
+  PERSON.open(who)
+  PERSON_SHEET.root = root
+  drawPerson()
+  const shut = PERSON_SHEET.shut = modal(root)
+  // closed by the owner, or another dialog took its place
+  root.closest('.dlg').addEventListener('closed', () => { if (PERSON_SHEET.shut !== shut) return; PERSON_SHEET.shut = PERSON_SHEET.root = null; PERSON.close() }, { once: true })
+}
+function drawPerson () {
+  const { root } = PERSON_SHEET
+  const m = PERSON.model()
+  if (!root || !m) return
+  const at = root.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  root.replaceChildren(...personDraw(m))
+  if (at) (root.querySelector(`[data-k="${CSS.escape(at)}"]`) || root.querySelector('[data-k="npe-close"]'))?.focus()
+}
 /* ---- the picture of that search (netpicture.js): the band over its results, and the small round one while a song loads ---- */
 const CALM_STILL = () => calm() // a still picture, drawn when data changes
 // the colours of the stylesheet, or the system's own where those are forced
