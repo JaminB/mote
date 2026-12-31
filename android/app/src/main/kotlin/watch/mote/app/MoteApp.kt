@@ -27,7 +27,7 @@ open class MoteApp : Application() {
   val extras by lazy(::makeExtras)
 
   /** Only the emulator tests replace this, in their own APK. */
-  protected open fun makeExtras(): Extras? = channelExtras(this)
+  protected open fun makeExtras(): Extras? = updaterExtras(this)
 
   private val keeper by lazy { BridgeKeeper(::library, ::config) }
 

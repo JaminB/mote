@@ -66,13 +66,13 @@ describe('a network\'s own link', () => {
     expect(await handedText(FILE, true)).toEqual({ net: FILE, target: hash })
     expect(addressLink(hash)).toBeNull()
   })
-  it('is nothing while networks are not offered: all is as before', async () => {
+  it('is nothing to a page that does not offer networks', async () => {
     for (const t of [FILE, FOLDER]) {
-      expect(sharedHash(t)).toBeNull(); expect(linkIn(t)).toBeNull(); expect(await handedText(t)).toBeNull()
-      expect(launchHash('?text=' + encodeURIComponent(t)).hash).toBeNull()
-      expect(parseRoute('#open=' + encodeURIComponent(t)).view).toBe('home')
+      expect(sharedHash(t, false)).toBeNull(); expect(linkIn(t, false)).toBeNull(); expect(await handedText(t, false)).toBeNull()
+      expect(launchHash('?text=' + encodeURIComponent(t), false).hash).toBeNull()
+      expect(parseRoute('#open=' + encodeURIComponent(t), false).view).toBe('home')
     }
-    expect(parseRoute(netHash(FILE)).view).toBe('home'); expect(linkIn('https://mote.example/' + netHash(FILE))).toBeNull()
+    expect(parseRoute(netHash(FILE), false).view).toBe('home'); expect(linkIn('https://mote.example/' + netHash(FILE), false)).toBeNull()
   })
 })
 
@@ -160,7 +160,7 @@ describe('the card', () => {
     await late.c.open(FILE); fail = false; await late.c.again(); expect(acts(late.c)).toEqual(['cancel', 'open'])
     await late.c.again(); expect(late.asked()).toHaveLength(1)
     late.c.close(); expect(late.c.again()).toBeNull()
-    for (const [over, words] of [[{ info: async () => ({}) }, T.oldBridge], [{ info: async () => null }, T.oldBridge], [{ info: async () => ({ networks: [] }) }, T.cannot], [{ facts: async () => ({}) }, T.silent]]) {
+    for (const [over, words] of [[{ info: async () => ({}) }, T.oldBridge], [{ info: async () => null }, T.oldBridge], [{ info: async () => ({ version: '0.11.1', networks: [] }) }, T.cannot], [{ facts: async () => ({}) }, T.silent]]) {
       const x = card({ over }); await x.c.open(FILE); expect(x.c.model().problem).toBe(words); expect(x.asked()).toEqual([])
     }
     const down = card({ over: { info: async () => { throw new Error('') } } }); await down.c.open(FILE)

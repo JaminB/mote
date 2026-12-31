@@ -247,7 +247,12 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    A file that was left out stays out with every copy it comes from, and the place it comes from now is left out with it (`Left::entries`, `leave_along`), or it is not bound to that copy; to share it again takes back both. A song that the bridge looked for and found
    comes left out while any single song or album is on that list (`leave_new`), until the owner shares it.
    A magnet for others says `x.mote=all`, or `x.mote=part` when a tracker is held back or nobody can tell, and never which. Of a plugin's link the page says `part` when it names a tracker off the list, and else nothing: never `all` (`pluginTold` in `js/plugin-page.js`).
-   To others on a network go only the names and sizes of this list and the bytes of a file on it, through the driver's `Shelf` (`net/send.rs`): never a path, an id, an open file or another network's name. A list gives no leave: `Sharing::open` asks `shareable` anew each time a file is opened, and `recheck` of all that waits or goes out. Whatever takes a file away from others (leaving out, no music any more, a tracker that becomes known, deleting, moving, another copy, the switch, the sign-out) cuts what goes out before it is answered (`recheck` / `shut` / `end`), and a closed gate cuts it at once. A name on no list and a file that is not shared get one and the same answer, also when the line is full: the file is looked at first. A driver makes its link first and asks for names again right before it writes them (`Names::now`). Once an artist is hidden, no older name is understood (`forget_names`). Who fetched something is in no file, no log line and no answer; the page sees numbers. (`share.json` holds only what the bridge made itself: on/off,
+   To others on a network go only the names and sizes of this list and the bytes of a file on it, through the driver's `Shelf` (`net/send.rs`): never a path, an id, an open file or another network's name. A list gives no leave: `Sharing::open` asks `shareable` anew each time a file is opened, and `recheck` of all that waits or goes out. Whatever takes a file away from others (leaving out, no music any more, a tracker that becomes known, deleting, moving, another copy, the switch, the sign-out) cuts what goes out before it is answered (`recheck` / `shut` / `end`), and a closed gate cuts it at once. A name on no list and a file that is not shared get one and the same answer, also when the line is full: the file is looked at first. A driver makes its link first and asks for names again right before it writes them (`Names::now`). Once an artist is hidden, no older name is understood (`forget_names`). Who fetched something is in no file, no log line and no answer; the page sees numbers.
+   Only the owner runs a driver, or its tests, against the real network: tests dial 127.0.0.1 alone, and no agent and no CI job makes a name or signs in there.
+   A driver keeps its server's rules: it leaves out of its answers what the server wants unanswered, sends a search that nobody pressed for only as often as the server says and never before it said so, and lets those go first whom the server names.
+   What strangers make a driver do never takes the places the owner's own files need, and has a limit for each person.
+   Who fetched what from whom is never logged.
+   (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
    the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
@@ -398,7 +403,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    a view tree checked by `plugin-view.js` and drawn with Mote's own components, text as text. Every
    package passes `plugin-zip.js` / `plugin-package.js` / `plugin-manifest.js` before it is stored,
    whatever its source (zip, repository, bridge disk), and nothing is installed or updated without the
-   consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10, refused while `NETWORKS_OFFERED` in `plugin-manifest.js` is false, whatever `API_LEVEL` is; it goes to true with the first released bridge that has a driver, that one word and the docs; test/no-networks-yet.test.js).
+   consent dialog; an update that adds a permission, host, network or use of one asks again (networks: API level 10; `NETWORKS_OFFERED` in `plugin-manifest.js` is true since bridge 0.11.1, the first released one with a driver. Beside an older bridge the page shows nothing of networks but one sentence with the way to update, at a plugin that names one and at a pasted link: `tooOldForNets` in `networks.js`; test/old-bridge-networks.test.js).
    What a plugin does on a network goes through `plugin-networks.js` alone: each call for a declared network and use, a search
    only with typed words or after a press and then shown, a fetch only after Mote's own sheet. Such a search may be the first on a `makesName` network;
    nothing else a plugin does connects it. A plugin gets handles and cut
@@ -540,7 +545,7 @@ js/library.js   the library: index (localStorage) + detail (IndexedDB), migratio
 js/playlists.js one playlist: every change to it, limits, cleaning a stranger's (tested)
 js/netitem.js   library items that are no torrent (`nw`): what an item is fetched as, why one cannot be fetched (tested; also over the
                 library of 0.10.2, `test/old-page.js`)
-js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), every sentence made from them, a manifest's
+js/networks.js  networks beside torrents, the page's side: the bridge's facts checked (`factsOf`), a bridge too old for networks (`tooOldForNets`, before 0.11.1: the page shows nothing of them but that sentence, with the update), every sentence made from them, a manifest's
                 networks in the dialog, which networks appear, when a search carries `first` (`firstWord`), which networks the bridge is told a plugin names (`toAllow`), those whose last plugin left while it did not answer (`pmeta` `leftOn`). The page names no network (`test/no-network-names.test.js`) (tested)
 js/netsettings.js  networks in the settings: a row for each that appears (`netRow`), the sign-in's three kinds of account and its request's body, a sent sign-in's outcome (`since` tells
                 it from the account before), the one notice after the first song where the bridge makes the name (`firstDue`), the bridge's refusals in words and what leads on from each, the account's sheet, the one mark in the header. app.js draws it (`NS`, `netSection`, `netSignIn`, `netAccount`). A password is in the field, the
@@ -752,7 +757,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 waits for which of it, whose turn it is, and the bytes that go out: a driver has only its `Shelf`), shared.rs (its routes, and what the store
                 knows of a torrent's files), registry.rs (one line each); drivers/ one
                 directory each, `example` and `shelf` (persons; servers) for tests. *_tests.rs beside them; the ones over the whole router do not run on Windows
-                the first real network's driver, behind a feature of its own that no released build turns on: mod.rs (its facts, its links), wire.rs (how messages are written, bounded reading,
+                the first real network's driver (Soulseek), behind a feature of its own that is on in every released build (`default` in bridge/Cargo.toml; `drivers` in android/bridge-jni/Cargo.toml): mod.rs (its facts, its links), wire.rs (how messages are written, bounded reading,
                 unpacking with a limit, names in old letters), md5.rs, session.rs (the sign-in and all the server tells), people.rs (links to people, each dialled from here, and how much one of them may have done at once), fetch.rs (files
                 and lists of others), give.rs (answers, lists and files for others, from the `Shelf`), tree.rs (the tree that passes searches down); standin_tests.rs is its server and its
                 people on 127.0.0.1. Its tests never dial another address
@@ -846,7 +851,7 @@ scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
 android/bridge-jni/  the bridge as the library in Mote's Android app: five functions over `host.rs` and `signature.rs`, a member of bridge/'s
-                workspace (one Cargo.lock); built with panic=unwind; its budget is android/size-budget.txt, and it is
+                workspace (one Cargo.lock); built with panic=unwind, with the drivers (android/native); its budget is android/size-budget.txt, and it is
                 never in mote-bridge.manifest, whose names every bridge in the field knows
 scripts/bridge-size.mjs  compares the built bridge files with bridge/size-budget.txt (CI, see Commands)
 scripts/speed-file.mjs  the site's speed-1.bin, always the same bytes: released bridges know its hash (tested; ci.yml, never in an app)
@@ -857,8 +862,8 @@ scripts/app-release.mjs   the app's version code and the signed note about its n
 scripts/obtainium-pick.mjs  what Obtainium, given the repository's address alone, would install from a list of releases (tested; app-publish.mjs)
 scripts/app-publish.mjs   puts a signed release of the app on GitHub: may break off anywhere and be run again; the repair by hand (tested; android-release.yml)
 scripts/driver-alone.mjs fails a pull request that brings a network's driver and changes more in bridge/src/net/ than that driver and its own lines in the two lists (tested; CI)
-scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library, which Google Play forbids, and is in every released desktop program, or no installed bridge could update again (tested; CI)
-scripts/play-clean.mjs   the app's own updater is not in the built Google Play version, and is in the one from GitHub (tested; CI)
+scripts/no-updater.mjs   the desktop bridge's updater is not in the app's library (the app brings its bridge itself), and is in every released desktop program, or no installed bridge could update again (tested; CI)
+scripts/app-whole.mjs    the built app has its own updater and, in the bridge's library, the networks' drivers (tested; CI)
 scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
 scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
 android/        the Android app (Gradle, Kotlin; CI only builds it, .github/workflows/android.yml):
@@ -867,7 +872,7 @@ android/        the Android app (Gradle, Kotlin; CI only builds it, .github/work
                 nowhere), `HostObject` (the script that sets `moteHost`), `BridgeKeeper` (one bridge, who needs it),
                 `Json`, `Redact`, `Call` (what the page asks), `Saves` (save a copy), `Place` (where the big folders lie),
                 `Background` (what goes on out of sight), `Incoming` and `Inbox` (what other apps hand over)
-                updater/  the app's own updater, plain Kotlin under the same gate, linked into the GitHub version alone: `Note`, `Web`, `Updater`
+                updater/  the app's own updater, plain Kotlin under the same gate, linked into the app: `Note`, `Web`, `Updater`
                 app/   a thin shell: `MainActivity` (the WebView), `PageClient`, `PageFiles` (dist/ from the APK),
                 `Files` (Android's
                 dialogs), `Arrivals` (intents of other apps), `FullScreen`, `Work` and `WorkService` (out of sight), `MoteApp` (holds the bridge), `NativeBridge` (the library's functions); src/androidTest runs in an
@@ -1018,8 +1023,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A tag runs the workflow of its own commit: what keeps a foreign one from the keys is the environment (`app-v*` tags, the owner's approval),
   not a check in the file. The APK for phones (arm64) is checked but never started by CI; the emulator starts the x86_64 build.
 * A new permission or exported part needs a line in `scripts/android-manifest.mjs`, with its reason in the pull request.
-  Updater code may exist only in `updater/` and `app/src/github`, never in `core/`, `src/main` or `src/play`; `scripts/play-clean.mjs` looks into the built files.
-* The app from GitHub updates itself (`Updater`): it looks when Mote is opened, at most once a day (a switch turns that off), fetches only after a press and
+  The app's updater code may exist only in `updater/` and `app/`, never in `core/`; `scripts/app-whole.mjs` looks into the built files that it is there.
+* The app updates itself (`Updater`): it looks when Mote is opened, at most once a day (a switch turns that off), fetches only after a press and
   installs only after another, never while something plays, is fetched or saved. In this order: the note's signature against
   `android/release-keys.txt`; a version not older than one it has seen signed (kept with its signature, so an old note takes nothing back) nor than itself, offered only when higher than its own;
   the file's size and SHA-256; its package name, certificate and version as Android reads them. Android then checks the certificate itself. Without both public
@@ -1027,7 +1032,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Android kills the process for it, and the WebView may hold for a minute what the page wrote: the page is closed first, which makes it write, and
   comes back when Android does not install (`Front`).
   An installed app takes no line in the note that it does not know, except `x-<name> <text>` at the end, which it ignores: any new form of the note must respect that.
-  `UpdaterTest` in `updater/` has every refusal; the one in `src/androidTestGithub` updates the app in the emulator, with throwaway keys and a server of its own.
+  `UpdaterTest` in `updater/` has every refusal; the one in `app/src/androidTest` updates the app in the emulator, with throwaway keys and a server of its own.
 * `HostileTest` tries a hostile plugin (`test/fixtures/android/`) and script in the sandbox's frame in the emulator's WebView; add a try
   for each new thing the page or the shell offers. Press with `tap`: a script's own click opens no window, so it proves nothing.
 * The emulators (jobs `emulator` and `playing`, 20 minutes) hold up a pull request only when it changes the app's own code (`android/`, its
@@ -1055,6 +1060,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   so a torrent's tracker or a plugin's request with a name that looks public (or a redirect) and leads to a home address reaches it, which a direct run refuses; librqbit's
   tracker client follows redirects unchecked. A proxy that lets the two sites of the check alone, or answers them with silence, is not
   caught. Whoever answers for the proxy's name can move it, and gets the login in clear text. An index lost during a proxied run loses the torrents' own `udp:` trackers.
+* **The Soulseek driver** (`net/drivers/soulseek/`): written from public descriptions of the protocol alone, tested against a stand-in server and stand-in people on 127.0.0.1.
+  The owner tried it on the real network on Windows (2026-12-30): search, a song, stop and go on, trying again after a refusal, a whole album, sharing turned on.
+  Not seen there: somebody fetching from us, the Android app. Whoever cannot be called is out of reach, both to fetch from and to give to. Not known: how the server refuses a sixth
+  program of one address (taken for "no room"). A list of what is shared is packed anew for each who asks.
 * **Networks through a VPN or a proxy** (`egress/stream.rs`, `net/layer.rs`): run in tests only, with a stand-in network, the fake proxy and the loopback adapter. A proxy that a plugin found carries none until the owner decides otherwise (`policy`).
   Nobody can connect in. Whoever runs the owner's proxy reads what a network does not encrypt, a login too, and a typed name can lead to a home address from there.
 * **The search for free proxies** (`egress/finder.rs`): run in tests against fake proxies on 127.0.0.1, and by hand once (2026-12-29, Windows): the plugin listed more than ten, and a film loaded through one of them, too slowly to play.

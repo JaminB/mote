@@ -315,10 +315,10 @@ impl Net {
             }
             l.again();
             let same = (old.0 == facts.id && old.1 == to) || same_bytes(&old.1, &to);
-            if same {
-                // what is here stays, and whoever reads goes on
-                l.stop();
-            } else {
+            // noted also for another copy: when the change fails, the file still comes from here. A change that works forgets it
+            item.files[i].cut |= l.stop();
+            // otherwise what is here stays, and whoever reads goes on
+            if !same {
                 l.end();
                 item.files[i].clear();
                 (l.part, l.unsaid, l.copy) = (fresh(), 1, fresh());

@@ -19,26 +19,12 @@ android {
     targetSdk = 36
     versionCode = providers.gradleProperty("mote.build").map(String::toInt).getOrElse(1) // set by CI alone, for a second build
     // the bridge's version; a fix of the app alone raises the last number (test/app-release.test.js)
-    versionName = "0.11.0"
+    versionName = "0.11.1"
     testInstrumentationRunner = "watch.mote.app.TestRunner"
     ndk { abiFilters += abis.get() }
-  }
-
-  // One app, two ways to get it: the same package and key, so one can be installed over the other. Updater code may
-  // exist only in src/github, never in src/main or src/play (scripts/android-manifest.mjs and scripts/play-clean.mjs check the built APKs).
-  flavorDimensions += "channel"
-  productFlavors {
-    create("github") {
-      dimension = "channel"
-      buildConfigField("String", "CHANNEL", "\"github\"")
-      // public halves, which may be none yet: then a release has no updater (src/github)
-      buildConfigField("String", "NOTE_KEYS", hexLines("release-keys.txt").joinToString("\\n", "\"", "\""))
-      buildConfigField("String", "RELEASE_CERT", hexLines("release-cert.txt").joinToString("", "\"", "\""))
-    }
-    create("play") {
-      dimension = "channel"
-      buildConfigField("String", "CHANNEL", "\"play\"")
-    }
+    // of the app's own updater (../updater). Public halves, which may be none yet: then a release has no updater
+    buildConfigField("String", "NOTE_KEYS", hexLines("release-keys.txt").joinToString("\\n", "\"", "\""))
+    buildConfigField("String", "RELEASE_CERT", hexLines("release-cert.txt").joinToString("", "\"", "\""))
   }
 
   // public on purpose, it protects nothing (../debug.keystore.txt): one test build installs over another and keeps the library
@@ -90,11 +76,11 @@ val releaseKey = tasks.register("releaseKey") {
   val unsigned = providers.gradleProperty("mote.unsigned").orNull == "true"
   doLast { if (key == null && !unsigned) throw GradleException("no release key: a release is never signed with the test key") }
 }
-tasks.matching { Regex("pre\\w+ReleaseBuild").matches(it.name) }.configureEach { dependsOn(releaseKey) }
+tasks.matching { Regex("pre\\w*ReleaseBuild").matches(it.name) }.configureEach { dependsOn(releaseKey) }
 
 dependencies {
   implementation(project(":core"))
-  "githubImplementation"(project(":updater")) // never in the Play version
+  implementation(project(":updater"))
   implementation(libs.webkit)
   androidTestImplementation(libs.junit)
   androidTestImplementation(libs.test.runner)

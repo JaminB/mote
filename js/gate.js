@@ -202,9 +202,11 @@ export const shownGate = (g, answers = true) => !g?.can.stop ? null : answers ? 
 
 /* ---- words ---- */
 
-// what a stop or a hold is about; networks are named only by a release that offers them
-const all = NETWORKS_OFFERED ? 'torrents, networks and plugin requests' : 'torrents and plugin requests'
-const ALL = 'T' + all.slice(1)
+// what a stop or a hold is about; networks are named only beside a bridge that speaks one (app.js tells)
+let nets = false
+export const sayNetworks = on => { nets = NETWORKS_OFFERED && !!on }
+const all = () => nets ? 'torrents, networks and plugin requests' : 'torrents and plugin requests'
+const ALL = () => 'T' + all().slice(1)
 
 export const GATE_TEXT = {
   hold: 'only use torrents through my VPN',
@@ -215,7 +217,7 @@ export const GATE_TEXT = {
   holdFirst: 'Connect your VPN first, then turn this on.',
   holdTo: 'hold to it',
   choose: 'Hold torrents to which connection?',
-  chooseSays: `${ALL} will connect only through it, and stop when it is off. Mote cannot check what the VPN does with them.`,
+  get chooseSays () { return `${ALL()} will connect only through it, and stop when it is off. Mote cannot check what the VPN does with them.` },
   noOffer: 'Mote sees no VPN that is connected. Connect yours, then look again.',
   look: 'look again',
   android: 'Android can do this for every app: in its VPN settings, turn on always-on VPN and block connections without VPN for your VPN app.',
@@ -250,12 +252,12 @@ export const GATE_TEXT = {
   stop: 'stop all torrent traffic',
   go: 'go on',
   // "also after a restart" only where the bridge says that it is saved
-  stopSays: `Stops ${all} until you press go on. Updates and your own Motes go on.`,
-  stopSaysLasting: `Stops ${all} until you press go on, also after a restart. Updates and your own Motes go on.`,
-  stopped: `${ALL} are stopped until you press go on. Updates and your own Motes go on.`,
-  stoppedLasting: `${ALL} are stopped until you press go on, also after a restart. Updates and your own Motes go on.`,
-  stoppedOnce: `${ALL} are stopped, but the bridge could not save it. After a restart of the bridge, look here whether they still are. Updates and your own Motes go on.`,
-  goOnce: `${ALL} go on, but the bridge could not save that: after a restart of the bridge they are stopped again.`,
+  get stopSays () { return `Stops ${all()} until you press go on. Updates and your own Motes go on.` },
+  get stopSaysLasting () { return `Stops ${all()} until you press go on, also after a restart. Updates and your own Motes go on.` },
+  get stopped () { return `${ALL()} are stopped until you press go on. Updates and your own Motes go on.` },
+  get stoppedLasting () { return `${ALL()} are stopped until you press go on, also after a restart. Updates and your own Motes go on.` },
+  get stoppedOnce () { return `${ALL()} are stopped, but the bridge could not save it. After a restart of the bridge, look here whether they still are. Updates and your own Motes go on.` },
+  get goOnce () { return `${ALL()} go on, but the bridge could not save that: after a restart of the bridge they are stopped again.` },
   lastNotSaved: 'The bridge could not save its last change.',
   saveAgain: 'save it again',
   // asking the bridge for a change that did not come about
@@ -302,9 +304,9 @@ export const GATE_TEXT = {
   // beside a connected bridge that never had anything set, while this browser remembers a hold or a stop
   unset: 'This browser remembers a VPN, a proxy or a stop, but the bridge has none: its torrents use this computer’s normal connection. This browser still holds back what it would send itself.',
   withoutUnset: 'This browser then sends plugin requests itself again, over this computer’s normal connection, and fetches torrents itself when no bridge is there. Peers, trackers and those sites can see its address. If the bridge holds torrents again, this browser follows it again.',
-  nowStopped: `${ALL} are stopped.`,
+  get nowStopped () { return `${ALL()} are stopped.` },
   nowHeld: 'Torrents and plugin requests now connect only through',
-  nowOn: `${ALL} go on.`,
+  get nowOn () { return `${ALL()} go on.` },
   withoutHere: 'This browser then fetches torrents and sends plugin requests itself, over this computer’s normal connection. Peers, trackers and those sites can see its address. The bridge keeps its setting, and the next time it answers this browser follows it again.'
 }
 const VPN = 'your VPN'
@@ -322,7 +324,7 @@ function checkWords ({ check, checkedAgo, caught }) {
   return check === 'unknown' ? `It could not be checked for tampering${when && `; the last check that passed was ${when}`}.` : 'Not checked for tampering yet.'
 }
 const CLOSED = {
-  stopped: () => `You stopped ${all}.`,
+  stopped: () => `You stopped ${all()}.`,
   unreadable: () => 'Stopped: Mote could not read what was set (a stop, a VPN or a proxy).',
   starting: g => g.proxy ? 'Checking the proxy.' : 'Looking at your VPN.',
   'vpn-gone': g => `Stopped: ${vpnName(g)} is off. ${GATE_TEXT.still} Mote goes on by itself when it is back.`,

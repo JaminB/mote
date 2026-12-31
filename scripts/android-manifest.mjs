@@ -1,21 +1,20 @@
 // Holds a built APK to what android/app/src/main/AndroidManifest.xml promises. No dependencies.
 //
-//   node scripts/android-manifest.mjs <build-tools folder> <file.apk> <github|play> <debug|release> [<certificate's SHA-256> [<version>]]
+//   node scripts/android-manifest.mjs <build-tools folder> <file.apk> <debug|release> [<certificate's SHA-256> [<version>]]
 //
 // Reads the manifest out of the APK itself, so a permission or a part that a library brings along is seen too, and exits 1 when:
 // it asks for a permission not listed here, exports anything but the one screen, takes anything unlisted from other apps, lets its data be backed up, is a release that
 // can be debugged, has the other build's name, or is signed with the wrong key: the public test key (android/debug.keystore.txt)
 // belongs to debug builds alone. With a certificate named, a release must have that one and no other; with a version, that one and
-// its number for Android, which the note about it repeats. A Play build with an updater in it could be taken off the store.
+// its number for Android, which the note about it repeats.
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { code } from './app-release.mjs'
 
 const OUT_OF_SIGHT = ['FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK'] // WorkService
-// for the app's own updater, which Google Play forbids (android/app/src/github)
-const UPDATER = ['REQUEST_INSTALL_PACKAGES', 'UPDATE_PACKAGES_WITHOUT_USER_ACTION'].map(p => 'android.permission.' + p)
-export const PERMISSIONS = { all: ['INTERNET', ...OUT_OF_SIGHT].map(p => 'android.permission.' + p), github: UPDATER, play: [] }
+// the last two are of the app's own updater
+export const PERMISSIONS = ['INTERNET', ...OUT_OF_SIGHT, 'REQUEST_INSTALL_PACKAGES', 'UPDATE_PACKAGES_WITHOUT_USER_ACTION'].map(p => 'android.permission.' + p)
 export const EXPORTED = ['watch.mote.app.MainActivity']
 export const IDS = { debug: 'watch.mote.app.debug', release: 'watch.mote.app' }
 export const TEST_KEY = 'a425ae5a0d184400ff718069687ffffd319fc5b74c737c5836d0733fb6dbec02' // SHA-256 of the certificate in android/debug.keystore
@@ -53,17 +52,16 @@ function filters (els) {
 }
 
 // -> [what is wrong, in words]; empty: all as promised
-export function problems (tree, channel, build) {
+export function problems (tree, build) {
   const els = elements(tree)
   const app = els.filter(e => e.name === 'application')
-  if (app.length !== 1 || !Object.hasOwn(PERMISSIONS, channel) || channel === 'all') return ['not a manifest this script can read']
+  if (app.length !== 1) return ['not a manifest this script can read']
   const out = []
-  const allowed = [...PERMISSIONS.all, ...PERMISSIONS[channel]]
   const id = els.find(e => e.name === 'manifest')?.attrs.package
   if (id !== IDS[build]) out.push(`is called ${id}, not ${IDS[build]}`)
   for (const e of els.filter(e => e.name.startsWith('uses-permission'))) {
     const p = e.attrs['android:name']
-    if (!allowed.includes(p)) out.push(`asks for ${p}`)
+    if (!PERMISSIONS.includes(p)) out.push(`asks for ${p}`)
   }
   for (const e of els.filter(e => PARTS.has(e.name))) {
     if (e.attrs['android:exported'] !== 'false' && !EXPORTED.includes(e.attrs['android:name'])) out.push(`exports the ${e.name} ${e.attrs['android:name']}`)
@@ -93,15 +91,15 @@ export function signature (text, build, cert) {
   return cert !== undefined && !(keys.size === 1 && keys.has(cert)) ? ['is not signed with the key named for it alone'] : []
 }
 
-function main ([tools, apk, channel, build, cert, version, ...rest]) {
-  if (!build || rest.length || (cert !== undefined && !/^[0-9a-f]{64}$/.test(cert)) || !['github', 'play'].includes(channel) || !['debug', 'release'].includes(build)) {
-    console.error('usage: node scripts/android-manifest.mjs <build-tools folder> <file.apk> <github|play> <debug|release> [<certificate SHA-256> [<version>]]')
+function main ([tools, apk, build, cert, version, ...rest]) {
+  if (!build || rest.length || (cert !== undefined && !/^[0-9a-f]{64}$/.test(cert)) || !['debug', 'release'].includes(build)) {
+    console.error('usage: node scripts/android-manifest.mjs <build-tools folder> <file.apk> <debug|release> [<certificate SHA-256> [<version>]]')
     return 2
   }
   const run = (tool, ...args) => execFileSync(join(tools, tool), args, { encoding: 'utf8' })
   const tree = run('aapt2', 'dump', 'xmltree', '--file', 'AndroidManifest.xml', apk)
   const found = [
-    ...problems(tree, channel, build),
+    ...problems(tree, build),
     ...(version === undefined ? [] : versions(tree, version)),
     ...signature(run('apksigner', 'verify', '--print-certs', apk), build, cert)
   ]

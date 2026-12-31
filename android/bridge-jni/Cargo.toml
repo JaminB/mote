@@ -15,7 +15,7 @@ test = false
 doctest = false
 
 [dependencies]
-# Without the bridge's own updater: Google Play forbids it, and a new bridge comes with a new app.
-mote-bridge = { path = "../../bridge", default-features = false }
+# Without the bridge's own updater, since a new bridge comes with a new app; with the drivers that releases have.
+mote-bridge = { path = "../../bridge", default-features = false, features = ["drivers"] }
 # Already in the tree on Android, through reqwest's certificate check.
 jni = { version = "0.22", default-features = false }

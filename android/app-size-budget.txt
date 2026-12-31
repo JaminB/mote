@@ -1,15 +1,14 @@
-# The most bytes Mote's Android app may have, per way to get it, as released for phones (arm64) but unsigned. Read as
+# The most bytes Mote's Android app may have, as released for phones (arm64) but unsigned. Read as
 # bridge/size-budget.txt is; checked in .github/workflows/android.yml, whose summary also shows
 # the largest parts, and in android-release.yml, where on a tag a file over its budget is only a warning.
 # Raise a number only in the pull request that needs it, with the reason in that pull request's text.
 # First numbers: main of 28 December 2026 (0c6c043) plus 1 %. Half of it is the page's vendor folder, nearly all of that ffmpeg.
 # Both raised with the stop of torrent traffic (#361): the gate, its record and route, and the engine's way out that can be shut; the first run of each that was over, plus 1 %.
-# The one from the Play Store raised with torrents and plugin requests through a proxy (#371): 37,384 bytes over in that pull request's run; its size + 1 %.
 # Both raised for the same as in size-budget.txt, what other Motes ask a bridge to download: 137,800 and 187,586 bytes over in that pull request's run; its size + 1 %.
 # Both raised with the networks page (#377): the page itself grew by what came into main since then, most of it js; its run was the first that was over, plus 1 %.
 # Both raised with torrents and plugin requests through a proxy (#371), on top of downloads for other Motes: 61,870 and 62,044 bytes over in that pull request's run; its size + 1 %.
 # Raised with holding to a VPN (#376), as part of the bridge library: that run, plus 1 %.
 # All set anew with the login for networks (#293, step 6): its routes, the made-up names, the time limits for a silent server; that run, plus 1 %.
 # Both raised with a network's own links on the page (the card and its words): main was already at the limit, 164 and 334 bytes over in that pull request's run; its size + 1 %.
-mote-github.apk 21112690
-mote-play.apk 21095112
+# Raised with networks and the first driver in it (#440): 995,095 bytes over in that pull request's run; its size + 1 %.
+mote.apk 22328863

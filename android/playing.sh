@@ -47,8 +47,8 @@ pictures () {
 }
 
 test_it () {
-  adb install -r "$apks/github/debug/app-github-debug.apk" || return 1
-  adb install -r "$apks/androidTest/github/debug/app-github-debug-androidTest.apk" || return 1
+  adb install -r "$apks/debug/app-debug.apk" || return 1
+  adb install -r "$apks/androidTest/debug/app-debug-androidTest.apk" || return 1
   adb shell pm grant $app android.permission.POST_NOTIFICATIONS || return 1
   adb shell settings put secure immersive_mode_confirmations confirmed || return 1 # Android's own card at the first full screen takes the back key
   bash android/quiet.sh || return 1

@@ -875,3 +875,175 @@ async fn what_is_still_to_come_is_what_the_owner_wants_and_has_not() {
     assert_eq!(k.net.coming(&nobody), 0);
     assert_eq!(k.net.coming(&|x, i| x == h && i == 0), rest, "watched");
 }
+
+// ---- a refusal right after our own cut ----
+
+/// Stands in their line, then we cut it ourselves, and `no` is what the next ask hears.
+async fn cut_in_line(k: &mut Kit, how: &str, no: &'static str) -> String {
+    let arriving = how.ends_with(", arriving");
+    k.fake.script(|s| match arriving {
+        true => s.until = Some(100_000),
+        false => s.queued = Some(3),
+    });
+    let (h, _) = k.fetch(Mode::Warm).await;
+    until("asking", || match arriving {
+        true => k.file(&h, 0)["have"] == 100_000,
+        false => k.row(&h)["status"] == "queued",
+    })
+    .await;
+    let then = |k: &Kit| {
+        k.fake
+            .script(|s| (s.queued, s.until, s.no) = (None, None, Some(no)));
+    };
+    let case = how.trim_end_matches(", arriving");
+    match case {
+        "stop all" | "paused" | "the rest stopped" => {
+            match case {
+                "stop all" => k.net.hold_all(true),
+                "paused" => k.net.hold(&h, Some(0), true).unwrap(),
+                _ => assert_eq!(k.net.hold_unwatched(&nobody), (1, 0)),
+            }
+            some().await;
+            then(k);
+            k.net.hold_all(false);
+        }
+        "the gate" => {
+            k.gate.stop(true);
+            k.state("stopped").await;
+            then(k);
+            k.gate.stop(false);
+        }
+        "the gate, before the tick" => {
+            k.beat.abort();
+            k.gate.stop(true);
+            some().await;
+            then(k);
+            k.gate.stop(false);
+            k.beat = beating(&k.net, &k.starved);
+        }
+        "off and on" => {
+            k.net.turn(0, false);
+            then(k);
+            k.net.turn(0, true);
+        }
+        "a restart" => {
+            k.beat.abort();
+            k.net.stop();
+            assert_eq!(record(&k.dir, &h)["files"][0]["cut"], true);
+            then(k);
+            k.net = super::tests::bridge(&k.fake, &k.gate, &k.dir, true);
+            k.beat = beating(&k.net, &k.starved);
+        }
+        _ => unreachable!(),
+    }
+    k.state("ready").await;
+    h
+}
+
+/// The layer looks now, by this clock: what it would ask of anybody has its job when this returns, and nothing else runs in between
+/// (these tests have one thread). So nothing that is late can make it pass.
+fn asks_nothing(k: &Kit, h: &str, how: &str) {
+    k.net.tick(&Around {
+        starved: false,
+        quiet: false,
+        limit: u64::MAX,
+        watched: &|_, _| false,
+        own: &Default::default,
+    });
+    let st = k.net.st();
+    let file = st.live.get(&(h.to_string(), 0));
+    assert!(file.is_none_or(|l| l.jobs.is_empty()), "{how}: asked");
+}
+
+#[tokio::test]
+async fn refused_right_after_our_cut_is_asked_once_more_after_a_pause_and_once_only() {
+    for how in [
+        "stop all",
+        "paused",
+        "the rest stopped",
+        "the gate",
+        "the gate, before the tick",
+        "off and on",
+        "a restart",
+        "stop all, arriving",
+        "the gate, before the tick, arriving",
+    ] {
+        let mut k = Kit::on().await;
+        let h = cut_in_line(&mut k, how, "refused").await;
+        until("asked", || k.fake.count("get") == 2).await;
+        until("waits", || k.row(&h)["status"] == "waiting").await;
+        k.later(29_000);
+        asks_nothing(&k, &h, how);
+        assert_eq!(k.fake.count("get"), 2, "{how}: not without a pause");
+        k.later(31_000);
+        until("failed", || k.row(&h)["status"] == "failed").await;
+        assert_eq!(k.row(&h)["why"], "refused", "{how}");
+        assert_eq!(k.fake.count("get"), 3, "{how}");
+        k.later(90_000_000);
+        asks_nothing(&k, &h, how);
+        assert_eq!(k.fake.count("get"), 3, "{how}: and no more");
+    }
+}
+
+/// The way changed and its transfer broke off before the next tick could end what went by it: our cut all the same.
+#[tokio::test]
+async fn what_breaks_off_before_a_new_way_is_looked_at_counts_as_cut_by_us() {
+    let mut k = Kit::on().await;
+    k.fake.script(|s| s.until = Some(100_000));
+    let (h, _) = k.fetch(Mode::Warm).await;
+    until("some", || k.file(&h, 0)["have"] == 100_000).await;
+    k.beat.abort();
+    some().await;
+    k.net.st().way += 1; // as if the gate had another one than at the last tick
+    k.fake
+        .script(|s| (s.until, s.breaks) = (None, Some(200_000)));
+    until("broken off", || k.row(&h)["status"] == "waiting").await;
+    k.fake
+        .script(|s| (s.breaks, s.no) = (None, Some("refused")));
+    k.beat = beating(&k.net, &k.starved);
+    k.state("ready").await;
+    k.later(61_000);
+    until("asked", || k.fake.count("get") == 2).await;
+    until("waits", || k.row(&h)["status"] == "waiting").await;
+    k.later(60_000);
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    assert_eq!(k.fake.count("get"), 3);
+}
+
+#[tokio::test]
+async fn what_is_given_at_the_second_ask_arrives() {
+    let mut k = Kit::on().await;
+    let h = cut_in_line(&mut k, "stop all", "refused").await;
+    until("waits", || {
+        k.fake.count("get") == 2 && k.row(&h)["status"] == "waiting"
+    })
+    .await;
+    k.fake.script(|s| s.no = None);
+    k.later(60_000);
+    until("whole", || k.file(&h, 0)["complete"] == true).await;
+}
+
+#[tokio::test]
+async fn any_other_refusal_stays_as_it_is() {
+    // never cut
+    let k = Kit::on().await;
+    k.fake.script(|s| s.no = Some("refused"));
+    let (h, _) = k.fetch(Mode::Warm).await;
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    k.later(90_000_000);
+    asks_nothing(&k, &h, "never cut");
+    assert_eq!(k.fake.count("get"), 1);
+    // cut, but the first ask after it heard something else
+    let mut k = Kit::on().await;
+    let h = cut_in_line(&mut k, "stop all", "full").await;
+    until("waits", || {
+        k.fake.count("get") == 2 && k.row(&h)["status"] == "waiting"
+    })
+    .await;
+    k.fake.script(|s| s.no = Some("refused"));
+    k.later(61_000);
+    until("failed", || k.row(&h)["status"] == "failed").await;
+    k.later(90_000_000);
+    asks_nothing(&k, &h, "heard something else first");
+    assert_eq!(k.fake.count("get"), 3);
+}

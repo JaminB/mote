@@ -42,7 +42,7 @@ import { peersIcon, iconName, panelWords, panelPlace, pictureSide } from './peer
 import { sourceOf, networksOf, netNeeds, bringBack, openedOr, chosenFile, unrecorded, keepItem, NET_TEXT } from './netitem.js'
 import { SHARING_TEXT, namesOf, nameCalls, shareList, pressOf, callsFor, backTries, sharers, headOf, placesOf, shareError, whyLine, tookOf, vouchOf, vouchCalls } from './sharing.js'
 import { NETSET_TEXT, readNets, readSeen, netsOf, netRow, netMarkOf, firstDue, signInModel, stoppedWords, sumWords, beginWith, olderOf, loginBody, outcomeOf, netError, accountModel, forgetModel } from './netsettings.js'
-import { driversOf, statesOf, lastOf, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, tellSearch, quoted, NETWORK_TEXT, USE_TEXT } from './networks.js'
+import { driversOf, statesOf, lastOf, leftWith, leftAt, isNamed, storedNow, namedElsewhere, endLeft, tellSearch, quoted, tooOldForNets, NETS_OLD, NETWORK_TEXT, USE_TEXT } from './networks.js'
 import { createPluginNetworks, createTyped, createArm } from './plugin-networks.js'
 import { markDraw, marking, factsNamed, hashesOf, markNode } from './marks.js'
 import { createNetCard, noLinkWords, LINK_TEXT as NL_TEXT } from './netlink.js'
@@ -125,7 +125,7 @@ import { canonRepo, grantDiff, grantOf, compareVersions, hostAllowed, newNamePro
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429, directSender } from './plugin-net.js'
-import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, doneBut, unreached, gateKey, stillSaid, whyWords, othersSee } from './gate.js'
+import { GATE_TEXT, heldNote, shownGate, closedNow, gateModel, holdPress, holdAfter, heldKey, secondClick, mustWait, choiceOf, markOf, offWords, askBody, gateDone, doneBut, unreached, gateKey, stillSaid, whyWords, othersSee, sayNetworks } from './gate.js'
 import { PROTECT_TEXT, choiceModel, notHere, atPress, waitingPress, choiceWaits, checkingWords, beingProved, reminderOf, remindWords, remindRow, shownLately, atMost, HINT_MS, WAIT_MS } from './protect.js'
 import { shownPresets } from './proxy-presets.js'
 import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
@@ -3113,7 +3113,7 @@ const frontFacts = about => ({
 })
 /** The front page's children, or null where home shows the library. */
 function frontView (about = false, quiet = null) {
-  const m = HOST ? appFrontModel(frontFacts(about), HOST.channel) : frontModel(frontFacts(about))
+  const m = HOST ? appFrontModel(frontFacts(about)) : frontModel(frontFacts(about))
   return m && drawFront(m, quiet, about)
 }
 function drawFront (m, quiet, about = false) {
@@ -10083,6 +10083,7 @@ const cardDraw = netCardView(h, {
     if (!CARD.arm?.on) return
     if (id === 'open') return NETCARD.press()
     if (id === 'again') return NETCARD.again()
+    if (id === 'update') { NETCARD.close(); return pressUpdate() }
     NETCARD.fetch(id === 'play' ? 'warm' : 'keep')
   },
   into: folder => NETCARD.into(folder),
@@ -10138,7 +10139,9 @@ function drawCard () {
 async function netFacts () {
   if (engine.mode !== 'bridge') return { bridge: 'none', speaks: [] }
   try {
-    const speaks = networksOf(await engine.bridgeInfo().catch(e => { if (e.status === 404) return null; throw e })) || []
+    const info = await engine.bridgeInfo().catch(e => { if (e.status === 404) return null; throw e })
+    if (tooOldForNets(info)) return { bridge: 'old', speaks: [] }
+    const speaks = networksOf(info) || []
     if (!speaks.length) return { bridge: 'ok', speaks, drivers: [], states: [] }
     const [drivers, states] = await Promise.all([engine.networks.drivers(), engine.networks.get().catch(() => null)])
     return { bridge: 'ok', speaks, drivers: driversOf(drivers), states: statesOf(states), raw: states }
@@ -10147,17 +10150,18 @@ async function netFacts () {
 /* ---- networks in the settings: their rows under "this mote", the sign-in, the account, the mark (netsettings.js decides and words) ---- */
 // states: the bridge's last word (each message of the stream has it); drivers, speaks: asked once for a connection, and only when a plugin
 // names a network or one is on; busy: ids whose press the bridge has not answered; sheet: draws the open sheet anew
-const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', asking: false, busy: new Set(), sheet: null, older: new Map(), allowed: new Set(), seen: {}, seenAsked: '', seenTurn: 0, offered: NETWORKS_OFFERED }
+const NS = { turn: 0, at: 0, states: null, drivers: [], speaks: [], bridge: '', said: '', asking: false, busy: new Set(), sheet: null, older: new Map(), allowed: new Set(), seen: {}, seenAsked: '', seenTurn: 0, offered: NETWORKS_OFFERED }
 // a network the bridge shows something of, though no plugin here names it: a login there, on, or shared
 const keptThere = n => !!(n.on || n.account || n.shares)
 // and, once networks are offered, one the bridge keeps something of; until then only what a plugin names, or what is shared
 const namesNets = () => !!PL.host?.list().some(p => p.rec.enabled && p.rec.manifest.networks?.length) || (NETWORKS_OFFERED && !!NS.states?.some(keptThere))
-function resetNets () { resetShared(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false, seen: {}, seenAsked: '', seenTurn: NS.seenTurn + 1 }); lookNets() }
+function resetNets () { sayNetworks(false); resetShared(); NS.older.clear(); NS.allowed.clear(); Object.assign(NS, { turn: NS.turn + 1, states: null, drivers: [], speaks: [], bridge: '', asking: false, seen: {}, seenAsked: '', seenTurn: NS.seenTurn + 1 }); lookNets() }
 function heardNets (v) {
   // back again, perhaps as a newer one: what it knows is asked anew, and what is shown stays until it has answered
   if (v === null) { NS.bridge = ''; SH.sent.clear(); SH.told = false } else if (NS.bridge === 'silent' && Date.now() - NS.at > 10000) NS.bridge = ''
   if (v === null) return lookNets()
   NS.states = readNets(v) || NS.states
+  sayNetworks(NS.states?.length)
   for (const n of NS.states || []) if (n.state === 'ready' || !n.account) NS.older.delete(n.id)
   lookNets()
 }
@@ -10169,14 +10173,21 @@ async function askNets () {
   const mine = NS.turn; NS.asking = true
   const f = await netFacts()
   if (mine !== NS.turn) return
+  const was = NS.said; NS.said = f.bridge
   Object.assign(NS, { at: Date.now(), asking: false, bridge: f.bridge, speaks: f.speaks, drivers: f.drivers || [], states: NS.states || readNets(f.raw) })
+  sayNetworks(NS.states?.length)
   drawNets()
+  // a plugin's row says when the bridge is too old for its network; a dialog that is open goes first
+  if ((was === 'old') === (f.bridge === 'old') || pageRoute().view !== 'plugins') return
+  const draw = () => showPlugins({ quiet: true })
+  if ($('#modal').hidden) draw(); else $('#modal').firstElementChild?.addEventListener('closed', () => setTimeout(draw), { once: true })
 }
 /** What a press or a sheet has to know at once, not a second later. -> the states, or null */
 async function readNetsNow () { const mine = NS.turn; const raw = await engine.networks.get().catch(() => null); const v = readNets(raw); if (v && mine === NS.turn) { NS.states = v; NS.seen = readSeen(raw); drawNets() } return v }
 // own: null while the bridge has not said whether this is its own computer
 const netAt = () => ({ gate: gateHere(), own: ownPage() || (!gateHere() || gateHere().brief ? null : false), alive: engine.alive(), bridge: NS.bridge, speaks: NS.speaks, seen: NS.seen, now: Date.now() / 1000 })
-const netList = () => engine.mode === 'bridge' && PL.host && (namesNets() || NS.states?.some(n => n.shares)) ? netsOf(PL.host.list(), NS) : []
+// nothing of a network's row beside a bridge too old for one, nor before the first answer says which it is
+const netList = () => engine.mode === 'bridge' && PL.host && NS.bridge !== 'old' && (NS.bridge || NS.speaks.length) && (namesNets() || NS.states?.some(n => n.shares)) ? netsOf(PL.host.list(), NS) : []
 const netNow = id => netList().find(n => n.id === id)
 // the schemes of this bridge's drivers, or null while they were not asked for (codec.js netLink)
 const netSchemes = () => NS.drivers.length ? NS.drivers.map(d => d.link?.scheme).filter(Boolean) : null
@@ -10958,6 +10969,7 @@ function pluginRow (p) {
         h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => switchPlugin(p, ev.target) }), 'on')),
     row.retype && h('p', { class: 'notice' }, `${row.name} ${row.retype}.`),
     claimLine(p.rec),
+    row.enabled && row.networks.length > 0 && NS.bridge === 'old' && h('p', { class: 'notice' }, `Its network ${NETS_OLD}. `, h('a', { class: 'link', href: href.bridge(), data: { k: 'pnet-up:' + p.id }, onclick: pressUpdate }, NL_TEXT.update)),
     row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart'),
       p.state === 'changed' && h('button', { class: 'link', type: 'button', onclick: () => location.reload() }, 'reload')),
     (p.errors || []).length > 1 && h('ul', { class: 'perrs' }, p.errors.map(e => h('li', {}, e))),

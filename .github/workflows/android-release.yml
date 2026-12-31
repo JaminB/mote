@@ -12,7 +12,6 @@
 #
 # The APK for phones (arm64) is checked but never started here: the emulator runs the same code built for its own processor.
 # The release it makes is tagged with the bare version (1.2.3), which Obtainium shows and compares (scripts/obtainium-pick.mjs).
-# A Google Play release is not made here yet.
 name: Android release
 
 on:
@@ -30,10 +29,11 @@ on:
       - 'scripts/app-publish.mjs'
       - 'scripts/obtainium-pick.mjs'
       - 'scripts/no-updater.mjs'
-      - 'scripts/play-clean.mjs'
+      - 'scripts/app-whole.mjs'
       - 'android/updater/**'
-      - 'android/app/src/github/**'
-      - 'android/app/src/play/**'
+      - 'android/app/src/main/AndroidManifest.xml'
+      - 'android/app/src/main/kotlin/watch/mote/app/AndroidPhone.kt'
+      - 'android/app/src/main/kotlin/watch/mote/app/Updates.kt'
       - 'scripts/android-manifest.mjs'
   workflow_dispatch:
 
@@ -103,17 +103,17 @@ jobs:
         run: | # x86_64 for the emulator of the next job, never published
           mkdir ../out
           build () { ./gradlew --no-daemon --no-build-cache -Pmote.unsigned=true -Pmote.build=${{ steps.version.outputs.code }} "$@"; }
-          build lintGithubRelease lintPlayRelease assembleGithubRelease assemblePlayRelease
-          for c in github play; do mv app/build/outputs/apk/$c/release/app-$c-release-unsigned.apk ../out/$c.apk; done
-          build -Pmote.abis=x86_64 assembleGithubRelease assembleGithubDebug
-          mv app/build/outputs/apk/github/release/app-github-release-unsigned.apk ../out/emulator.apk
-          mv app/build/outputs/apk/github/debug/app-github-debug.apk ../out/emulator-debug.apk
+          build lintRelease assembleRelease
+          mv app/build/outputs/apk/release/app-release-unsigned.apk ../out/mote.apk
+          build -Pmote.abis=x86_64 assembleRelease assembleDebug
+          mv app/build/outputs/apk/release/app-release-unsigned.apk ../out/emulator.apk
+          mv app/build/outputs/apk/debug/app-debug.apk ../out/emulator-debug.apk
           ls -l ../out
-          echo "sha256=$(sha256sum ../out/github.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum ../out/mote.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Size budget
         run: |
           mkdir sizes
-          for c in github play; do cp "out/$c.apk" "sizes/mote-$c.apk"; done
+          cp out/mote.apk sizes/mote.apk
           node scripts/bridge-size.mjs sizes ${{ startsWith(github.ref, 'refs/tags/') && '--over-warns' || '' }} --budget android/app-size-budget.txt
       - uses: actions/upload-artifact@v7
         with:
@@ -147,27 +147,26 @@ jobs:
           MOTE_APP_KEYSTORE_PASSWORD=$(cat "$keys/MOTE_APP_KEYSTORE_PASSWORD.txt")
           export MOTE_APP_KEYSTORE MOTE_APP_KEYSTORE_PASSWORD
           mkdir out
-          for c in github play emulator; do bash android/sign.sh "in/$c.apk" "out/$c.apk"; done
-          for c in github play; do node scripts/android-manifest.mjs "$tools" "out/$c.apk" $c release "$cert" "$V"; done
-          if node scripts/android-manifest.mjs "$tools" out/github.apk github release "$cert" 9.9.9; then echo '::error::took another version'; exit 1; fi
-          for c in github play; do unzip -q "out/$c.apk" -d $c-app; done
-          node scripts/play-clean.mjs --must-have github-app
-          node scripts/play-clean.mjs play-app
+          for c in mote emulator; do bash android/sign.sh "in/$c.apk" "out/$c.apk"; done
+          node scripts/android-manifest.mjs "$tools" out/mote.apk release "$cert" "$V"
+          if node scripts/android-manifest.mjs "$tools" out/mote.apk release "$cert" 9.9.9; then echo '::error::took another version'; exit 1; fi
+          unzip -q out/mote.apk -d app-unpacked
+          node scripts/app-whole.mjs app-unpacked
           # what writes the page's console into the device's log is in the debug build and in no release
           logs () { unzip -p "$1" '*.dex' | grep -aFc mote-page || true; }
           [ "$(logs in/emulator-debug.apk)" != 0 ] || { echo '::error::the debug build has it neither: this check proves nothing'; exit 1; }
-          for c in github play emulator; do [ "$(logs "out/$c.apk")" = 0 ] || { echo "::error::$c.apk can write the console of its page into the log"; exit 1; }; done
-          "$tools/apksigner" verify --verbose out/github.apk | grep -E 'v2|v3'
+          for c in mote emulator; do [ "$(logs "out/$c.apk")" = 0 ] || { echo "::error::$c.apk can write the console of its page into the log"; exit 1; }; done
+          "$tools/apksigner" verify --verbose out/mote.apk | grep -E 'v2|v3'
           # no key, another key: refused
-          if MOTE_APP_KEYSTORE= bash android/sign.sh in/github.apk no.apk; then echo '::error::signed without a key'; exit 1; fi
-          if node scripts/android-manifest.mjs "$tools" out/github.apk github release "$(printf '0%.0s' $(seq 64))"; then echo '::error::took another key'; exit 1; fi
+          if MOTE_APP_KEYSTORE= bash android/sign.sh in/mote.apk no.apk; then echo '::error::signed without a key'; exit 1; fi
+          if node scripts/android-manifest.mjs "$tools" out/mote.apk release "$(printf '0%.0s' $(seq 64))"; then echo '::error::took another key'; exit 1; fi
           # the note, with a throwaway key as well
-          MOTE_APP_NOTE_KEY=$(cat "$keys/MOTE_APP_NOTE_KEY.txt") node scripts/app-release.mjs note out/github.apk "$V" "$DATE" > note
+          MOTE_APP_NOTE_KEY=$(cat "$keys/MOTE_APP_NOTE_KEY.txt") node scripts/app-release.mjs note out/mote.apk "$V" "$DATE" > note
           cat note
           if node scripts/app-release.mjs check note; then echo '::error::took a note signed by somebody else'; exit 1; fi
           sed -n 's/^release-keys.txt //p' public > android/release-keys.txt
-          [ "$(node scripts/app-release.mjs check note out/github.apk)" = "$V $DATE" ]
-          if node scripts/app-release.mjs check note out/play.apk; then echo '::error::took a note about another file'; exit 1; fi
+          [ "$(node scripts/app-release.mjs check note out/mote.apk)" = "$V $DATE" ]
+          if node scripts/app-release.mjs check note out/emulator.apk; then echo '::error::took a note about another file'; exit 1; fi
       - name: Let the emulator use the processor's virtualisation
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -219,7 +218,7 @@ jobs:
           SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
           [ -n "$SHA256" ]
-          echo "$SHA256  in/github.apk" | sha256sum --check --strict
+          echo "$SHA256  in/mote.apk" | sha256sum --check --strict
       - name: It must be newer than what is out
         env:
           GH_TOKEN: ${{ github.token }}
@@ -228,12 +227,12 @@ jobs:
         env:
           MOTE_APP_KEYSTORE: ${{ secrets.MOTE_APP_KEYSTORE }}
           MOTE_APP_KEYSTORE_PASSWORD: ${{ secrets.MOTE_APP_KEYSTORE_PASSWORD }}
-        run: '[ -f "out/mote-$V.apk" ] || bash android/sign.sh in/github.apk "out/mote-$V.apk"'
+        run: '[ -f "out/mote-$V.apk" ] || bash android/sign.sh in/mote.apk "out/mote-$V.apk"'
       - name: Name, key, version, permissions
         run: |
           cert=$(grep -v '^#' android/release-cert.txt | tr -d '[:space:]' || true)
           [ -n "$cert" ] || { echo '::error::android/release-cert.txt names no certificate'; exit 1; }
-          node scripts/android-manifest.mjs "$ANDROID_HOME/build-tools/36.0.0" "out/mote-$V.apk" github release "$cert" "$V"
+          node scripts/android-manifest.mjs "$ANDROID_HOME/build-tools/36.0.0" "out/mote-$V.apk" release "$cert" "$V"
       - name: Sign the note
         env:
           MOTE_APP_NOTE_KEY: ${{ secrets.MOTE_APP_NOTE_KEY }}

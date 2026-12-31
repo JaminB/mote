@@ -1,6 +1,6 @@
 [package]
 name = "mote-bridge"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2021"
 description = "Local bridge that opens real BitTorrent connections for the Mote web page"
 license = "MIT"
@@ -11,14 +11,17 @@ test = false
 doctest = false
 
 [features]
-default = ["self-update", "networks"]
+default = ["self-update", "networks", "drivers"]
 # The bridge puts a newer one in its own place (`update.rs`). Mote's Android app leaves it out (`no_update.rs`).
 self-update = []
-# Networks beside BitTorrent (`src/net/`). The app in the Play Store leaves it out.
+# Networks beside BitTorrent (`src/net/`). Every released build has them.
 networks = []
 # The invented network of the tests, with its server inside, to try the page by hand. In no released build.
 test-drivers = ["networks"]
-# A network's driver. No released build has it, until its line stands in `src/net/registry.rs` too.
+# The drivers that releases have. They are on by default, so a default build is what is released; Mote's Android app asks for them
+# by name (`android/bridge-jni`). `net/registry.rs` has the test that pins them.
+drivers = ["driver-soulseek"]
+# A network's driver.
 driver-soulseek = ["networks"]
 
 [dependencies]

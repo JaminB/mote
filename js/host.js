@@ -18,7 +18,6 @@ const FORM = {
   v: v => v === 1,
   port: v => Number.isInteger(v) && v >= 1024 && v <= 65535,
   token: v => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v),
-  channel: v => v === 'github' || v === 'play',
   app: v => typeof v === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(v),
   can: v => typeof v === 'string' && /^([a-z]{1,20}( [a-z]{1,20}){0,19})?$/.test(v)
 }
@@ -34,7 +33,7 @@ export function readHost (win) {
     const keys = Reflect.ownKeys(h)
     if (keys.length !== Object.keys(FORM).length) return null
     for (const k of keys) if (!Object.hasOwn(FORM, k) || !fixed(Object.getOwnPropertyDescriptor(h, k)) || !FORM[k](h[k])) return null
-    return Object.freeze({ port: h.port, token: h.token, channel: h.channel, app: h.app, can: Object.freeze(h.can.split(' ').filter(Boolean)) })
+    return Object.freeze({ port: h.port, token: h.token, app: h.app, can: Object.freeze(h.can.split(' ').filter(Boolean)) })
   } catch { return null }
 }
 
@@ -241,10 +240,9 @@ export const AUTO_LABEL = 'look for a new version once a day'
  *   auto: { on, note } | null (a switch for looking by itself), last: when GitHub last answered, and what | null }
  */
 export function updateRow (host, s = updateState(null), when = ms => new Date(ms).toLocaleString(), day = ms => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })) {
-  const play = host.channel === 'play'
-  const can = !play && host.can.includes('update')
-  const line = `Mote ${host.app}. ` + (play ? 'Updates come through Google Play.' : can ? 'Updates come from Mote’s releases on GitHub, signed by Mote.' : 'This version does not update itself: new ones are on GitHub.')
-  const link = play ? null : { text: HOST_TEXT.page, href: SOURCE.repo + '/releases' } // the Play version never points elsewhere
+  const can = host.can.includes('update')
+  const line = `Mote ${host.app}. ` + (can ? 'Updates come from Mote’s releases on GitHub, signed by Mote.' : 'This version does not update itself: new ones are on GitHub.')
+  const link = { text: HOST_TEXT.page, href: SOURCE.repo + '/releases' }
   const row = (text = '', label = 'check for updates', call = 'update.check', busy = false) => ({ line, text, button: can ? { label, call } : null, busy, link, auto, last })
   const auto = can && s.auto !== null ? { on: s.auto, note: 'When you open Mote it asks GitHub, at most once a day, which version is the newest. GitHub then sees your address and the time. Nothing is fetched or installed until you press.' } : null
   // shows when GitHub does not answer. News that somebody holds back looks like no news: only the day of the newest version can make a reader wonder

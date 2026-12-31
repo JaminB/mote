@@ -20,6 +20,7 @@ macro_rules! networks {
 networks! {
     "test-drivers" => example().await,
     "test-drivers" => super::drivers::shelf::slot().await,
+    "driver-soulseek" => super::drivers::soulseek::slot().await,
 }
 
 /// The invented network with its server in this very program, to try the page by hand. In no released build.
@@ -42,5 +43,22 @@ async fn example() -> Slot {
         driver: super::drivers::example::Example::new(f.addr),
         #[cfg(test)]
         login: None,
+    }
+}
+
+/// Exactly which networks a release has: what `drivers` in Cargo.toml turns on, and nothing else is on by default. A network enters
+/// or leaves the releases here.
+#[cfg(test)]
+#[tokio::test]
+async fn a_release_has_these_networks_and_no_other() {
+    let cargo = include_str!("../../Cargo.toml").replace('\r', "");
+    let on = cargo.lines().find(|l| l.starts_with("drivers = "));
+    assert_eq!(on, Some(r#"drivers = ["driver-soulseek"]"#));
+    // without the invented networks, as every released build is
+    #[cfg(all(feature = "drivers", not(feature = "test-drivers")))]
+    {
+        let all = slots().await;
+        let ids: Vec<_> = all.iter().map(|s| s.driver.facts().id).collect();
+        assert_eq!(ids, ["soulseek"]);
     }
 }

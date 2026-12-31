@@ -10,8 +10,8 @@ import watch.mote.updater.Source
 import watch.mote.updater.Updater
 import java.util.concurrent.Executors
 
-/** An app from GitHub updates itself, if it is a release: not one signed with the test key or another, and not before Mote's owner has made the keys. */
-internal fun channelExtras(app: MoteApp): Extras? {
+/** The app updates itself, if it is a release: not one signed with the test key or another, and not before Mote's owner has made the keys. */
+internal fun updaterExtras(app: MoteApp): Extras? {
   if (BuildConfig.DEBUG || BuildConfig.NOTE_KEYS.isEmpty() || BuildConfig.RELEASE_CERT.isEmpty()) return null
   if (AndroidPhone(app).self.keys != setOf(BuildConfig.RELEASE_CERT)) return null
   return Updates(app, Source.GITHUB, BuildConfig.NOTE_KEYS)

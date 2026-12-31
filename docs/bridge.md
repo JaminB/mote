@@ -131,7 +131,9 @@ A row says how it stands: **off**, **waits for a device**, **checking…**, **wo
 
 ## Networks beside torrents
 
-**Not offered yet**: no released bridge speaks a network. This is how it will be.
+A network is a way to get files that is not a torrent. It needs bridge 0.11.1 or newer: the bridge you download, and the one in the Android app, speak [Soulseek](https://www.slsknet.org/). With an older bridge, a plugin that names a network and a pasted link of one say so, with **update the bridge**.
+
+The people and the server of a network see the address you come from, and what goes there is not encrypted. To show them another address, hold torrents to a VPN or set a proxy before you open a link or search. **stop all torrent traffic** stops networks too.
 
 When a plugin that names a network is installed and on, **settings**, **this mote** has a part called **networks**, with a row for each network that such a plugin names. A row says how the network stands: **works**, **checking…**, **off**, **stopped** or **one thing is missing**, with the reason and a button.
 
@@ -163,7 +165,7 @@ In an album, a queue or a playlist, a song whose turn comes and has to wait does
 
 ### On without a sign-in
 
-For some networks there is nothing to sign in to. Mote makes a name and a password there itself, once, at your first search for music on the computer the bridge runs on:
+For some networks there is nothing to sign in to. Mote makes a name and a password there itself, once, at your first search for music on the computer the bridge runs on, or when you first press **open** on one of its [links](#a-networks-own-link):
 
 - That is your own search on Mote's search page (see [Searching](#searching-on-networks)), or a plugin's search with words you typed. A start of Mote sends nothing, and neither does a page that is opened again.
 - What goes to the network then is the made name, this computer's address (or your proxy's or VPN's) and what you search.
@@ -193,7 +195,7 @@ Where others can fetch from you, the screen has a tick for sharing your music th
 
 ### A network's own link
 
-A network can have links of its own, as torrents have magnets. Paste one, drop it, or give it to **open**, and Mote shows a card: what it names, whose it is, and what opening it tells the other side. Nothing goes to the network until you press **open** there, also when the link came with a web address, another app or a plugin.
+A network can have links of its own, as torrents have magnets; Soulseek's begin with `slsk://`. Searching a network needs a [plugin that names it](plugins.md#plugins-that-name-a-network); a link needs none. Paste one, drop it, or give it to **open**, and Mote shows a card: what it names, whose it is, and what opening it tells the other side. Nothing goes to the network until you press **open** there, also when the link came with a web address, another app or a plugin.
 
 - The card then lists the folder, with the file the link names marked. Tick what you want, and press **play** or **keep**.
 - It opens only on the computer the bridge runs on. Other devices show the card and say so.

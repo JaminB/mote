@@ -58,13 +58,13 @@ export const FRONT_TEXT = {
   privacyLink: doc('what Mote sends', 'privacy')
 }
 
-/** The plugins of Mote's own repository, a tile each (a test compares them with mote-plugins.json). noPlay: not offered here in the app from Google Play. */
+/** The plugins of Mote's own repository, a tile each (a test compares them with mote-plugins.json). */
 export const FRONT_PLUGINS = [
   { id: 'io.github.jaminb.archive-search', name: 'Free to Share', tagline: 'Films, audiobooks and live concerts. Needs the bridge; not every title is being shared.' },
-  { id: 'io.github.jaminb.subtitles', name: 'Subtitles', noPlay: true, tagline: 'Find subtitles while a film plays. Twenty languages, no account.' },
+  { id: 'io.github.jaminb.subtitles', name: 'Subtitles', tagline: 'Find subtitles while a film plays. Twenty languages, no account.' },
   { id: 'io.github.jaminb.xray', name: 'Cast and facts', tagline: 'Who is in a film or show, and where else you have them. No account.' },
   { id: 'io.github.jaminb.music-visualizer', name: 'Music Visualizer', tagline: 'Twelve visualizations that move with your music, from rings to a skyline.' },
-  { id: 'io.github.jaminb.proxy-finder', name: 'Proxy Finder', noPlay: true, tagline: 'Looks for free proxies, which are strangers’ computers. Needs the bridge on this computer.' }
+  { id: 'io.github.jaminb.proxy-finder', name: 'Proxy Finder', tagline: 'Looks for free proxies, which are strangers’ computers. Needs the bridge on this computer.' }
 ]
 
 /**
@@ -153,8 +153,7 @@ export function frontModel ({ about = false, bridge = false, looking = false, pl
   }
 }
 
-/** The same inside the Android app, which has its bridge: the headline, the field and the plugins, no word about the bridge. channel: host.js. */
-export function appFrontModel (facts, channel, all = FRONT_PLUGINS) {
-  const plugins = channel === 'play' ? all.filter(p => !p.noPlay) : all
+/** The same inside the Android app, which has its bridge: the headline, the field and the plugins, no word about the bridge. */
+export function appFrontModel (facts, plugins = FRONT_PLUGINS) {
   return facts.about || facts.empty ? { ...frontModel({ ...facts, about: true }, plugins), lead: FRONT_TEXT.leadApp, box: true, bridge: null } : null
 }

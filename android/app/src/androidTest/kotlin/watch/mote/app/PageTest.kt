@@ -18,8 +18,8 @@ import watch.mote.core.Page
 class PageTest : OnScreen() {
   @Test fun thePageKnowsTheBridge() {
     assertEquals(
-      """"1 ${FakeBridge.port} ${FakeBridge.token} ${BuildConfig.CHANNEL} ${BuildConfig.VERSION_NAME} [save now take]"""",
-      now("[moteHost.v, moteHost.port, moteHost.token, moteHost.channel, moteHost.app, '[' + moteHost.can + ']'].join(' ')"),
+      """"1 ${FakeBridge.port} ${FakeBridge.token} ${BuildConfig.VERSION_NAME} [save now take]"""",
+      now("[moteHost.v, moteHost.port, moteHost.token, moteHost.app, '[' + moteHost.can + ']'].join(' ')"),
     )
     assertEquals("true", now("Object.isFrozen(moteHost) && !Object.getOwnPropertyDescriptor(self, 'moteHost').writable && !Object.getOwnPropertyDescriptor(self, 'moteHost').configurable"))
   }

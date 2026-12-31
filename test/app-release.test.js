@@ -66,6 +66,10 @@ describe('scripts/app-release.mjs', () => {
     const lines = read('android/release-keys.txt').split('\n').filter(l => l && !l.startsWith('#'))
     expect(keysOf(read('android/release-keys.txt'))).toHaveLength(lines.length)
   })
+  it('every release build asks for its key, the one of an app without flavors too', () => {
+    const named = /Regex\("(pre[^"]+)"\)\.matches/.exec(read('android/app/build.gradle.kts'))[1].replaceAll('\\\\', '\\')
+    for (const task of ['preReleaseBuild', 'preSomeReleaseBuild']) expect(task).toMatch(new RegExp(`^${named}$`))
+  })
   it('the certificate, once there is one, stands in the docs for people to compare', () => {
     const shown = read('docs/getting-started.md').replace(/:/g, '').toLowerCase() // written with colons, as phones show it
     for (const cert of keysOf(read('android/release-cert.txt'))) expect(shown).toContain(cert)

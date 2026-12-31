@@ -163,6 +163,11 @@ describe('every call refuses', () => {
       expect((await w.pressed('fetch', [items[0].file])).files).toHaveLength(1) // the handles stayed, and so did the press
     }
   })
+  it('beside a bridge too old for networks, one sentence', async () => {
+    const w = world({ kit: { facts: async () => ({ bridge: 'old', speaks: [] }) } })
+    expect(await refused(w.pressed('search', 'example', 'example'))).toEqual({ code: 'unavailable', message: 'networks need bridge 0.11.1 or newer' })
+    expect(w.bridge.log).toEqual([])
+  })
   it('without the bridge, and where it has no such driver', async () => {
     const w = world(); w.kit.alive = false
     expect(await refused(w.pressed('search', 'example', 'example'))).toEqual({ code: 'unavailable', message: 'networks need the bridge' })

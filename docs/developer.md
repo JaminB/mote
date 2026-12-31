@@ -31,7 +31,7 @@ A bridge started with `--site` runs from where it is: it does not install itself
 ```
 npm run build
 cd android
-./gradlew :core:test :core:koverVerify lintGithubDebug assembleGithubDebug
+./gradlew :core:test :core:koverVerify lintDebug assembleDebug
 ```
 
 `android/app-size-budget.txt` holds the most bytes the app may have. CI compares, and shows the largest parts in the run's summary. Raise a number only in the pull request that needs it, with the reason in its text.

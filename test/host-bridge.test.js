@@ -8,7 +8,7 @@ it('connects with the app’s pairing, and neither reads nor writes one of its o
   vi.stubGlobal('location', { origin: APP_ORIGIN, protocol: 'https:', hostname: 'appassets.androidplatform.net' })
   vi.stubGlobal('top', globalThis)
   vi.stubGlobal('EventSource', class { constructor (url) { made.push(this); this.url = url } close () {} })
-  Object.defineProperty(globalThis, 'moteHost', { value: Object.freeze({ v: 1, port: 43117, token, channel: 'play', app: '0.1.0', can: '' }) })
+  Object.defineProperty(globalThis, 'moteHost', { value: Object.freeze({ v: 1, port: 43117, token, app: '0.1.0', can: '' }) })
   vi.resetModules()
   const bridge = await import('../js/bridge.js')
   expect(bridge.paired()).toBe(true)

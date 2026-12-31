@@ -33,7 +33,7 @@ class UpdaterTest : Screen() {
   }
 
   @Test fun refuses() {
-    assertNull(channelExtras(app)) // a test build has none
+    assertNull(updaterExtras(app)) // a test build has none
     // another app; this app signed with another key; the right one; the right one with a note signed with another key
     for ((offer, by, word) in listOf(Triple("other", key, "signature"), Triple("foreign", key, "signature"), Triple("good", key, null), Triple("good", "0".repeat(64), "signature"))) {
       app.getSharedPreferences("updates", Context.MODE_PRIVATE).edit().clear().commit()

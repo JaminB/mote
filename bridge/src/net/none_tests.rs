@@ -1,4 +1,4 @@
-// A bridge without a network, as the released one is until the first driver: it still serves what a bridge with a network left behind.
+// A bridge without a network: it still serves what a bridge with a network left behind. And how each released build gets its networks.
 
 use super::handles::Asker;
 use super::layer::*;
@@ -82,24 +82,34 @@ async fn what_a_network_left_is_shown_played_and_deleted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What a released bridge says of networks: that there are none. No driver is built without a feature that no release turns on.
+/// Every released build is a default one, but for the library in Mote's Android app, which asks for the same drivers by name. Which
+/// networks that is, is pinned in `registry.rs`, which alone may name them.
 #[tokio::test]
-async fn a_release_has_no_network() {
-    #[cfg(not(feature = "test-drivers"))]
-    assert!(super::slots().await.is_empty());
+async fn every_release_has_the_drivers() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |p: &str| std::fs::read_to_string(here.join(p)).unwrap();
+    let read = |p: &str| {
+        let s = std::fs::read_to_string(here.join(p)).unwrap();
+        s.replace('\r', "")
+    };
     let cargo = read("Cargo.toml");
     let on = cargo.lines().find(|l| l.starts_with("default = "));
-    assert_eq!(on, Some(r#"default = ["self-update", "networks"]"#));
-    let registry = read("src/net/registry.rs");
-    let lines = registry.split_once("\nnetworks! {").unwrap().1;
-    let lines = lines.split_once("\n}").unwrap().0;
-    for l in lines.lines().filter(|l| l.contains("=>")) {
-        assert!(l.trim().starts_with(r#""test-drivers" => "#), "{l}");
-    }
-    for w in ["bridge-release.yml", "android-release.yml"] {
-        assert!(!read(&format!("../.github/workflows/{w}")).contains("test-drivers"));
+    assert_eq!(
+        on,
+        Some(r#"default = ["self-update", "networks", "drivers"]"#)
+    );
+    let bridge = read("../.github/workflows/bridge-release.yml");
+    assert!(!bridge.contains("test-drivers") && !bridge.contains("--no-default-features"));
+    let jni = read("../android/bridge-jni/Cargo.toml");
+    assert!(jni.contains(r#"mote-bridge = { path = "../../bridge", default-features = false, features = ["drivers"] }"#));
+    for w in ["android.yml", "android-release.yml", "android-bridge.yml"] {
+        let w = read(&format!("../.github/workflows/{w}"));
+        assert!(!w.contains("test-drivers"));
+        let builds: Vec<&str> = w
+            .lines()
+            .filter(|l| l.contains("cargo ndk ") && l.contains(" build "))
+            .collect();
+        assert_eq!(builds.len(), 1);
+        assert!(!builds[0].contains("features"));
     }
     let dir = folder();
     let v = none(&dir).json();

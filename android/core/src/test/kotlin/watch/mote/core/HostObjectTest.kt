@@ -11,20 +11,20 @@ class HostObjectTest {
   @Test fun `is the interface's object, for the page's own top window only`() {
     assertEquals(
       """if(origin==="https://appassets.androidplatform.net"){if(self===top){Object.defineProperty(self,'moteHost',{value:Object.freeze(""" +
-        """{"v":1,"port":43117,"token":"0123456789abcdef0123456789abcdef","channel":"play","app":"0.1.0","can":""})});{let t=""",
-      HostObject.script(pairing, "play", "0.1.0", "").substringBefore("-1e9"),
+        """{"v":1,"port":43117,"token":"0123456789abcdef0123456789abcdef","app":"0.1.0","can":""})});{let t=""",
+      HostObject.script(pairing, "0.1.0", "").substringBefore("-1e9"),
     )
   }
 
   @Test fun `a frame of the page's origin loses the app's port`() {
-    assertTrue(HostObject.script(pairing, "play", "0.1.0", "").endsWith("}else delete self.moteHostPort}"))
+    assertTrue(HostObject.script(pairing, "0.1.0", "").endsWith("}else delete self.moteHostPort}"))
   }
 
   @Test fun `refuses what the page would refuse`() {
-    HostObject.script(pairing, "github", "1.20.3", "update open")
-    for ((channel, app, can) in listOf(
-      Triple("beta", "0.1.0", ""), Triple("github", "0.1", ""), Triple("github", "0.1.0-debug", ""), Triple("github", "0.1.0", " open"), Triple("github", "0.1.0", "a;b"),
-    )) assertThrows(IllegalArgumentException::class.java) { HostObject.script(pairing, channel, app, can) }
+    HostObject.script(pairing, "1.20.3", "update open")
+    for ((app, can) in listOf("0.1" to "", "0.1.0-debug" to "", "0.1.0" to " open", "0.1.0" to "a;b")) {
+      assertThrows(IllegalArgumentException::class.java) { HostObject.script(pairing, app, can) }
+    }
   }
 }
 

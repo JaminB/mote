@@ -43,6 +43,8 @@ pub struct File {
     pub safe: Ranges,
     /// Its first bytes and its check value were looked at, over all of it.
     pub checked: bool,
+    /// We cut its ask ourselves: a refusal of the next one is asked once more (`Net::ended`). Written down, so that a restart knows.
+    pub cut: bool,
     pub copy: Option<Copy>,
     /// What song it is, for finding it again. Only the owner's press puts it there, never a document.
     pub want: Option<Want>,
@@ -241,6 +243,7 @@ impl Item {
                     have: Ranges::default(),
                     safe: Ranges::default(),
                     checked: false,
+                    cut: false,
                     copy: None,
                     want: None,
                 })
@@ -298,9 +301,11 @@ impl Item {
     /// From now on a file comes from there. Its bytes are the caller's to throw away.
     pub fn bind(&mut self, i: usize, net: &str, at: Remote) {
         let back = self.net == net && self.first(i).as_ref() == Some(&at);
+        let again = self.net_of(i) == net && self.remote(i).as_ref() == Some(&at);
         if let Some(f) = self.files.get_mut(i) {
             let (listed, net) = (f.listed(), net.to_string());
-            f.length = at.size;
+            // somebody else was not asked yet; the very copy it was may still have what we cut
+            (f.length, f.cut) = (at.size, f.cut && again);
             f.copy = (!back).then_some(Copy { net, at, listed });
         }
     }
@@ -332,6 +337,9 @@ impl Item {
                 }
                 if let Some(w) = &f.want {
                     v["want"] = w.to_json();
+                }
+                if f.cut {
+                    v["cut"] = json!(true);
                 }
                 v
             })
@@ -367,6 +375,10 @@ impl Item {
                 safe: have.clone(),
                 have,
                 checked: f.get("checked")?.as_bool()?,
+                cut: match f.get("cut") {
+                    None => false,
+                    Some(c) => c.as_bool()?,
+                },
                 copy,
                 want: match f.get("want") {
                     None => None,
