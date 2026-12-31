@@ -85,6 +85,8 @@ static FACTS: Facts = Facts {
         direct: false,
         rooms: false,
     },
+    profile: true,
+    messages: true,
 };
 
 /// Longer names in a link are none.
@@ -169,6 +171,11 @@ impl Driver for Soulseek {
     fn browse(&self, at: &Place, out: Rows<Entry>) -> BoxFut<'_, Result<(), NetErr>> {
         let at = at.clone();
         Box::pin(async move { self.session()?.browse(&at, out).await })
+    }
+
+    fn about(&self, source: &str) -> BoxFut<'_, Result<String, NetErr>> {
+        let source = source.to_string();
+        Box::pin(async move { self.session()?.about(&source).await })
     }
 
     fn open(&self, f: &Remote, offset: u64, ev: Events) -> BoxFut<'_, Result<Incoming, NetErr>> {

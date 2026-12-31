@@ -23,6 +23,7 @@ describe('what the bridge says', () => {
   })
   it('and what makes no sense is left out', () => {
     for (const v of [null, {}, { networks: 1 }]) expect(readNets(v)).toBe(null)
+    expect([0, 7, 'x'].map(wrote => readNets({ networks: [{ id: 'example', on: true, wrote }] })[0].wrote)).toEqual([undefined, 7, undefined])
     expect(readNets({ networks: [null, { id: 'NOT', on: true }, { id: 'example', on: 'yes' }] })).toEqual([])
     expect(readNets({ networks: [{ id: 'example', on: false, state: 'new-word', why: '<b>', since: -1, account: { kind: 'other', user: 4 }, share: { on: true } }] })[0])
       .toMatchObject({ state: 'unavailable', why: null, since: null, account: { kind: null, user: null }, saved: true, shares: false })

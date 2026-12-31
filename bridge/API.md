@@ -1331,6 +1331,9 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `POST /{token}/net/{id}/account/name` | `{ "user" }`: a made-up name to begin with. Nothing is sent anywhere. 10 in a minute. `400` `kind` where a sign-in makes no account |
 | `POST /{token}/net/{id}/account/show` | `{ "pass" }` of a name that is kept, with `Cache-Control: no-store`. The only answer with a password in it. 5 in a minute. `404` `no-account` for any other |
 | `POST /{token}/net/{id}/signin` | tries the same login again; does nothing while it is `ready`. `202`, or `409` `off`, `stopped`, `signed-out`. 5 in 10 minutes and 20 in a day, counted for other devices apart from this computer |
+| `GET /{token}/net/{id}/wrote` | `{ "from": [{ "at", "name" }], "hidden": [handle] }`: who wrote to the owner there (nobody hidden), and whom they hid: [what a source wrote](#what-a-source-wrote), below |
+| `POST /{token}/net/{id}/wrote/read`, `…/wrote/hide` | `{ "at": "np_…" }`: what that source sent; or hides them: below |
+| `POST /{token}/net/{id}/about` | `{ "at": "np_…" }`: what that source wrote about themselves, asked of them now: below |
 | `POST /{token}/net/{id}/search` | `{ "q", "kind": "audio" or "any", "for", "first" }` → `{ "search": "ns_…" }`. `first`: **without a sign-in**, below. `409` with the state's word unless it is `ready`, `409` `no-search` while its state says `"search": false`, whatever else holds, `400` `no-search` where the driver has none, `429` with `Retry-After` after 20 in a minute (or the network's own lower number), `503` `busy` with 16 open |
 | `GET /{token}/net/search/{sid}?after=&limit=&wait=` | `{ "items", "next", "done", "cut", "people" }`; waits up to `wait` ms (at most 10,000) for the first new row; at most 200 rows. `404` `unknown` |
 | `DELETE /{token}/net/search/{sid}` | `204` |
@@ -1342,6 +1345,8 @@ An error is `{ "error": word }` with a fixed word, never text or a name from the
 | `GET /{token}/t/{h}/{i}/copy`, `PUT` | where a file comes from now; binds it to another copy: below |
 | `GET /{token}/net/{id}/looking`, `POST`, `DELETE …/{lid}` | songs that are searched for again and again: below |
 
+Each state also has `wrote`, a number that is another one whenever something was written to the owner or somebody was hidden. It says neither what nor who.
+
 State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (`why`: `gate`, it is closed; `plugin-proxy`, above) or `refused`, with `why` as a fixed word or `null` (`first-use` and `not-kept`: **without a sign-in**, below), `search` (below), `via` (`direct`, `vpn`, `proxy`, `closed`) and
 `account` (`null`, or `kind`, `user`, `accepted`: did the network take it yet, and `auto`), which is for the owner's own screen. Never a password. `retryAt` is the time of the next try by itself, or
 `null`. `whyUser` is the name that was refused or got no answer, or `null`: after a new login was refused, `account` is the one before it again.
@@ -1349,6 +1354,17 @@ State: `off`, `signed-out`, `connecting`, `ready`, `stopped` (`why`: `gate`, it 
 tried again every 10 s, also for `share`; a bridge that ends before that signs in, or shares, again at its next start. `why` when it is `refused`: `wrong-password`, `bad-name`, `elsewhere` (the same name signed in at another place), `silent` (three times in a row the server took the connection and said nothing for 30 s; behind a proxy that is not counted, and it is tried on), `home` (the server is at home, and all is held to a VPN or a proxy),
 `denied` (a login the bridge made by itself, for any reason but its name),
 `no-name` (no made-up name was taken, or its time could not be written down; a name the bridge made and the network took once, but refuses now for its password alone, lapsed and is somebody else's: another one is made, as many as for a new one) or `too-many-names`. Of these only `too-many-names` ends by itself, at `retryAt`, and `silent` and `home` when the way out changes; the others wait for somebody to press.
+
+### What a source wrote
+
+A driver's facts may say `profile` (a source can be asked for the words they wrote about themselves) and `messages` (people there can write to the owner). Both are `false` for a network without it, and the page then shows nothing of it.
+**Reading only**: there is no route that sends a message or answers one, and nothing of it goes to a plugin. All four routes above are for a page on the bridge's own computer (`403` `not-this-computer`), name a source by the handle that a row of that page's own screen has (`404` `unknown`), and answer with `Cache-Control: no-store`.
+
+- **Messages** are kept in memory only, for the account they were written to: at most 1,000 characters each, 20 of one source, 300 in all and 100 sources (the one quiet longest goes first; when all 300 are taken, the oldest of whoever wrote most). `…/wrote/read` answers `{ "messages": [{ "text", "cut", "at" }], "hidden" }`, `at` in Unix seconds. The network is told that each came, also one that is cut or not kept, so that it is not sent again. They are gone when the bridge ends, when the network is turned off or the login forgotten, and when another account signs in.
+- **Hiding** a source (`204`) drops what they sent and keeps nothing more of them until the bridge ends. At most 1,000 are hidden: past that it is `409` `full`, and none of the earlier ones is shown again.
+- **About** (`{ "about", "cut" }`) is asked of the source at this request and at no other time, through [the gate](#the-gate) like everything else, and is not kept: at most 4,000 characters. A picture that comes with it is passed over unread. `400` `no-about` where the driver has none, `409` with the state's word unless it is `ready`, `503` `busy` while another is asked, `429` `limit` after 20 in a minute, `404` `gone` or `hidden`, `502` `unreachable`, `504` `no-answer` after 20 s.
+
+All text is plain: control characters and those that turn text round are taken out, at most 60 lines and no two empty lines in a row. Make no link of it and load nothing for it. Neither a name nor a text of it is in the log.
 
 **The login.** Only a page on the bridge's own computer sets, shows or forgets one, as with [the gate](#the-gate): `403` `not-this-computer` for any other. The body has always `kind` and `share`
 (`false` where the network's driver cannot share), and by kind:

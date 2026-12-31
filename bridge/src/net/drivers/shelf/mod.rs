@@ -61,6 +61,8 @@ static FACTS: Facts = Facts {
         direct: false,
         rooms: false,
     },
+    profile: false,
+    messages: false,
 };
 
 /// The most of one line that is held.

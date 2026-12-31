@@ -9,6 +9,7 @@ use super::facts::{ending, largest, sound, Can, Facts};
 use super::handles::{random, Asker, Handles, Thing, What};
 use super::id::Listed;
 use super::item::{self, Bad, Item};
+use super::notes::{clean, Notes, ABOUT_CHARS};
 use super::registry::ANY;
 use super::rules::{folder_ok, name_ok, query_ok, size_ok, source_ok, FOLDER_FILES, RAW_BYTES};
 use super::send::{Deny, Sends, Shelf};
@@ -45,6 +46,9 @@ const SEARCH_MOST: u64 = 30_000;
 /// Memory for what strangers sent.
 const MEMORY: usize = if cfg!(target_os = "android") { 32 } else { 64 } * 1024 * 1024;
 const LISTING: Duration = Duration::from_secs(30);
+/// For what somebody wrote about himself, and how often the owner may press for it.
+const ABOUT: Duration = Duration::from_secs(20);
+const ABOUTS: [(usize, u64); 1] = [(20, 60_000)];
 /// For the whole list of a folder, when only some of its files were asked for.
 const LISTING_ITEM: Duration = Duration::from_secs(10);
 const LISTING_FILES: usize = 50_000;
@@ -144,6 +148,8 @@ pub(super) struct One {
     list: tokio::sync::Mutex<()>,
     /// A sign-in begins only once nothing of the one before runs any more.
     sign_in: tokio::sync::Mutex<()>,
+    /// Somebody's words about himself are asked for one at a time.
+    about: tokio::sync::Mutex<()>,
     settings: Mutex<()>,
     /// One change of its account at a time.
     pub(super) account: tokio::sync::Mutex<()>,
@@ -249,6 +255,10 @@ pub(super) struct Now {
     presses: [Presses; 4],
     /// When it searched.
     asked: VecDeque<u64>,
+    /// What people wrote to the account there, in this run.
+    notes: Notes,
+    /// When the owner asked for somebody's words.
+    abouts: Presses,
 }
 
 /// When something is tried again: in Unix seconds for the page, and in the time that no clock setting moves (`Net::past`).
@@ -654,6 +664,8 @@ impl Net {
                     "first": x.who.first(), "search": x.who.search,
                     "share": shown.json(x.who.shares(), x.saved),
                     "uploads": self.sends.json(n),
+                    // another number when something came: not what, and not from whom
+                    "wrote": x.notes.serial(),
                     "listen": { "on": false, "port": null, "open": false },
                 })
             })
@@ -1339,6 +1351,7 @@ impl Net {
         st.lists.retain(|_, l| l.0.net != n);
         if !st.nets[n].on {
             st.handles.forget(n);
+            st.nets[n].notes.clear();
         }
         let State { items, live, .. } = st;
         for ((h, i), l) in live.iter_mut() {
@@ -1390,10 +1403,20 @@ impl Net {
                     }
                 }
                 Said::Connecting => x.signed = Signed::Connecting,
-                Said::Me(m) => x.me = Some(m),
+                Said::Me(m) => {
+                    x.notes.owner(&m);
+                    x.me = Some(m);
+                }
                 Said::SeenAt(ip) => {
                     x.seen = Some(ip);
                     g.never_dial(ip);
+                }
+                Said::Wrote { source, text, at } => {
+                    let f = net.facts(n);
+                    let theirs = source_ok(&source, f.name_form.as_ref());
+                    if f.messages && theirs && !net.mine(x, n, &source) {
+                        x.notes.add(&source, &text, at, unix());
+                    }
                 }
             }
         }));
@@ -2113,6 +2136,90 @@ impl Net {
             v["linked"] = f.map_or(Value::Null, |f| self.row(&mut st.handles, n, &who, f, now));
         }
         Ok(v)
+    }
+
+    // ---- what a source wrote ----
+
+    /// Who wrote, with the name, and who is hidden, by the handles that the rows of the owner's own screen have.
+    pub fn wrote(&self, n: usize) -> Value {
+        let now = self.ms();
+        let st = &mut *self.st();
+        let State { nets, handles, .. } = st;
+        let notes = &nets[n].notes;
+        let mut give = |s: &str| {
+            let what = What::Source(s.into());
+            handles.give(&Asker::default(), Thing { net: n, what }, now)
+        };
+        // a name is kept only when it passed the rules for names, as one in a search result does
+        let from: Vec<Value> = notes
+            .writers()
+            .map(|s| json!({ "at": give(s), "name": s }))
+            .collect();
+        let hidden: Vec<String> = notes.hidden().map(&mut give).collect();
+        json!({ "from": from, "hidden": hidden })
+    }
+
+    /// The source behind a handle of the owner's own screen.
+    fn source_of(&self, st: &mut State, n: usize, at: &str) -> Result<String, No> {
+        let thing = st.handles.get(&Asker::default(), at, self.ms());
+        match thing.as_deref() {
+            Some(Thing {
+                net,
+                what: What::Source(s),
+            }) if *net == n => Ok(s.clone()),
+            _ => Err(No::new(404, "unknown")),
+        }
+    }
+
+    /// What somebody wrote to the owner. Nobody is asked.
+    pub fn messages(&self, n: usize, at: &str) -> Result<Value, No> {
+        let st = &mut *self.st();
+        let source = self.source_of(st, n, at)?;
+        let notes = &st.nets[n].notes;
+        Ok(json!({ "messages": notes.of(&source), "hidden": notes.is_hidden(&source) }))
+    }
+
+    /// Nothing of him is shown until the bridge ends.
+    pub fn hide(&self, n: usize, at: &str) -> Result<(), No> {
+        let st = &mut *self.st();
+        let source = self.source_of(st, n, at)?;
+        match st.nets[n].notes.hide(&source) {
+            true => Ok(()),
+            false => Err(No::new(409, "full")),
+        }
+    }
+
+    /// What somebody wrote about himself, asked of him now, at the owner's press.
+    pub async fn about(self: &Arc<Self>, n: usize, at: &str) -> Result<Value, No> {
+        if !self.facts(n).profile {
+            return Err(No::new(400, "no-about"));
+        }
+        let gate = self.ready(n)?;
+        let over = |_| self.stopped(&self.st(), n);
+        let turn = self.one[n].about.try_lock();
+        let _turn = turn.map_err(|_| No::new(503, "busy"))?;
+        let source = {
+            let st = &mut *self.st();
+            let source = self.source_of(st, n, at)?;
+            if st.nets[n].notes.is_hidden(&source) {
+                return Err(No::new(404, "hidden"));
+            }
+            let now = self.ms();
+            let wait = |ms: u64| No(429, "limit", Some(ms.div_ceil(1000)));
+            st.nets[n].abouts.press(&ABOUTS, now).map_err(wait)?;
+            source
+        };
+        let asked = tokio::time::timeout(ABOUT, self.slots[n].driver.about(&source));
+        let words = match gate.within(asked).await.map_err(over)? {
+            Err(_) | Ok(Err(NetErr::Timeout)) => return Err(No::new(504, "no-answer")),
+            Ok(Err(e @ NetErr::Closed)) => return Err(over(e)),
+            Ok(Err(NetErr::Gone | NetErr::Offline)) => return Err(No::new(404, "gone")),
+            Ok(Err(_)) => return Err(No::new(502, "unreachable")),
+            Ok(Ok(words)) => words,
+        };
+        self.still(&self.st(), n, &gate)?;
+        let (about, cut) = clean(&words, ABOUT_CHARS);
+        Ok(json!({ "about": about, "cut": cut }))
     }
 
     // ---- items ----

@@ -5,7 +5,7 @@
 
 use super::people::{put, Ask};
 use super::session::{is_name, Key, Session, Word};
-use super::wire::{folders, message, remote, text, unpack, In};
+use super::wire::{folders, message, remote, start_of, text, unpack, In};
 use crate::net::driver::*;
 use crate::net::rules::RAW_BYTES;
 use crate::net::Remote;
@@ -64,6 +64,18 @@ impl Drop for Unwant<'_> {
 }
 
 struct Unasked<'a>(&'a Session, &'a str);
+
+/// The same for what somebody was asked about himself.
+struct Silent<'a>(&'a Session, &'a str);
+
+impl Drop for Silent<'_> {
+    fn drop(&mut self) {
+        let mut st = self.0.st();
+        if st.abouts.get(self.1).is_some_and(|a| a.is_closed()) {
+            st.abouts.remove(self.1);
+        }
+    }
+}
 
 impl Drop for Unasked<'_> {
     fn drop(&mut self) {
@@ -215,6 +227,32 @@ impl Session {
         };
         let done = tokio::task::spawn_blocking(read).await;
         done.ok().flatten().ok_or(NetErr::Protocol)
+    }
+
+    /// What somebody wrote about himself. A picture that comes with it is never read.
+    pub async fn about(self: &Arc<Self>, who: &str) -> Result<String, NetErr> {
+        if !is_name(who) {
+            return Err(NetErr::Gone);
+        }
+        let _gone = Silent(self, who);
+        let (says, wait) = oneshot::channel();
+        {
+            let mut st = self.st();
+            if st.over {
+                return Err(NetErr::Offline);
+            }
+            if st.abouts.get(who).is_some_and(|a| !a.is_closed()) {
+                return Err(NetErr::Limit);
+            }
+            st.abouts.insert(who.into(), says);
+        }
+        let p = self.person(who, true).await?;
+        let _busy = p.busy();
+        p.send(message(15, |_| {})).await?;
+        let b = timeout(LIST, wait).await.map_err(|_| NetErr::Timeout)?;
+        let b = b.map_err(|_| NetErr::Protocol)?;
+        let words = start_of(&mut In(&b)).ok_or(NetErr::Protocol)?;
+        Ok(text(&words).0)
     }
 
     fn whole_list(&self, who: &str, b: &[u8], out: &Rows<Entry>) -> Option<()> {

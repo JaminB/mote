@@ -4,6 +4,7 @@ import { FIND_TEXT as T, MEANINGS } from './netsearch.js'
 import { plural } from './format.js'
 import { secondClick, GATE_TEXT } from './gate.js'
 import { wayLine } from './netlink-view.js'
+import { PERSON_TEXT } from './netperson.js'
 
 /**
  * Where the focus goes after a redraw. keys: the data-k there are now; at: the one that had it. A button's key names the copy it
@@ -11,12 +12,12 @@ import { wayLine } from './netlink-view.js'
  */
 export function refocus (keys, at) {
   if (keys.includes(at)) return at
-  const row = /^(n\d+):(?:play|keep|from):/.exec(at)?.[1]
-  const to = row || (/^(?:npage|nuse|nfrom):/.test(at) ? 'nback' : null)
+  const row = /^(n\d+):(?:play|keep|from|read):/.exec(at)?.[1]
+  const to = row || (/^(?:npage|nuse|nfrom|nread):/.test(at) ? 'nback' : null)
   return keys.includes(to) ? to : null
 }
 
-/** on: { glyph() and hold(ev) for netlink-view.js wayLine(); mark?(net) -> an element or null: where a find came from, stop(), search() again, choose(), more(what), fetch(copy, mode), use(id, key), person({ net, at, name }), href(id), back(), settings, about, off(id) } */
+/** on: { glyph() and hold(ev) for netlink-view.js wayLine(); mark?(net) -> an element or null: where a find came from, stop(), search() again, choose(), more(what), fetch(copy, mode), use(id, key), person({ net, at, name }), read(who) and readIcon(sent) -> the drawing (netperson.js), href(id), back(), settings, about, off(id) } */
 export function netViews (h, on) {
   const button = (k, label, run, cls = 'btn sm sec', name = null) => h('button', { class: cls, type: 'button', data: { k }, 'aria-label': name, onclick: run }, label)
   // key: the row or page; no: the copy's number; the artist tells two songs of one title apart
@@ -29,11 +30,15 @@ export function netViews (h, on) {
   }
   // a person's name, pressed for their whole list; a remote is refused it, as every press of a link's card
   const name = (k, person) => h('button', { class: 'link nperson', type: 'button', dir: 'auto', data: { k, pad: 'no' }, 'aria-label': T.listOf(person.name), onclick: ev => { if (!secondClick(ev)) on.person(person) } }, person.name)
+  // the small icon beside a person: what they wrote. Another one when they wrote to the owner
+  const read = (k, who) => who && h('button', { class: 'nread' + (who.wrote ? ' sent' : ''), type: 'button', data: { k, pad: 'no' }, title: (who.wrote ? PERSON_TEXT.wrote : PERSON_TEXT.open)(who.name), 'aria-label': (who.wrote ? PERSON_TEXT.wrote : PERSON_TEXT.open)(who.name), onclick: ev => { if (!secondClick(ev)) on.read(who) } }, on.readIcon(who.wrote))
+  // a person as they stand in a line: the name, pressed where their list can be opened, and the icon
+  const who = (k, c, id) => [c.person ? name(k, c.person) : h('bdi', {}, c.name), read(id, c.read)]
   // the words about the copy, and after whose it is the mark of its network: in the line, so it is no third button beside them
   const lineOf = c => {
     const mark = on.mark?.(c.copy.net)
-    if (!mark && !c.person) return h('div', { class: 'rs', dir: 'auto' }, [c.line, c.others].filter(Boolean).join(' · '))
-    const words = c.person ? [c.lead && c.lead + ' · ', 'from ', name(`n${c.id}:from:${c.copyId}`, c.person), c.tail && ' · ' + c.tail] : [c.line]
+    if (!mark && !c.person && !c.read) return h('div', { class: 'rs', dir: 'auto' }, [c.line, c.others].filter(Boolean).join(' · '))
+    const words = c.person || c.read ? [c.lead && c.lead + ' · ', 'from ', ...who(`n${c.id}:from:${c.copyId}`, c, `n${c.id}:read:${c.copyId}`), c.tail && ' · ' + c.tail] : [c.line]
     return h('div', { class: 'rs nline', dir: 'auto' }, ...words, mark && c.line && ' · ', mark, c.others && ' · ' + c.others)
   }
   const row = c => h('div', { class: 'row nrow' },
@@ -89,7 +94,7 @@ export function netViews (h, on) {
       h('ol', { class: 'list nsongs' }, p.songs.map(s => h('li', {}, h('span', { class: 'num' }, String(s.no)), h('span', { dir: 'auto' }, s.title), h('span', { class: 'small' }, s.time)))),
       h('h3', { class: 'nsub' }, plural(p.copies.length + p.more, 'copy', 'copies')),
       h('div', { class: 'list' }, p.copies.map(c => h('div', { class: 'row nrow ncopy' },
-        h('div', { class: 'rmain' }, h('div', { class: 'rt', dir: 'auto' }, c.person ? [name('nfrom:' + c.id, c.person), c.tail && ' · ' + c.tail].filter(Boolean) : c.who), h('div', { class: 'rs' }, c.line)),
+        h('div', { class: 'rmain' }, h('div', { class: 'rt', dir: 'auto' }, c.person || c.read ? [...who('nfrom:' + c.id, c, 'nread:' + c.id), c.tail && ' · ' + c.tail].filter(Boolean) : c.who), h('div', { class: 'rs' }, c.line)),
         h('div', { class: 'ract' }, c.picked ? h('span', { class: 'small' }, T.picked) : button('nuse:' + c.id, T.use, () => on.use(p.id, c.key), 'btn sm sec', `${T.use}: ${c.who}`))))),
       p.more > 0 && h('p', { class: 'quietline' }, button('nmore:copies', `${T.more} (${p.more})`, () => on.more('copies'), 'link')),
       h('p', { class: 'quietline' }, T.rule),

@@ -188,6 +188,12 @@ pub enum Said {
     Me(String),
     /// The address the network sees us at. Never dialled.
     SeenAt(IpAddr),
+    /// Somebody wrote to us, where `facts.messages`. `at`: Unix seconds, when the network says. The layer cuts and cleans.
+    Wrote {
+        source: String,
+        text: String,
+        at: Option<u64>,
+    },
 }
 
 pub struct Up(pub(super) Box<dyn Fn(Said) + Send + Sync>);
@@ -222,6 +228,11 @@ pub trait Driver: Send + Sync + 'static {
     }
 
     fn browse(&self, at: &Place, out: Rows<Entry>) -> BoxFut<'_, Result<(), NetErr>>;
+
+    /// What a source wrote about himself, where `facts.profile`. Only ever for a press of the owner's.
+    fn about(&self, _source: &str) -> BoxFut<'_, Result<String, NetErr>> {
+        Box::pin(async { Err(NetErr::Refused) })
+    }
 
     /// The bytes of a file from `offset` on. Dropping what it gives ends the transfer.
     fn open(&self, file: &Remote, offset: u64, ev: Events) -> BoxFut<'_, Result<Incoming, NetErr>>;

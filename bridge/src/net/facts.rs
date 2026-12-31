@@ -137,6 +137,10 @@ pub struct Facts {
     /// The only names the driver dials by itself.
     pub hosts: &'static [&'static str],
     pub talk: TalkFacts,
+    /// What a source wrote about himself can be asked for (`Driver::about`).
+    pub profile: bool,
+    /// People can write to the owner there (`Said::Wrote`). Shown, and never answered.
+    pub messages: bool,
 }
 
 impl Facts {

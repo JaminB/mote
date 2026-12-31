@@ -468,3 +468,64 @@ describe('the picture of a search', () => {
     x.find.reveal(9999)
   })
 })
+
+describe('the icon beside a person', () => {
+  const talks = [{ ...EXAMPLE, profile: true, messages: true }, BOTH[1]]
+  const only = [{ ...EXAMPLE, messages: true }, BOTH[1]]
+  // the search with an owner's own computer, and a bridge that says who wrote
+  async function searched (drivers, { own = true, wrote = 0, from = () => [], hidden = () => [] } = {}) {
+    const bridge = createNetworkBridge({ sources: SOURCES, drivers })
+    const asked = []
+    const states = () => statesOf({ networks: statesOf(bridge.net()).map(s => ({ ...s, account: null, wrote })) })
+    let rows = []
+    const timers = []
+    const find = createNetSearch({
+      bridge: {
+        ...bridge.networks,
+        results: async (...a) => { const r = await bridge.networks.results(...a); rows = rows.concat(r.items); return r },
+        wrote: async id => { asked.push(id); return { from: from(rows).map(at => ({ at, name: 'somebody' })), hidden: hidden(rows) } }
+      },
+      facts: async () => ({ bridge: 'ok', drivers, states: states() }),
+      plugins: () => plugin(['example']),
+      own: () => own,
+      stopped: () => '',
+      timers: { setTimeout: f => { timers.push(f); return timers.length }, clearTimeout: t => { if (t) timers[t - 1] = null } },
+      changed: () => {},
+      take: () => {},
+      play: () => {},
+      say: () => {}
+    })
+    const settle = async () => { for (let i = 0; i < 20; i++) { await new Promise(resolve => setTimeout(resolve, 0)); timers.splice(0).forEach(f => f?.()) } }
+    find.model('paper'); await settle(); find.search('paper'); await settle()
+    const model = async () => { find.reread(); await settle(); return find.model('paper') }
+    return { find, asked, model }
+  }
+  const reads = m => [...m.albums, ...m.songs].map(c => c.read).filter(Boolean)
+  const firstFrom = rows => rows.slice(0, 1).map(r => r.from)
+
+  it('is there where a person can be asked about themselves', async () => {
+    const x = await searched(talks)
+    const [r] = reads(await x.model())
+    expect(r).toMatchObject({ net: 'example', profile: true, wrote: false })
+    expect(r.at).toMatch(/^np_/)
+    expect(x.asked).toEqual([])
+  })
+  it('without that, only for one who wrote', async () => {
+    expect(reads((await searched(only)).find.model('paper'))).toEqual([])
+    const x = await searched(only, { wrote: 3, from: firstFrom })
+    const all = reads(await x.model())
+    expect(x.asked).toContain('example')
+    expect(all.length).toBeGreaterThan(0)
+    expect(all.every(r => r.wrote && !r.profile)).toBe(true)
+  })
+  it('is not there for one who is hidden, without the facts, or on another computer', async () => {
+    const hid = await searched(talks, { wrote: 1, hidden: rows => rows.map(r => r.from) })
+    expect(reads(await hid.model())).toEqual([])
+    const plain = await searched(BOTH, { wrote: 1, from: firstFrom })
+    expect(reads(await plain.model())).toEqual([])
+    expect(plain.asked).toEqual([])
+    const away = await searched(talks, { own: false, wrote: 1, from: firstFrom })
+    expect(reads(await away.model())).toEqual([])
+    expect(away.asked).toEqual([])
+  })
+})

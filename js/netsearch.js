@@ -109,6 +109,7 @@ function searchLine (n, e, stopped) {
  * | null. For a network where Mote makes the name at the first search (facts.makesName): own() -> is this the bridge's own
  * computer (null: not known); account(id) ->
  * { kind, user } | null; told: { count(), add() }; way() -> gate.js othersSee(), what they see of the address.
+ * Where a network has `facts.messages`, bridge.wrote(id) -> { from: [{ at, name }], hidden }: who wrote to the owner, and the handles of whom he hid.
  */
 export function createNetSearch (deps) {
   let turn = 0 // another bridge: what was asked of the one before is dropped
@@ -124,6 +125,7 @@ export function createNetSearch (deps) {
   const busy = new Map() // copy.key -> { also } while it is being fetched
   const owners = new Map() // info-hash of what was asked for from here -> whose it is, for the picture
   let searches = 0 // tells the picture one search from the next
+  const wrote = new Map() // network id -> { serial, from: Set, hidden: Set }
   const now = deps.now || Date.now
   let pending = null // words that wait for the facts, or for a sign-in that the search itself began: { q }
   let late = null // words that were not sent, for want of a way out: { q, why }
@@ -153,6 +155,7 @@ export function createNetSearch (deps) {
     }
     silent = null
     known = { drivers: f.drivers || [], states: f.states || [] }
+    heard()
     deps.changed()
     attempt()
   }
@@ -165,16 +168,39 @@ export function createNetSearch (deps) {
     if (older() && list.length) { known = null; learn(); return }
     const was = JSON.stringify(known.states)
     known.states = list
-    if (JSON.stringify(list) !== was) deps.changed()
+    if (JSON.stringify(list) !== was) { heard(); deps.changed() }
     attempt()
   }
   function reset () {
     turn++
     typed(null)
     stop()
+    wrote.clear()
     known = null; asking = false; run = null; silent = null; pending = null; late = null; retried = null
     ids.clear(); nos.clear(); chosen.clear(); shownAs.clear(); busy.clear(); owners.clear()
     deps.changed()
+  }
+
+  /** Who wrote, asked of the bridge when it says that something changed. Only for the owner's own screen. */
+  function heard () {
+    if (deps.own?.() !== true) return
+    for (const d of known?.drivers || []) {
+      const serial = state(d.id)?.wrote || 0
+      if (!(d.messages || d.profile) || !serial || wrote.get(d.id)?.serial === serial) continue
+      const mine = turn
+      const now = { serial, from: wrote.get(d.id)?.from || new Set(), hidden: wrote.get(d.id)?.hidden || new Set() }
+      wrote.set(d.id, now)
+      deps.bridge.wrote(d.id).then(r => {
+        if (mine !== turn || wrote.get(d.id) !== now) return
+        now.from = new Set((r?.from || []).map(w => w?.at)); now.hidden = new Set(r?.hidden)
+        deps.changed()
+      }, () => { if (wrote.get(d.id) === now) now.serial = null })
+    }
+  }
+  /** Asked anew: handles end when nobody uses them, and one may have been hidden. */
+  function reread () {
+    for (const w of wrote.values()) w.serial = null
+    heard()
   }
 
   const count = R => [...R.rows.values()].reduce((n, l) => n + l.length, 0)
@@ -329,6 +355,7 @@ export function createNetSearch (deps) {
     pending = null
     if (run?.q === q && run.open.size) return
     stop()
+    reread()
     if (!toldNow && ready.some(n => n.facts.makesName)) { toldNow = true; deps.told?.add() }
     chosen.clear(); shownAs.clear()
     const R = run = { q, how, gen: ++searches, rows: new Map(ready.map(n => [n.id, []])), open: new Set(ready.map(n => n.id)), people: new Map(), lines: [], sids: new Map(), groups: null, shown: { albums: SEARCH_LIMITS.albums, songs: SEARCH_LIMITS.songs, copies: SEARCH_LIMITS.copies } }
@@ -363,10 +390,23 @@ export function createNetSearch (deps) {
     const may = deps.own?.() === true && n?.state === 'ready' && n.facts.sources === 'persons' && n.facts.can.includes('browse') && c.from
     return may ? { net: c.net, at: c.from, name: c.fromName } : null
   }
-  // the line cut where the name stands: { lead, person, tail }; nothing when the name cannot be pressed
+  /**
+   * What the icon beside a person opens, on the bridge's own computer alone: there is one where they can be asked about
+   * themselves, or wrote to the owner. null: none, also for one who is hidden.
+   */
+  function readOf (c) {
+    const n = nets().find(x => x.id === c.net)
+    if (deps.own?.() !== true || !c.from || n?.facts.sources !== 'persons') return null
+    const w = wrote.get(c.net)
+    if (w?.hidden.has(c.from)) return null
+    const sent = !!n.facts.messages && !!w?.from.has(c.from)
+    const profile = !!n.facts.profile && n.state === 'ready'
+    return sent || profile ? { net: c.net, at: c.from, name: c.fromName, profile, wrote: sent } : null
+  }
+  // the line cut where the name stands: { lead, person, read, name, tail }; nothing when there is nothing to press
   const cut = (c, of) => {
-    const person = personOf(c)
-    return person ? { person, lead: copyWords(c, of).filter(Boolean).join(' · '), tail: whose(c).slice(1).filter(Boolean).join(' · ') } : {}
+    const person = personOf(c); const read = readOf(c)
+    return person || read ? { person, read, name: c.fromName, lead: copyWords(c, of).filter(Boolean).join(' · '), tail: whose(c).slice(1).filter(Boolean).join(' · ') } : {}
   }
 
   function card (g, album) {
@@ -396,6 +436,7 @@ export function createNetSearch (deps) {
   function model (text) {
     const q = words(text)
     if (!q || !declared()) return null
+    if (known) heard() // whose computer this is may be known only now
     if (!known) {
       learn()
       // a bridge that has not answered at all is said, not left as a page without the section
@@ -568,5 +609,5 @@ export function createNetSearch (deps) {
 
   /** A network's name for a row of "fetching now": only while there is more than one to tell apart. */
   const label = id => { if (!known) learn(); return several() ? netName(id) : '' }
-  return { model, page, picture, reveal, search, typed, want, look, poke: attempt, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
+  return { model, page, picture, reveal, reread, search, typed, want, look, poke: attempt, stop, at, more, use, fetch, states, reset, label, running: () => !!run?.open.size }
 }

@@ -315,6 +315,10 @@ async fn without_the_token_there_is_nothing() {
         ("POST", "/net/example/account/name"),
         ("POST", "/net/example/account/show"),
         ("POST", "/net/example/signin"),
+        ("GET", "/net/example/wrote"),
+        ("POST", "/net/example/wrote/read"),
+        ("POST", "/net/example/wrote/hide"),
+        ("POST", "/net/example/about"),
         ("POST", "/net/find"),
         ("GET", "/net/example/looking"),
         ("POST", "/net/example/looking"),
@@ -350,6 +354,10 @@ async fn without_a_network_two_routes_answer_and_the_rest_says_so() {
         ("PUT", "/net/example/account"),
         ("POST", "/net/example/account/show"),
         ("POST", "/net/example/signin"),
+        ("GET", "/net/example/wrote"),
+        ("POST", "/net/example/wrote/read"),
+        ("POST", "/net/example/wrote/hide"),
+        ("POST", "/net/example/about"),
         ("POST", "/net/find"),
         ("GET", "/net/example/looking"),
         ("POST", "/net/example/looking"),
@@ -838,6 +846,42 @@ async fn where_the_network_sees_us_is_told_on_this_computer_alone() {
     assert!(!b.app.net.json().to_string().contains("203.0.113.9"));
     b.app.net.turn(0, false);
     assert!(b.app.net.json_here()["networks"][0]["seenAt"].is_null());
+}
+
+/// What people wrote is for the owner's own screen. The invented network has neither, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_source_wrote_is_for_this_computer_alone() {
+    let b = Bridge::on().await;
+    let at = b.rows().await[0]["from"].as_str().unwrap().to_string();
+    let at = json!({ "at": at }).to_string();
+    for (m, path) in [
+        ("GET", "/net/example/wrote"),
+        ("POST", "/net/example/wrote/read"),
+        ("POST", "/net/example/wrote/hide"),
+        ("POST", "/net/example/about"),
+    ] {
+        let r = b.ask(m, path, &at).await;
+        assert_eq!(r.no(), (403, "not-this-computer".into()), "{m} {path}");
+    }
+    let r = b.own("GET", "/net/example/wrote", "").await;
+    assert_eq!(r.json(), json!({ "from": [], "hidden": [] }));
+    assert_eq!(r.says("cache-control"), "no-store");
+    let r = b.own("POST", "/net/example/wrote/read", &at).await;
+    assert_eq!(r.json(), json!({ "messages": [], "hidden": false }));
+    let r = b.own("POST", "/net/example/about", &at).await;
+    assert_eq!(r.no(), (400, "no-about".into()));
+    for (body, code, word) in [
+        (r#"{"at":"np_x"}"#, 404, "unknown"),
+        (r#"{"at":1}"#, 400, "at"),
+        (r#"{"name":"one"}"#, 400, "key"),
+    ] {
+        let r = b.own("POST", "/net/example/wrote/read", body).await;
+        assert_eq!(r.no(), (code, word.into()), "{body}");
+    }
+    let r = b.own("GET", "/net/another/wrote", "").await;
+    assert_eq!(r.no(), (404, "no-driver".into()));
+    let r = b.own("POST", "/net/example/wrote/hide", &at).await;
+    assert_eq!(r.code, 204);
 }
 
 const TYPED: &str = r#"{"kind":"own","share":false,"user":"example-typed","pass":"a-typed-word"}"#;
