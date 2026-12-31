@@ -2100,12 +2100,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   questions leave those out. A VPN's adapter is told as in `is_tunnel`, by name and hardware address. The round by address asks
   one network at a time: the page's search the one in use, the search for a paired bridge the one its stored address is on. A man in the middle who passes the pair's sealed list request on can still have its own address stored
   as a paired bridge's: it can read nothing, only stand in the way.
-  **Beside a VPN** (0.11.2, #421; `beside.rs`, `vpn_on` in `nearby.rs`): tested over made-up adapters, and on 127.0.0.1 with a usual way that leads nowhere.
+  **Beside a VPN** (0.11.2, #421; `beside.rs`, `vpn_there` in `nearby.rs`): tested over made-up adapters, and on 127.0.0.1 with a usual way that leads nowhere.
   Never run: any real VPN, so not whether a connection bound to the card gets past one with its kill switch off, on or always; macOS (its Local Network prompt too) and
   Linux (before 5.7 no plain user may tie a socket to a card). On Windows only the card's address binds it, as for the gate's HTTP client. Tried only when no connection comes about:
   a stranger inside the VPN who has the same address and answers ends it there. A pair whose home address changed while a VPN holds the way is not followed, and a
   play link is not claimed beside one. Not on Android: `Network.bindSocket` passes a VPN only where the VPN app called `allowBypass`, which is off by default.
-  `vpn_on` goes by the adapter: a VPN on the router is not seen, and one's own VPN home counts as one.
+  `vpn_there` goes by the adapter: a VPN on the router is not seen, and one's own VPN home counts as one.
   **The meeting point** (0.10, `meet.rs`, setting `meet`, off by default): the bridge's half unit-tested and over one
   socket pair on 127.0.0.1. **The page's half** (`js/pad-meet.js`): the switch is in the remotes pane and the bridge's settings, only with a
   bridge that reports `meet`. While it is on, the pairing link carries `&h=<hint>` (an older remote reads the link without it), both ends

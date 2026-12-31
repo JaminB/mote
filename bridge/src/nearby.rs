@@ -259,10 +259,11 @@ fn is_tunnel(ifaces: &[Iface], i: &Iface) -> bool {
         }
 }
 
-/// Does a VPN seem to be on here? By its adapter, so one that runs elsewhere (on the router) is not seen, nor one whose
+/// Does a VPN seem to be on here, whatever it carries (`vpn_on`: the default route too)? One that takes only some of the
+/// traffic, or was cut by its own kill switch, can keep devices at home out as well. By its adapter, so one that runs elsewhere (on the router) is not seen, nor one whose
 /// adapter has a hardware address and an ordinary name; and somebody's own VPN counts as well. Not Tailscale's,
 /// whatever its adapter is called, nor an adapter that only stands ready (169.254/16).
-pub fn vpn_on(ifaces: &[Iface]) -> bool {
+pub fn vpn_there(ifaces: &[Iface]) -> bool {
     let tailscale = tailscale_ip(ifaces);
     ifaces.iter().any(|i| {
         let other = i.internal || i.ip.is_link_local() || Some(i.ip) == tailscale;
@@ -3488,7 +3489,7 @@ mod tests {
             mac: Some("10ff00aabbcc".into()),
             ..iface(name, i, "255.255.255.0")
         };
-        let on = |i: Iface| vpn_on(&[nic("Wi-Fi", "192.168.50.23"), i]);
+        let on = |i: Iface| vpn_there(&[nic("Wi-Fi", "192.168.50.23"), i]);
         let one = |name: &str, i: &str| iface(name, i, "255.255.255.255");
         assert!(on(one("tun0", "10.8.0.2")));
         assert!(on(one("Home VPN", "10.8.0.2")));
@@ -3500,8 +3501,8 @@ mod tests {
         assert!(on(tap));
         // Android says no hardware address of any adapter
         let phone = [iface("wlan0", "192.168.50.24", "255.255.255.0")];
-        assert!(!vpn_on(&phone));
-        assert!(vpn_on(&[phone[0].clone(), one("tun0", "10.8.0.2")]));
+        assert!(!vpn_there(&phone));
+        assert!(vpn_there(&[phone[0].clone(), one("tun0", "10.8.0.2")]));
         for (no, why) in [
             (nic("Ethernet", "192.168.50.24"), "a card"),
             (one("Tailscale", "100.101.102.103"), "Tailscale"),
@@ -3512,7 +3513,7 @@ mod tests {
         ] {
             assert!(!on(no), "{why}");
         }
-        assert!(!vpn_on(&[]));
+        assert!(!vpn_there(&[]));
     }
 
     /// A VPN that takes the default route, as Windows lists each kind: the address given to others stays

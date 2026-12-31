@@ -8,7 +8,7 @@
 //! (`egress/sources.rs` holds both). Nothing of torrents, trackers, plugins, networks or name lookups has a pair to give.
 //! Nothing is changed in the VPN program, the routes or a firewall: where those block it, it fails as before.
 
-use crate::nearby::{asked_nets, on_link, vpn_on, Host, Iface};
+use crate::nearby::{asked_nets, on_link, vpn_there, Host, Iface};
 use crate::netguard::v4_private;
 use crate::remotes::{client, client_on, transport, RelayErr, Scope};
 use std::future::Future;
@@ -55,7 +55,7 @@ fn card(ifaces: &[Iface], h: &Host, ip: Ipv4Addr) -> Option<Card> {
 /// Would the card be another way than the usual one? `route`: the address the system sends from. Without a VPN it is
 /// the card's own, and a Mote that is off is not waited for twice.
 fn differs(ifaces: &[Iface], c: &Card, route: Option<IpAddr>) -> bool {
-    vpn_on(ifaces) || route != Some(IpAddr::V4(c.ip))
+    vpn_there(ifaces) || route != Some(IpAddr::V4(c.ip))
 }
 
 /// Android has a VPN program say whether apps may go beside it, and most do not: nothing is tried there.

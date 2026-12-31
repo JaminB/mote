@@ -4776,7 +4776,7 @@ async fn remotes_relay_list(
         }
         Err(RelayErr::Unreachable) => {
             let ifaces = crate::nearby::ifaces().unwrap_or_default();
-            not_reached(crate::nearby::vpn_on(&ifaces))
+            not_reached(crate::nearby::vpn_there(&ifaces))
         }
         Err(e) => relay_err(e),
     }
