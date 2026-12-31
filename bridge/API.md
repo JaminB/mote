@@ -2900,15 +2900,16 @@ id of a link whose bridge has this `bid` but another address stored, else `null`
 heard the id can say, so nothing is asked there and nothing changes; offer to ask it, or a new link. One at a time
 (`429`); `409` while `discover` is off. A bridge that allowed this one and answers from a new address (and does not
 name its stored one among its own) is asked for its sealed list there, at most 3 places; only when that opens is the
-new address stored. A link is never sent to an address found this way. Takes a little over 3 s; what has answered so
+new address stored, and the answer waits at most 20 s for those checks. A link is never sent to an address found this way. Takes a little over 3 s; what has answered so
 far is in `GET /nearby` meanwhile.
 
 #### `POST /{token}/nearby/search/harder` and `DELETE` of the same (0.11.2)
 
 No body. [Search harder](#finding-udp-6683), answered when the run ends (about 5 s): `{"found": […as above], "part": bool,
-"stopped": bool}`; `part`: the network has more than 256 addresses. `403` `not-this-computer` for a request from another
+"stopped": bool}`; `part`: the network has more than 256 addresses. `403` for a request from another
 machine, `409` while `discover` is off or with no home network, `429` while one runs. `DELETE` stops the run (`204`, also
-when none runs): the waiting `POST` then answers with what was found. Turning `discover` off stops it too.
+when none runs): the waiting `POST` then answers with what was found, without finishing the checks of
+moved bridges. Turning `discover` off stops it too.
 
 `GET /nearby` has, from 0.11.2, `"search": {"running": bool, "found": […as above], "harder": {"can": bool, "running":
 bool, "part": bool}}`. `found` holds what the page's searches under way have heard, and is empty when none runs (a paired

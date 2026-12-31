@@ -3492,6 +3492,7 @@ fn heard_json(app: &App) -> Value {
         .nearby
         .as_ref()
         .map_or_else(Vec::new, |n| n.lock().unwrap().data.hosts.clone());
+    let found = crate::nearby::showable(&found, &hosts);
     json!({ "running": running, "found": found_rows(app, found, &hosts) })
 }
 
@@ -3595,7 +3596,7 @@ async fn nearby_search(State(app): S, body: Bytes) -> Response {
         Ok(f) => f,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
     };
-    follow_moved(&app, &all, true).await;
+    bounded(follow_moved(&app, &all, true), PROVE_WITHIN, None).await;
     let hosts = cell.lock().unwrap().data.hosts.clone();
     Json(json!({ "found": found_rows(&app, all, &hosts) })).into_response()
 }
@@ -3715,6 +3716,10 @@ async fn nearby_harder(
     let Some(run) = Sweeping::start(&app) else {
         return jerr(StatusCode::TOO_MANY_REQUESTS, "a search is already running");
     };
+    // turned off since the look above, before there was a run for that to stop
+    if !app.discover_on.load(Ordering::Relaxed) {
+        return jerr(StatusCode::CONFLICT, TURNED_OFF);
+    }
     let ifaces = nb::ifaces().unwrap_or_default();
     let Some(net) = sweep_net(&ifaces) else {
         return jerr(
@@ -3730,8 +3735,8 @@ async fn nearby_harder(
         Ok(f) => f,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
     };
+    bounded(follow_moved(&app, &all, true), PROVE_WITHIN, Some(&run.1)).await;
     let stopped = run.1.is_cancelled();
-    follow_moved(&app, &all, true).await;
     let hosts = cell.lock().unwrap().data.hosts.clone();
     Json(
         json!({ "found": found_rows(&app, all, &hosts), "stopped": stopped,
@@ -3743,6 +3748,30 @@ async fn nearby_harder(
 async fn nearby_harder_stop(State(app): S) -> Response {
     stop_sweep(&app);
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// How long a search of the page's waits for moved bridges to prove themselves: whoever answers with
+/// their ids can hold each try to its own time limit, and the page gives up on the search after a minute.
+const PROVE_WITHIN: Duration = Duration::from_secs(20);
+
+/// Run `work`, but no longer than `within`, and not on once `stop` is cancelled.
+async fn bounded(
+    work: impl std::future::Future<Output = ()>,
+    within: Duration,
+    stop: Option<&tokio_util::sync::CancellationToken>,
+) {
+    let work = tokio::time::timeout(within, work);
+    match stop {
+        Some(stop) => {
+            tokio::select! {
+                _ = work => {}
+                () = stop.cancelled() => {}
+            }
+        }
+        None => {
+            let _ = work.await;
+        }
+    }
 }
 
 /// Every paired bridge that did not answer where it is stored is asked for its list where its id did
@@ -4879,6 +4908,28 @@ async fn there_drop(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(start_paused = true)]
+    async fn proving_ends_at_its_time_and_at_a_stop() {
+        use std::time::Duration;
+        let hang = std::future::pending::<()>;
+        let start = tokio::time::Instant::now();
+        super::bounded(hang(), Duration::from_secs(20), None).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(20));
+        let stop = tokio_util::sync::CancellationToken::new();
+        let later = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            later.cancel();
+        });
+        let start = tokio::time::Instant::now();
+        super::bounded(hang(), Duration::from_secs(20), Some(&stop)).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        let mut done = false;
+        let new = tokio_util::sync::CancellationToken::new();
+        super::bounded(async { done = true }, Duration::from_secs(1), Some(&new)).await;
+        assert!(done);
+    }
+
     use super::*;
 
     #[test]
@@ -5118,8 +5169,8 @@ mod tests {
             "letat=play_now(app);s.settle(at);letplays=s.plays.clone();",
             "s.settle(facts.now);",
             // a Mote's new address is kept only once it proved itself there, and a run is one at a time, by this computer's page
-            "follow_moved(&app,&all,true).await;lethosts=cell.lock().unwrap().data.hosts.clone();Json(json!({\"found\":found_rows(&app,all,&hosts)})).into_response()",
-            "letstopped=run.1.is_cancelled();follow_moved(&app,&all,true).await;",
+            "bounded(follow_moved(&app,&all,true),PROVE_WITHIN,None).await;lethosts=cell.lock().unwrap().data.hosts.clone();Json(json!({\"found\":found_rows(&app,all,&hosts)})).into_response()",
+            "bounded(follow_moved(&app,&all,true),PROVE_WITHIN,Some(&run.1)).await;letstopped=run.1.is_cancelled();",
             "if!crate::share::same_machine(peer){returnjerr(StatusCode::FORBIDDEN,HARDER_NOT_HERE);}if!body.is_empty(){",
             // a play key goes to a page on this computer only, and comes from one only
             "Some(New::Play{stream})ifown=>returnplay_link_new(&app,cell,stream),Some(_)=>returnjerr(StatusCode::FORBIDDEN,NOT_HERE),",

@@ -746,6 +746,16 @@ pub fn stands(h: &Host, all: &[Found]) -> bool {
         .any(|f| f.ip == h.ip || f.also.contains(&h.ip))
 }
 
+/// What of a search under way may be shown: not a paired bridge that answered only away from its stored
+/// address, until it has proved itself there. As a stranger it would be offered to be asked anew.
+pub fn showable(found: &[Found], hosts: &[Host]) -> Vec<Found> {
+    found
+        .iter()
+        .filter(|f| known_host(hosts, f).is_none_or(|h| stands(h, found)))
+        .cloned()
+        .collect()
+}
+
 /// The answers of a run's searches that are still under way, for the page to show as they come.
 #[derive(Default)]
 pub struct Hearing {
@@ -4281,6 +4291,20 @@ mod tests {
                 ..both
             }]
         ));
+    }
+
+    #[test]
+    fn a_paired_bridge_at_a_new_address_is_not_shown_before_it_proved_itself() {
+        let hosts = [stored("192.168.1.20")];
+        let stranger = Found {
+            bid: "bbbbbbbbbbbbbbbb".into(),
+            ..at("192.168.1.40")
+        };
+        let moved = [at("192.168.1.33"), stranger.clone()];
+        assert_eq!(showable(&moved, &hosts), [stranger]);
+        let there = [at("192.168.1.33"), at("192.168.1.20")];
+        assert_eq!(showable(&there, &hosts).len(), 2);
+        assert_eq!(showable(&moved, &[]).len(), 2);
     }
 
     #[test]
