@@ -2335,6 +2335,10 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
                 "via": "link", "addrs": ["100.101.102.103", "192.168.1.20"], "reached": "100.101.102.103" } ] }
 ```
 
+`way` (0.11.2, only beside `via: "nearby"`): which way that bridge was reached last in this run, `"usual"` or `"beside"`
+([beside a VPN](#beside-a-vpn-0112)); `null` before the first connection and after a restart. Unlike `reached` it stays after an answer that failed. It goes by
+the connection, so whatever answered at a stored address counts, also with an error or without the pair's key. It is only told, never set.
+
 `pair` (0.11, only beside `via: "nearby"`): the `pid` of the pair in `GET /nearby` that the same claim made, so the same device the other
 way round; else `null`. That pair may have been removed since.
 
@@ -2466,11 +2470,26 @@ bridge fetches it from peers.
 | --- | --- | --- |
 | `403` | `refused` | The other bridge does not accept this link (revoked, or sharing restarted with new links). |
 | `403` | `blocked (address): …` | The address is not one this bridge reaches. |
-| `502` | `unreachable` | No answer (off, asleep, sharing off, firewall). |
+| `502` | `unreachable` | No answer (off, asleep, sharing off, firewall). With `GET …/list` from 0.11.2 on also `"vpn"`: `true` when this computer has an adapter that looks like a VPN's (not Tailscale's), which may be why. |
 | `502` | `bad answer` | It answered with something that is not a bridge's answer. |
 
 Requests to other bridges: plain HTTP/1.1, no proxy, no redirects followed, no cookies, no
 `Referer`, no compression, no DNS (an IP literal only), 3 s to connect.
+
+#### Beside a VPN (0.11.2)
+
+A VPN can take the way to the home network over. So a request to a bridge that allowed this one (its list, its pieces, a request to
+download there) goes the usual way first; when no connection comes about, the same request goes once more from the home network card
+(`beside.rs`): bound to its address, on macOS and Linux to the card itself too. Nothing sets this up or turns it off. Only when all of these hold:
+
+- it is for a pair, at an address stored for it: never a knock, a claim, a search, an address a search found, or a bridge known by a link, whose key would go in clear;
+- the address is private (RFC 1918) and on the own subnet of an adapter that is no VPN's, modem's, virtual switch's or Tailscale's, and is not this computer's;
+- a VPN's adapter is there, or the system would send another way than by that card. Else a bridge that is off would be waited for twice.
+
+A request that may have arrived is never sent again: a connection that came about and then brings no answer is not tried by the
+card. Nor is a piece's request whose lender was taken away, or `fromMotes` turned off, meanwhile. After the card worked where the usual way did not, it goes first for that address for 5 minutes. The proof is
+the pair's key as ever. It is no part of the gate: a stop or a hold changes nothing here, and nothing the gate holds can go this way. Nothing is
+changed in the VPN program, the routes or a firewall. Not on Android: there a VPN app decides whether apps may go beside it, and by default they may not.
 
 ## Bridges nearby
 

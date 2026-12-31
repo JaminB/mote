@@ -9,6 +9,7 @@
 #[macro_use]
 mod log;
 mod api;
+mod beside;
 mod browser;
 mod cache;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // no listener there

@@ -227,6 +227,11 @@ describe('the answer', () => {
     expect(say('plays', 'quiet').title).toBe('connected')
     for (const gives of ['sharing', 'allowed', 'full']) expect(say('plays', gives)).toMatchObject({ state: 'missing', title: TEXT.missing })
     for (const takes of ['off', 'offline']) expect(say(takes, 'mine').state).toBe('missing')
+    const vpn = 'Your VPN may block devices at home. Allow local devices (LAN) in its settings, on both sides.'
+    const lines = (takes, vpn) => answer({ name: 'Desk', takes, gives: null, vpn }).lines
+    expect(lines('offline', true)).toContain(vpn)
+    expect(lines('offline', false)).not.toContain(vpn)
+    expect(lines('plays', true)).not.toContain(vpn)
   })
   it('claims nothing about being away before it was seen', () => {
     expect(say('plays', 'plays').away).toBe('Away from home: not known.')

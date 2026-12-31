@@ -82,7 +82,7 @@ import {
 } from './cache.js'
 import { targetsOf, torrentRefs, wholeRef, drawnOr, holdOf, stopPlan, askedMode, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
-  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, vpnTick, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
+  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, vpnNote, vpnTick, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, vpnNear, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
@@ -11742,6 +11742,7 @@ async function checkBridgeUpdate () {
 // merged into the library's views (js/sources.js, SRC): only what the user opens or adds is stored. A name, address or file
 // name from another bridge is always text (h() children), never markup.
 const R = { vpnAt: null, // the VPN address the owner ticked for links, for this visit only
+  vpn: new Set(), // the bridges not reached while a VPN is on here (vpnNear)
   list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null, shareAt: 0, readAt: 0, used: usedCodes(), // shareAt: the last try; readAt: when the answer in `share` was asked for
   shareDrawn: '', shares: newest(() => engine.share.get()) }
 const remotesKnown = () => engine.mode === 'bridge' && !!C.state && 'remotes' in C.state
@@ -11781,7 +11782,11 @@ async function askListing (id) {
     if (l && !l.same) l.entries = l.torrents.map(t => { const e = entryOf(t); e.added = addedMs(e.added); lib.derive(e); return e })
     keepListing(id, l)
     R.status.set(id, l ? 'online' : 'bad')
-  } catch (e) { keepListing(id, null); R.status.set(id, statusOf({ status: e.status ?? 0, error: e.message })) }
+    R.vpn.delete(id)
+  } catch (e) {
+    keepListing(id, null); R.status.set(id, statusOf({ status: e.status ?? 0, error: e.message }))
+    R.vpn[vpnNear(e) ? 'add' : 'delete'](id)
+  }
   // the bridge notes the address this list came from (reached): read it again, so the tile and the
   // library's page name the address and the way it answered on now, not the one of the last full read
   if (R.status.get(id) === 'online') { try { const list = await engine.remotes.list(); if (Array.isArray(list)) R.list = list } catch { /* keep what we had */ } }
@@ -13099,7 +13104,8 @@ function showAnswer (a) {
       takes: a.rid ? takesOf({ status: R.status.get(a.rid), relay: R.listings.get(a.rid)?.relay === true, on: playFacts().on === true, tried: Date.now() - began }) : null,
       gives: givesOf(pair, a.otherwise === 'card' && Date.now() - began > 60e3 ? null : a.otherwise),
       reached: x?.reached || pair?.from || '',
-      mine: N.data?.name
+      mine: N.data?.name,
+      vpn: R.vpn.has(a.rid)
     })
     const now = JSON.stringify(m)
     if (now === sig) return m
@@ -13186,7 +13192,7 @@ function showRemote ({ quiet = false } = {}) {
   document.title = x.name + ' · Mote'
   const st = R.status.get(x.id) || 'asking'
   const l = R.listings.get(x.id)
-  const words = stateWords(st, { name: x.name, addr: x.addr, count: l?.torrents.length || 0, via: x.via })
+  const words = stateWords(st, { name: x.name, addr: x.addr, count: l?.torrents.length || 0, via: x.via, vpn: R.vpn.has(x.id) })
   const bytes = l ? l.entries.reduce((n, e) => n + e.size, 0) : 0
   const place = placeRows({ sources: librarySources(), remotes: R.list, listings: R.listings }).find(p => p.id === x.id)
   const head = h('div', { class: 'thead' }, h('h1', { class: 'display' }, x.name),
@@ -13207,6 +13213,7 @@ function showRemote ({ quiet = false } = {}) {
       st === 'revoked' && x.via === 'nearby' && [h('button', { class: 'link', type: 'button', data: { k: 'again' }, onclick: () => askAgain(x) }, 'ask again'), ' · '],
       st === 'revoked' && h('button', { class: 'link danger', type: 'button', onclick: () => askRemove(x) }, 'remove'),
       st === 'revoked' && words.steps?.map(stepLine)))
+    if (words.vpn) body.push(h('p', { class: 'small', data: { k: 'vpn-may' } }, words.vpn))
     if (words.hint) body.push(h('p', { class: 'small' }, words.hint, st !== 'revoked' && words.steps?.map(stepLine)))
   } else if (!l) body.push(empty(words.view))
   const askedThere = thereList(x.id)

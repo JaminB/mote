@@ -593,9 +593,9 @@ async function pcall (path, init, bytes = false) {
     const r = await fetch(cfg.base + path, init)
     if (!r.ok) {
       const text = await r.text().catch(() => '')
-      let why = ''; let doorShut = false
-      try { const j = JSON.parse(text); if (typeof j?.why === 'string') why = j.why.slice(0, 32); doorShut = j?.door === false } catch { /* not JSON: no reason word */ }
-      throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why, doorShut, retry: Number(r.headers.get('retry-after')) || 0 })
+      let why = ''; let doorShut = false; let vpn = false
+      try { const j = JSON.parse(text); if (typeof j?.why === 'string') why = j.why.slice(0, 32); doorShut = j?.door === false; vpn = j?.vpn === true } catch { /* not JSON: no reason word */ }
+      throw Object.assign(new Error(bridgeMessage(text) || 'bridge responded ' + r.status), { status: r.status, why, doorShut, vpn, retry: Number(r.headers.get('retry-after')) || 0 })
     }
     if (r.status === 204) return null
     const b = await whole(r, beat)
