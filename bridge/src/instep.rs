@@ -8,8 +8,9 @@
 //!
 //! * What is missing from the library was never removed: only its tombstone says so.
 //! * Everything from the other Mote is a stranger's: `read` bounds it, and no name in it reaches a path.
-//! * What others may take away here in a day is bounded (`allowance`). Over that nothing of a message's losses is
-//!   done: it waits for the owner (`held`, `decide`).
+//! * Neither is one that a fault made: a library that went back to an earlier state (`note`), or a tombstone from before what
+//!   is known of the thing (`gone_here`). What another Mote removed goes here without a question, and can be put back
+//!   (`instep_back.rs`).
 //! * Records say what changed and nothing of the way they travel.
 
 use crate::{
@@ -44,12 +45,8 @@ const NAME: usize = 300;
 const APART_MS: u64 = 120_000;
 /// Clocks that differ by more: nothing is exchanged until they are set.
 const CLOCK_MS: u64 = 86_400_000;
-const DAY_MS: u64 = 86_400_000;
 /// The last whole number that JavaScript keeps exact.
 const NUMBER_MAX: u64 = (1 << 53) - 1;
-/// What a removed torrent or list counts, where a cleared mark or a lost song counts one.
-const WHOLE: u64 = 10;
-
 /// What is known of one file, two values with a time each: slot `2 * file` is when it was watched to its end (seconds,
 /// 0), slot `2 * file + 1` the place to go on from (at, of so many seconds). `NONE`: not, or not any more.
 type Val = (u64, u64);
@@ -129,13 +126,9 @@ pub struct Ledger {
     lib: u64,
     things: BTreeMap<String, Thing>,
     peers: BTreeMap<String, Peer>,
-    /// What others would take away, until the owner has said yes or no: per thing and Mote a record as on the way, its
-    /// times by this clock.
-    #[serde(default)]
-    held: BTreeMap<String, BTreeMap<String, Value>>,
-    /// What others took away: when (ms), and how much.
-    #[serde(default)]
-    took: Vec<(u64, u64)>,
+    /// What other Motes removed since it was last asked for (`removed`): thing and document.
+    #[serde(skip)]
+    out: Vec<(String, Value)>,
 }
 
 // ---- records ----
@@ -260,19 +253,6 @@ impl List {
             }
         }
         self
-    }
-
-    /// How many songs of `self` are not in `new`.
-    fn lost_in(&self, new: &List) -> u64 {
-        let mut left: Vec<(&str, u64)> = new.songs.iter().map(|s| (s.h.as_str(), s.i)).collect();
-        let gone = |s: &&Song| match left.iter().position(|l| *l == (s.h.as_str(), s.i)) {
-            Some(i) => {
-                left.swap_remove(i);
-                false
-            }
-            None => true,
-        };
-        self.songs.iter().filter(gone).count() as u64
     }
 }
 
@@ -528,11 +508,6 @@ struct How<'a> {
     now: u64,
     /// Their clock less this one, where they are apart.
     skew: i64,
-    /// Only count what they would take away.
-    dry: bool,
-    /// What takes away waits for the owner.
-    hold: bool,
-    lost: u64,
     room: Room,
 }
 
@@ -596,13 +571,6 @@ impl How<'_> {
     }
 }
 
-/// How much other Motes may take away in a day without a question, by how much is here: a quarter, at least 3 things and at
-/// most 20, and never the last one. A few cleared marks always may.
-fn allowance(live: u64) -> u64 {
-    let quarter = (live * WHOLE / 4).clamp(3 * WHOLE, 20 * WHOLE);
-    quarter.min(live.saturating_sub(1) * WHOLE).max(WHOLE - 1)
-}
-
 /// What came of a message.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Taken {
@@ -638,12 +606,8 @@ impl Ledger {
             return Err("written by another version".into());
         }
         let ids = l.things.keys().all(|k| is_hex_hash(k) || is_list(k));
-        let held = l.held.iter().all(|(k, of)| {
-            of.values()
-                .all(|r| Rec::parse(r).is_some_and(|r| r.id == *k))
-        });
         let numbers = l.things.values().all(|t| t.top("") <= l.rev);
-        if !crate::nearby::bid_ok(&l.id) || !ids || !held || !numbers {
+        if !crate::nearby::bid_ok(&l.id) || !ids || !numbers {
             return Err("bad entry".into());
         }
         Ok(l)
@@ -664,9 +628,7 @@ impl Ledger {
             p().map(|p| p.have).sum(),
             p().map(|p| p.given).sum(),
             untold as u64,
-            (self.held.values().map(BTreeMap::len).sum::<usize>()
-                + self.took.len()
-                + self.peers.len()) as u64,
+            p().count() as u64,
         ]
     }
 
@@ -674,13 +636,9 @@ impl Ledger {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
-    /// With whom it is turned on now. Who is not named is forgotten, with what of theirs waits for the owner.
+    /// With whom it is turned on now. Who is not named is forgotten.
     pub fn only(&mut self, on: &BTreeSet<String>, now: u64) {
         self.peers.retain(|k, _| on.contains(k));
-        self.held.retain(|_, of| {
-            of.retain(|from, _| on.contains(from));
-            !of.is_empty()
-        });
         for t in self.things.values_mut() {
             t.knows.retain(|k| on.contains(k));
         }
@@ -720,6 +678,13 @@ impl Ledger {
         // another file than before: an older copy, or a new one after the old could not be read
         let older = lib.rev < self.lib;
         let from = if older { 0 } else { self.lib };
+        if older {
+            // what is missing now was not removed: it is not known here any more. And whoever had read the other file is behind
+            self.things
+                .retain(|id, t| !t.on || lib.items.get(id).is_some_and(|i| !i.tomb));
+            let next = lib.rev + 1;
+            self.things.values_mut().for_each(|t| t.wrote = next);
+        }
         let new = |(k, i): &(&String, &crate::library::Item)| {
             i.rev > from && main_doc(k) && (is_hex_hash(k) || is_list(k))
         };
@@ -745,22 +710,27 @@ impl Ledger {
     }
 
     fn gone_here(&mut self, id: &str, u: u64) {
-        match self.things.get(id) {
-            None => {
+        let known = self.things.get(id).map(|t| {
+            let last = t.marks.values().map(|m| m.t).fold(t.t, u64::max);
+            (t.on, t.t, last)
+        });
+        match known {
+            // older than what is known of it: a browser's old copy, taken by a library that had lost the newer one. It is
+            // gone here, and nobody is told
+            Some((true, _, last)) if u + APART_MS >= last => {
+                let r = self.next();
+                let t = self.things.get_mut(id).unwrap();
+                (t.on, t.t, t.r, t.by) = (false, u.max(t.t + 1), r, None);
+                t.marks.clear();
+            }
+            Some((false, ..)) => {}
+            _ => {
                 let t = Thing {
                     t: u,
                     ..Thing::default()
                 };
                 self.things.insert(id.into(), t);
             }
-            Some(t) if t.on => {
-                let r = self.next();
-                let t = self.things.get_mut(id).unwrap();
-                (t.on, t.t, t.r, t.by) = (false, u.max(t.t + 1), r, None);
-                t.marks.clear();
-                self.held.remove(id);
-            }
-            Some(_) => {}
         }
     }
 
@@ -846,6 +816,8 @@ impl Ledger {
         let was = self.things.get(id).map(|t| (t.on, t.t, t.sum == sum));
         let at = match was {
             Some((true, _, true)) => return,
+            // an old copy, as with a removal
+            Some((true, t, _)) if u + APART_MS < t => return,
             Some((false, _, _)) if stale => return self.bury_again(lib, id, now),
             Some((_, t, _)) => u.max(t + 1),
             None => u,
@@ -940,7 +912,7 @@ impl Ledger {
         self.things.get(h).is_some_and(|t| t.knows.contains(key)) || (!held && tell(h))
     }
 
-    /// The torrents of which `message`, `take` and `decide` will want to know whether `key` may be told.
+    /// The torrents of which `message` and `take` will want to know whether `key` may be told.
     pub fn asks(&self, lib: &Lib, key: &str, m: Option<&Message>) -> BTreeSet<String> {
         let Some(p) = self.peers.get(key) else {
             return BTreeSet::new();
@@ -951,9 +923,7 @@ impl Ledger {
                 if !t.knows.contains(key) {
                     out.insert(id.clone());
                 }
-            } else if t.top(key) > p.given
-                || self.held.contains_key(id)
-                || m.is_some_and(|m| m.recs.iter().any(|r| r.id == *id))
+            } else if t.top(key) > p.given || m.is_some_and(|m| m.recs.iter().any(|r| r.id == *id))
             {
                 out.extend(songs(lib, id));
             }
@@ -961,18 +931,9 @@ impl Ledger {
         out
     }
 
-    /// Whose things wait for the owner.
-    pub fn held_from(&self) -> BTreeSet<String> {
-        self.held
-            .values()
-            .flat_map(|of| of.keys().cloned())
-            .collect()
-    }
-
-    /// Changes with anything that waits: the owner's word counts only for what he was shown.
-    pub fn held_id(&self) -> String {
-        let all = serde_json::to_vec(&self.held).unwrap_or_default();
-        hex(&crate::wants::sha256(&all)[..8])
+    /// What other Motes removed here since the last time, as it was.
+    pub fn removed(&mut self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.out)
     }
 
     fn record(
@@ -1050,25 +1011,11 @@ impl Ledger {
                 true => m.now as i64 - now as i64,
                 false => 0,
             },
-            dry: true,
-            hold: false,
-            lost: 0,
             room: Room::of(self, lib),
         };
         if how.skew == 0 {
             self.set_right(now);
         }
-        for r in &m.recs {
-            self.apply(lib, r, &mut how, tell);
-        }
-        let live = self.things.values().filter(|t| t.on).count() as u64;
-        self.took.retain(|(at, _)| at.saturating_add(DAY_MS) > now);
-        let spent: u64 = self.took.iter().map(|t| t.1).sum();
-        how.hold = how.lost > 0 && spent + how.lost > allowance(live + spent / WHOLE);
-        if how.lost > 0 && !how.hold {
-            self.took.push((now, how.lost));
-        }
-        how.dry = false;
         for r in &m.recs {
             self.apply(lib, r, &mut how, tell);
         }
@@ -1099,33 +1046,6 @@ impl Ledger {
         }
     }
 
-    /// Beside what waits of that Mote for the same thing: it is not said again.
-    fn hold(&mut self, how: &How, id: &str, what: What) {
-        let of = self.held.entry(id.into()).or_default();
-        let old = of.get(how.from).and_then(Rec::parse).map(|r| r.what);
-        let what = match (old, what) {
-            (Some(What::Gone(x)), What::Item { .. }) => What::Gone(x),
-            (Some(What::Item { marks: old, .. }), What::Item { marks: new, .. }) => {
-                let mut all: BTreeMap<u32, (u64, Val)> = BTreeMap::new();
-                for (slot, t, v) in old.into_iter().chain(new) {
-                    let m = all.entry(slot).or_insert((t, v));
-                    *m = (*m).max((t, v));
-                }
-                let all = all.into_iter().take(MARKS);
-                What::Item {
-                    there: None,
-                    marks: all.map(|(slot, (t, v))| (slot, t, v)).collect(),
-                }
-            }
-            (_, what) => what,
-        };
-        let rec = Rec {
-            id: id.into(),
-            what,
-        };
-        of.insert(how.from.into(), rec.to_json());
-    }
-
     fn apply(&mut self, lib: &mut Lib, rec: &Rec, how: &mut How, tell: &dyn Fn(&str) -> bool) {
         let id = rec.id.as_str();
         match &rec.what {
@@ -1138,18 +1058,13 @@ impl Ledger {
                 if !t.on || at < t.t {
                     return;
                 }
-                how.lost += WHOLE;
-                if how.dry {
-                    return;
-                }
-                if how.hold {
-                    return self.hold(how, id, What::Gone(at));
+                if let Some(d) = doc(lib, id) {
+                    self.out.push((id.into(), d));
                 }
                 let r = self.next();
                 let t = self.things.get_mut(id).unwrap();
                 (t.on, t.t, t.r, t.by) = (false, at, r, Some(how.from.into()));
                 t.marks.clear();
-                self.held.remove(id);
                 self.bury_again(lib, id, how.now);
             }
             What::Item { there, marks } => self.apply_item(lib, id, there.as_ref(), marks, how),
@@ -1204,9 +1119,6 @@ impl Ledger {
             let Some((at, i)) = there.map(|(a, i)| (how.time(*a), i)) else {
                 return;
             };
-            if how.dry {
-                return;
-            }
             if was.is_some_and(|(_, gone)| at <= gone) {
                 return; // removed here since
             }
@@ -1229,7 +1141,9 @@ impl Ledger {
             (t.on, t.t, t.r, t.by) = (true, at, r, Some(how.from.into()));
             t.marks.clear();
             wrote = true;
-        } else if let (Some((at, _)), false) = (there, how.dry) {
+        } else if d.is_empty() {
+            return; // its document is lost: marks alone make none
+        } else if let Some((at, _)) = there {
             let at = how.time(*at);
             let new = was.is_some_and(|w| how.later(w.1, at));
             let r = if new { self.next() } else { 0 };
@@ -1238,14 +1152,8 @@ impl Ledger {
             if new {
                 (t.r, t.by) = (r, Some(how.from.into()));
             }
-            if let Some(of) = self.held.get_mut(id) {
-                of.retain(|_, r| num(r, "x").is_none_or(|x| at <= x)); // added there again
-                if of.is_empty() {
-                    self.held.remove(id);
-                }
-            }
         }
-        if let (Some((_, i)), false, false) = (there, how.dry, d.contains_key("fc")) {
+        if let (Some((_, i)), false) = (there, d.contains_key("fc")) {
             if let Some((n, rows)) = &i.files {
                 d.insert("fc".into(), (*n).into());
                 d.insert("mf".into(), json!(rows));
@@ -1253,7 +1161,6 @@ impl Ledger {
             }
         }
         let mut set: BTreeMap<u32, Mark> = BTreeMap::new();
-        let mut waits = Vec::new();
         let mut again = false;
         let r = self.rev + 1;
         let t = self.things.get_mut(id).unwrap();
@@ -1282,7 +1189,7 @@ impl Ledger {
                 continue;
             }
             if *v == old {
-                if let (Some(m), false) = (t.marks.get_mut(slot), how.dry) {
+                if let Some(m) = t.marks.get_mut(slot) {
                     if how.later(m.t, at) {
                         (m.r, m.by) = (r, Some(from.to_string()));
                         again = true;
@@ -1291,19 +1198,10 @@ impl Ledger {
                 }
                 continue;
             }
-            let lost = *v == NONE && !(is_place && seen != NONE);
-            how.lost += u64::from(lost);
-            if lost && how.hold {
-                waits.push((*slot, at, *v));
-                continue;
-            }
             set.insert(*slot, mark(*v, at));
             if !is_place && *v != NONE && place != NONE && place_t <= at {
                 set.insert(slot | 1, mark(NONE, at));
             }
-        }
-        if how.dry {
-            return;
         }
         set.iter()
             .for_each(|(slot, m)| set_mark(&mut d, *slot, m.v, m.t));
@@ -1329,13 +1227,6 @@ impl Ledger {
         if again {
             self.rev = r;
         }
-        if !waits.is_empty() {
-            let what = What::Item {
-                there: None,
-                marks: waits,
-            };
-            self.hold(how, id, what);
-        }
     }
 
     fn apply_list(
@@ -1359,34 +1250,23 @@ impl Ledger {
             Some((false, t, _)) if at <= *t => return,
             Some((true, t, s)) if (at, &sum) <= (*t, s) => return,
             Some((true, _, s)) if *s == sum => {
-                if !how.dry {
-                    let new = was.as_ref().is_some_and(|w| how.later(w.1, at));
-                    let r = if new { self.next() } else { 0 };
-                    let t = self.things.get_mut(id).unwrap();
-                    t.t = at;
-                    if new {
-                        (t.r, t.by) = (r, Some(how.from.into()));
-                    }
-                    t.knows.insert(how.from.into());
+                let new = was.as_ref().is_some_and(|w| how.later(w.1, at));
+                let r = if new { self.next() } else { 0 };
+                let t = self.things.get_mut(id).unwrap();
+                t.t = at;
+                if new {
+                    (t.r, t.by) = (r, Some(how.from.into()));
                 }
+                t.knows.insert(how.from.into());
                 return;
             }
             Some((true, ..)) => {}
-            _ if how.dry => return,
             _ => {
                 let ok = how.room.take(true);
                 if !self.fits(how, ok) {
                     return;
                 }
             }
-        }
-        let lost = mine.as_ref().map_or(0, |m| m.lost_in(&new)).min(WHOLE);
-        how.lost += lost;
-        if how.dry {
-            return;
-        }
-        if lost > 0 && how.hold {
-            return self.hold(how, id, What::List(at, l.clone()));
         }
         let mut d = map(d);
         new.put(&mut d);
@@ -1399,59 +1279,6 @@ impl Ledger {
         (t.on, t.t, t.r, t.by) = (true, at, r, Some(how.from.into()));
         (t.sum, t.wrote) = (sum, rev);
         t.knows.insert(how.from.into());
-        self.held.remove(id);
-    }
-
-    /// What waits for the owner: its name here, and whether all of it would go.
-    pub fn held(&self, lib: &Lib) -> Vec<(String, bool)> {
-        let one = |(id, of): (&String, &BTreeMap<String, Value>)| {
-            let name = doc(lib, id).map(|d| clean_text(d["n"].as_str().unwrap_or(""), NAME));
-            (
-                name.unwrap_or_default(),
-                of.values().any(|r| r.get("x").is_some()),
-            )
-        };
-        self.held.iter().map(one).collect()
-    }
-
-    /// The owner's word on all that waits: it goes here too, or it stays. What stays is told to nobody.
-    pub fn decide(&mut self, lib: &mut Lib, go: bool, tell: &dyn Fn(&str, &str) -> bool, now: u64) {
-        self.note(lib, None, now);
-        let held = std::mem::take(&mut self.held).into_iter();
-        let held = held.flat_map(|(id, of)| of.into_iter().map(move |(f, r)| (id.clone(), f, r)));
-        for (id, from, rec) in held {
-            let Some(rec) = Rec::parse(&rec) else {
-                continue;
-            };
-            if go {
-                let mut how = How {
-                    from: &from,
-                    since: 0,
-                    now,
-                    skew: 0,
-                    dry: false,
-                    hold: false,
-                    lost: 0,
-                    room: Room::of(self, lib),
-                };
-                self.apply(lib, &rec, &mut how, &|i| tell(&from, i));
-                continue;
-            }
-            let Some(t) = self.things.get_mut(&id) else {
-                continue;
-            };
-            match &rec.what {
-                What::Gone(x) | What::List(x, _) => t.t = t.t.max(x + 1),
-                What::Item { marks, .. } => {
-                    for (i, at, _) in marks {
-                        if let Some(m) = t.marks.get_mut(i) {
-                            m.t = m.t.max(at + 1);
-                        }
-                    }
-                }
-            }
-        }
-        self.lib = lib.rev;
     }
 
     /// Removals and cleared marks that everybody has heard of are forgotten after the library's own time for them.
@@ -1488,6 +1315,7 @@ mod tests {
     /// A day in 2027, in ms.
     const T: u64 = 1_800_000_000_000;
     const MIN: u64 = 60_000;
+    const DAY_MS: u64 = 86_400_000;
     const L: &str = "_plabcdefghijkl";
     type Tell<'a> = &'a dyn Fn(&str) -> bool;
     const ANY: Tell<'static> = &|_| true;
@@ -1850,99 +1678,146 @@ mod tests {
     }
 
     #[test]
-    fn a_fault_there_cannot_empty_the_library_here() {
-        let all: Vec<Value> = (1..=60).map(|n| item(n, T)).collect();
-        let none: Vec<Value> = (1..=60).map(|n| gone(n, T + MIN)).collect();
-        for go in [false, true] {
-            let (mut a, mut b) = two(&all, &[]);
-            talk(&mut a, &mut b, T);
-            a.fresh(&none, T + MIN);
-            a.fresh(&[item(70, T + MIN)], T + MIN);
-            talk(&mut a, &mut b, T + MIN);
-            assert_eq!(b.live(), 61, "nothing went, and the new one came");
-            assert_eq!(a.live(), 1, "and nothing came back");
-            assert_eq!(b.l.held(&b.lib).len(), 60);
-            assert_eq!(b.l.held(&b.lib)[0], ("Film 1".to_string(), true));
-            b.l.decide(&mut b.lib, go, &|_, _| true, T + 2 * MIN);
-            assert!(b.l.held(&b.lib).is_empty());
-            talk(&mut a, &mut b, T + 3 * MIN);
-            assert_eq!((b.live(), a.live()), (if go { 1 } else { 61 }, 1));
+    fn removals_follow_all_of_them_and_can_be_put_back() {
+        let pos = json!({ "0": [30, 90, T / 1000] });
+        let mut all: Vec<Value> = (1..=60).map(|n| item(n, T)).collect();
+        all[0] = with(with(item(1, T), "pos", pos.clone()), "mine", 7.into());
+        all.push(list(T, &[1, 2]));
+        let (mut a, mut b) = two(&[], &all);
+        talk(&mut a, &mut b, T);
+        let mut none: Vec<Value> = (1..=60).map(|n| gone(n, T + MIN)).collect();
+        none.push(json!({ "h": L, "u": T + MIN, "x": 1 }));
+        a.fresh(&none, T + MIN);
+        talk(&mut a, &mut b, T + MIN);
+        assert_eq!((a.live(), b.live()), (0, 0), "also the last one");
+        let was = b.l.removed();
+        assert!(was.len() == 61 && b.l.removed().is_empty());
+        let mut back = crate::instep_back::Back::default();
+        back.keep("a", was, T + MIN);
+        let now = T + 2 * MIN;
+        assert!(back.put(&mut b.lib, "a", now));
+        let read = b.lib.rev;
+        b.l.note(&mut b.lib, Some(read), now);
+        talk(&mut a, &mut b, now);
+        assert_eq!((a.live(), b.live()), (61, 61), "there too");
+        for m in [&a, &b] {
+            assert_eq!(m.doc(&id(1))["pos"], pos);
+            assert_eq!(m.doc(L)["e"].as_array().unwrap().len(), 2);
         }
+        assert_eq!(b.doc(&id(1))["mine"], 7);
+        assert_eq!(talk(&mut a, &mut b, now + MIN), 0, "and it stays so");
+    }
+
+    /// Two that have the same, with marks and a list; what `a` does then is a fault, and `b` is to lose nothing.
+    fn same() -> (Mote, Mote) {
+        let w = |n| with(item(n, T), "w", json!({ "0": T / 1000 }));
+        let (mut a, mut b) = two(&[w(1), w(2), list(T, &[1, 2])], &[w(3)]);
+        talk(&mut a, &mut b, T);
+        // later than the copies above
+        let p = json!({ "1": [7, 9, T / 1000 + 600] });
+        let two = with(w(2), "u", (T + 10 * MIN).into());
+        let l = list(T + 10 * MIN, &[1, 2, 3]);
+        a.fresh(&[with(two, "pos", p), l], T + 10 * MIN);
+        talk(&mut a, &mut b, T + 10 * MIN);
+        assert_eq!((a.live(), b.live()), (4, 4));
+        (a, b)
+    }
+
+    fn lost_nothing(a: &mut Mote, b: &mut Mote, now: u64) {
+        talk(a, b, now);
+        talk(b, a, now + MIN);
+        assert_eq!(b.live(), 4);
+        for n in 1..=3 {
+            assert_eq!(b.doc(&id(n))["w"]["0"], T / 1000, "{n}");
+        }
+        assert_eq!(b.doc(&id(2))["pos"]["1"][0], 7);
+        assert_eq!(b.doc(L)["e"].as_array().unwrap().len(), 3);
+        assert!(b.l.removed().is_empty());
     }
 
     #[test]
-    fn so_much_may_be_taken_away_in_a_day() {
-        for (live, most) in [
-            (0, 9),
-            (1, 9),
-            (2, 10),
-            (4, 30),
-            (12, 30),
-            (40, 100),
-            (900, 200),
+    fn a_library_that_is_empty_or_was_set_aside_removes_nothing_there() {
+        let now = T + 20 * MIN;
+        // empty; or a browser that was away fills the new one: old removals, copies without the marks, a shorter list
+        let none: [Value; 0] = [];
+        let bare = [item(1, T), item(2, T), list(T, &[1])];
+        let old = [gone(1, T - MIN), gone(2, T + MIN), gone(3, T + MIN)];
+        for (docs, anew) in [
+            (&none[..], false),
+            (&bare[..], false),
+            (&old[..], false),
+            (&bare[..], true),
+            (&old[..], true),
         ] {
-            assert_eq!(allowance(live), most, "{live}");
+            let (mut a, mut b) = same();
+            a.lib = Lib::default();
+            if anew {
+                a.l = Ledger::new().unwrap(); // the ledger is lost too
+                a.l.only(&["b".to_string()].into(), now);
+            } else {
+                a.l = Ledger::parse_file(&a.l.file_bytes()).unwrap();
+                a.l.started();
+            }
+            a.l.note(&mut a.lib, None, now);
+            lost_nothing(&mut a, &mut b, now);
+            a.page(docs, None, now);
+            lost_nothing(&mut a, &mut b, now + 2 * MIN);
         }
-        let all: Vec<Value> = (1..=20).map(|n| item(n, T)).collect();
-        let (mut a, mut b) = two(&all, &[]);
-        talk(&mut a, &mut b, T);
-        // five of twenty, one after the other, and the next waits
-        for n in 1..=6 {
-            a.fresh(&[gone(n, T + n as u64)], T + n as u64);
-            talk(&mut a, &mut b, T + n as u64);
-        }
-        assert_eq!((b.live(), b.l.held(&b.lib).len()), (15, 1));
-        // the next day some more
-        let day = T + DAY_MS + MIN;
-        a.fresh(&[gone(7, day)], day);
-        talk(&mut a, &mut b, day);
-        assert_eq!((b.live(), b.l.held(&b.lib).len()), (14, 1));
-        // the only one there is never goes by itself
-        let (mut a, mut b) = two(&[item(1, T)], &[]);
-        talk(&mut a, &mut b, T);
-        a.fresh(&[gone(1, T + MIN)], T + MIN);
-        talk(&mut a, &mut b, T + MIN);
-        assert_eq!((b.live(), b.l.held(&b.lib).len()), (1, 1));
-        // added there again, there is nothing to ask any more
-        a.fresh(&[item(1, T + 2 * MIN)], T + 2 * MIN);
-        talk(&mut a, &mut b, T + 2 * MIN);
-        assert!(b.l.held(&b.lib).is_empty());
     }
 
     #[test]
-    fn cleared_marks_are_bounded_too() {
-        let w: Map<String, Value> = (0..40).map(|i| (i.to_string(), 1000.into())).collect();
-        let (mut a, mut b) = two(
-            &[with(item(1, T), "w", w.into())],
-            &[item(2, T), item(3, T)],
-        );
-        talk(&mut a, &mut b, T);
-        a.fresh(&[item(1, T + MIN)], T + MIN);
-        talk(&mut a, &mut b, T + MIN);
-        assert_eq!(b.doc(&id(1))["w"].as_object().unwrap().len(), 40);
-        assert_eq!(b.l.held(&b.lib), [("Film 1".to_string(), false)]);
-        b.l.decide(&mut b.lib, true, &|_, _| true, T + MIN);
-        assert!(b.doc(&id(1))["w"].is_null());
+    fn a_library_put_back_from_a_backup_removes_nothing_there() {
+        let (mut a, mut b) = same();
+        // of a time when one was removed that was added again since, and before another one came
+        let mut early = Lib::default();
+        let docs = json!({ "full": false, "items": [item(1, T), gone(2, T), list(T, &[1])] });
+        crate::library::push(&mut early, docs.to_string().as_bytes(), T).unwrap();
+        a.lib = early;
+        let now = T + 20 * MIN;
+        a.l.note(&mut a.lib, None, now);
+        lost_nothing(&mut a, &mut b, now);
+        // and what the owner removes from then on goes there
+        a.fresh(&[gone(1, now + 3 * MIN)], now + 3 * MIN);
+        talk(&mut a, &mut b, now + 3 * MIN);
+        assert_eq!(b.live(), 3);
+        // removed after the backup was made, it stays removed
+        let (mut a, mut b) = same();
+        let mut early = a.lib.clone();
+        early.rev = 1;
+        a.fresh(&[gone(1, now)], now);
+        talk(&mut a, &mut b, now);
+        a.lib = early;
+        a.l.note(&mut a.lib, None, now + MIN);
+        talk(&mut a, &mut b, now + MIN);
+        assert_eq!((a.live(), b.live()), (3, 3));
     }
 
     #[test]
-    fn what_waits_is_kept_beside_what_comes_after_it() {
-        let w = |from: usize| -> Value {
-            let all = (from..60).map(|i| (i.to_string(), 1000.into()));
-            all.collect::<Map<String, Value>>().into()
+    fn an_older_version_in_between_removes_nothing_there() {
+        let now = T + 20 * MIN;
+        let (mut a, mut b) = same();
+        // it keeps the library alone, notes nothing, and its pages say nothing of what they had read
+        let old = |a: &mut Mote, docs: Value| {
+            let body = json!({ "full": true, "items": docs }).to_string();
+            crate::library::push(&mut a.lib, body.as_bytes(), now).unwrap();
         };
-        let (mut a, mut b) = two(&[with(item(1, T), "w", w(0))], &[item(2, T)]);
-        talk(&mut a, &mut b, T);
-        a.fresh(&[with(item(1, T + MIN), "w", w(30))], T + MIN);
-        talk(&mut a, &mut b, T + MIN);
-        let first = b.l.held_id();
-        a.fresh(&[item(1, T + 2 * MIN)], T + 2 * MIN);
-        talk(&mut a, &mut b, T + 2 * MIN);
-        assert_eq!(b.l.held(&b.lib).len(), 1);
-        assert_ne!(b.l.held_id(), first, "it is not what was shown");
-        assert_eq!(b.doc(&id(1))["w"].as_object().unwrap().len(), 60);
-        b.l.decide(&mut b.lib, true, &|_, _| true, T + 3 * MIN);
-        assert!(b.doc(&id(1))["w"].is_null(), "both went");
+        old(&mut a, json!([item(4, now)]));
+        a.lib.items.remove(&id(3)); // and lost one
+        a.l = Ledger::parse_file(&a.l.file_bytes()).unwrap();
+        a.l.started();
+        a.l.note(&mut a.lib, None, now);
+        talk(&mut a, &mut b, now);
+        assert_eq!(b.live(), 5);
+        // a mark for the lost one makes no thing without a name
+        let w = json!({ "0": T / 1000, "1": now / 1000 });
+        b.fresh(&[with(item(3, now + MIN), "w", w)], now + MIN);
+        talk(&mut a, &mut b, now + MIN);
+        assert_eq!(a.doc(&id(3)), Value::Null);
+        // what the owner removed there meanwhile is his own word
+        old(&mut a, json!([gone(1, now)]));
+        a.l.note(&mut a.lib, None, now + 2 * MIN);
+        talk(&mut a, &mut b, now + 2 * MIN);
+        assert_eq!(b.live(), 4);
     }
 
     #[test]
@@ -2102,13 +1977,8 @@ mod tests {
         let (mut a, mut b) = two(&[item(1, T)], &[item(2, T)]);
         talk(&mut a, &mut b, T);
         let m = a.says(false, ANY, T);
-        let of = |from: &str| (from.to_string(), json!({ "h": id(1), "x": T }));
-        b.l.held.insert(id(1), [of("a"), of("c")].into());
-        b.l.only(&["a".to_string()].into(), T);
-        let left = BTreeSet::from(["a".to_string()]);
-        assert_eq!(b.l.held_from(), left, "the other's went");
         b.l.only(&BTreeSet::new(), T);
-        assert!(!b.l.on() && b.l.held.is_empty());
+        assert!(!b.l.on());
         assert_eq!(b.l.take(&mut b.lib, "a", &m, ANY, T), Taken::Off);
         assert!(b.l.message(&b.lib, "a", ANY, false, T).is_none());
         assert_eq!(b.l.shown("a"), Shown::default());
@@ -2137,7 +2007,6 @@ mod tests {
             ("id", json!("x")),
             ("rev", json!(0)),
             ("things", json!({ "../x": { "on": true, "t": 1, "r": 0 } })),
-            ("held", json!({ id(1): { "a": { "h": id(2), "x": 1 } } })),
         ] {
             let bad = with(good.clone(), k, v);
             assert!(

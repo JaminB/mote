@@ -28,6 +28,7 @@ pub mod host;
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod install;
 mod instep;
+mod instep_back;
 mod instep_run;
 mod library;
 mod licenses;

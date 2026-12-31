@@ -89,7 +89,7 @@ import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeHeard, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
-import { checkSync, linesOf, heldWords, cannot as cannotStep, switchError, TEXT as STEP_TEXT } from './instep.js'
+import { checkSync, linesOf, cannot as cannotStep, switchError, TEXT as STEP_TEXT } from './instep.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
 import { codeSteps, howSteps, playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
@@ -12446,33 +12446,26 @@ function loadSteps () {
     .finally(() => { Y.loading = null; if (onLibraries() && $('#modal').hidden && Y.sig !== stepsSig()) showBridges({ quiet: true }) })
   return Y.loading
 }
-const stepsSig = () => JSON.stringify([Y.data && [Y.data.devices.map(d => [d, linesOf(d)]), Y.data.held], ownPage()])
+const stepsSig = () => JSON.stringify([Y.data && Y.data.devices.map(d => [d, linesOf(d)]), ownPage()])
 function stepsPart () {
   Y.sig = stepsSig()
   if (!Y.data?.devices.length) return null
-  const own = ownPage(); const q = Y.data.held && heldWords(Y.data.held)
-  const shown = Y.data.held?.id // the word is on what is drawn here, not on what was read since
+  const own = ownPage()
   return h('section', { class: 'dsec', id: 'steps' }, h('h2', {}, STEP_TEXT.title),
     h('p', { class: 'small' }, STEP_TEXT.intro, ' ', docsLink('more', 'motes', 'keep-in-step', 'step-more')),
-    q && h('div', { class: 'notice stepheld', role: 'group', 'aria-label': q.title, data: { pad: 'no' } },
-      h('p', {}, q.text), q.items && h('p', { class: 'small' }, q.items),
-      own
-        ? h('div', { class: 'actions' },
-          h('button', { class: 'btn sec sm', type: 'button', data: { k: 'st-keep' }, onclick: () => stepWord(false, shown) }, STEP_TEXT.keep),
-          h('button', { class: 'link danger', type: 'button', data: { k: 'st-take' }, onclick: () => stepWord(true, shown) }, STEP_TEXT.take))
-        : h('p', { class: 'small' }, STEP_TEXT.notHere)),
     h('div', { class: 'steprows', data: { pad: 'no' } }, Y.data.devices.map(d => h('div', { class: 'steprow' },
       h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: d.on || null, disabled: !own || (d.isNew && !d.on) || null, data: { k: 'st:' + d.id }, onchange: ev => setStep(d, ev.target.checked) }), STEP_TEXT.box(d.name)),
-      linesOf(d).map(t => h('p', { class: 'small' }, t))))),
+      linesOf(d).map(t => h('p', { class: 'small' }, t)),
+      d.removed > 0 && h('p', { class: 'small' }, STEP_TEXT.removed(d.removed), ' ', own && h('button', { class: 'link', type: 'button', data: { k: 'st-back:' + d.id }, onclick: () => stepBack(d) }, STEP_TEXT.back))))),
     h('p', { class: 'small' }, own ? STEP_TEXT.passes : STEP_TEXT.notHere))
 }
 const changeSteps = (ask, said) => { Y.turn = Y.turn.then(() => changeStep(ask, said)); return Y.turn }
 async function changeStep (ask, said) {
-  try { Y.data = checkSync(await Y.reads.after(ask())); toast(said) } catch (e) { toast(switchError(e.status ?? 0, e.message), 'bad'); await loadSteps() }
+  try { Y.data = checkSync(await Y.reads.after(ask())); if (said) toast(said) } catch (e) { toast(switchError(e.status ?? 0, e.message), 'bad'); await loadSteps() }
   if (onLibraries() && $('#modal').hidden) showBridges({ quiet: true })
 }
 const setStep = (d, on) => changeSteps(() => engine.instep.set(d.id, on), (on ? STEP_TEXT.started : STEP_TEXT.stopped)(d.name))
-const stepWord = (take, id) => changeSteps(() => engine.instep.word(take, id), take ? STEP_TEXT.taken : STEP_TEXT.kept)
+const stepBack = d => changeSteps(() => engine.instep.back(d.id)) // the line goes: that says it
 
 const onSharing = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'sharing' }
 

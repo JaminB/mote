@@ -48,7 +48,7 @@
 //!   PUT    /{token}/nearby/pairs/{pid}    let it stream from this one, or not: {"stream": bool};
 //!                                         a new pair was seen: {"seen": true}
 //!   GET    /{token}/sync                  linked Motes that keep in step (instep_run.rs); PUT /sync/{id} turns it
-//!                                         on or off, POST /sync/held answers what waits
+//!                                         on or off, POST /sync/{id}/back puts back what it removed here
 //!   GET|HEAD /s/{ticket}/{name}           the one route without the token: a ticket's file,
 //!                                         --lan only, IPv4-literal Host, private/loopback peer
 //!
@@ -297,8 +297,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/{token}/nearby/blocked/{bid}", delete(nearby_unblock))
         .route("/{token}/sync", get(sync_get))
         .route(
-            "/{token}/sync/held",
-            post(sync_held).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+            "/{token}/sync/{id}/back",
+            post(sync_back).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
         .route(
             "/{token}/sync/{id}",
@@ -4182,24 +4182,31 @@ async fn sync_put(
     }
 }
 
-/// The owner's word on what other Motes would take away here (`instep_run::decide`).
-async fn sync_held(State(app): S, Own(own): Own, body: Bytes) -> Response {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Word {
-        take: bool,
-        id: String,
-    }
+/// What one device removed here comes back (`instep_run::put_back`): from this computer only.
+async fn sync_back(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+) -> Response {
     if !own {
         return jerr(StatusCode::FORBIDDEN, NOT_THIS);
     }
-    let Ok(Word { take, id }) = serde_json::from_slice(&body) else {
-        let m = r#"body must be {"take": bool, "id": of what was shown}"#;
-        return jerr(StatusCode::BAD_REQUEST, m);
-    };
-    match crate::instep_run::decide(&app, take, &id) {
-        true => sync_json(&app),
-        false => jerr(StatusCode::CONFLICT, "what waits has changed: look again"),
+    if app.instep.is_none() {
+        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
+    }
+    let a = app.clone();
+    let done = tokio::task::spawn_blocking(move || crate::instep_run::put_back(&a, &id));
+    match done.await {
+        Ok(Some(true)) => sync_json(&app),
+        Ok(Some(false)) => jerr(
+            StatusCode::CONFLICT,
+            "the library has no room for all of it",
+        ),
+        Ok(None) => jerr(StatusCode::NOT_FOUND, "no such device"),
+        Err(_) => jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "it did not work: try again",
+        ),
     }
 }
 
@@ -6966,21 +6973,13 @@ mod tests {
             (StatusCode::OK, true)
         );
         assert_eq!(get(&app).await.status(), StatusCode::OK);
-        let word = |own, body: &'static str| {
-            sync_held(
-                State(app.clone()),
-                Own(own),
-                Bytes::from_static(body.as_bytes()),
-            )
+        let back = |own, id: &str| {
+            let at = Path((String::new(), id.to_string()));
+            sync_back(State(app.clone()), Own(own), at)
         };
-        let yes = r#"{"take":true,"id":"0000000000000000"}"#;
-        assert_eq!(word(false, yes).await.status(), StatusCode::FORBIDDEN);
-        assert_eq!(word(true, "{}").await.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(
-            word(true, yes).await.status(),
-            StatusCode::CONFLICT,
-            "nothing waits"
-        );
+        assert_eq!(back(false, pid).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(back(true, "p0000009").await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(back(true, pid).await.status(), StatusCode::OK);
         // a page's changes still go through
         let page = r#"{"full":false,"items":[],"seen":0}"#;
         let page = library_push(State(app.clone()), Bytes::from_static(page.as_bytes()));

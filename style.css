@@ -924,7 +924,6 @@ p.small.mayintro { margin-bottom: var(--s3); }
 .steprow { padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
 .steprow .opt { padding: 0; overflow-wrap: anywhere; }
 .steprow .small { margin: var(--s1) 0 0 calc(16px + var(--s2)); }
-.stepheld p { margin: 0 0 var(--s2); overflow-wrap: anywhere; }
 .pmore { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s5); padding-left: calc(16px + var(--s2)); }
 .pmore .small { flex-basis: 100%; margin: 0; }
 .proom { display: flex; align-items: center; gap: var(--s2); margin: 0; }

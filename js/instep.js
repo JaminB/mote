@@ -1,5 +1,5 @@
 // Linked Motes that keep in step (bridge/API.md, "Keeping in step"), for the owner: the switch of each device, when both last
-// had everything, what waits, and the question about removals. Pure: app.js fetches (GET /sync) and draws.
+// had everything, what waits, and what was removed here from there and can be put back. Pure: app.js fetches (GET /sync) and draws.
 //
 // Names of devices and torrents may come from the other Mote: they are read strictly, cleaned, and always drawn as text.
 import { cleanName, cleanText } from './remotes.js'
@@ -11,9 +11,9 @@ const num = v => Number.isSafeInteger(v) && v >= 0 ? v : 0
 const text = (v, max) => typeof v === 'string' ? cleanText(v.slice(0, 4 * max), max) : ''
 const ID = /^[0-9a-z]{1,16}$/
 const STATES = ['off', 'never', 'ok', 'silent', 'refused', 'clock', 'bad']
-const MAX = { devices: 24, items: 50, name: 120 }
+const MAX = { devices: 24 }
 
-/** GET /sync -> { devices, held }, or null for no such answer. */
+/** GET /sync -> { devices }, or null for no such answer. */
 export function checkSync (json) {
   const devices = get(json, 'devices')
   if (!Array.isArray(devices)) return null
@@ -30,16 +30,11 @@ export function checkSync (json) {
       last: num(get(x, 'last')),
       waits: num(get(x, 'waits')),
       kept: num(get(x, 'kept')),
-      full: num(get(x, 'full'))
+      full: num(get(x, 'full')),
+      removed: num(get(x, 'removed'))
     }
   }
-  const h = get(json, 'held'); const what = get(h, 'id')
-  const n = typeof what === 'string' && /^[0-9a-f]{16}$/.test(what) ? num(get(h, 'n')) : 0
-  const list = (k, max) => (Array.isArray(get(h, k)) ? h[k] : []).slice(0, max).map(v => text(v, MAX.name))
-  return {
-    devices: devices.slice(0, MAX.devices).map(row).filter(Boolean),
-    held: n ? { id: what, n, gone: Math.min(n, num(get(h, 'gone'))), from: list('from', MAX.devices).map(s => s || TEXT.noName), items: list('items', MAX.items).filter(Boolean) } : null
-  }
+  return { devices: devices.slice(0, MAX.devices).map(row).filter(Boolean) }
 }
 
 const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
@@ -53,11 +48,8 @@ export const TEXT = {
   box: name => `keep in step with ${name}`,
   started: name => `Keeps in step with ${name}`,
   stopped: name => `No longer in step with ${name}. Both libraries stay as they are.`,
-  take: 'remove here too',
-  keep: 'keep them',
-  taken: 'Removed here too. The files stay.',
-  kept: 'Kept here',
-  changed: 'What waits has changed: look again.',
+  removed: n => count(n, 'thing was', 'things were') + ' removed from there in the last 30 days.',
+  back: 'put back',
   notHere: 'This can be changed only on the computer Mote runs on.'
 }
 
@@ -82,19 +74,6 @@ export function linesOf (d, now = Date.now()) {
     d.kept && count(d.kept, 'torrent stays', 'torrents stay') + ' here: private, or not known whether it is',
     d.full && count(d.full, 'thing', 'things') + ' from there did not fit: the library here is full'
   ].filter(Boolean)
-}
-
-/** The question about what others would take away. held: of checkSync. */
-export function heldWords (held) {
-  const who = held.from.length ? held.from.join(' and ') : TEXT.noName
-  const cleared = held.n - held.gone
-  const parts = [held.gone && count(held.gone, 'thing') + ' removed', cleared && count(cleared, 'thing') + ' changed so that something would go here'].filter(Boolean)
-  const more = held.n - held.items.length
-  return {
-    title: 'remove so much here too?',
-    text: `On ${who}: ${parts.join(', ')}. That is a lot at once, so nothing went here yet. The files stay either way.`,
-    items: held.items.join(', ') + (more > 0 && held.items.length ? ` and ${more} more` : '')
-  }
 }
 
 /** Is this bridge too old, or without a library of its own? Then nothing is shown. */

@@ -2870,9 +2870,11 @@ Times are ms. For each value the later time wins. At the same time removed wins,
 - **Clocks.** When the clocks are over 2 minutes apart, the times in a message are moved by the difference. A time that is still ahead (by over 2 minutes, where the clocks agree) is stored as now. Over a day apart
   nothing is exchanged. A change made here is always later than the value it changes.
 - **Removals.** Only the library's entry goes, never a file. A removal from before the switch was turned on here counts for nothing, so turning it on takes nothing away.
-  In 24 hours all other bridges together take away at most a quarter of the entries, at least 3 and at most 20, never the last one; ten cleared marks or lost songs count as one
-  entry. When a message would go over that, none of what it takes away is done, and it waits for the owner (`held`). Removals are remembered for 180
-  days, and longer until each linked bridge has heard of them.
+  It is done without a question, however many they are. Only a tombstone in the library counts: not an item that is missing, not a library that is empty, was set aside or came from a
+  backup (its `rev` went back: what is missing in it is forgotten in the ledger), and not a tombstone or a playlist over 2 minutes older than what is known of the item, as a
+  browser's old copy brings it into such a library. Removals are remembered for 180 days, and longer until each linked bridge has heard of them.
+- **Put back.** The document of what another bridge removed here is kept for 30 days in `<data>/sync-back.json`, at most 5,200 and 16 MiB, the oldest go first. It is dropped once the item is
+  here again, or the device is removed; turning the switch off keeps it. Cleared marks and songs taken out of a playlist are not kept.
 - **Private torrents.** Told only when the pair's list shows the torrent, when this bridge knows that it is not private, or when the other bridge named it first. The others are counted
   (`kept`). A song of such a torrent is left out of a playlist, and stays in it here when the other's version comes. Items of [networks](#networks) are never told.
 - **Limits.** Nothing is added beyond 5,000 torrents, 200 playlists or 8 MiB of library text, and what is there does not grow beyond 16 MiB. 1,000 songs in a list, 4,000 values in a torrent.
@@ -2882,19 +2884,18 @@ What one linked bridge told is told to another one, too.
 #### `GET /{token}/sync`
 
 ```json
-{ "devices": [ { "id": "p3f9c0a6", "name": "Laptop", "on": true, "new": false, "asks": true, "state": "ok", "last": 1800000000, "waits": 0, "kept": 1, "full": 0 } ],
-  "held": { "id": "<16 hex>", "n": 25, "gone": 24, "from": ["Laptop"], "items": ["Sintel"] } }
+{ "devices": [ { "id": "p3f9c0a6", "name": "Laptop", "on": true, "new": false, "asks": true, "state": "ok", "last": 1800000000, "waits": 0, "kept": 1, "full": 0, "removed": 24 } ] }
 ```
 
 One row for each device of `/nearby`'s `pairs` and each bridge that let this one in. `asks`: this bridge is one that asks. `state`: `off`, `never` (not yet), `ok`, `silent`, `refused` (not turned on
 there, or an older bridge), `clock` (over a day apart), `bad`. `last`: when both had everything (seconds, 0: never). `waits`: changes it has not
-got. `kept`: torrents it is not told of. `full`: things from there that did not fit. `held`: what waits for the owner, `gone` of them whole entries, the first 50 names, and an `id` that changes with any of it; else `null`.
+got. `kept`: torrents it is not told of. `full`: things from there that did not fit. `removed`: what it removed here that can be put back, also while it is off.
 `409` without a data directory, `404` from an older bridge.
 
-#### `PUT /{token}/sync/{id}` and `POST /{token}/sync/held`
+#### `PUT /{token}/sync/{id}` and `POST /{token}/sync/{id}/back`
 
-`{"on": bool}` for one device, both directions of it. `{"take": bool, "id": "<16 hex>"}`: do what waits, or keep it all; `409` when it is not what `id` stood for any more. What is kept is not told
-back. Both answer as `GET`, only for a page on the computer the bridge runs on (else `403`). `409` for a new device that was not acknowledged, `404` for an unknown one.
+`{"on": bool}` for one device, both directions of it. `back` (no body) puts back what that device removed here, with its marks and places, as a change made now, so that every bridge in step gets
+it too; `409` when the library has no room for all of it. Its thumbnails are gone, the page makes them anew. Both answer as `GET`, only for a page on the computer the bridge runs on (else `403`). `409` for a new device that was not acknowledged, `404` for an unknown one.
 Turned off, or with the device removed, an exchange under way is cut, what was known of that device is forgotten, and both libraries stay as they are.
 
 ### Playing from a pair (0.9)
@@ -3208,6 +3209,7 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                secrets (owner-only like pairing.json)
 <data>/sync.json               keeping in step (0.11.3), only while it is on with somebody: when each entry of the library and each mark of a file changed, and how far each
                                linked bridge is with it; owner-only; one that cannot be read is renamed sync.json.unusable-<time>, and the bridges begin anew
+<data>/sync-back.json          what linked bridges removed from the library here in the last 30 days, to be put back (0.11.3); owner-only, only while there is something
 <data>/wants.json              what other bridges asked this one to download (0.11): {"v":1,"lines":[…],"withdrawn":[…],"marks":{…}},
                                the requests and, per torrent and file, whose the bytes are; owner-only; one that cannot be read is renamed wants.json.unusable-<time>
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",

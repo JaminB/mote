@@ -8,6 +8,7 @@
 
 use crate::{
     instep::{self, Ledger, Message, Taken},
+    instep_back::{self, Back},
     library::{now_ms, Lib},
     nearby::{Data, Host, SEAL_EXTRA},
     relay::{Pid, Window64},
@@ -54,8 +55,6 @@ const RARELY: Duration = Duration::from_secs(900);
 /// A change is written so long after it at most; that there was nothing new, much more rarely.
 const SAVE: Duration = Duration::from_secs(10);
 const SAVE_LAST: Duration = Duration::from_secs(600);
-/// Names of what waits for the owner that the page gets.
-const NAMES: usize = 50;
 
 /// How the last exchange that this Mote began went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +114,8 @@ struct Visits {
 struct Kept {
     /// `None`: with nobody. Then there is no file either.
     ledger: Option<Ledger>,
+    /// What other Motes removed here.
+    back: Back,
     save_by: Option<Instant>,
 }
 
@@ -193,10 +194,14 @@ impl Steps {
         if let Some(l) = &mut ledger {
             l.started();
         }
+        let kept = dir.join(instep_back::FILE).exists();
+        let back =
+            kept.then(|| crate::share::load_file(dir, instep_back::FILE, now, Back::parse_file));
         Steps {
             dir: dir.to_path_buf(),
             kept: Mutex::new(Kept {
                 ledger,
+                back: back.flatten().unwrap_or_default(),
                 save_by: None,
             }),
             saving: Mutex::default(),
@@ -281,8 +286,10 @@ impl Steps {
         });
         self.visits.lock().unwrap().retain(|p, _| keys.contains(p));
         let mut k = self.kept.lock().unwrap();
+        k.back.devices(&devices(d));
+        lib.with(|lib| k.back.prune(lib, now_ms()));
         if keys.is_empty() {
-            *k = Kept::default();
+            (k.ledger, k.save_by) = (None, None);
             let gone = std::fs::remove_file(self.dir.join(instep::FILE));
             if gone.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
                 elogln!("sync.json could not be removed");
@@ -305,6 +312,7 @@ impl Steps {
             }
         }
         drop(k);
+        self.save_back();
         self.on.send_if_modified(|on| {
             let new = *on != ids;
             *on = ids;
@@ -313,8 +321,32 @@ impl Steps {
         self.wake.notify_one();
     }
 
+    /// What was removed here, at once: before the library is saved without it.
+    fn save_back(&self) {
+        let _one = self.saving.lock().unwrap();
+        let bytes = {
+            let mut k = self.kept.lock().unwrap();
+            if !std::mem::take(&mut k.back.new) {
+                return;
+            }
+            k.back.file_bytes()
+        };
+        let done = match bytes {
+            Some(b) => crate::pairing::save_private(&self.dir, instep_back::FILE, &b),
+            None => std::fs::remove_file(self.dir.join(instep_back::FILE)),
+        };
+        if let Some(e) = done
+            .err()
+            .filter(|e| e.kind() != std::io::ErrorKind::NotFound)
+        {
+            elogln!("sync-back.json is not saved ({:?})", e.kind());
+            self.kept.lock().unwrap().back.new = true;
+        }
+    }
+
     /// Writes the ledger when it is time, or now.
     fn save(&self, lib: &crate::library::Library, now: bool) {
+        self.save_back();
         let _one = self.saving.lock().unwrap();
         // the bytes first: what the library gets after them is noted again at the next start
         let bytes = {
@@ -355,9 +387,16 @@ fn with<R>(app: &App, key: &str, f: impl FnOnce(&mut Ledger, &mut Lib) -> R) -> 
     let l = k.ledger.as_mut().filter(|l| l.is_on(key))?;
     let (before, rev) = (l.outline(), l.rev());
     let out = lib.with(|lib| f(l, lib));
+    let gone = l.removed();
     let (changed, new) = (l.outline() != before, l.rev() != rev);
     k.save_in(if changed { SAVE } else { SAVE_LAST });
+    let out_of = !gone.is_empty();
+    k.back.keep(key, gone, now_ms());
     drop(k);
+    drop(n);
+    if out_of {
+        s.save_back();
+    }
     if new {
         s.changed(); // a third Mote hears of it too
     }
@@ -631,8 +670,11 @@ pub fn push(app: &App, lib: &crate::library::Library, body: &[u8]) -> Result<Vec
         return lib.push(body);
     };
     let mut k = s.kept.lock().unwrap();
-    let Some(l) = k.ledger.as_mut().filter(|l| l.on()) else {
-        return lib.push(body);
+    let Kept { ledger, back, .. } = &mut *k;
+    let Some(l) = ledger.as_mut().filter(|l| l.on()) else {
+        let done = lib.push(body);
+        lib.with(|lib| back.prune(lib, now_ms()));
+        return done;
     };
     let seen = serde_json::from_slice::<Seen>(body)
         .ok()
@@ -642,6 +684,7 @@ pub fn push(app: &App, lib: &crate::library::Library, body: &[u8]) -> Result<Vec
         l.note(lib, None, now);
         let done = crate::library::push(lib, body, now);
         l.note(lib, seen, now);
+        back.prune(lib, now); // added again by hand
         done.map(|(_, b)| b)
     });
     if l.rev() != rev {
@@ -654,7 +697,14 @@ pub fn push(app: &App, lib: &crate::library::Library, body: &[u8]) -> Result<Vec
 
 // ---- the owner's page ----
 
-/// Every device that can keep in step, and what waits for the owner's word.
+/// Every device, turned on or not: a pair, or a link without one.
+fn devices(d: &Data) -> BTreeSet<String> {
+    let alone = |h: &&Host| host_key(d, h).is_none_or(|k| k == h.id);
+    let hosts = d.hosts.iter().filter(alone).map(|h| h.id.clone());
+    d.pairs.iter().map(|p| p.pid.clone()).chain(hosts).collect()
+}
+
+/// Every device that can keep in step.
 pub fn view(app: &App) -> Option<Value> {
     let (s, lib) = (app.instep.as_ref()?, app.library.as_ref()?);
     let n = app.nearby.as_ref()?.lock().unwrap();
@@ -674,7 +724,8 @@ pub fn view(app: &App) -> Option<Value> {
         };
         let state = if on { went.word() } else { "off" };
         json!({ "id": id, "name": name, "on": on, "new": new, "state": state, "asks": asks.is_some(),
-                "last": x.last / 1000, "waits": x.waits, "kept": x.untold, "full": x.full })
+                "last": x.last / 1000, "waits": x.waits, "kept": x.untold, "full": x.full,
+                "removed": k.back.count(key) })
     };
     let d = &n.data;
     let mut rows = Vec::new();
@@ -691,55 +742,41 @@ pub fn view(app: &App) -> Option<Value> {
             rows.push(row(&h.id, &h.id, &h.name, on, false, Some(went(h))));
         }
     }
-    let held = k.ledger.as_ref().map(|l| {
-        let names = lib.with(|lib| l.held(lib));
-        let from = l.held_from();
-        let of = d.pairs.iter().map(|p| (&p.pid, &p.name));
-        let of = of.chain(d.hosts.iter().map(|h| (&h.id, &h.name)));
-        let from: Vec<&String> = of
-            .filter(|(k, _)| from.contains(*k))
-            .map(|(_, n)| n)
-            .collect();
-        let gone = names.iter().filter(|(_, all)| *all).count();
-        let first: Vec<&String> = names.iter().map(|(n, _)| n).take(NAMES).collect();
-        json!({ "id": l.held_id(), "n": names.len(), "gone": gone, "from": from, "items": first })
-    });
-    let held = held.filter(|h| h["n"] != 0);
-    Some(json!({ "devices": rows, "held": held }))
+    Some(json!({ "devices": rows }))
 }
 
-/// The owner's word on what waits, if it is still what he was shown (`held_id`). -> was it?
-pub fn decide(app: &App, take: bool, id: &str) -> bool {
-    let (Some(s), Some(lib)) = (&app.instep, &app.library) else {
-        return false;
-    };
-    let mut may = HashMap::new();
-    let from = {
-        let k = s.kept.lock().unwrap();
-        let l = k.ledger.as_ref();
-        let of = |l: &Ledger, key: &String| lib.with(|lib| l.asks(lib, key, None));
-        let from = l.map(Ledger::held_from).unwrap_or_default();
-        let from = from.into_iter().filter_map(|k| l.map(|l| (of(l, &k), k)));
-        from.collect::<Vec<_>>()
-    };
-    for (ids, key) in from {
-        let t = tellable(app, &key, ids);
-        may.insert(key, t);
+/// What the device `id` removed here comes back, as a change made here: every Mote in step hears of it. -> did all of it fit?
+/// `None`: no such device.
+pub fn put_back(app: &App, id: &str) -> Option<bool> {
+    let (s, lib) = (app.instep.as_ref()?, app.library.as_ref()?);
+    {
+        let n = app.nearby.as_ref()?.lock().unwrap();
+        devices(&n.data).get(id)?;
     }
+    let now = now_ms();
     let mut k = s.kept.lock().unwrap();
-    let Some(l) = &mut k.ledger else { return false };
-    let done = lib.with(|lib| {
-        let same = !l.held_from().is_empty() && l.held_id() == id;
-        if same {
-            let tell = |key: &str, h: &str| may.get(key).is_some_and(|m| m.contains(h));
-            l.decide(lib, take, &tell, now_ms());
+    let Kept { ledger, back, .. } = &mut *k;
+    let mut ledger = ledger.as_mut().filter(|l| l.on());
+    let all = lib.with(|lib| {
+        if let Some(l) = &mut ledger {
+            l.note(lib, None, now);
         }
-        same
+        let all = back.put(lib, id, now);
+        if let Some(l) = &mut ledger {
+            let read = lib.rev;
+            l.note(lib, Some(read), now);
+        }
+        all
     });
-    k.save_in(SAVE);
+    if ledger.is_some() {
+        k.save_in(SAVE);
+    }
     drop(k);
     s.changed();
-    done
+    if lib.save() {
+        s.save_back(); // only now is it in the library on the disk
+    }
+    Some(all)
 }
 
 #[cfg(test)]
@@ -1002,24 +1039,33 @@ mod with_two {
         assert_eq!((&rb["kept"], &rb["asks"]), (&json!(0), &json!(true)));
         assert!(rb["last"].as_u64().unwrap() > 0 && ra["last"].as_u64().unwrap() > 0);
 
-        // removed on one: gone on the other, and what is too much waits for a word
+        // removed on one: gone on the other without a question, and it can be put back on both
         let x = |n| json!({ "h": id(n), "u": now_ms() + 1, "x": 1 });
-        page(&a, &[x(1)]);
-        assert_eq!(row(&a)["waits"], 1);
+        page(&a, &[x(1), x(2), x(3), x(4)]);
+        assert_eq!(row(&a)["waits"], 4);
         assert_eq!(asks(&b).await, "ok");
-        assert_eq!(live(&b), 3);
-        page(&a, &[x(2), x(3), x(4)]);
-        asks(&b).await;
-        let held = view(&b).unwrap()["held"].clone();
-        assert_eq!((&held["n"], &held["gone"]), (&json!(3), &json!(3)));
+        assert_eq!((live(&a), live(&b)), (1, 0));
         assert_eq!(
-            (&held["from"], &held["items"][0]),
-            (&json!(["Desk"]), &json!("Film 2"))
+            (&row(&b)["removed"], &row(&a)["removed"]),
+            (&json!(4), &json!(0))
         );
-        let shown = held["id"].as_str().unwrap();
-        assert!(!decide(&b, true, "0"), "it is not what was shown");
-        assert!(decide(&b, false, shown) && !decide(&b, false, shown));
-        assert_eq!((live(&b), &view(&b).unwrap()["held"]), (3, &Value::Null));
+        let back = db.join("index").join(instep_back::FILE);
+        assert!(back.exists(), "at once");
+        assert_eq!(put_back(&b, "h9"), None);
+        // also when it is turned off, or after a start
+        set(&b, "h1", false);
+        assert_eq!(row(&b)["removed"], 4);
+        let again = Steps::load(&db.join("index"), 1);
+        assert_eq!(again.kept.lock().unwrap().back.count("h1"), 4);
+        set(&b, "h1", true);
+        assert_eq!(put_back(&b, "h1"), Some(true));
+        assert_eq!((live(&b), &row(&b)["removed"]), (4, &json!(0)));
+        assert!(!back.exists());
+        assert_eq!(asks(&b).await, "ok");
+        assert_eq!((live(&a), live(&b)), (5, 4));
+        page(&a, &[x(2), x(3), x(4)]);
+        assert_eq!(asks(&b).await, "ok");
+        assert_eq!((live(&a), live(&b)), (2, 1));
 
         // written, and read again by the next run
         save_at_exit(&b);
@@ -1045,9 +1091,9 @@ mod with_two {
         assert!(!file(&da).exists());
         page(&b, &[item(5)]);
         assert_eq!(asks(&b).await, "refused");
-        assert_eq!((live(&a), live(&b)), (1, 4));
+        assert_eq!((live(&a), live(&b)), (2, 2));
         set(&b, "h1", false);
-        assert!(!file(&db).exists() && !step(&b, Scope::TestLoopback));
+        assert!(back.exists() && !file(&db).exists() && !step(&b, Scope::TestLoopback));
         for d in [da, db] {
             let _ = std::fs::remove_dir_all(d);
         }
