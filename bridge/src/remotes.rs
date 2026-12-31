@@ -898,7 +898,7 @@ async fn sealed_once(
     );
     let send = async {
         match stored {
-            true => crate::beside::send(scope, h, ip, |c| c.get(&url)).await,
+            true => crate::beside::send(scope, h, ip, |c| c.get(&url), || true).await,
             false => {
                 let c = crate::beside::usual(scope)?;
                 c.get(&url).send().await.map_err(|e| transport(&e))
@@ -968,12 +968,12 @@ pub async fn send_want(
                 hex(&r.tag(&h.secret)),
             );
             // the same sealed request by the other way too: that is only for one that was never sent
-            let mut res = crate::beside::send(scope, h, ip, |c| {
+            let make = |c: reqwest::Client| {
                 c.post(&url)
                     .header("content-type", "application/octet-stream")
                     .body(body.clone())
-            })
-            .await?;
+            };
+            let mut res = crate::beside::send(scope, h, ip, make, || true).await?;
             let status = res.status().as_u16();
             let mut out = Vec::new();
             while let Some(c) = res.chunk().await.map_err(|e| transport(&e))? {

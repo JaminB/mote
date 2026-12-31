@@ -2320,7 +2320,8 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 ```
 
 `way` (0.11.2, only beside `via: "nearby"`): which way that bridge was reached last in this run, `"usual"` or `"beside"`
-([beside a VPN](#beside-a-vpn-0112)); `null` before the first answer and after a restart. Unlike `reached` it stays after an answer that failed. It is only told, never set.
+([beside a VPN](#beside-a-vpn-0112)); `null` before the first connection and after a restart. Unlike `reached` it stays after an answer that failed. It goes by
+the connection, so whatever answered at a stored address counts, also with an error or without the pair's key. It is only told, never set.
 
 `pair` (0.11, only beside `via: "nearby"`): the `pid` of the pair in `GET /nearby` that the same claim made, so the same device the other
 way round; else `null`. That pair may have been removed since.
@@ -2469,7 +2470,8 @@ download there) goes the usual way first; when no connection comes about, the sa
 - the address is private (RFC 1918) and on the own subnet of an adapter that is no VPN's, modem's, virtual switch's or Tailscale's, and is not this computer's;
 - a VPN's adapter is there, or the system would send another way than by that card. Else a bridge that is off would be waited for twice.
 
-A request that may have arrived is never sent again. After the card worked where the usual way did not, it goes first for that address for 5 minutes. The proof is
+A request that may have arrived is never sent again: a connection that came about and then brings no answer is not tried by the
+card. Nor is a piece's request whose lender was taken away, or `fromMotes` turned off, meanwhile. After the card worked where the usual way did not, it goes first for that address for 5 minutes. The proof is
 the pair's key as ever. It is no part of the gate: a stop or a hold changes nothing here, and nothing the gate holds can go this way. Nothing is
 changed in the VPN program, the routes or a firewall. Not on Android: there a VPN app decides whether apps may go beside it, and by default they may not.
 

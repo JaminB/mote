@@ -87,12 +87,14 @@ pub fn usual(scope: Scope) -> Result<reqwest::Client, RelayErr> {
     }
 }
 
-/// One request to a pair's bridge at `ip`, one of its stored addresses that `remotes::dest_allowed` passed.
+/// One request to a pair's bridge at `ip`, one of its stored addresses that `remotes::dest_allowed` passed. `still`: is it
+/// wanted yet, asked before a second try, which comes seconds after the first.
 pub async fn send(
     scope: Scope,
     h: &Host,
     ip: Ipv4Addr,
     make: impl Fn(reqwest::Client) -> reqwest::RequestBuilder,
+    still: impl Fn() -> bool,
 ) -> Result<reqwest::Response, RelayErr> {
     let by_card = || async { client_on(&card_now(scope, h, ip).await?).ok() };
     let card_first = memory().card_first(h, ip, Instant::now());
@@ -102,10 +104,17 @@ pub async fn send(
     };
     let got = match first {
         Some(c) => {
-            let got = either(c, async { usual(scope).ok() }, make).await;
+            let second = async { still().then(|| usual(scope).ok()).flatten() };
+            let got = either(c, second, make).await;
             got.map(|(r, second)| (r, !second))
         }
-        None => either(usual(scope)?, by_card(), make).await,
+        None => {
+            let second = async {
+                let c = by_card().await;
+                c.filter(|_| still())
+            };
+            either(usual(scope)?, second, make).await
+        }
     };
     match got {
         Ok((r, beside)) => {
@@ -365,7 +374,7 @@ mod tests {
 
     async fn go(scope: Scope, h: &Host) -> Result<u16, RelayErr> {
         let url = format!("http://{}:{}/x", h.ip, h.port);
-        let r = send(scope, h, h.ip, |c| c.get(&url)).await;
+        let r = send(scope, h, h.ip, |c| c.get(&url), || true).await;
         r.map(|r| r.status().as_u16())
     }
 
@@ -401,6 +410,28 @@ mod tests {
         memory().note(&h, h.ip, true, Instant::now());
         assert_eq!(go(Scope::TestBeside, &h).await, Err(RelayErr::Unreachable));
         assert!(!memory().card_first(&h, h.ip, Instant::now()));
+    }
+
+    /// The lender was taken away, or the setting turned off, while the first try waited.
+    #[tokio::test]
+    async fn no_second_try_for_what_is_not_wanted_any_more() {
+        let (port, seen) = server().await;
+        let h = host_at(port, [7; 32], "pbeside3");
+        let url = format!("http://{}:{port}/x", h.ip);
+        let r = send(Scope::TestBeside, &h, h.ip, |c| c.get(&url), || false).await;
+        assert!(matches!(r, Err(RelayErr::Unreachable)));
+        // the card first, where there is none any more
+        memory().note(&h, h.ip, true, Instant::now());
+        let r = send(
+            Scope::TestBeside,
+            &h,
+            h.ip,
+            |c| c.get("http://127.0.0.1:1/x"),
+            || false,
+        )
+        .await;
+        assert!(matches!(r, Err(RelayErr::Unreachable)));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     /// One that took the connection may have the request.

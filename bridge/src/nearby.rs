@@ -259,10 +259,11 @@ fn is_tunnel(ifaces: &[Iface], i: &Iface) -> bool {
         }
 }
 
-/// Does a VPN seem to be on here, whatever it carries (`vpn_on`: the default route too)? One that takes only some of the
-/// traffic, or was cut by its own kill switch, can keep devices at home out as well. By its adapter, so one that runs elsewhere (on the router) is not seen, nor one whose
-/// adapter has a hardware address and an ordinary name; and somebody's own VPN counts as well. Not Tailscale's,
-/// whatever its adapter is called, nor an adapter that only stands ready (169.254/16).
+/// Does a VPN seem to be on here, whatever it carries (`vpn_on`: the default route too)? One that takes only some of
+/// the traffic, or was cut by its own kill switch, can keep devices at home out as well. By its adapter, so one that
+/// runs elsewhere (on the router) is not seen, nor one whose adapter has a hardware address and an ordinary name; and
+/// somebody's own VPN counts as well. Not Tailscale's, whatever its adapter is called, nor an adapter that only stands
+/// ready (169.254/16).
 pub fn vpn_there(ifaces: &[Iface]) -> bool {
     let tailscale = tailscale_ip(ifaces);
     ifaces.iter().any(|i| {

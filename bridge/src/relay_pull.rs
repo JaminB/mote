@@ -1126,9 +1126,14 @@ impl Motes {
         let reached = *peer.reached.lock().unwrap();
         for ip in addrs_of(self.scope, &peer.host, self.tailscale, reached) {
             let url = format!("http://{ip}:{}{path}", peer.host.port);
-            let send = crate::beside::send(self.scope, &peer.host, ip, |c| {
-                c.get(&url).header(reqwest::header::CONNECTION, "close")
-            });
+            let still = || !peer.gone() && self.on();
+            let send = crate::beside::send(
+                self.scope,
+                &peer.host,
+                ip,
+                |c| c.get(&url).header(reqwest::header::CONNECTION, "close"),
+                still,
+            );
             let got = get(send, cap, self.waits.headers, body, &peer.path, come).await;
             if let Some(got) = got {
                 *peer.reached.lock().unwrap() = Some(ip);
