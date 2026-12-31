@@ -121,8 +121,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    what the owner has: nothing of the owner's leaves the cache for it but a torrent the bridge knows, at that moment, to be watched to the end. While a download of his own gets something, it waits. A torrent that was not here before is in the lists of the pairs that asked for it,
    lent to them, and in no other list and lent to nobody else until the owner makes it his own; one that was his stays in the lists it was in, with what is fetched in it. The switch off, the pair removed or sharing stopped ends what waits and runs, once that is saved. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
-   address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
-   more bytes than it was asked with; nothing is announced unasked. Being visible may have an end (`PUT /nearby` with `for`, 60 to 600 s,
+   address, only on subnets the owner made this bridge visible on, with name, install id, port and public key and, to a seeker that reads them,
+   its home addresses on the networks it was made visible on, never more bytes than it was asked with; nothing is announced unasked. Being visible may have an end (`PUT /nearby` with `for`, 60 to 600 s,
    `Brief` in `nearby.rs`): the bridge ends it, never the page, by whichever clock is there first (`Data::settle`, before every search, knock
    and answer to the page), also over a restart. It is kept apart from `visible` and `nets`: it never brings a remembered network back and never changes what the
    owner chose without an end. Asking without a play link never works over Tailscale or carrier NAT.
@@ -338,8 +338,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`100.64.0.0/10`) IPv4 literal that is not this machine (no names, no DNS, no IPv6 or public address),
    without proxy, redirects, cookies or `Referer`, and only a JSON object of at most 16 MiB is passed back to the page; a
    piece goes only to librqbit, through its local peer.
-   A search broadcasts only on this machine's own home subnets: when the page asks, or by itself when a paired bridge
-   answers nowhere (with `discover` on, once in 5 minutes; its new address is kept only once its sealed list opened there). A link's key is never sent to an address a search
+   A search asks only on this machine's own home subnets, by broadcast and one by one the addresses its neighbour table holds or
+   that answered before: when the page asks, or by itself when a paired bridge answers nowhere (with `discover` on, once in 5 minutes;
+   its new address is kept only once its sealed list opened there). When that found no Mote (for a page on this computer), or did not
+   bring that paired bridge (only on the network of its stored address), it asks each address around this computer's own by itself, at
+   most 256, at most once in 5 minutes per network. No single question leaves by a VPN's, virtual switch's or Tailscale's adapter. A link's key is never sent to an address a search
    found, whatever install id answered. Never log or send to the page a pair's secret.
    The same `cfg(test)` scope is the only way they reach loopback. Torrent file names are hostile:
    they go through `paths::torrent_names_ok` before librqbit creates anything, and kept-file names through
