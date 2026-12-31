@@ -2483,9 +2483,15 @@ interface that is neither internal nor Tailscale's. "On-link" means: another mac
   network; at most 256 in a search. The neighbour table is read with `GetIpNetTable2` (Windows), `/proc/net/arp`
   (Linux) or the `NET_RT_FLAGS` sysctl (macOS), without admin rights and without starting a program; Android and
   the other systems go without it, as does any on which the reading fails.
-- **Search harder** (`POST /nearby/search/harder`): each address of the home network in use once, one every 12 ms
-  (a little over 3 s), then 1.5 s of listening; nothing to a broadcast address. On a network with more than 256
-  addresses, only the 256 around this machine's own. Only for a request from this machine, one run at a time.
+- **Each address, by itself**, when those questions found no Mote: the question once to each address of one home
+  network, one every 12 ms (a little over 3 s), then 1.5 s of listening; nothing to a broadcast address. On a network
+  with more than 256 addresses, only the 256 around this machine's own. One run at a time, each network at most once
+  in 5 minutes (kept by the bridge, this run's memory; opening a page or searching again starts none sooner), and it
+  ends when `discover` is turned off. It follows:
+  - a page's `POST /nearby/search` that got no answer from any Mote, for a request from this machine: the network in
+    use;
+  - the bridge's own search for a paired bridge that answers nowhere, when that bridge answered neither from its
+    stored address nor from one it then proved: only the network its stored address is on.
 - Nothing is ever announced unasked, and an answer is never longer than its question.
 - A host answers only while sharing is on, it is visible, the network is one its owner made it visible on
   (remembered by subnet, at most 4), and the sender is on-link; at most 1 answer a second per address and 20 in all.
@@ -2901,20 +2907,12 @@ heard the id can say, so nothing is asked there and nothing changes; offer to as
 (`429`); `409` while `discover` is off. A bridge that allowed this one and answers from a new address (and does not
 name its stored one among its own) is asked for its sealed list there, at most 3 places; only when that opens is the
 new address stored, and the answer waits at most 20 s for those checks. A link is never sent to an address found this way. Takes a little over 3 s; what has answered so
-far is in `GET /nearby` meanwhile.
+far is in `GET /nearby` meanwhile. With the round by address it takes about 8 s, and up to 20 s more while moved bridges
+prove themselves.
 
-#### `POST /{token}/nearby/search/harder` and `DELETE` of the same (0.11.2)
-
-No body. [Search harder](#finding-udp-6683), answered when the run ends (about 5 s): `{"found": […as above], "part": bool,
-"stopped": bool}`; `part`: the network has more than 256 addresses. `403` for a request from another
-machine, `409` while `discover` is off or with no home network, `429` while one runs. `DELETE` stops the run (`204`, also
-when none runs): the waiting `POST` then answers with what was found, without finishing the checks of
-moved bridges. Turning `discover` off stops it too.
-
-`GET /nearby` has, from 0.11.2, `"search": {"running": bool, "found": […as above], "harder": {"can": bool, "running":
-bool, "part": bool}}`. `found` holds what the page's searches under way have heard, and is empty when none runs (a paired
-bridge at a new address is not in it before it has proved itself). `can`: `discover` is on and there is a home network to
-ask. A page takes its absence as a bridge that has neither.
+`GET /nearby` has, from 0.11.2, `"search": {"running": bool, "found": […as above]}`. `found` holds what the searches
+under way have heard, and is empty when none of the page's runs (a paired bridge at a new address is not in it before it
+has proved itself). A page takes its absence as a bridge that answers only at the end.
 
 #### `POST /{token}/nearby/ask` and `DELETE /{token}/nearby/ask/{id}`
 

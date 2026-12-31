@@ -67,16 +67,8 @@ export function checkNearby (json) {
   }
 }
 
-// 0.11.2: what the searches under way have heard, and whether "search harder" can run; null on a bridge before
-function readSearch (v) {
-  if (!plain(v)) return null
-  const h = plain(own(v, 'harder')) ? own(v, 'harder') : {}
-  return {
-    running: own(v, 'running') === true,
-    found: checkFound(v),
-    harder: { can: own(h, 'can') === true, running: own(h, 'running') === true, part: own(h, 'part') === true }
-  }
-}
+// 0.11.2: what the searches under way have heard; null on a bridge before
+const readSearch = v => plain(v) ? { running: own(v, 'running') === true, found: checkFound(v) } : null
 
 function readOut (get) {
   const id = ID(get('id')); const bid = BID(get('bid')); const at = addr(get('addr'))
@@ -102,24 +94,7 @@ export function mergeFound (shown, heard) {
   return [...by.values()].slice(0, 16)
 }
 
-/**
- * "Search harder" under the rows' place -> { text, act: 'start' | 'stop' } | null. nothing: a search found no one.
- * here: this page is on the bridge's own computer. running: this page's own run.
- */
-export function harderLine (n, { nothing = false, here = true, running = false } = {}) {
-  const h = n?.search?.harder
-  if (!h || !here) return null
-  if (running || h.running) return { text: TEXT.harderRunning, act: 'stop' }
-  if (!nothing || !h.can) return null
-  return { text: h.part ? TEXT.harderPart : TEXT.harderAll, act: 'start' }
-}
-
 export const TEXT = {
-  harder: 'search harder',
-  harderAll: 'Ask each address on this network once. It takes a few seconds.',
-  harderPart: 'Ask the 256 addresses around this computer’s own, once each. This network is larger, so the rest is not asked.',
-  harderRunning: 'Asking each address…',
-  stop: 'stop',
   here: 'on this network',
   allowed: 'allowed',
   blocked: 'blocked',

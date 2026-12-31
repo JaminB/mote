@@ -6,8 +6,8 @@
 //!
 //! * **Find** (UDP 6683): the seeker broadcasts a padded query on its own home subnets, several times,
 //!   and sends the same query to the addresses it may ask directly (`direct_targets`: those the system
-//!   already knows, those that answered before, and on the owner's press each address around its own,
-//!   256 at most). A host that its owner made visible on that subnet answers the sender with its name,
+//!   already knows and those that answered before; and, when that found no Mote, each address around its
+//!   own, 256 at most, not more often than every 5 minutes on a network (`Sweeps`). A host that its owner made visible on that subnet answers the sender with its name,
 //!   and with its other home addresses when the sender reads that. Nothing is announced unasked, and
 //!   an answer is never longer than its question.
 //! * **Ask** (`POST /knock` on the share listener): X25519 between a key per host run and a key per
@@ -38,6 +38,7 @@ use std::{
     time::Duration,
 };
 use tokio::{net::UdpSocket, sync::oneshot};
+use tokio_util::sync::CancellationToken;
 
 pub const FILE: &str = "nearby.json";
 const VERSION: u64 = 1;
@@ -51,7 +52,7 @@ const ROUNDS_MS: [u64; 4] = [0, 300, 1000, 2000];
 /// How long a search listens after its last question: inside the 3 s in which Windows lets answers to a
 /// broadcast in.
 const TAIL_MS: u64 = 1000;
-/// "Search harder": one address each this often, so that 256 take a little over 3 s.
+/// The round that asks each address: one this often, so that 256 take a little over 3 s.
 const SWEEP_EVERY_MS: u64 = 12;
 const SWEEP_TAIL_MS: u64 = 1500;
 /// The most addresses one run asks directly.
@@ -329,7 +330,7 @@ pub fn direct_targets(
     out
 }
 
-/// The addresses "search harder" asks on `net`: every other machine's of it, and on a larger network
+/// The addresses asked one after another on `net` when a search found no Mote: every other machine's of it, and on a larger network
 /// only of the 256 around this computer's own.
 pub fn sweep_addresses(net: &Net) -> Vec<Ipv4Addr> {
     let (first, last) = (net.base(), u32::from(net.broadcast()));
@@ -341,11 +342,6 @@ pub fn sweep_addresses(net: &Net) -> Vec<Ipv4Addr> {
         .map(Ipv4Addr::from)
         .filter(|a| net.holds(*a))
         .collect()
-}
-
-/// Has `net` more addresses than `sweep_addresses` asks?
-pub fn sweep_in_part(net: &Net) -> bool {
-    !net.bits() >= MAX_ASKED as u32
 }
 
 /// The home networks another machine's address is on. Two can overlap: a VPN's /24 inside an office's /16.
@@ -746,6 +742,62 @@ pub fn stands(h: &Host, all: &[Found]) -> bool {
         .any(|f| f.ip == h.ip || f.also.contains(&h.ip))
 }
 
+/// A network is asked address by address at most this often, whoever searched.
+const SWEEP_AGAIN_MS: u64 = 300_000;
+
+/// The rounds that ask each address: one at a time, each network at most once in `SWEEP_AGAIN_MS`. In
+/// memory, this run's: neither a page opened again nor another search starts one sooner.
+#[derive(Default)]
+pub struct Sweeps {
+    last: HashMap<String, u64>,
+    running: Option<CancellationToken>,
+}
+
+impl Sweeps {
+    /// How to stop the round of `net` that starts now; `None`: not now.
+    pub fn start(&mut self, now: u64, net: &Net) -> Option<CancellationToken> {
+        let at = net.cidr();
+        let soon = self
+            .last
+            .get(&at)
+            .is_some_and(|t| now.saturating_sub(*t) < SWEEP_AGAIN_MS);
+        if soon || self.running.is_some() {
+            return None;
+        }
+        self.last.insert(at, now);
+        let stop = CancellationToken::new();
+        self.running = Some(stop.clone());
+        Some(stop)
+    }
+
+    pub fn end(&mut self) {
+        self.running = None;
+    }
+
+    /// Discovery was turned off.
+    pub fn stop(&self) {
+        if let Some(stop) = &self.running {
+            stop.cancel();
+        }
+    }
+}
+
+/// Did a search for the paired bridge `h` bring it: an answer from where it is stored, or a new address
+/// it proved (`proven`: the ids of those)? A stranger that only says its id brings nothing.
+pub fn brought(h: &Host, all: &[Found], proven: &[String]) -> bool {
+    proven.contains(&h.id)
+        || all
+            .iter()
+            .any(|f| f.bid == h.bid && (f.ip, f.port) == (h.ip, h.port))
+}
+
+/// The network to ask address by address for a bridge stored at `stored`: one of `asked` that address is
+/// on, the one in use before another. `None` on any other network.
+pub fn net_of(asked: &[Net], lan: Option<IpAddr>, stored: Ipv4Addr) -> Option<Net> {
+    let on: Vec<Net> = asked.iter().filter(|n| n.holds(stored)).copied().collect();
+    here(&on, lan)
+}
+
 /// What of a search under way may be shown: not a paired bridge that answered only away from its stored
 /// address, until it has proved itself there. As a stranger it would be offered to be asked anew.
 pub fn showable(found: &[Found], hosts: &[Host]) -> Vec<Found> {
@@ -851,7 +903,7 @@ pub fn usual_errands(nets: &[Net], direct: &[(Ipv4Addr, Ipv4Addr)]) -> Vec<Erran
         .collect()
 }
 
-/// "Search harder": each of `direct` once, one after another, and nothing to a broadcast address.
+/// Each of `direct` once, one after another, and nothing to a broadcast address.
 pub fn sweep_errands(direct: &[(Ipv4Addr, Ipv4Addr)]) -> Vec<Errand> {
     let mut out: Vec<Errand> = Vec::new();
     let until = direct.len() as u64 * SWEEP_EVERY_MS + SWEEP_TAIL_MS;
@@ -4037,14 +4089,13 @@ mod tests {
     }
 
     #[test]
-    fn search_harder_asks_each_address_once_and_nothing_else() {
+    fn the_round_by_address_asks_each_once_and_nothing_else() {
         let n = net("192.168.1.20", "255.255.255.0");
         let all = sweep_addresses(&n);
         assert_eq!(all.len(), 253, "not this one, the network or the broadcast");
         for no in ["192.168.1.20", "192.168.1.0", "192.168.1.255"] {
             assert!(!all.contains(&ip(no)), "{no}");
         }
-        assert!(!sweep_in_part(&n));
         let direct: Vec<_> = all.iter().map(|a| (n.ip, *a)).collect();
         let e = sweep_errands(&direct);
         assert_eq!((e.len(), e[0].sends.len()), (1, 253));
@@ -4066,27 +4117,25 @@ mod tests {
             let n = net(i, m);
             let a = sweep_addresses(&n);
             assert!(a.len() <= MAX_ASKED && a.iter().all(|x| n.holds(*x)), "{i}");
-            (a.len(), a[0], a[a.len() - 1], sweep_in_part(&n))
+            (a.len(), a[0], a[a.len() - 1])
         };
         assert_eq!(
             asked("10.1.5.200", "255.255.0.0"),
-            (255, ip("10.1.5.72"), ip("10.1.6.71"), true)
+            (255, ip("10.1.5.72"), ip("10.1.6.71"))
         );
         // at either end of the network the 256 lie beside it
         assert_eq!(
             asked("10.1.0.3", "255.255.0.0"),
-            (254, ip("10.1.0.1"), ip("10.1.0.255"), true)
+            (254, ip("10.1.0.1"), ip("10.1.0.255"))
         );
         assert_eq!(
             asked("10.1.255.250", "255.255.0.0"),
-            (254, ip("10.1.255.0"), ip("10.1.255.254"), true)
+            (254, ip("10.1.255.0"), ip("10.1.255.254"))
         );
         assert_eq!(
             asked("192.168.1.2", "255.255.255.252"),
-            (1, ip("192.168.1.1"), ip("192.168.1.1"), false)
+            (1, ip("192.168.1.1"), ip("192.168.1.1"))
         );
-        assert!(!sweep_in_part(&net("192.168.1.2", "255.255.255.0")));
-        assert!(sweep_in_part(&net("192.168.0.2", "255.255.254.0")));
     }
 
     #[test]
@@ -4305,6 +4354,52 @@ mod tests {
         let there = [at("192.168.1.33"), at("192.168.1.20")];
         assert_eq!(showable(&there, &hosts).len(), 2);
         assert_eq!(showable(&moved, &[]).len(), 2);
+    }
+
+    #[test]
+    fn a_network_is_asked_address_by_address_once_in_5_minutes_and_one_at_a_time() {
+        let home = net("192.168.1.20", "255.255.255.0");
+        let other = net("10.0.0.5", "255.255.255.0");
+        let mut s = Sweeps::default();
+        let stop = s.start(1000, &home).unwrap();
+        assert!(s.start(1001, &other).is_none(), "one at a time");
+        s.stop();
+        assert!(stop.is_cancelled());
+        s.end();
+        assert!(s.start(1000 + SWEEP_AGAIN_MS - 1, &home).is_none());
+        assert!(s.start(2000, &other).is_some(), "another network");
+        s.end();
+        // this computer's address may change: the network is the same
+        let again = net("192.168.1.77", "255.255.255.0");
+        assert!(s.start(1000 + SWEEP_AGAIN_MS - 1, &again).is_none());
+        assert!(s.start(1000 + SWEEP_AGAIN_MS, &again).is_some());
+        s.end();
+        s.stop();
+    }
+
+    #[test]
+    fn a_paired_bridge_is_brought_by_its_stored_address_or_its_proof_only() {
+        let h = stored("192.168.1.20");
+        assert!(!brought(&h, &[], &[]));
+        assert!(brought(&h, &[at("192.168.1.20")], &[]));
+        assert!(brought(&h, &[], std::slice::from_ref(&h.id)));
+        // anyone can say its id from elsewhere
+        assert!(!brought(&h, &[at("192.168.1.66")], &["n0000009".into()]));
+    }
+
+    #[test]
+    fn only_the_network_of_a_stored_address_is_asked_for_it() {
+        let asked = [
+            net("192.168.1.20", "255.255.255.0"),
+            net("10.0.0.5", "255.255.255.0"),
+        ];
+        let lan = Some(IpAddr::V4(ip("192.168.1.20")));
+        assert_eq!(net_of(&asked, lan, ip("192.168.1.33")), Some(asked[0]));
+        assert_eq!(net_of(&asked, lan, ip("10.0.0.9")), Some(asked[1]));
+        for elsewhere in ["192.168.7.33", "172.16.0.9", "100.101.102.103"] {
+            assert_eq!(net_of(&asked, lan, ip(elsewhere)), None, "{elsewhere}");
+        }
+        assert_eq!(net_of(&[], lan, ip("192.168.1.33")), None);
     }
 
     #[test]

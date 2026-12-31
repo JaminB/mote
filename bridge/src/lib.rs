@@ -225,8 +225,8 @@ pub(crate) struct App {
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One search at a time.
     pub search_slot: tokio::sync::Semaphore,
-    /// The run of "search harder" under way, and how to stop it: one at a time.
-    pub sweep: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    /// The rounds that ask each address: which runs, and when each network had its last.
+    pub sweep: Mutex<nearby::Sweeps>,
     /// What the page's searches under way have heard so far.
     pub hearing: Mutex<nearby::Hearing>,
     /// What `nearby` measures its limits with (never set back, unlike the system's clock).

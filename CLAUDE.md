@@ -800,7 +800,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 share.rs sharing the list with other bridges: links, share.json, the guest checks (tested)
                 remotes.rs other bridges: remotes.json, addresses, asking for their lists (tested in
                 process against 127.0.0.1 through a cfg(test)-only scope)
-                nearby.rs bridges on the home network: finding (who is asked and when, "search harder"), asking
+                nearby.rs bridges on the home network: finding (who is asked and when, and when each address is), asking
                 (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
                 neighbours.rs the system's neighbour table, read only (parsers tested)
@@ -1064,7 +1064,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   caught. Whoever answers for the proxy's name can move it, and gets the login in clear text. An index lost during a proxied run loses the torrents' own `udp:` trackers.
 * **The Soulseek driver** (`net/drivers/soulseek/`): written from public descriptions of the protocol alone, tested against a stand-in server and stand-in people on 127.0.0.1.
   The owner tried it on the real network on Windows (2026-12-30): search, a song, stop and go on, trying again after a refusal, a whole album, sharing turned on.
-  Not seen there: somebody fetching from us, the Android app. Whoever cannot be called is out of reach, both to fetch from and to give to. Not known: how the server refuses a sixth
+  He has since used it in the Android app on a phone (a search), opened a copied link and turned it off.
+  Not seen there: somebody fetching from us. Whoever cannot be called is out of reach, both to fetch from and to give to. Not known: how the server refuses a sixth
   program of one address (taken for "no room"). A list of what is shared is packed anew for each who asks.
 * **Networks through a VPN or a proxy** (`egress/stream.rs`, `net/layer.rs`): run in tests only, with a stand-in network, the fake proxy and the loopback adapter. A proxy that a plugin found carries none until the owner decides otherwise (`policy`).
   Nobody can connect in. Whoever runs the owner's proxy reads what a network does not encrypt, a login too, and a typed name can lead to a home address from there.
@@ -2082,14 +2083,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   presses hide. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
-  **Finding** (0.11.2, #378; `ask_directly`, `neighbours.rs`, `usual_errands`, `sweep_errands`): a search also asks, one by one, the
-  neighbour table's addresses and those that answered before, and **search harder** each address around this computer's own.
+  **Finding** (0.11.2, #378; `ask_directly`, `neighbours.rs`, `usual_errands`, `sweep_errands`, `ask_each`, `Sweeps`): a search also
+  asks, one by one, the neighbour table's addresses and those that answered before. When it found no Mote (the page's, from this
+  computer), or did not bring the paired bridge looked for (only on the network of its stored address), each address around this
+  computer's own is asked by itself, at most once in 5 minutes on a network. A network is told by its numbers only: a foreign
+  Wi-Fi with the same ones as home is asked as home would be.
   Unit-tested over the pure parts and two sockets on 127.0.0.1; the handlers are checked as source text. Never run: any search on a
   real network, so not the unicasts, the Windows firewall letting their answers in, the ARP requests a run of 256 causes, the
   `GetIpNetTable2` call, `/proc/net/arp` and the macOS sysctl (parsed from made-up data only; macOS 15's Local Network prompt may
   cover it), and two adapters on one subnet. The broadcast still goes to every home network, a VPN's too; only the single
-  questions leave those out. A VPN's adapter is told as in `is_tunnel`, by name and hardware address. "Search harder" asks the
-  one network in use. A man in the middle who passes the pair's sealed list request on can still have its own address stored
+  questions leave those out. A VPN's adapter is told as in `is_tunnel`, by name and hardware address. The round by address asks
+  one network, the one in use. A man in the middle who passes the pair's sealed list request on can still have its own address stored
   as a paired bridge's: it can read nothing, only stand in the way.
   **The meeting point** (0.10, `meet.rs`, setting `meet`, off by default): the bridge's half unit-tested and over one
   socket pair on 127.0.0.1. **The page's half** (`js/pad-meet.js`): the switch is in the remotes pane and the bridge's settings, only with a
