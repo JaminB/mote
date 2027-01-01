@@ -986,10 +986,18 @@ mod with_two {
         follow(app);
     }
 
+    /// What a page changed after it had read the library. That takes a page more than the millisecond in which the bridge wrote
+    /// something from the other Mote; a test does it within one, and at the same `u` the stored document stays.
     fn page(app: &App, docs: &[Value]) {
         let lib = app.library.as_ref().unwrap();
+        let last = lib.with(|lib| lib.items.values().map(|i| i.u).max());
+        while last.is_some_and(|u| now_ms() <= u) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let body = json!({ "full": false, "items": docs, "seen": lib.rev() });
-        push(app, lib, body.to_string().as_bytes()).unwrap();
+        let out = push(app, lib, body.to_string().as_bytes()).unwrap();
+        let out: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(out["accepted"], docs.len(), "all of it is newer");
     }
 
     fn live(app: &App) -> usize {
