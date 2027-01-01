@@ -1966,7 +1966,8 @@ mod tests {
                     name: "x",
                     here: None,
                     nets: vec![],
-                    port: true
+                    port: true,
+                    own: false,
                 }
             )["pairs"][0]["used"]
                 == 7
@@ -2022,6 +2023,7 @@ mod tests {
                 here: None,
                 nets: vec![],
                 port: true,
+                own: false,
             };
             n.view(0, &f)["pairs"][0]["used"].clone()
         };
@@ -2512,6 +2514,7 @@ pub mod testkit {
             here: None,
             nets: vec![],
             port: true,
+            own: false,
         };
         let rid = n.view(10, &facts)["asking"][0]["rid"]
             .as_str()
@@ -2522,6 +2525,7 @@ pub mod testkit {
             allow: true,
             block: false,
             stream,
+            back: false,
         };
         n.answer(10, 1, &v, |_| Ok::<(), ()>(())).unwrap();
         let Step::Yes(pid) = turn(n, 2000) else {

@@ -52,6 +52,15 @@ export function checkNearby (json) {
     timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
     left: Number.isSafeInteger(own(json, 'left')) && own(json, 'left') > 0 ? own(json, 'left') : null, // seconds of that time
     search: readSearch(own(json, 'search')),
+    // one typing for both directions: this bridge can offer that; pairs held until the owner's press here; and those whose
+    // other owner has that press still to make
+    bothWays: own(json, 'bothWays') === true,
+    confirm: each(json, 'confirm', 8, get => {
+      const pid = PID(get('pid')); const at = ip(get('ip')); const remote = ID(get('remote'))
+      // code: only to a page on the bridge's own computer; without it nothing is asked there (confirmOf)
+      return pid && at && remote && { pid, name: named(get, at), ip: at, remote, code: CODE(get('code')) }
+    }),
+    returning: each(json, 'returning', 8, get => { const pid = PID(get('pid')); return pid && { pid, code: CODE(get('code')), full: get('full') === true } }),
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
       return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...asks(get) }
@@ -62,7 +71,7 @@ export function checkNearby (json) {
     }),
     asking: each(json, 'asking', 4, get => {
       const rid = ID(get('rid')); const at = ip(get('ip')); const code = CODE(get('code'))
-      return rid && at && code && { rid, name: named(get, at), ip: at, code, clash: get('clash') === true }
+      return rid && at && code && { rid, name: named(get, at), ip: at, code, clash: get('clash') === true, both: get('both') === true }
     }),
     out: each(json, 'out', 8, readOut)
   }
@@ -138,6 +147,12 @@ export const TEXT = {
   streamNote: 'It can play what this computer has downloaded, and so learns what that is. Never private torrents.',
   streamMore: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
   streamBack: 'If it shares too, this Mote then asks it for the same.',
+  streamBoth: name => `This Mote can then play from ${name} too, once “yes” is pressed there.`,
+  saysSo: code => `yes, it says ${code}`,
+  saysNot: 'no, it does not',
+  whichDigits: 'Which digits does the other screen show?',
+  confirmed: name => `${name} can use this Mote too`,
+  refused: name => `Not linked with ${name}. Check that it is the right computer, then ask again.`,
   streamRow: 'can play from here',
   streamOn: name => `${name} can play what this computer has downloaded`,
   streamOff: name => `${name} no longer plays from here`,
@@ -208,6 +223,7 @@ export function promptOf (n, { fullscreen = false } = {}) {
     code: a.code, // never on the screen: whoever sees it here could type it without looking at the other device
     check: `Type the code ${a.name} shows. If ${a.name} shows no code, press deny.`,
     clash: a.clash ? TEXT.clash : '',
+    both: a.both, // it lets this Mote in as well, if that is taken up with the same digits
     count: n.asking.length > 1 ? `1 of ${n.asking.length}` : '',
     held: n.held > 0,
     // the box is ticked when it is shown: typing the digits lets it play, and the owner sees that and can untick it
@@ -234,10 +250,41 @@ export function typeDigits (was, p, text, ready) {
 /** The card beside a bridge before 0.11: as it was, both compare the code and the owner presses "allow". */
 const comparing = (p, name) => ({ ...p, typed: false, title: `${name} wants to see this bridge’s list`, check: 'check that it shows the same code', ask: p.stream ? `also ${TEXT.streamAsk(name)}` : '' })
 
-/** The POST /nearby/answer body. `stream` only with an allow, and only to a bridge that knows it (older ones refuse the key). */
-export function answerBody (rid, allow, block, stream, lends) {
-  return allow && stream && lends ? { rid, allow: true, block: false, stream: true } : { rid, allow: !!allow, block: !!block }
+/**
+ * The POST /nearby/answer body. `stream` only with an allow, and only to a bridge that knows it (older ones refuse the key).
+ * both: take up the other direction; only where the request offered it, and only with `stream`.
+ */
+export function answerBody (rid, allow, block, stream, lends, both = false) {
+  return allow && stream && lends ? { rid, allow: true, block: false, stream: true, ...(both && { both: true }) } : { rid, allow: !!allow, block: !!block }
 }
+
+/**
+ * This Mote asked, the digits were typed there, and that one may come in here too: only once the owner has seen the other
+ * screen say so, with the digits of this very connection, since somebody between, or a stranger with the same name, could have
+ * answered in its place. All that wait are one question, never one after the other. -> { id, title, text, rows: the held ones }
+ * or null. ownPage: only a page on the bridge's own computer may press; said: the digits the owner said yes to a moment ago.
+ */
+export function confirmOf (n, { ownPage = false, fullscreen = false, said = [] } = {}) {
+  const rows = (n?.confirm || []).filter(c => c.code)
+  if (!rows.length || !ownPage || fullscreen) return null
+  const me = n.name || 'this computer'; const [c] = rows
+  const asked = n.out.filter(o => o.state === 'wait' && o.code).map(o => o.code)
+  const many = rows.length > 1
+  return {
+    id: rows.map(r => r.pid).join(' '),
+    rows,
+    title: many ? TEXT.whichDigits : `Does ${c.name} say “linked with ${me}, ${c.code}”?`,
+    text: [
+      many
+        ? `${rows.length} connections wait for your answer. Only the one whose digits stand beside “linked with ${me}” on the other screen is right. Say no to the rest.`
+        : `Look at the screen of ${c.name}. The digits must be the same: the name alone proves nothing.`,
+      said.length > 0 && `You said yes to ${said.join(' and ')} already. This is another connection.`,
+      asked.length > 0 && `Still being asked: ${asked.join(' and ')}.`
+    ].filter(Boolean).join(' ')
+  }
+}
+/** The POST /nearby/confirm body. */
+export const confirmBody = (pid, yes, stream) => ({ pid, yes: !!yes, ...(yes && stream && { stream: true }) })
 
 /** A request that has just taken another's place must not be answered by a press meant for that one. */
 export const PRESS_AFTER = 600
