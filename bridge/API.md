@@ -2948,14 +2948,14 @@ messages came. Where this one has no link to that device, nothing is read.
 
 ```json
 {
-  "rev": 4,
+  "rev": 4, "name": "Desk",
   "news": [ { "n": 7, "id": "5e6f7a8b", "pair": "p3f9c0a6", "name": "Laptop", "what": "sync", "at": 1800000000, "missed": false, "here": true } ],
   "there": [ { "id": "5e6f7a8b", "stands": "on", "gives": { "stream": true, "fetch": true, "sync": false, "plugins": true }, "since": { "sync": 1800000000 } } ],
   "told": [ { "pair": "p3f9c0a6", "name": "Laptop", "state": "told", "at": 1800000000 } ]
 }
 ```
 
-`news`: what linked Motes ended, the oldest first. `what`: `stream`, `fetch`, `sync`, `plugins`, `sharing` (it paused) or `link` (it removed this one). `id`: as in `GET /remotes`; `pair`: that device in
+`name`: this bridge's own. `news`: what linked Motes ended, the oldest first. `what`: `stream`, `fetch`, `sync`, `plugins`, `sharing` (it paused) or `link` (it removed this one). `id`: as in `GET /remotes`; `pair`: that device in
 `GET /nearby`, or `null`. `missed`: it happened while this bridge was off. `here`: the same switch is still on here. `there`: how each linked Mote stood when it was last heard: `stands` is `on`, `paused` or
 `unlinked`, `gives` is `null` for an older bridge, `since` has the time for what it ended. `told`: the last change here for each pair: `asking`, `told`, or `later` (no answer, no address, or an older
 bridge: it learns it with its next question). In memory only. Names come from other bridges: a page cleans them. `409` without a data directory, `404` from an older bridge.

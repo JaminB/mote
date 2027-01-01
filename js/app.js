@@ -12532,7 +12532,6 @@ function sayRemoved ({ name, n, ids, text, button }) {
 /* ---- what linked Motes ended, and whether they heard of a change here (js/told.js decides and words) ---- */
 // word: as the events said it last; said: once something was pressed here, what was known before or said since (js/told.js answersOf)
 const TD = { data: null, word: NOTHING, reads: newest(() => engine.toldNews.get()), said: null }
-const hereName = () => N.data?.name || R.share?.name || ''
 engine.onTold(v => {
   const word = wordOf(v)
   if (word === TD.word) return
@@ -12552,7 +12551,7 @@ function hearTold (json) {
 const waitTold = () => { TD.said = new Set([...TD.said || [], ...(TD.data?.told || []).map(toldKey)]) }
 const readTold = ns => TD.reads.after(engine.toldNews.seen(ns)).then(hearTold, e => toast(e.message, 'bad'))
 function toldPart () {
-  const l = missedLine(TD.data, { here: hereName() })
+  const l = missedLine(TD.data)
   return l && h('p', { class: 'notice', role: 'status' }, l.text, ' ', h('button', { class: 'link', type: 'button', data: { k: 'told-ok', pad: 'no' }, onclick: () => readTold(l.ns) }, TOLD_TEXT.ok))
 }
 function drawEnded (c) {
@@ -12767,7 +12766,7 @@ function drawAsk () {
   if (!p && theater.hidden) { const n = newPairNotice(N.data && { pairs: N.data.pairs.filter(x => x.via || !(CN.claiming || CN.shown === x.pid)) }); if (n) return drawNewPair(n) }
   const began = !p && W.can && noticeOf(W.data, { fullscreen, film, seen: W.seen })
   if (began) return drawBegan(began)
-  const ended = !p && !film && cardOf(TD.data, { here: hereName(), own: ownPage() }) // it waits for a film, as a new device does
+  const ended = !p && !film && cardOf(TD.data, { own: ownPage() }) // it waits for a film, as a new device does
   if (ended) return drawEnded(ended)
   const sig = JSON.stringify(p)
   if (sig === N.prompt) return

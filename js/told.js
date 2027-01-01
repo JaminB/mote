@@ -32,7 +32,7 @@ const WORDS = {
   link: { short: n => `${n} unlinked itself`, more: 'Your library stays as it is.' }
 }
 
-/** GET /told -> { news, told }, or null for no such answer. */
+/** GET /told -> { name, news, told } (name: this Mote's own), or null for no such answer. */
 export function checkTold (json) {
   const news = get(json, 'news'); const told = get(json, 'told')
   if (!Array.isArray(news) || !Array.isArray(told)) return null
@@ -45,7 +45,7 @@ export function checkTold (json) {
     const pair = id(get(x, 'pair')); const state = get(x, 'state')
     return pair && STATES.includes(state) ? { pair, name: named(get(x, 'name')), state, at: num(get(x, 'at')) } : null
   }
-  return { news: news.slice(0, MAX.news).map(one).filter(Boolean), told: told.slice(0, MAX.told).map(row).filter(Boolean) }
+  return { name: cleanName(typeof get(json, 'name') === 'string' ? cleanText(get(json, 'name').slice(0, 256), 256) : ''), news: news.slice(0, MAX.news).map(one).filter(Boolean), told: told.slice(0, MAX.told).map(row).filter(Boolean) }
 }
 
 /** What the events say of it (`_told`), as one word: GET /told is read when it changed. '': this bridge has nothing of it. */
@@ -58,22 +58,22 @@ export const NOTHING = '0:0'
 const CAN = { stream: () => true, fetch: own => own, sync: own => own }
 
 /** The card for what a Mote ended while this one ran, the oldest first. null: none. */
-export function cardOf (data, { here = '', own = false } = {}) {
+export function cardOf (data, { own = false } = {}) {
   const all = (data?.news || []).filter(x => !x.missed)
   const x = all[0]
   if (!x) return null
   const w = WORDS[x.what]
   const off = x.here && x.pair && CAN[x.what]?.(own) ? { what: x.what, pair: x.pair } : null
-  return { n: x.n, title: w.short(x.name, here || TEXT.here) + '.', text: w.more, off, count: all.length > 1 ? `1 of ${all.length}` : '' }
+  return { n: x.n, title: w.short(x.name, data.name || TEXT.here) + '.', text: w.more, off, count: all.length > 1 ? `1 of ${all.length}` : '' }
 }
 
 const inRow = list => list.length < 3 ? list.join(', and ') : list.slice(0, -1).join(', ') + ', and ' + list.at(-1)
 
 /** The line for what ended while this Mote was off: all of it in one. null: nothing did. */
-export function missedLine (data, { here = '' } = {}) {
+export function missedLine (data) {
   const all = (data?.news || []).filter(x => x.missed)
-  const me = here || TEXT.here
   if (!all.length) return null
+  const me = data.name || TEXT.here
   return { ns: all.map(x => x.n), text: `While ${me} was off: ${inRow(all.map(x => WORDS[x.what].short(x.name, me)))}.` }
 }
 

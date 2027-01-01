@@ -2746,7 +2746,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never put back for data the bridge itself moved (`Resume::Discard`: a moved cache, a kept file moved back). Data changed
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
-* "Ask me now" (`nudge.rs`, `told.rs`, `js/told.js`, `TD` in `js/app.js`): run in tests with two bridges in one process, never between two real Motes, over Tailscale or on Android; the card was never drawn in a browser. Locks: `nearby` first and let go,
+* "Ask me now" (`nudge.rs`, `told.rs`, `js/told.js`, `TD` in `js/app.js`): run in tests with two bridges in one process, never between two real Motes, over Tailscale or on Android; the page in headless Chrome against a stand-in. Locks: `nearby` first and let go,
   then one of its own at a time. `changed` is called after a change of the owner's only, never for what another Mote sent: a new route that changes a pair, sharing or what is shared calls it. That a Mote paused is
   worked out (its message came, then nobody answers), so one that is switched off seconds after a change is said to have stopped sharing. A `404` for a pair has no seal, so another bridge at the
   same address can say it; it counts after a minute. Only a device linked in both directions, known to be one, is told.

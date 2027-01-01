@@ -677,7 +677,7 @@ pub fn view(app: &App) -> Option<Value> {
         .iter()
         .map(|(pid, x)| json!({ "pair": pid, "name": x.given.name, "state": x.state, "at": x.at }))
         .collect();
-    Some(json!({ "rev": rev, "news": news, "there": there, "told": told }))
+    Some(json!({ "rev": rev, "name": app.name(), "news": news, "there": there, "told": told }))
 }
 
 /// `{"n": [1, 2]}`: the owner has read these.
@@ -1186,6 +1186,7 @@ mod with_two {
         changed(&a.app);
         assert!(a.rests());
         let v = view(&b.app).unwrap();
+        assert_eq!(v["name"], b.app.name());
         assert_eq!(v["news"][0]["name"], "Desk");
         assert_eq!(v["news"][0]["pair"], A_AT_B.0);
         assert_eq!(v["news"][0]["here"], true, "still on at B");
