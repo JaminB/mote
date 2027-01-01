@@ -23,6 +23,7 @@ import { parseRoute } from '../js/routes.js'
 import { PERMISSIONS } from '../js/plugin-manifest.js'
 import { REMOTE_HELP } from '../js/pad-remote.js'
 import { USES, TEXT as UTEXT } from '../js/uses.js'
+import { TEXT as CTEXT } from '../js/connect.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const docsDir = join(root, 'docs')
@@ -261,9 +262,9 @@ describe('docs: shipped and kept offline', () => {
 
 describe('docs: connect your devices', () => {
   const page = read('docs/connect.md')
-  it('names every use case of the tab as the tab does, and the controls of "connect a device"', () => {
+  it('names every use case of the tab as the tab does, and the controls of "link a device"', () => {
     for (const u of USES.filter(u => !u.soon)) expect(page, u.name).toContain(`**${u.name}**`)
-    for (const s of [UTEXT.connect, UTEXT.connectAsk, UTEXT.connectMote, UTEXT.connectPad, UTEXT.devices]) expect(page, s).toContain(`**${s}**`)
+    for (const s of [UTEXT.connect, UTEXT.startConnect, CTEXT.remoteDot, CTEXT.phoneDot, CTEXT.computerDot, CTEXT.otherDot, CTEXT.listOnly, CTEXT.mine, CTEXT.other, UTEXT.devices]) expect(page, s).toContain(`**${s}**`)
   })
   it('the app links to it from "this mote", from the question and from the code', () => {
     const app = read('js/app.js')

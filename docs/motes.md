@@ -4,7 +4,7 @@ When two of your computers run the bridge on the same home network (or over Tail
 
 ## On the computer that has the files
 
-To let another of your bridges play from this one, [link it](devices.md#link-a-device): **share files with it** is ticked there, and works in both directions with bridge 0.11. With an older bridge, or for one you linked before, open **devices**, press **change** on its row and turn on **Play from each other**. No bridge can play from this one before you did one of the two.
+To let another of your bridges play from this one, [link it](devices.md#link-a-device): **play from each other** is ticked there, and works in both directions with bridge 0.11. With an older bridge, or for one you linked before, open **devices**, press **change** on its row and turn on **Play from each other**. No bridge can play from this one before you did one of the two.
 
 With bridge 0.10 on both, a code does this in one step, also over Tailscale: see [A code that may also play from here](devices.md#a-code-that-may-also-play-from-here).
 

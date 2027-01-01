@@ -127,7 +127,7 @@ Open **settings**, then **this mote**. Each row is something you can use Mote fo
 
 A row says how it stands: **off**, **waits for a device**, **checking…**, **works**, **stopped** when all torrent traffic is, or **one thing is missing** with what it is. What a row names, you set in the row itself: a button, or a tick for each connected device (**can play from here**, **can download on this Mote**; five at once, the rest behind **more**), and **ask me each time**. A change that waits for a restart of the bridge offers the restart there, and **torrent traffic** opens over the page. A row that is not ticked says what ticking it opens. Mote asks only before you turn off something that cuts off a connected device or a link. A tick sets the switches under **network** and sharing under **devices** for you; every switch stays there, and one you change by hand shows here by its name. What you ticked is kept in this browser. With an older bridge some rows can be missing, and turning sharing on also makes a link for the list, which you can revoke under **devices**, **Advanced**.
 
-**your devices** leads to **devices**, where each linked Mote and remote has its row with **unlink**, and **link a device** shows a code for another Mote or a phone (see [Link a device](devices.md#link-a-device)).
+**your devices** leads to **devices**, where each linked Mote and remote has its row with **unlink**, and **link a device** shows a code for another Mote or a phone (bridge 0.11; see [Link a device](devices.md#link-a-device)).
 
 ## Networks beside torrents
 

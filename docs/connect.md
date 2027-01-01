@@ -3,7 +3,7 @@
 Start here to use Mote on more than one device. This page says what you can ask for, how to connect, and what Mote cannot do. [Other devices and sharing](devices.md), [Remotes](remotes.md) and [Streaming between your Motes](motes.md) have the detail.
 
 > [!NOTE]
-> Connecting a phone as the remote and to a shared computer has worked between real devices over Tailscale. Playing from another Mote, and the one code of 0.11.0, have not been confirmed there yet.
+> Linking a phone as the remote and to a shared computer has worked between real devices over Tailscale. Playing from another Mote, and the one code of 0.11.0, have not been confirmed there yet.
 
 When the next step is on another device, Mote puts it on a line of its own that starts with that device, such as **On study:**, followed by where to go there and what to press.
 
@@ -21,47 +21,52 @@ With the bridge running, open **settings**, then **this mote**. Tick what you wa
 | **Let my other Motes download on this computer** | Pick something on another of your Motes, and this computer downloads it. | What a device you allow picks starts here at once, under this computer’s address, or through your VPN or proxy. |
 | **Play on a TV or speaker at home** | Send a film or a song to a device on your network. It needs a plugin. | Any device on your network that has this Mote’s link can use the bridge. It needs a restart of the bridge. |
 
-You only see the lines your bridge can do. Your list and files open to no other device until you connect it yourself. A line says **waits for a device** until you connect one. When something else is needed, it says **one thing is missing** and names it.
+You only see the lines your bridge can do. Your list and files open to no other device until you link it yourself. A line says **waits for a device** until you link one. When something else is needed, it says **one thing is missing** and names it.
 
 The lines for your address and for downloads need bridge 0.11, and can be changed only on the computer the bridge runs on. Which of the two, a VPN or a proxy, Mote offers depends on the bridge: see [Torrents only through a VPN](bridge.md#torrents-only-through-a-vpn) and [Torrents through a proxy](bridge.md#torrents-through-a-proxy).
 
-## Connect a device
+## Link a device
 
-Open **devices** and press **link a device**. What comes next depends on your bridge. With an older bridge the dialog behind it is the one earlier versions called **connect a device**.
+Open **devices** and press **link a device** (or **start, and link a device** the first time, under **what is this mote for?**). The dialog asks **What do you want to do?** and then leads you through it. Where the next step is on another device, it says which one.
 
-The one code for everything needs bridge 0.11.0: see [Link a device](devices.md#link-a-device).
+| Press | What you get |
+| --- | --- |
+| **Use my phone as a remote** | A code to scan with the phone's camera. The phone plays, pauses and searches; it needs no app and no bridge. |
+| **Link my phone** | A code for an Android phone with the Mote app: scan it with the camera, then open it in the app. |
+| **Link another computer of mine** | The Motes on your home network, by name. Or, with **it is not here** and **use a code instead**, a link to paste there. |
+| **Link with someone else’s Mote** | The same, and **show a code instead**. Nothing of the two libraries is mixed. |
 
-With bridge 0.10, Mote asks **What do you want to connect?**
+**only show this library, with a link** makes a link that lets the other side see this library and nothing else (see [Share this Mote's list](devices.md#share-this-motes-list)).
 
-### Another Mote
+### Whose is it?
 
-Press **another Mote**. It opens **Advanced** on **devices**. Then pick one way:
+Both sides are asked: **It is mine** or **Someone else’s**. The answer is sent only when you press it.
 
-- **On the same home network:** press **share** on this Mote's row, then ask from the other computer, under **found on your home network**. See [Found on your home network](devices.md#found-on-your-home-network).
-- **With a code, also over Tailscale:** press **new link**, tick **can play from here**, press **make the link**, and open it on the other device. See [A code that may also play from here](devices.md#a-code-that-may-also-play-from-here).
+- **It is mine:** both play from each other, keep in sync, download on each other and show plugin names. If it is a phone, it is the remote too.
+- **Someone else’s:** both see and play each other's library. Nothing is mixed, removed or downloaded.
 
-Each goes one way round. To go both ways, do it again from the other computer.
+If a device used your code and you do not know it, press **I do not know it: unlink**.
 
-### A phone as the remote
+A bridge before 0.12 does not keep this answer. There the side that showed the code is asked **it is mine** or **I do not know it: unlink**, and nothing is kept in sync.
 
-Press **a phone as the remote**. It opens **remotes** under **Advanced** on **devices**. Press **pair a remote**, scan the code with the phone, and press **pair** there. A phone needs no app and no bridge for this. See [Pair a phone](remotes.md#pair-a-phone).
+The dialog says **are linked** only when both directions work. Until then it says what is left, on which device, and offers **try again**, **finish from here** or **leave it so**. The steps in detail are in [Link a device](devices.md#link-a-device).
 
-## What a connected device can do
+## What a linked device can do
 
 - **Another Mote** shows this Mote’s list. Where you let it play, it also plays what is downloaded here. Never private torrents.
 - **A phone as a remote** moves around and plays things on this Mote. It does not show your library on the phone.
 
-To end it, press **unlink** on the device's row on **devices**. **your devices** under **settings**, **this mote** leads there. [Privacy](privacy.md#the-bridge) says what each side learns.
+To end it, press **unlink** on the device's row on **devices** (**your devices** under **settings**, **this mote** leads there), or **I do not know it: unlink** right after it used your code. [Privacy](privacy.md#the-bridge) says what each side learns.
 
 ## What Mote cannot do
 
 - **Reach it from anywhere with nothing else installed.** Mote never opens your computer to the internet. Away from home it needs Tailscale on both devices, or a VPN of your own that joins them.
 - **Watch your library on an iPhone.** An iPhone cannot run Mote’s bridge. It can be the remote.
 - **See your library on a phone without the app.** A phone without the Mote app is a remote. To play on an Android phone, get the Mote app.
-- **Share with a friend.** Connecting is for your own devices: the other one sees everything this Mote knows. To send one torrent, use **share** on it.
+- **Show a friend only part of your library.** A linked Mote sees the whole list. To send one torrent, use **share** on it.
 - **Keep one library on every Mote.** Each Mote has its own library. Another Mote’s titles show beside yours. What you watched is not copied.
 - **Lend a private torrent.** Private torrents are never lent to another Mote.
 - **Wake your computer.** The computer at home has to be on.
 - **Play only from your other Mote.** The torrent still joins its peers from this device. Your Mote is one more source.
-- **Connect by typing a short code.** Scan the code or copy the link instead. On the same home network you can ask by name, and four digits confirm it.
+- **Link by typing a short code.** Scan the code or copy the link instead. On the same home network you can ask by name, and four digits confirm it.
 - **Use Tailscale beside any VPN.** A VPN app can block Tailscale. See [VPNs, kill switches and Tailscale](troubleshooting.md#vpns-kill-switches-and-tailscale).

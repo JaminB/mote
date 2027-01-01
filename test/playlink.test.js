@@ -61,7 +61,7 @@ describe('the notice of a new device', () => {
     expect(newPairNotice({ pairs: [DEN] })).toMatchObject({ pid: DEN.pid, title: 'Den used your code', count: '' })
     const two = newPairNotice({ pairs: [{ ...DEN, pid: 'p2', made: 9 }, DEN] })
     expect(two).toMatchObject({ pid: DEN.pid, count: '1 of 2' })
-    expect(two.text).toContain('play what this computer has downloaded')
+    expect(two.text).toContain('play what is downloaded here')
     expect(newPairNotice({ pairs: [{ ...DEN, stream: false }] }).text).not.toContain('downloaded')
     expect(two.text).not.toContain('once you say')
   })
@@ -252,7 +252,7 @@ describe('what the owner and the joining device are told', () => {
   it('says on both sides that access lasts until it is taken away', () => {
     expect(TEXT.boxNote).toContain('until you remove it')
     expect(TEXT.consent).toContain('until that computer removes this device')
-    expect(newPairNotice({ pairs: [{ pid: 'a', name: 'Phone', ip: '192.0.2.7', isNew: true, stream: true, made: 1 }] }).text).toContain('until you remove it')
+    expect(newPairNotice({ pairs: [{ pid: 'a', name: 'Phone', ip: '192.0.2.7', isNew: true, stream: true, made: 1 }] }).text).toContain('until you unlink it')
   })
   it('a used code may have been used by this very device', () => {
     expect(codeError(410, 'used')).toContain('If you just used it here, look under devices.')

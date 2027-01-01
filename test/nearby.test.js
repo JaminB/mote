@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyRows, outWords, blockedLine, promptOf,
-  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound, mergeHeard
+  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, confirmBody, typeDigits, wasAsked, mergeFound, mergeHeard
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -46,10 +46,10 @@ describe('checkNearby', () => {
       lends: false,
       timed: false,
       left: null,
-      search: null,
-      pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103', stream: false, via: null, isNew: false, back: false, fetch: false, fetchAsk: false, fetchRoom: null }],
+      search: null, bothWays: false, confirm: [], returning: [],
+      pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103', stream: false, via: null, isNew: false, back: false, own: null, knows: false, fetch: false, fetchAsk: false, fetchRoom: null }],
       blocked: [{ bid: B, name: 'x', at: 7 }],
-      asking: [{ rid: 'a1b2c3d4', name: 'anna-laptop', ip: '192.168.1.33', code: '4827', clash: false }],
+      asking: [{ rid: 'a1b2c3d4', name: 'anna-laptop', ip: '192.168.1.33', code: '4827', clash: false, both: false }],
       out: [{ id: '00000001', bid: A, name: 'DESK-PC', addr: '192.168.1.20:6683', code: '4827', state: 'wait', remote: null }]
     })
   })
@@ -64,7 +64,7 @@ describe('checkNearby', () => {
     for (const v of [null, 7, [], {}, { available: false }, JSON.parse('{"__proto__":{"available":true}}')]) expect(checkNearby(v)).toBe(null)
   })
   it('stands anything missing or odd', () => {
-    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, elsewhere: false, port: false, held: 0, lends: false, timed: false, left: null, search: null, pairs: [], blocked: [], asking: [], out: [] })
+    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, elsewhere: false, port: false, held: 0, lends: false, timed: false, left: null, search: null, pairs: [], blocked: [], asking: [], out: [], bothWays: false, confirm: [], returning: [] })
     expect(model({ name: 7, net: [], held: -1, visible: 1, pairs: {}, blocked: 'x' })).toMatchObject({ name: '', here: false, held: 0, visible: false, pairs: [], blocked: [] })
   })
   it('leaves out requests it could not show honestly', () => {
@@ -80,6 +80,30 @@ describe('checkNearby', () => {
     expect(model({ asking: [request({ name: null })] }).asking[0].name).toBe('192.168.1.33')
     expect(model({ asking: [request({ name: 'x'.repeat(5000) })] }).asking[0].name).toHaveLength(32)
     expect(model({ blocked: [{ bid: B }] }).blocked[0]).toEqual({ bid: B, name: 'unknown', at: 0 })
+  })
+})
+
+describe('whose a device is, and one round for both directions (0.12)', () => {
+  const p = { pid: 'p3f9c0a6', name: 'Den', ip: '192.168.1.33', made: 5 }
+  it('reads what the bridge keeps, and nothing odd', () => {
+    expect(model({ pairs: [{ ...p, own: 'mine' }] }).pairs[0]).toMatchObject({ own: 'mine', knows: true })
+    for (const own of [null, 'yes', 1]) expect(model({ pairs: [{ ...p, own }] }).pairs[0]).toMatchObject({ own: null, knows: true })
+    expect(model({ pairs: [p] }).pairs[0].knows).toBe(false)
+  })
+  it('reads the pair that waits for a press here, and the one tried there', () => {
+    const held = { pid: p.pid, remote: 'a1b2c3d4', name: 'Den', ip: '192.168.1.33' }
+    expect(model({ bothWays: true, confirm: [held, { ...held, remote: 'x' }, { ...held, ip: '203.0.113.7' }], returning: [{ pid: p.pid }, { pid: 'x' }] })).toMatchObject({ bothWays: true, confirm: [held], returning: [{ pid: p.pid }] })
+    expect(model({ bothWays: 1 }).bothWays).toBe(false)
+  })
+})
+
+describe('the press that confirms', () => {
+  it('says yes or no, and lets play only with a yes', () => {
+    expect(confirmBody('p0000001', true, true)).toEqual({ pid: 'p0000001', yes: true, stream: true })
+    expect(confirmBody('p0000001', true, false)).toEqual({ pid: 'p0000001', yes: true })
+    expect(confirmBody('p0000001', false, true)).toEqual({ pid: 'p0000001', yes: false })
+    expect(answerBody('a1b2c3d4', true, false, true, true, true)).toEqual({ rid: 'a1b2c3d4', allow: true, block: false, stream: true, both: true })
+    for (const [allow, stream] of [[false, true], [true, false]]) expect(answerBody('a1b2c3d4', allow, false, stream, true, true)).not.toHaveProperty('both')
   })
 })
 
@@ -269,12 +293,12 @@ describe('the owner’s side', () => {
 describe('promptOf', () => {
   it('asks about one request, with its address and code', () => {
     expect(promptOf(model({ left: null }))).toEqual({
-      rid: 'a1b2c3d4', typed: true, name: 'anna-laptop', title: 'anna-laptop wants to connect', ip: '192.168.1.33', code: '4827', check: 'Type the code anna-laptop shows. If anna-laptop shows no code, press deny.', clash: '', count: '', held: false, stream: false
+      rid: 'a1b2c3d4', typed: true, name: 'anna-laptop', title: 'anna-laptop wants to link', ip: '192.168.1.33', code: '4827', check: 'Type the code anna-laptop shows. No code there? Press deny.', clash: '', count: '', held: false, stream: false, both: false
     })
   })
   it('beside a bridge before 0.11 it is the card as it was: compare, allow, and a box nobody ticked', () => {
     expect(promptOf(model({ lends: true }))).toEqual({
-      rid: 'a1b2c3d4', typed: false, name: 'anna-laptop', title: 'anna-laptop wants to see this bridge’s list', ip: '192.168.1.33', code: '4827', check: 'check that it shows the same code', ask: 'also let anna-laptop play what this computer has downloaded', clash: '', count: '', held: false, stream: true
+      rid: 'a1b2c3d4', typed: false, name: 'anna-laptop', title: 'anna-laptop wants to see this bridge’s list', ip: '192.168.1.33', code: '4827', check: 'check that it shows the same code', ask: 'also let anna-laptop play what this computer has downloaded', clash: '', count: '', held: false, stream: true, both: false
     })
     expect(promptOf(model()).ask).toBe('')
     const w = outWords({ state: 'wait', name: 'DESK-PC', code: '4827' }, false)
@@ -316,7 +340,7 @@ describe('typeDigits', () => {
     let t = null; const acts = []
     for (let i = 0; i < TRIES; i++) { t = type(t, '1111'); acts.push(t.act); expect(t.value).toBe('') }
     expect(acts).toEqual(['wrong', 'wrong', 'no'])
-    expect(TEXT.notIt(2)).toContain('2 tries are'); expect(TEXT.notIt(1)).toContain('One try is')
+    expect(TEXT.notIt(2, 'Den')).toBe('Not the code. 2 tries left. Read it from Den’s screen.'); expect(TEXT.notIt(1, 'Den')).toContain('One try left.'); expect(TEXT.threeWrong('Den')).toContain('Start again on Den.')
     // a right one after two wrong still counts
     expect(type(type(type(null, '1111'), '2222'), '4827').act).toBe('yes')
   })
@@ -385,5 +409,13 @@ describe('answers as they come (0.11.2)', () => {
     expect(mergeHeard(shown, search, { asked: 1, now: 2, busy: true })).toBe(shown)
     expect(mergeHeard(shown, search, { asked: 2, now: 2, busy: false })).toBe(shown)
     expect(mergeHeard(shown, null, { asked: 2, now: 2, busy: true })).toBe(shown)
+  })
+})
+
+describe('when it last asked', () => {
+  const p = { pid: 'p0000001' }
+  it('says nothing of a zero time', () => {
+    for (const used of [null, 0, 9]) expect(wasAsked({ ...p, used })).toBe(false)
+    expect(wasAsked({ ...p, used: 1800000000 })).toBe(true)
   })
 })
