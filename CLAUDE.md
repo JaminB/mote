@@ -109,7 +109,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
    for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
    HTTP), a MAC under the pair's secret over the whole request as sent (the `tid` included), checked before any
-   lookup, with a counter that is never accepted twice, the answer sealed to its request and status. They give only whole pieces (at most 16 MiB) of a torrent in this bridge's own index that is not
+   lookup, with a counter that is never accepted twice, the answer sealed to its request and status. They give only whole pieces (at most 64 MiB) of a torrent in this bridge's own index that is not
    private and that this bridge already holds, verified in its bitfield or in a kept file, read only from the cache or
    keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Every connection of the share
    listener is closed 90 s after it was accepted, and one address holds at most 8 (`share::Conns`). Lending never loads, starts,
