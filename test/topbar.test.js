@@ -89,7 +89,7 @@ describe('the marks', () => {
   })
   it('remote: only while a phone is connected, naming each', () => {
     expect(remoteMark()).toMatchObject({ shown: false, live: false, title: '' })
-    expect(remoteMark({ remotes: ['Phone'] })).toEqual({ id: 'remote-mark', shown: true, live: true, text: 'remote', title: 'Phone is connected', href: '#/devices/remotes' })
+    expect(remoteMark({ remotes: ['Phone'] })).toEqual({ id: 'remote-mark', shown: true, live: true, text: 'remote', title: 'Phone is connected', href: '#/devices' })
     expect(remoteMark({ remotes: ['Phone', 'Tablet'] })).toMatchObject({ shown: true, text: '2 remotes', title: 'Phone, Tablet are connected' })
   })
   it('remote: a Mote this device controls keeps it there, and a press opens the remote', () => {

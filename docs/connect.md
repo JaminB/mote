@@ -27,31 +27,31 @@ The lines for your address and for downloads need bridge 0.11, and can be change
 
 ## Connect a device
 
-Open **settings**, then **this mote**, and press **connect a device**. What comes next depends on your bridge.
+Open **devices** and press **link a device**. What comes next depends on your bridge. With an older bridge the dialog behind it is the one earlier versions called **connect a device**.
 
-The one code for everything needs bridge 0.11.0: see [Connect a device](devices.md#connect-a-device).
+The one code for everything needs bridge 0.11.0: see [Link a device](devices.md#link-a-device).
 
 With bridge 0.10, Mote asks **What do you want to connect?**
 
 ### Another Mote
 
-Press **another Mote**. It opens **devices**, then **sharing**. Then pick one way:
+Press **another Mote**. It opens **Advanced** on **devices**. Then pick one way:
 
-- **On the same home network:** press **share this bridge’s list**, then ask from the other computer under **nearby**. See [Nearby](devices.md#nearby).
+- **On the same home network:** press **share** on this Mote's row, then ask from the other computer, under **found on your home network**. See [Found on your home network](devices.md#found-on-your-home-network).
 - **With a code, also over Tailscale:** press **new link**, tick **can play from here**, press **make the link**, and open it on the other device. See [A code that may also play from here](devices.md#a-code-that-may-also-play-from-here).
 
 Each goes one way round. To go both ways, do it again from the other computer.
 
 ### A phone as the remote
 
-Press **a phone as the remote**. It opens **devices**, then **remotes**. Press **pair a remote**, scan the code with the phone, and press **pair** there. A phone needs no app and no bridge for this. See [Pair a phone](remotes.md#pair-a-phone).
+Press **a phone as the remote**. It opens **remotes** under **Advanced** on **devices**. Press **pair a remote**, scan the code with the phone, and press **pair** there. A phone needs no app and no bridge for this. See [Pair a phone](remotes.md#pair-a-phone).
 
 ## What a connected device can do
 
 - **Another Mote** shows this Mote’s list. Where you let it play, it also plays what is downloaded here. Never private torrents.
 - **A phone as a remote** moves around and plays things on this Mote. It does not show your library on the phone.
 
-To end it, press **remove** beside the device under **your devices**. [Privacy](privacy.md#the-bridge) says what each side learns.
+To end it, press **unlink** on the device's row on **devices**. **your devices** under **settings**, **this mote** leads there. [Privacy](privacy.md#the-bridge) says what each side learns.
 
 ## What Mote cannot do
 

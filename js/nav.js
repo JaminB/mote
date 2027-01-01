@@ -1,11 +1,11 @@
-// The page's navigation as data: the pivot row, the sub-pivots of apps, devices and settings, the apps
+// The page's navigation as data: the pivot row, the sub-pivots of apps and settings, the apps
 // list, the device tiles and the library scope switch. Pure: app.js draws what these return.
 //
 // The pivot row is bounded whatever is installed or linked: Mote's six media pivots, then one `apps`
 // pivot (only while some plugin adds a tab) and one `devices` pivot. Plugin tabs and linked libraries
 // live inside those two, never beside them.
 
-import { PIVOTS, href, DEVICE_TABS } from './routes.js'
+import { PIVOTS, href } from './routes.js'
 import { STATE_DOT, PIVOT_OFF, stateWords, shortName, remoteAddr } from './remotes.js'
 import { plural, fmtBytes } from './format.js'
 
@@ -22,10 +22,9 @@ export const NAV_TEXT = {
   showOnly: 'show only this library',
   showAll: 'show everything',
   showingOnly: 'showing only',
-  link: 'link a library',
   noApps: 'No plugin adds a tab right now. Plugins that do appear here.',
   scopeMenu: 'Libraries shown',
-  subnav: { apps: 'Apps', devices: 'Devices', settings: 'Settings' }
+  subnav: { apps: 'Apps', settings: 'Settings' }
 }
 
 /**
@@ -52,19 +51,14 @@ export function appsModel (tabs = []) {
 /** #/apps with exactly one tab opens that tab instead: its address, or null. */
 export function appsLanding (tabs = []) { return tabs.length === 1 ? href.plugin(tabs[0].pid, tabs[0].id) : null }
 
-const DEVICE_LABEL = { libraries: 'libraries', nearby: 'nearby', sharing: 'sharing', remotes: 'remotes' }
-// Without the bridge: this browser's library and its remotes (a remote needs no bridge).
-const NO_BRIDGE_TABS = ['libraries', 'remotes']
-
 // Settings: how this Mote behaves. Each is a view of its own (routes.js) and says so itself without a bridge.
 export const SETTINGS_TABS = ['mote', 'plugins', 'playback', 'bridge', 'network', 'backup']
 
 /**
- * The sub-pivots under apps, devices and settings. route: parseRoute(). tabs: plugin tabs. bridge: the page
- * runs through a bridge. nearbyKnown: that bridge can look for others nearby.
+ * The sub-pivots under apps and settings (devices is one page). route: parseRoute(). tabs: plugin tabs.
  * -> { id, label, links: [{ label, href, on, title }] } or null (media views draw their own).
  */
-export function subnavFor (route, { tabs = [], bridge = false, nearbyKnown = false } = {}) {
+export function subnavFor (route, { tabs = [] } = {}) {
   const v = route?.view
   if (v === 'apps' || v === 'plugin') {
     if (!tabs.length) return null
@@ -72,14 +66,6 @@ export function subnavFor (route, { tabs = [], bridge = false, nearbyKnown = fal
       id: 'apps',
       label: NAV_TEXT.subnav.apps,
       links: tabs.map(t => ({ label: t.label, href: href.plugin(t.pid, t.id), on: v === 'plugin' && route.pid === t.pid && route.tab === t.id, title: `${t.label}, from ${t.name} (a plugin)` }))
-    }
-  }
-  if (v === 'bridges' || v === 'on') {
-    const at = v === 'on' ? 'libraries' : route.tab
-    return {
-      id: 'devices',
-      label: NAV_TEXT.subnav.devices,
-      links: (bridge ? DEVICE_TABS : NO_BRIDGE_TABS).filter(t => t !== 'nearby' || nearbyKnown).map(t => ({ label: DEVICE_LABEL[t], href: href.devices(t), on: at === t }))
     }
   }
   if (SETTINGS_TABS.includes(v)) {

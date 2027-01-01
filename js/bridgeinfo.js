@@ -118,7 +118,7 @@ const FIELDS = {
   discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
   autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' },
   fromMotes: { label: 'play from your other Motes', kind: 'toggle', more: 'other-devices', help: 'Fetches from your other computers running Mote, where they allow it. Peers may learn that a Mote is here. Never for private torrents.' },
-  sharePlugins: { label: 'tell your other Motes your plugins', kind: 'toggle', more: 'other-devices', help: 'Bridges you allowed see which plugins are here (id, version, checksum), never their settings. An id can show which sites you use.' }
+  sharePlugins: { label: 'tell your other Motes your plugins', kind: 'toggle', more: 'other-devices', help: 'All bridges you allowed so far see which plugins are here (id, version, checksum), never their settings. An id can show which sites you use.' }
 }
 /** The settings tab that draws a field, or null: where a link to it leads. */
 export const fieldTab = key => GROUPS.find(g => g.fields.includes(key))?.tab ?? null
@@ -297,7 +297,7 @@ export function pairingPlan (info, here) {
   const back = d.open === true && here
   return {
     lines: [
-      'Every page paired with this bridge loses it. Sharing links, paired Motes and remotes stay: remove those under devices. ' + why,
+      'Every page paired with this bridge loses it. Sharing links, paired Motes and remotes stay: unlink those under devices. ' + why,
       d.open !== true ? link : back ? 'This page connects again by itself; other browsers on this computer ask once before they do.' : 'Browsers on this computer ask once before they connect again. For this page, start the bridge again on its computer: it opens the link.',
       `With “${CLOSE_OUT}” none connects by itself any more. The new link opens in your default browser.`
     ],

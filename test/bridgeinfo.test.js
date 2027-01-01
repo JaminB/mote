@@ -550,7 +550,7 @@ describe('browsers that connect by themselves', () => {
   it('a new pairing with a door: what goes, what stays, who comes back', () => {
     const open = pairingPlan(door(), true)
     expect([open.out, open.back]).toEqual([true, true])
-    expect(open.lines[0]).toMatch(/Sharing links, paired Motes and remotes stay: remove those under devices/)
+    expect(open.lines[0]).toMatch(/Sharing links, paired Motes and remotes stay: unlink those under devices/)
     expect(open.lines[1]).toBe('This page connects again by itself; other browsers on this computer ask once before they do.')
     expect(open.lines[2]).toMatch(/The new link opens in your default browser/)
     const else_ = pairingPlan(door(), false) // Mote's first address: no link opens, and it cannot ask

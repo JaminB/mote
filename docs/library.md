@@ -101,7 +101,7 @@ Your lists are part of the library: with the bridge every paired browser has the
 
 ## The same library on another computer
 
-Two computers that run the bridge can keep one library: see [Keep in step](motes.md#keep-in-step).
+Two computers that run the bridge can keep one library: see [Keep in sync](motes.md#keep-in-sync).
 
 ## What it does not do
 

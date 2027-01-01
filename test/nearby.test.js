@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
-  seenLine, pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound, mergeHeard
+  checkNearby, checkFound, checkOut, nearbyRows, outWords, blockedLine, promptOf,
+  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound, mergeHeard
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -32,7 +32,6 @@ describe('checkNearby', () => {
     expect(pair({ via: null, new: false })).toMatchObject({ via: null, isNew: false })
     expect([true, 1, undefined].map(back => pair({ back }).back)).toEqual([true, false, false])
     expect(pair({ via: '<b>', new: 1 })).toMatchObject({ via: null, isNew: false })
-    expect(pairLine({ ...pair({ via: 'k0123abc' }), made: 1797616100 }, 1797616200)).toMatch(/^100\.101\.102\.103 · came with a code /)
   })
   it('reads what the bridge says', () => {
     expect(model()).toEqual({
@@ -113,7 +112,7 @@ describe('searches and asks', () => {
     const w = outWords({ state, name: 'DESK-PC', code: '4827' })
     expect(w).toMatchObject({ text, act })
     expect(w.note).toBe('')
-    const step = { wait: 'if a code shows, check it matches and press “allow”', off: 'devices, sharing, press “take requests”', timeout: 'open Mote, then ask again from here' }[state]
+    const step = { wait: 'if a code shows, check it matches and press “allow”', off: 'devices, press “change”, then “take requests”', timeout: 'open Mote, then ask again from here' }[state]
     expect((w.steps || []).map(stepText)).toEqual(step ? [`On DESK-PC: ${step}.`] : [])
   })
   it('shows no code before there is one', () => expect(outWords({ state: 'wait', name: 'x', code: null })).toEqual({ text: 'Asking x…', note: '', act: 'cancel' }))
@@ -132,46 +131,16 @@ describe('searches and asks', () => {
   })
 })
 
-describe('seenLine: can others find this computer', () => {
-  const on = { available: true, on: true }
-  const near = over => checkNearby({ available: true, visible: false, asks: true, port: true, left: null, net: { here: '192.168.1.0/24', allowed: false }, ...over })
-  const line = (over, more) => seenLine(near(over), { share: on, ...more })
-  it('offers to be visible for 10 minutes, and only by a press', () => {
-    expect(line({})).toMatchObject({ text: 'Others cannot find this computer.', acts: [{ label: 'make visible for 10 minutes', change: { here: true, for: 600 } }] })
+describe('the time left', () => {
+  it('reads only whole seconds above none', () => {
+    expect([5, -1, 'x'].map(left => model({ left }).left)).toEqual([5, null, null])
   })
-  it('says the time left while visible, with hide', () => {
-    const seen = { visible: true, net: { here: '192.168.1.0/24', allowed: true } }
-    expect(line({ ...seen, left: 481 })).toMatchObject({ text: 'Others can find this computer for 9 more min.', acts: [{ label: 'hide', change: { visible: false } }] })
-    expect(line(seen).text).toBe('Others can find this computer.')
-  })
-  it('says visible elsewhere only, and offers both', () => {
-    expect(line({ visible: true, net: { here: '192.168.1.0/24', allowed: false, elsewhere: true } }).acts.map(a => a.label)).toEqual(['make visible for 10 minutes', 'hide'])
-  })
-  it('turns sharing on only by its own press, and says whom that lets in again', () => {
-    expect(line({}, { share: { available: true, on: false }, back: 'This turns sharing on again, also for Desk.' }))
-      .toEqual({ text: 'Others cannot find this computer: sharing is off.', note: 'This turns sharing on again, also for Desk.', acts: [{ id: 'share', label: 'turn sharing on' }] })
-  })
-  it('offers sharing before any word about the port: without sharing no port is open', () => {
-    expect(line({ port: false }, { share: { available: true, on: false } }).acts).toMatchObject([{ id: 'share' }])
-    expect(line({ port: false, net: {} }).text).toBe('This computer is on no home network now.')
-    expect(line({ port: false }, { share: { available: true, on: false, wanted: true, waiting: 'port' } }).text).toBe('Others cannot find this computer yet: sharing has not started.')
-  })
-  it('gives the other reasons it cannot be found', () => {
-    expect(line({ port: false }).acts).toEqual([])
-    expect(line({ net: {} })).toMatchObject({ text: 'This computer is on no home network now.', acts: [] })
-    expect(line({ asks: false }).acts).toMatchObject([{ label: 'take requests', change: { asks: true } }])
-  })
-  it('presses nothing from a page that is not on this computer', () => {
-    for (const share of [on, { available: true, on: false }]) expect(line({}, { share, lan: true }).acts).toEqual([])
-  })
-  it('says nothing where it cannot tell, or cannot be done', () => {
-    expect(seenLine(null, { share: on })).toBe(null)
-    expect(seenLine(near({}), { share: null })).toBe(null)
-    expect(seenLine(near({}), { share: { available: false } })).toBe(null)
-    expect(seenLine(checkNearby({ available: true }), { share: on })).toBe(null) // before 0.11: no time
-  })
-  it('reads the time left', () => {
-    expect([near({ left: 5 }).left, near({ left: -1 }).left, near({ left: 'x' }).left]).toEqual([5, null, null])
+})
+
+describe('found at home for good (0.12)', () => {
+  it('reads what an older bridge does not send as not there', () => {
+    expect(model({ net: { here: 'x', kept: true, router: false } })).toMatchObject({ kept: true, router: false })
+    expect('kept' in model({ net: { here: 'x', kept: 1 } })).toBe(false)
   })
 })
 
@@ -224,13 +193,8 @@ describe('nearbyRows', () => {
       expect(row({ remotes, out: out(st), revoked: new Set(['a1b2c3d4']) })[0].state).toBe(st)
     }
   })
-  it('says it looks, and what to do when two searches found nothing', () => {
-    expect(emptyLine(0, 0)).toBe(TEXT.looking)
-    expect(emptyLine(0, 1)).toBe(TEXT.looking)
-    expect(emptyLine(0, 2)).toBe(TEXT.nothing)
-    expect(emptyLine(1, 2)).toBe('')
-    expect(TEXT.onlyBridges).toBe('Only devices running the bridge on this network appear here; it does not look over Tailscale. A phone without the bridge is paired under') // app.js adds the link: remotes
-    expect(TEXT.qr).toContain('A phone without the bridge cannot use this code: pair it here, under devices, then remotes.')
+  it('says where a phone without the app goes', () => {
+    expect(TEXT.qr).toContain('A phone without the bridge cannot use this code: pair it here, under devices, Advanced.')
   })
 })
 
@@ -292,34 +256,10 @@ describe('searchDue', () => {
 })
 
 describe('the owner’s side', () => {
-  it.each([
-    [{}, 'Visible as DESK-PC. Bridges here can ask; you allow or deny.', 'hide', { visible: false }],
-    [{ name: '' }, 'Visible by its address. Bridges here can ask; you allow or deny.', 'hide', { visible: false }],
-    [{ visible: false }, 'Hidden. Bridges here cannot find this computer.', 'let them find it', { here: true }],
-    [{ net: { here: '10.0.0.0/24', allowed: false } }, 'Not visible on this network.', 'make visible here', { here: true }],
-    [{ asks: false }, 'Not taking requests.', 'take requests', { asks: true }]
-  ])('%j', (over, text, label, change) => expect(nearbyLine(model(over))).toEqual({ text, act: { label, change } }))
-  it('says so when it is visible on another network of this computer', () => {
-    const net = allowed => ({ net: { here: '10.0.0.0/24', allowed, elsewhere: true } })
-    const hide = { label: 'hide', change: { visible: false } }
-    const not = nearbyLine(model(net(false)))
-    expect(not).toMatchObject({ act: hide, more: { label: 'make visible here', change: { here: true } } })
-    expect(not.text).toMatch(/^Not visible on this network, but visible on another one/)
-    expect(nearbyLine(model(net(true)))).toMatchObject({ text: expect.stringMatching(/^Visible as DESK-PC, on this network and on another one/), act: hide })
-    expect(nearbyLine(model({ ...net(false), visible: false })).text).toMatch(/^Hidden/)
-  })
-  it('offers nothing it cannot do', () => {
-    expect(nearbyLine(model({ port: false }))).toEqual({ text: 'Another program uses the discovery port, so this bridge cannot be found. Links still work.', act: null })
-    expect(nearbyLine(model({ net: { here: null, allowed: false } })).act).toBe(null)
-  })
   it('words the lists', () => {
     const made = new Date(2026, 11, 21, 12).getTime() / 1000
-    const p = { name: 'anna-laptop', ip: '192.168.1.33', made, used: made, from: '192.168.1.33' }
-    expect(pairLine(p, made + 120)).toBe('192.168.1.33 · allowed 21 Dec · last asked 2 min ago')
-    expect(pairLine({ ...p, from: '100.101.102.103' }, made)).toBe('192.168.1.33 · allowed 21 Dec · last asked just now from 100.101.102.103')
-    expect(pairLine({ ...p, used: 0 }, made)).toBe('192.168.1.33 · allowed 21 Dec')
     expect(blockedLine({ at: made })).toBe('blocked 21 Dec')
-    expect(TEXT.removeAsk('anna')).toBe('remove anna?')
+    expect(TEXT.removeAsk('anna')).toBe('unlink anna?')
     expect(TEXT.allowedToast('anna')).toBe('anna can see this Mote’s list')
     expect(TEXT.blockedToast('anna')).toBe('anna is blocked')
     expect(TEXT.connected('DESK-PC')).toBe('Connected to DESK-PC')

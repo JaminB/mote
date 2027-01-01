@@ -80,7 +80,7 @@ The row of large words under the header is the sections:
 - **movies**, **shows**, **music** and **audiobooks**: your library by kind. See [The library](library.md).
 - **files**: every torrent you added, what the bridge holds on disk, and a way to the library's backup.
 - **apps**: tabs that plugins add. It appears once a plugin adds one. See [Plugins and sources](plugins.md).
-- **devices**: this device and other libraries. Its tabs are **libraries** (this device and libraries linked to it), **nearby** (other bridges on your home network), **sharing** (sharing your list with other bridges) and **remotes** (a phone as a remote for this Mote, and the Motes this device controls). Without the bridge only libraries and remotes are offered. See [Other devices and sharing](devices.md) and [Remotes](remotes.md).
+- **devices**: one page with this Mote, what is found on your home network, and every device you linked, each with its switches. Links and remotes are under **Advanced** at the bottom. Without the bridge only this browser and the remotes are there. See [Other devices and sharing](devices.md) and [Remotes](remotes.md).
 
 In the header's corner, first what Mote is doing and connected to, then, after a thin line, what you can do. In a narrow window (a phone) the marks are shown without their words (a hollow dot is `webrtc`, a filled one `bridge`), and **fetching** stands beside the search box:
 

@@ -84,7 +84,7 @@ describe('opening a code', () => {
     for (const s of said) expect(s).not.toContain('raw')
     expect(codeError(502, 'unreachable', '', '192.168.1.20:6683')).toContain('No answer at 192.168.1.20:6683.')
     expect(codeError(502, 'unreachable')).toMatch(/^No answer\. /)
-    for (const st of [502, 500]) expect(codeSteps(st, 'lost').map(stepText)).toEqual(['On the other computer: devices, sharing, remove this device if listed, then “new link”.']) // also when this bridge could not store it
+    for (const st of [502, 500]) expect(codeSteps(st, 'lost').map(stepText)).toEqual(['On the other computer: devices, remove this device if listed, then make a new link.']) // also when this bridge could not store it
     expect(codeError(409, 'void')).toContain('started again'); expect(playRow({ ...P, state: 'void', left: 0 }).text).toContain('started again')
   })
   it('says what this side refused', () => {
@@ -156,7 +156,7 @@ describe('why a torrent is not played from another Mote', () => {
   })
   it('says how to allow it', () => {
     expect(howSteps('Desk', { paired: true, mine: 'study' }).map(stepText)).toEqual(['On Desk: settings, this mote, tick study under “My Motes share with each other”.'])
-    expect(howSteps('Desk').map(stepText)).toEqual(['On Desk: devices, sharing, press “new link” and tick “can play from here”.', 'On this device: open its code within 10 minutes.'])
+    expect(howSteps('Desk').map(stepText)).toEqual(['On Desk: devices, Advanced, press “new link” and tick “can play from here”.', 'On this device: open its code within 10 minutes.'])
     expect(stepText(howSteps('')[0])).toMatch(/^On the other computer: /)
   })
 })
@@ -255,16 +255,16 @@ describe('what the owner and the joining device are told', () => {
     expect(newPairNotice({ pairs: [{ pid: 'a', name: 'Phone', ip: '192.0.2.7', isNew: true, stream: true, made: 1 }] }).text).toContain('until you remove it')
   })
   it('a used code may have been used by this very device', () => {
-    expect(codeError(410, 'used')).toContain('If you just used it here, look under devices, then libraries.')
+    expect(codeError(410, 'used')).toContain('If you just used it here, look under devices.')
   })
   it('gives each refusal its step on the computer the code came from, by its name', () => {
     const by = why => codeSteps(409, why, '', { name: 'study', mine: 'desk' }).map(stepText)
-    for (const y of ['expired', 'void', 'refused', 'bad']) expect(by(y)).toEqual(['On study: devices, sharing, press “new link” and tick “can play from here”.'])
-    expect(by('used')).toEqual(['On study: devices, sharing, remove devices you do not know, then “new link”.'])
-    expect(by('full')).toEqual(['On study: devices, sharing, press “remove” on one device.'])
-    expect(by('no')).toEqual(['On study: devices, sharing, under “blocked”, press “unblock” beside desk.'])
-    expect(by('unreachable')).toEqual(['On study: devices, sharing, press “share this bridge’s list” if sharing is off.'])
-    expect(by('lost')).toEqual(['On study: devices, sharing, remove desk if listed, then “new link”.'])
+    for (const y of ['expired', 'void', 'refused', 'bad']) expect(by(y)).toEqual(['On study: devices, Advanced, press “new link” and tick “can play from here”.'])
+    expect(by('used')).toEqual(['On study: devices, remove devices you do not know, then make a new link.'])
+    expect(by('full')).toEqual(['On study: devices, press “unlink” on one device.'])
+    expect(by('no')).toEqual(['On study: devices, under “hidden devices”, press “unblock” beside desk.'])
+    expect(by('unreachable')).toEqual(['On study: devices, press “share” if sharing is off.'])
+    expect(by('lost')).toEqual(['On study: devices, remove desk if listed, then make a new link.'])
     expect(by('busy')).toEqual([])
     expect(codeSteps(403, '', 'blocked (address): x', { name: 'study' }).map(stepText)).toEqual(['On this device: join its home network, or turn on Tailscale.', 'On study: turn on Tailscale, if this device is away.'])
     expect(codeSteps(500)).toEqual([])

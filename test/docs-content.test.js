@@ -172,9 +172,8 @@ describe('docs: what a user can see or set is described', () => {
 
   const sections = () => {
     const row = pivotRow({ tabs: [{ pid: 'a.b', id: 't', label: 't', name: 'A' }] }).map(p => p.label)
-    const devices = subnavFor({ view: 'bridges', tab: 'libraries' }, { bridge: true, nearbyKnown: true }).links.map(l => l.label)
     const settings = subnavFor({ view: 'plugins' }).links.map(l => l.label)
-    return [...new Set([...row, NAV_TEXT.settings, ...devices, ...settings])]
+    return [...new Set([...row, NAV_TEXT.settings, ...settings])]
   }
   it.each(sections())('the section or tab **%s**', label => {
     expect(inBold(label), `docs/ does not name the section "${label}" (js/routes.js, js/nav.js). In docs/getting-started.md, under "Finding your way around", write **${label}** and say what it holds.`).toBe(true)

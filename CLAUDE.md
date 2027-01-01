@@ -614,7 +614,7 @@ js/search.js    in-memory search index + grouping results like the catalog (test
 js/sync.js      library sync with the bridge: when to push, pull, adopt (tested against a fake bridge)
 js/format.js    sizes, times, counts, tile colour, the cover of a tile without a picture, sideways scroll edges, where a tab scrolls into sight, where a redrawn tab strip stands (tested)
 js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), shared text and app launches -> fragment (tested)
-js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
+js/nav.js       navigation: the bounded pivot row, apps / settings sub-pivots, a library's scope actions, the scope switch (tested)
 js/topbar.js    the header's marks and words: which are shown, what each says, their order, wide or narrow (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
@@ -669,6 +669,8 @@ js/connect.js   connect a device: the link `#c=` that holds a play code and a re
 js/wants.js     what other Motes ask this one to download, for its owner: the pair's box with its sentence, the notice, the question, the list, every word of it (tested)
 js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, what can be put back, the message after a removal (tested)
 js/there.js     asking another Mote to download there: which can be asked, the requests, its book and every word for the device that asks (tested)
+js/devicespage.js the one devices page (`#/devices`) as data: one row for each device (a pair and its library only where the bridge says `pair`),
+                its status, facts and switches (none for what an older bridge does not send), the switch "your home network can find this Mote"; app.js draws it (`DP`, `showBridges`) (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows (also the
                 linked ones no search found), whether others can find this computer and the press for it (`seenLine`), when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
@@ -2154,9 +2156,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   bound to every address and the system picks by its route to the sender, as for a search's answer; a browser drops an answer from another
   address than it asked, as happens with two adapters on one subnet when it asked the other one), to an on-link and to
   a Tailscale sender. Any device on the home network can use up the 40 answers a second, and phones then ask in vain.
-  **Plugins told to allowed bridges** (0.10.1, setting `sharePlugins`, off by default, `share::pair_listing`): the bridge's half only. Unit-tested,
-  and off Windows both list routes over the whole `App` without a listener. The page neither has the switch nor reads the field yet. Never run between
+  **Plugins told to allowed bridges** (0.10.1, `plugins` on a pair since 0.12, `share::pair_listing`; the setting `sharePlugins` is left for older pages and is a change of every pair): unit-tested,
+  and off Windows both list routes over the whole `App` without a listener. Never run between
   two bridges. The field is a claim of the other bridge: a page may use it as a hint, never as a source or a proof.
+  **Whose it is** (0.12, `Nearby::set_own`, `PUT /nearby/own/{id}`): the owner's answer and what it opens, and `settle_links` in `lib.rs` for the first start after the
+  update: unit-tested, off Windows over the whole `App`. No page asks yet. Never run between two bridges.
   **Addresses that follow** (0.10, `learn_home`, `find_hosts_again`): decisions unit-tested, the proof in process on 127.0.0.1. Never run
   between two bridges or across a real address change. A link without a Tailscale address stays dead after one. The proof sends a
   link's key in clear to the named address, so on a foreign network with the same subnet a stranger's machine there can receive it.
@@ -2200,8 +2204,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   at once: up to about 64 MiB in memory while lending pieces of up to 16 MiB. Larger ones (to 64 MiB, 0.11.3, `relay::large`) have a room
   of their own beside that (`relay::Room`: 128 MiB, 64 on Android, at most two at once), so up to about 160 MiB, 112 on
   Android. `upload` and `upLimit` do not apply to lending.
-  **Playing from a pair** (0.9, reworked in 0.10: `relay_pull.rs`, `relay_peer.rs`, setting `fromMotes`, **off by
-  default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings): when a request loads or starts a torrent
+  **Playing from a pair** (0.9, reworked in 0.10: `relay_pull.rs`, `relay_peer.rs`, setting `fromMotes`, on by
+  default from 0.12, off where bridges were linked before that, applied at once; the page's switch **play from your other Motes** in the bridge's settings): when a request loads or starts a torrent
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
   page's, or one it asks itself, at most once a minute, again after 15 minutes; a list that could not be had is not asked
   again for 1, then 5, then 15 minutes; that of a lender left for its silence only for the minute, `silenced`) said `"relay": 1` and named the torrent what it holds (`have`, at most every
@@ -2247,7 +2251,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   next load asks; `downLimit` also limits pieces from a pair; a lender's list knowledge is in memory only, so after a
   restart a play's first pieces come from the swarm while its lists are had. The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
   a resume) and which pieces. Plain HTTP on the home network: the bodies are sealed, the piece numbers and sizes are not.
-  Going back to a 0.8 bridge: one whose owner turned `fromMotes` on has a `settings.json` that 0.8 sets aside.
+  Going back to a 0.8 bridge: from 0.12 on `settings.json` always holds `fromMotes`, and 0.8 sets it aside.
 * **The peers one by one** (0.9.1, `/events` `swarm`, `peers::swarm`): only for a torrent a viewing lease watches, so loaded
   torrents cost nothing. A peer is told as a number: a hash of info-hash and address keyed by `App.peer_ids`, made once a
   run and never written, sent or logged. Never add an address, port, client name or peer id to it. `n`, `p` and `q` leave

@@ -163,9 +163,9 @@ export const UNDER = { direct: 'under this computer’s address', vpn: 'through 
 export const ROOMS = [5, 10, 20, 50, 100, 200].map(n => n * GIB)
 export const roomChoices = () => [{ value: '', label: TEXT.noLimit }, ...ROOMS.map(n => ({ value: String(n), label: fmtBytes(n) }))]
 
-/** What the permission means, once above the devices, readable before any press. way: wayOf; own: as below. */
-export const introOf = ({ own = false, way = 'direct' } = {}) =>
-  `What a device with “${TEXT.box}” picks starts here at once, ${UNDER[way]}, unless you tick “${TEXT.each}” for it. Only things you have watched to the end may go to make room.${own ? '' : ' ' + TEXT.elsewhere}`
+/** What the permission means, readable before any press. way: wayOf; own: as below; who: on a device's own row, its name. */
+export const introOf = ({ own = false, way = 'direct', who = `a device with “${TEXT.box}”` } = {}) =>
+  `What ${who} picks starts here at once, ${UNDER[way]}, unless you tick “${TEXT.each}” for it. Only things you have watched to the end may go to make room.${own ? '' : ' ' + TEXT.elsewhere}`
 
 /**
  * What a connected device may ask this Mote for, under its row, or null for one that came with a code and was not

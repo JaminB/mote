@@ -56,8 +56,8 @@ const PIVOT_OF = {
 }
 export const pivotOf = route => route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
 
-// The devices view's panes, in order (#/devices, #/devices/nearby, #/devices/sharing).
-export const DEVICE_TABS = ['libraries', 'nearby', 'sharing', 'remotes']
+// The tabs the devices view had before it became one page: their addresses still open it.
+export const OLD_DEVICE_TABS = ['libraries', 'nearby', 'sharing', 'remotes']
 
 const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const PLUGIN_PART = /^[\w.~-]{1,64}$/
@@ -188,16 +188,16 @@ export function parseRoute (hash = '', offered = NETWORKS_OFFERED) {
     case 'remote': return n === 1 ? { view: 'remote', query: {} } : home() // this device as another Mote's remote
     case 'about': return n === 1 ? { view: 'about', query: {} } : home() // what Mote is, how to get the bridge
     case 'apps': return n === 1 ? { view: 'apps', query: {} } : home() // every plugin tab, by plugin
-    // devices: this one and the libraries linked to it, bridges nearby, sharing this one's list
+    // devices: this Mote, what is found on the home network and every linked device, on one page
     case 'devices':
-      if (n === 1) return { view: 'bridges', tab: 'libraries', query: {} }
-      if (n === 2 && DEVICE_TABS.includes(a) && a !== 'libraries') return { view: 'bridges', tab: a, query: {} }
+      if (n === 1) return { view: 'bridges', query: {} }
+      if (n === 2 && OLD_DEVICE_TABS.includes(a) && a !== 'libraries') return { view: 'bridges', query: {} }
       if (n === 2 && /^[0-9a-f]{8}$/.test(a)) return { view: 'on', id: a, query: {} } // another bridge's disk
       return home()
     // the old forms: still opened (links and bookmarks made before), rewritten by canonicalHash
     case 'plugins': return n === 1 ? { view: 'plugins', query } : home()
     case 'bridge': return n === 1 ? { view: 'bridge', query } : home()
-    case 'bridges': return n === 1 ? { view: 'bridges', tab: 'libraries', query: {} } : home()
+    case 'bridges': return n === 1 ? { view: 'bridges', query: {} } : home()
     case 'on': return n === 2 && /^[0-9a-f]{8}$/.test(a) ? { view: 'on', id: a, query: {} } : home()
     case 'backup': return n === 1 ? { view: 'backup', query: {} } : home()
     // a plugin's tab: #/x/<plugin id>/<tab id>[/<the plugin's own path>]
@@ -256,6 +256,7 @@ export function canonicalHash (hash) {
   if (path === 'bridge') return '#/settings/bridge' + q
   if (path === 'backup') return '#/settings/backup' + q
   if (path === 'bridges') return '#/devices' + q
+  if (/^devices\/(nearby|sharing|remotes)$/.test(path)) return '#/devices' + q
   const on = /^on\/([0-9a-f]{8})$/.exec(path)
   return on ? '#/devices/' + on[1] + q : null
 }
@@ -302,7 +303,7 @@ export const href = {
   bridge: () => '#/settings/bridge',
   network: () => '#/settings/network',
   apps: () => '#/apps',
-  devices: (tab = 'libraries') => '#/devices' + (tab === 'libraries' ? '' : '/' + tab),
+  devices: () => '#/devices',
   bridges: () => '#/devices',
   on: id => '#/devices/' + id,
   backup: () => '#/settings/backup',

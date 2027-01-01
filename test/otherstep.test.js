@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { NAME_MAX, onStep, shortDevice, stepText, stepWho, stepWords, thisMote } from '../js/otherstep.js'
-import { TEXT as NEARBY, outWords } from '../js/nearby.js'
+import { outWords } from '../js/nearby.js'
 import { TEXT as CONNECT, answer } from '../js/connect.js'
 import { TEXT as PLAY, codeSteps, howSteps } from '../js/playlink.js'
 import { TEXT as REMOTES, joinError, stateWords } from '../js/remotes.js'
@@ -34,7 +34,6 @@ describe('a step on another device', () => {
 describe('what is asked for on another device', () => {
   const study = { name: 'study', mine: 'desk' }
   const ends = [
-    ['bridges nearby: none found', NEARBY.nothingStep],
     ['asked, a code to type', ...outWords({ state: 'wait', name: 'study', code: '1234' }).steps],
     ['asked, beside an old bridge', ...outWords({ state: 'wait', name: 'study', code: '1234' }, false).steps],
     ['not taking requests', ...outWords({ state: 'off', name: 'study' }).steps],
