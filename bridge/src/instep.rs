@@ -2383,6 +2383,8 @@ mod tests {
         // the other one does it later, or never: its second name hears nothing more
         talk(&mut a, &mut b, T + 2 * MIN);
         b.l.join("k", "a");
+        // the first one tells the lower number, the second brings what follows from it
+        talk(&mut a, &mut b, T + 2 * MIN);
         talk(&mut a, &mut b, T + 2 * MIN);
         for m in [&a, &b] {
             assert_eq!(m.live(), 4, "1, 3, 4 and the list");

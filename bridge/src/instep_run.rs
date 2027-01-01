@@ -1201,11 +1201,9 @@ mod with_two {
         );
         // written, and no more than that
         let d = std::fs::read(a.store.dirs.data.join(crate::nearby::FILE)).unwrap();
-        let d = Data::parse_file(&d).unwrap();
-        assert_eq!(
-            (d.hosts[0].pair.as_deref(), d.hosts[0].sync),
-            (Some(PID), false)
-        );
+        let d: Value = serde_json::from_slice(&d).unwrap();
+        let h = &d["hosts"][0];
+        assert_eq!((&h["pair"], &h["sync"]), (&json!(PID), &json!(false)));
         set(&a, PID, true);
         set(&b, PID2, true);
         assert_eq!((asks(&b).await, asks(&a).await), ("ok".into(), "ok".into()));
