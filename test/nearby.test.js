@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyRows, outWords, blockedLine, promptOf,
-  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, confirmBody, confirmOf, typeDigits, wasAsked, mergeFound, mergeHeard
+  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, confirmBody, confirmOf, doubtOf, heldBack, typeDigits, wasAsked, mergeFound, mergeHeard
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -114,9 +114,10 @@ describe('the press that confirms', () => {
     expect(confirmOf(n([held('p0000001', undefined)]), { ownPage: true })).toBe(null)
   })
   it('says yes or no, and lets play only with a yes', () => {
-    expect(confirmBody('p0000001', true, true)).toEqual({ pid: 'p0000001', yes: true, stream: true })
-    expect(confirmBody('p0000001', true, false)).toEqual({ pid: 'p0000001', yes: true })
-    expect(confirmBody('p0000001', false, true)).toEqual({ pid: 'p0000001', yes: false })
+    const c = { pid: 'p0000001', remote: 'aaaaaaaa' }
+    expect(confirmBody(c, true, true)).toEqual({ pid: 'p0000001', yes: true, stream: true })
+    expect(confirmBody(c, true, false)).toEqual({ pid: 'p0000001', yes: true })
+    expect(confirmBody(c, false, true)).toEqual({ pid: 'p0000001', yes: false })
     expect(answerBody('a1b2c3d4', true, false, true, true, true)).toEqual({ rid: 'a1b2c3d4', allow: true, block: false, stream: true, both: true })
     for (const [allow, stream] of [[false, true], [true, false]]) expect(answerBody('a1b2c3d4', allow, false, stream, true, true)).not.toHaveProperty('both')
   })
@@ -151,7 +152,7 @@ describe('searches and asks', () => {
     const w = outWords({ state, name: 'DESK-PC', code: '4827' })
     expect(w).toMatchObject({ text, act })
     expect(w.note).toBe('')
-    const step = { wait: 'if a code shows, check it matches and press “link”', off: 'devices, press “change”, then “take requests”', timeout: 'open Mote, then ask again from here' }[state]
+    const step = { wait: 'if a code shows, check it matches and press “link”', off: 'devices, press “change”, then turn on “Your home network can find this Mote”', timeout: 'open Mote, then ask again from here' }[state]
     expect((w.steps || []).map(stepText)).toEqual(step ? [`On DESK-PC: ${step}.`] : [])
   })
   it('shows no code before there is one', () => expect(outWords({ state: 'wait', name: 'x', code: null })).toEqual({ text: 'Asking x…', note: '', act: 'cancel' }))
@@ -433,11 +434,12 @@ describe('both directions with four digits (0.12)', () => {
     const n = model({ bothWays: true, asking: [request({ both: true })], confirm: [held, { ...held, pid: 'x' }, { ...held, remote: null }, { ...held, ip: '203.0.113.7' }, 7], returning: [{ pid: 'p0000abd', code: '1093', left: 9, full: true }, { pid: 'p0000abe', code: 7 }, {}] })
     expect(n).toMatchObject({ bothWays: true, asking: [{ both: true }], confirm: [{ pid: 'p0000abc', name: 'DESK-PC', ip: '192.168.1.20', remote: '0000000a', code: '4827' }], returning: [{ pid: 'p0000abd', code: '1093', full: true }, { pid: 'p0000abe', code: null, full: false }] })
     expect([n.confirm.length, n.returning.length]).toEqual([1, 2])
+    expect(model({ confirm: [{ ...held, pid: null, left: null }] }).confirm).toMatchObject([{ pid: null, remote: '0000000a' }])
     expect(model({ bothWays: 1, confirm: {}, asking: [request({ both: 'yes' })] })).toMatchObject({ bothWays: false, confirm: [], returning: [], asking: [{ both: false }] })
   })
   it('asks what the other screen says, on the bridge’s own computer only', () => {
     const n = model({ name: 'LAPTOP', confirm: [held], out: [] })
-    expect(confirmOf(n, { ownPage: true })).toEqual({ id: 'p0000abc', rows: n.confirm, title: 'Does DESK-PC say “linked with LAPTOP, 4827”?', text: 'Look at the screen of DESK-PC. The digits must be the same: the name alone proves nothing.' })
+    expect(confirmOf(n, { ownPage: true })).toEqual({ id: held.remote + '+', rows: n.confirm, title: 'Does DESK-PC say “linked with LAPTOP, 4827”?', text: 'Look at the screen of DESK-PC. The digits must be the same: the name alone proves nothing.' })
     expect(confirmOf({ ...n, name: '' }, { ownPage: true }).title).toContain('“linked with this computer, 4827”')
     // a bridge that gives no digits to this page, or none that can be read: nothing is asked
     for (const code of [undefined, '48', 4827]) expect(confirmOf(model({ confirm: [{ ...held, code }] }), { ownPage: true })).toBe(null)
@@ -461,9 +463,34 @@ describe('both directions with four digits (0.12)', () => {
     expect(TEXT.saysSo('1093')).toBe('yes, it says 1093')
   })
   it('sends the press, with files only for a yes that was ticked', () => {
-    expect(confirmBody('p0000abc', true, true)).toEqual({ pid: 'p0000abc', yes: true, stream: true })
-    expect(confirmBody('p0000abc', true, false)).toEqual({ pid: 'p0000abc', yes: true })
-    expect(confirmBody('p0000abc', false, true)).toEqual({ pid: 'p0000abc', yes: false })
+    expect(confirmBody(held, true, true)).toEqual({ pid: 'p0000abc', yes: true, stream: true })
+    expect(confirmBody(held, true, false)).toEqual({ pid: 'p0000abc', yes: true })
+    expect(confirmBody(held, false, true)).toEqual({ pid: 'p0000abc', yes: false })
+  })
+  it('asks what was typed there where no pair is held, and sends that bridge’s id alone', () => {
+    const open = { ...held, pid: null, left: null }
+    const n = model({ name: 'LAPTOP', confirm: [open], out: [] })
+    expect(confirmOf(n, { ownPage: true })).toMatchObject({ title: 'Did you type 4827 on DESK-PC?', text: 'Its screen must have said that it let LAPTOP in. The name alone proves nothing.' })
+    // both kinds are one question, and the same bridge is another card once its pair's time is over
+    const two = confirmOf(model({ name: 'LAPTOP', confirm: [held, { ...open, remote: '0000000b', code: '1093' }], out: [] }), { ownPage: true })
+    expect([two.title, two.rows.map(r => r.code)]).toEqual([TEXT.whichTyped, ['4827', '1093']])
+    expect(two.text).toContain('the one whose digits you typed there')
+    expect(confirmOf(n, { ownPage: true }).id).not.toBe(confirmOf(model({ confirm: [held] }), { ownPage: true }).id)
+    expect([confirmBody(open, true, true), confirmBody(open, false, true)]).toEqual([{ remote: held.remote, yes: true }, { remote: held.remote, yes: false }])
+  })
+  it('knows a bridge that is in doubt, and when its digits are gone', () => {
+    const n = model({ confirm: [held, { ...held, remote: '0000000b', code: undefined }] })
+    expect(doubtOf(n, { id: held.remote, look: true })).toEqual({ state: 'ask', row: n.confirm[0] })
+    expect(doubtOf(n, { id: '0000000b' })).toEqual({ state: 'elsewhere' })
+    expect(doubtOf(n, { id: '0000000c', look: true })).toEqual({ state: 'lost' })
+    for (const r of [null, { id: '0000000c' }, { id: '0000000c', look: 'yes' }]) expect(doubtOf(n, r)).toBe(null)
+    expect(doubtOf(null, { id: '0000000c' })).toBe(null)
+  })
+  it('tells an answer that was refused because of it from the other refusals', () => {
+    expect(heldBack(409, 'say first whether its screen says that you are linked')).toBe(true)
+    for (const [s, e] of [[409, 'this bridge remembers 8 bridges already'], [409, '16 devices are allowed already'], [404, 'x'], [500, '']]) expect(heldBack(s, e)).toBe(false)
+    expect(answerError(409, 'this bridge remembers 8 bridges already')).toContain('remembers 8 others')
+    expect(TEXT.heldFirst('Attic')).toBe('First say what the screen of Attic shows.')
   })
   it('takes the offer up only with an allow that is ticked', () => {
     expect(answerBody('a1b2c3d4', true, false, true, true, true)).toEqual({ rid: 'a1b2c3d4', allow: true, block: false, stream: true, both: true })

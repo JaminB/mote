@@ -87,7 +87,7 @@ import {
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyRows, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, confirmBody, mergeHeard, confirmOf, typeDigits, outWords, TRIES, TEXT as NTEXT
+  checkNearby, checkFound, checkOut, nearbyRows, blockedLine, promptOf, pressOk, answerError, heldBack, doubtOf, askError, searchDue, newest, answerBody, confirmBody, mergeHeard, confirmOf, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { checkSync, cannot as cannotStep, switchError, checkSeen, removalNews, linked, SEEN_KEY, TEXT as STEP_TEXT } from './instep.js'
@@ -11859,6 +11859,7 @@ function devicesNow () {
     motes: { ...playFacts(), figures: motesNote(BR.info) },
     later: key => !!lib.pref(LATER_PREF + key),
     wants: W.can,
+    told: TD.data,
     way: wayOf(gateHere()),
     own: ownPage(),
     lan: overLan(location),
@@ -11872,7 +11873,7 @@ function showBridges ({ quiet = false } = {}) {
   if (!quiet) { leaveForPage(pageRoute()); DP.sig = '' }
   renderSubnav(null)
   document.title = 'devices · Mote'
-  // a device that has just linked is said by what tell-at-once adds (js/told.js): its line goes under this head
+  // what ended while this Mote was off (js/told.js) is said under this head
   const head = h('div', { class: 'dhead' }, h('h1', { class: 'display' }, DEVICES.title),
     engine.mode === 'bridge' && remotesKnown() && h('button', { class: 'btn', type: 'button', data: { k: 'dv-link' }, onclick: askConnect }, DEVICES.link))
   if (engine.mode === 'bridge' && !C.state) {
@@ -11955,7 +11956,7 @@ async function answerOld (x, whose) {
     N.data = checkNearby(await N.reads.after(engine.nearby.own(x.pid ?? x.rid, whose)))
     // "someone else's" opens nothing that was shut: the bridge turns playing from here on with that answer
     if (whose === 'other' && x.pair && !played) N.data = checkNearby(await N.reads.after(engine.nearby.stream(x.pid, false)))
-  } catch (e) { toast(answerError(e.status ?? 0, e.message), 'bad'); await loadNearby() }
+  } catch (e) { toast(whoseError(e, x.name), 'bad'); await Promise.all([loadNearby(), loadRemotes()]); return showBridges({ quiet: true }) }
   if (whose === 'mine' && x.rid) await playHere(true)
   await refreshCache(); await Promise.all([loadRemotes(), loadSteps()])
   showBridges({ quiet: true })
@@ -11981,8 +11982,16 @@ function deviceRow (x, acts, body) {
     h('div', { class: 'dwho' }, h('b', { dir: 'auto' }, x.name), h('span', { role: 'status' }, h('span', { class: 'dot ' + x.dot, 'aria-hidden': 'true' }), x.status)),
     h('div', { class: 'dfacts' }, (x.facts || []).map(f => h('span', { class: f.on ? 'on' : 'no' }, h('i', { 'aria-hidden': 'true' }, f.on ? '✓ ' : '– '), f.text))),
     h('div', { class: 'dacts' }, acts),
+    x.doubt && doubtPart(x),
     open && h('div', { class: 'dbody', data: { pad: 'no' } }, body()))
 }
+
+// A device whose screen nobody has compared yet: the question, or the ways on once its digits are gone, in the row itself
+const doubtPart = x => h('div', { class: 'ddoubt', data: { pad: 'no' } }, h('p', {}, x.doubt.text),
+  x.doubt.row && [dbutton(x.doubt.yes, 'hy:' + x.rid, () => confirmHeld(x.doubt.row, true, !!x.doubt.row.pid && heldTick(x.doubt.row)), { primary: true, pad: 'no' }),
+    dbutton(x.doubt.no, 'hn:' + x.rid, () => confirmHeld(x.doubt.row, false), { pad: 'no' })],
+  x.doubt.state === 'lost' && [dbutton(DEVICES.linkAgain, 'ha:' + x.rid, () => askAgain(x.remote), { primary: true, aria: `${DEVICES.linkAgain}: ${x.name}`, pad: 'no' }),
+    dbutton(DEVICES.unlink, 'hu:' + x.rid, () => askRemove(x.remote), { aria: `${DEVICES.unlink}: ${x.name}`, pad: 'no' })])
 
 function selfActs (x) {
   return [
@@ -12003,13 +12012,21 @@ function findPart (find) {
   return switchRow({ id: 'find', label: DEVICES.find, on: find.on, disabled: find.disabled, side: find.on ? 'on' : 'off', notes: find.notes, name: '' }, () => pressFind(find),
     find.more && h('button', { class: 'link', type: 'button', data: { k: 'dv-find-more' }, onclick: () => changeNearby(find.more.change) }, find.more.label))
 }
+// where it is found without an end: each network in the owner's own words, and the press that takes it back
+const homesPart = x => h('div', { class: 'dhomes' }, h('p', { class: 'small' }, DEVICES.homes),
+  h('ul', {}, x.homes.map(o => h('li', {}, h('span', { dir: 'auto' }, o.text),
+    !x.lan && h('button', { class: 'link', type: 'button', data: { k: 'hm:' + o.id, pad: 'no' }, 'aria-label': `${DEVICES.forget}: ${o.text}`, onclick: () => forgetHome(o.id) }, DEVICES.forget)))))
+async function forgetHome (id) {
+  try { N.data = checkNearby(await N.reads.after(engine.nearby.forgetHome(id))) } catch (e) { if (e.status !== 404) toast(e.message, 'bad'); await loadNearby() } // 404: it is gone already
+  drawNearby()
+}
 async function pressFind (find) {
   if (find.share) {
     // a bridge before 0.11 cannot share without making a link: its owner is asked, as with the share button
     if (!N.data?.timed) return askShare()
     await shareHere()
   }
-  await changeNearby(find.change)
+  for (const change of find.changes) if (!await changeNearby(change)) return
 }
 // sharing on, where nothing finds this Mote while it is off; no link for the library is made (connect.js openPlan does the same)
 async function shareHere () {
@@ -12023,6 +12040,7 @@ function selfBody (x) {
   const bridge = engine.mode === 'bridge'
   return [
     findPart(x.find),
+    x.homes?.length > 0 && homesPart(x),
     x.motes && switchRow({ id: 'motes', label: DEVICES.play, on: x.motes.on, disabled: x.motes.disabled, side: x.motes.on ? 'on' : 'off', notes: x.motes.notes, name: '' }, on => setMotes(on)),
     bridge && s && (!s.available || shareState(s) === 'waiting') && h('p', { class: 'small' }, shareLine(s, nearbyOn(), !!N.data?.lends)),
     s?.on && addrLines(s).length > 0 && h('p', { class: 'addrs' }, addrLines(s).map(a => h('span', { class: 'addrline' }, h('span', { class: 'mono addr' }, a.addr), ' ', h('span', { class: 'addrkind' }, a.label)))),
@@ -12136,6 +12154,7 @@ function rowBody (x) {
     t?.hint && h('p', { class: 'small' }, t.hint, t.state !== 'revoked' && t.steps.map(stepLine)),
     // the question stays here after "later" (and stands at the top until then)
     x.unsaid && h('div', { class: 'dask-row' }, h('span', {}, DEVICES.oldAsk(x.name)), h('span', { class: 'dask-acts' }, oldAnswers(x, 'r')), h('p', { class: 'small' }, DEVICES.oldNote)),
+    x.heard && h('p', { class: 'small', role: 'status' }, x.heard),
     x.switches.map(s => switchRow({ ...s, name: x.name, key: x.key }, on => PRESS[s.id](x, on), switchExtra(x, s))),
     x.motesOff && motesOffLine(),
     x.pair?.isNew && x.pair.back && h('p', { class: 'small' }, backLine(x.pair)),
@@ -12575,10 +12594,12 @@ async function cancelAsk (id) {
   loadNearby()
 }
 async function askAllowed (o) {
-  // that one may come in here as well, once the owner said what its screen shows: the card asks, and nothing is opened before
-  if (N.data?.confirm.some(c => c.remote === o.remote)) { await refreshCache(); await loadRemotes(); return drawNearby() }
+  // the owner first says what its screen shows: the card asks, and nothing is opened before
+  const held = N.data?.confirm.find(c => c.remote === o.remote)
   // nothing was said about files when it was asked, so its card for the other way round starts unticked
-  if (N.data?.timed) CN.back.push({ name: o.name, ip: o.addr.split(':')[0], at: Date.now(), tick: false, rid: o.remote })
+  // (where the same digits let it in here too, that question has its own box, and it is ticked)
+  if (N.data?.timed) CN.back.push({ name: o.name, ip: o.addr.split(':')[0], at: Date.now(), tick: !!held?.pid, rid: o.remote })
+  if (held) { await refreshCache(); await loadRemotes(); return drawNearby() }
   toast(NTEXT.connected(o.name))
   R.last.delete(o.remote); R.listings.delete(o.remote); R.status.delete(o.remote)
   await refreshCache(); await loadRemotes()
@@ -12594,10 +12615,14 @@ async function askAgain (x) {
 }
 
 async function changeNearby (change) {
-  try { N.data = checkNearby(await N.reads.after(engine.nearby.set(change))); if (change.asks === false) toast(NTEXT.stopped) } catch (e) { toast(e.message, 'bad') }
+  let done = false
+  try { N.data = checkNearby(await N.reads.after(engine.nearby.set(change))); done = true } catch (e) { toast(e.message, 'bad') }
   drawNearby()
+  return done
 }
-const stopAsksLine = () => h('p', { class: 'small' }, NTEXT.held, ' ', h('button', { class: 'link', type: 'button', data: { k: 'ask-stop' }, onclick: () => changeNearby({ asks: false }) }, NTEXT.stopAsks))
+// requests come too fast: the one switch, "your home network can find this Mote", ends them from here as well
+const hideLine = () => h('p', { class: 'small' }, NTEXT.held, ' ', h('button', { class: 'link', type: 'button', data: { k: 'ask-stop' }, onclick: async () => { if (await changeNearby({ visible: false })) toast(NTEXT.hidden) } }, NTEXT.hide))
+const whoseError = (e, name) => heldBack(e.status ?? 0, e.message) ? NTEXT.heldFirst(name) : answerError(e.status ?? 0, e.message)
 
 const afterNearby = p => N.reads.after(p).catch(e => toast(e.message, 'bad')).then(loadNearby)
 // The notice of a device that used a code, in the asking card's place.
@@ -12623,16 +12648,18 @@ function answerNew (n, whose) {
 // One round, and no dialog to ask in: what the other screen says is the proof that nobody is between, so this is pressed on
 // this computer only. The digits tell one connection from another, and are the largest thing on the card.
 const heldQuestion = () => confirmOf(N.data, { ownPage: ownPage(), fullscreen: !!document.fullscreenElement, said: N.said.filter(s => Date.now() - s.at < RETURN_MS).map(s => s.code) })
+const heldTick = c => N.boxes.get(c.remote) ?? CN.back.find(b => b.rid === c.remote)?.tick ?? true
 const heldRows = (rows, press) => h('div', { class: 'heldrows' }, rows.map(c => {
-  const on = () => N.boxes.get(c.pid) ?? CN.back.find(b => b.rid === c.remote)?.tick ?? true
+  const yes = c.pid ? NTEXT.saysSo(c.code) : NTEXT.typedSo(c.code); const no = c.pid ? NTEXT.saysNot : NTEXT.typedNot
   return h('div', { class: 'heldrow', role: 'group', 'aria-label': `${c.name}, ${[...c.code].join(' ')}` },
     h('p', { class: 'heldwho' }, h('span', { class: 'askcode' }, c.code), h('span', {}, c.name, h('br'), h('span', { class: 'mono addr' }, c.ip))),
-    h('label', { class: 'opt askstream' },
-      h('input', { type: 'checkbox', checked: on() || null, data: { k: 'both-stream:' + c.pid }, onchange: ev => N.boxes.set(c.pid, ev.target.checked) }),
+    // only where a yes lets that one in here as well
+    c.pid && h('label', { class: 'opt askstream' },
+      h('input', { type: 'checkbox', checked: heldTick(c) || null, data: { k: 'both-stream:' + c.remote }, onchange: ev => N.boxes.set(c.remote, ev.target.checked) }),
       h('span', {}, NTEXT.streamBox)),
     h('div', { class: 'askacts' },
-      h('button', { class: 'btn', type: 'button', data: { k: 'both-yes:' + c.pid }, onclick: press(() => confirmHeld(c, true, on())) }, NTEXT.saysSo(c.code)),
-      h('button', { class: 'btn sec', type: 'button', data: { k: 'both-no:' + c.pid }, 'aria-label': `${NTEXT.saysNot}: ${c.code}`, onclick: press(() => confirmHeld(c, false)) }, NTEXT.saysNot)))
+      h('button', { class: 'btn', type: 'button', data: { k: 'both-yes:' + c.remote }, onclick: press(() => confirmHeld(c, true, !!c.pid && heldTick(c))) }, yes),
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'both-no:' + c.remote }, 'aria-label': `${no}: ${c.code}`, onclick: press(() => confirmHeld(c, false)) }, no)))
 }))
 function drawHeld (q) {
   askCard('held' + JSON.stringify(q), q.id, `${q.title} ${q.text}`, NTEXT.region, press => [
@@ -12751,13 +12778,12 @@ engine.onTold(v => {
   else hearTold(null)
 })
 function hearTold (json) {
-  const line = missedLine(TD.data)?.text
   TD.data = checkTold(json)
   const { texts, waits } = answersOf(TD.data, TD.waits, Date.now())
   TD.waits = waits
   if (texts.length) toast(texts.join(' '))
   drawAsk()
-  if (line !== missedLine(TD.data)?.text && onDevices() && C.state) redrawDevices()
+  if (onDevices() && C.state) redrawDevices() // the line, and what each row says of it
 }
 // a press of this page's own: whether the other Mote heard of it is said here, and in no other tab
 const waitTold = (pair = null) => { const w = toldPress(TD.data, pair, Date.now()); TD.waits.push(w); return () => { TD.waits = TD.waits.filter(x => x !== w) } } // -> it failed
@@ -12777,7 +12803,7 @@ function drawEnded (c) {
 async function offHere ({ n, off: { what, pair } }) {
   const p = { ...N.data?.pairs.find(x => x.pid === pair), pid: pair }
   const name = p.name || TD.data?.news.find(x => x.n === n)?.name || ''
-  const done = what === 'sync' ? await setStep({ id: pair, name }, false) : what === 'fetch' ? await setMay({ ...p, name }, { fetch: false }) : await setStream({ ...p, name }, false)
+  const done = what === 'sync' ? await setStep({ id: pair, name }, false) : what === 'fetch' || what === 'plugins' ? await setMay({ ...p, name }, { [what]: false }) : await setStream({ ...p, name }, false)
   if (done) await readTold([n]) // else the card stays: the switch is still on
 }
 
@@ -12998,7 +13024,7 @@ function drawAsk () {
       !p.typed && h('button', { class: 'btn', type: 'button', data: { k: 'ask-yes' }, 'aria-label': 'Link ' + p.name, onclick: say(true, false) }, 'allow'),
       h('button', { class: 'btn sec', type: 'button', data: { k: 'ask-no' }, 'aria-label': 'Deny ' + p.name, onclick: say(false, false) }, 'deny'),
       h('button', { class: 'link', type: 'button', data: { k: 'ask-never' }, 'aria-label': 'Always deny ' + p.name, onclick: say(false, true) }, 'always deny')),
-    p.held && stopAsksLine()))
+    p.held && hideLine()))
   if (fk) askbar.querySelector(`[data-k="${fk}"]`)?.focus({ preventScroll: true })
 }
 // The digits the other device shows. Typing the fourth is the yes: nothing else is pressed (nearby.js typeDigits).
@@ -13151,7 +13177,7 @@ function screenBlock ([kind, x, y], on, extra) {
   if (kind === 'left') return h('p', { class: 'small codeleft' }, extra.left || '')
   if (kind === 'app') return h('p', { class: 'small' }, CTEXT.noApp[0], h('a', { class: 'link', href: SOURCE.releases, target: '_blank', rel: 'noopener', data: { k: 'app' } }, CTEXT.noApp[1]), CTEXT.noApp[2])
   if (kind === 'away') return h('p', { class: 'small' }, x.away, ' ', !x.isAway && h('button', { class: 'link', type: 'button', data: { k: 'away' }, onclick: showAwayGuide }, 'what to do'))
-  if (kind === 'old') return h('p', { class: 'small' }, sameWords(x), ' ', h('button', { class: 'link', type: 'button', data: { k: 'oldrm' }, onclick: () => on('oldrm') }, CTEXT.oldEntry))
+  if (kind === 'old' || kind === 'refused') return h('p', { class: 'small' }, kind === 'old' ? sameWords(x) : CTEXT.oldRefuses(x[0]), ' ', h('button', { class: 'link', type: 'button', data: { k: 'oldrm' }, onclick: () => on('oldrm') }, CTEXT.oldEntry))
   return null
 }
 
@@ -13212,6 +13238,7 @@ async function openPath (c) {
     c.was = (N.data?.pairs || []).map(x => x.pid); c.now = sharedNow(c.own)
     try { R.share = await R.shares.after(engine.share.set(p.share)); c.turned = true } catch (e) { c.trouble = { kind: 'other', text: e.message }; c.turned = !!e.late }
   }
+  if (connectLive(c) && p.asks && !byCode(c)) await changeNearby(p.asks)
   if (connectLive(c) && p.here) try { N.data = checkNearby(await N.reads.after(engine.nearby.set(p.here))) } catch { /* the dead end "not found" says what to do */ }
   if (connectLive(c) && p.meet) try { BR.info = await engine.saveBridgeSettings(p.meet); await meetSaved(BR.info) } catch { /* the code works without it, at home most often */ }
   if (connectLive(c) && byCode(c) && c.motes === 'yes' && !c.trouble) {
@@ -13344,7 +13371,7 @@ function drawConnect (c) {
   if (!connectLive(c)) return
   const url = connectUrl(c)
   const s = pathScreen({
-    path: c.path, knows: CN.knows, motes: c.motes, busy: c.busy, back: c.back, unread: c.unread, over: c.over, trouble: c.trouble, url, plays: !!c.code && !c.trouble && !!url && !!shareLink('', R.share, c.code.key), pad: !!(c.pad || c.padTaken), remote: c.remote, remoteNote: c.remoteNote, mine: N.data?.name, tick: c.tick, note: c.note, turnsOn: turnsOn({ tick: true, plays: playFacts() }), useCode: c.useCode, rows: connectRows(), searches: N.searches, searchOff: N.off, lost: c.lost, noAsks: !!N.data && !N.data.asks, myAddr: R.share?.addr, ask: askState(c.ask), confirm: c.confirm ? heldQuestion() : null
+    path: c.path, knows: CN.knows, motes: c.motes, busy: c.busy, back: c.back, unread: c.unread, over: c.over, trouble: c.trouble, url, plays: !!c.code && !c.trouble && !!url && !!shareLink('', R.share, c.code.key), pad: !!(c.pad || c.padTaken), remote: c.remote, remoteNote: c.remoteNote, mine: N.data?.name, tick: c.tick, note: c.note, turnsOn: turnsOn({ tick: true, plays: playFacts() }), useCode: c.useCode, rows: connectRows(), searches: N.searches, searchOff: N.off, lost: c.lost, myAddr: R.share?.addr, ask: askState(c.ask), confirm: c.confirm ? heldQuestion() : null
   })
   const left = url ? `${CTEXT.once} ${connectLeft(c)}` : ''
   const el = c.body.querySelector('.codeleft')
@@ -13374,7 +13401,6 @@ function onConnect (c, k, v) {
   if (k === 'copy') { const url = connectUrl(c); if (url) { c.copied = true; copyText(url, CTEXT.copied) } return }
   if (k === 'code') { c.useCode = true; return openConnect(c) }
   if (k === 'lost') { c.lost = true; return redraw() }
-  if (k === 'asks') return changeNearby({ asks: true }).then(redraw)
   if (k === 'look') { c.lost = false; N.searches = N.last = 0; N.off = false; searchNearby(); return redraw() }
   if (k === 'tick') return connectTicked(c, v)
   if (k === 'stop') { const id = c.ask?.id; c.ask = null; if (id && N.data?.out.find(o => o.id === id)?.state === 'wait') cancelAsk(id); return redraw() }
@@ -13406,21 +13432,28 @@ async function connectTicked (c, on) {
 /* the same network, no camera: the other one's name, and four digits */
 const asked = bid => N.data?.out.find(e => e.bid === bid && e.state === 'wait')
 async function connectAsk (c, x) {
-  await askNearby(x.bid, x.name, !!N.data?.bothWays && ownPage())
+  await askNearby(x.bid, x.name)
   const o = asked(x.bid)
   // the sentence that was pressed says whose that one is
   if (o) { CN.asks.set(o.id, { tick: c.tick, own: c.path === 'other' ? 'other' : 'mine', path: c.path }); c.asks = [...c.asks, o.id]; c.ask = { id: o.id, name: x.name, bid: x.bid } }
   drawConnect(c)
 }
-// One round (the bridge said `bothWays`): "yes, its screen says so", with these digits, or not.
+// What the other screen shows, for one row of `confirm`. stream: where its pair is held (pid), may it play from here?
 async function confirmHeld (held, yes, stream = false) {
   if (N.answering) return
   N.answering = true
   const note = CN.back.find(x => x.rid === held.remote)
   try {
-    N.data = checkNearby(await N.reads.after(engine.nearby.confirm(confirmBody(held.pid, yes, stream))))
+    N.data = checkNearby(await N.reads.after(engine.nearby.confirm(confirmBody(held, yes, stream))))
     if (yes) N.said.push({ code: held.code, at: Date.now() })
-  } catch (e) { toast(answerError(e.status ?? 0, e.message), 'bad'); N.answering = false; await loadNearby(); return drawNearby() }
+  } catch (e) {
+    N.answering = false
+    await Promise.all([loadNearby(), loadRemotes()])
+    // 404: the time of its pair ended while the question was on the screen, and the same question stands there in its other form
+    if (e.status !== 404 || !N.data?.confirm.some(c => c.remote === held.remote)) toast(answerError(e.status ?? 0, e.message), 'bad')
+    if (CN.screen?.confirm && !heldQuestion()) CN.screen.confirm = false
+    return drawNearby()
+  }
   N.answering = false
   // what else waits stays one question, here or on the card
   if (CN.screen?.confirm && !heldQuestion()) CN.screen.confirm = false
@@ -13432,7 +13465,11 @@ async function confirmHeld (held, yes, stream = false) {
   }
   await refreshCache(); await loadRemotes()
   if (heldQuestion()) return
-  showAnswer({ name: held.name, rid: held.remote, pid: held.pid, ip: held.ip, own: note?.own, whose: note?.own || (CN.knows ? 'ask' : null), path: note?.path })
+  await knowsWhose()
+  const about = { name: held.name, rid: held.remote, pid: held.pid, ip: held.ip, whose: CN.knows ? note?.own || 'ask' : null, path: note?.path, listOnly: held.pid ? !stream : note?.tick === false, otherwise: !held.pid && note?.tick ? 'card' : null }
+  // a film goes on, and another dialog stays: whose it is then stands as a question on the devices page
+  if (!theater.hidden || (!$('#modal').hidden && !CN.screen)) { toast(NTEXT.connected(held.name)); if (note?.own) sendOwn({ ...about, sent: {} }); return }
+  showAnswer(about)
 }
 // The other one's owner typed the digits.
 async function connectedBy (o, how) {
@@ -13562,11 +13599,11 @@ function askMote (link, share, unread = false) {
   if (both && CN.knows) {
     const close = modal(body)
     $('#modal').firstElementChild.classList.add('linking')
-    drawScreen(body, claimScreen(moteAsk(facts()), { name: link.name, at }), k => {
+    drawScreen(body, claimScreen(moteAsk(facts()), { name: link.name, at, sent: !!link.sent, remote: takesRemote(link) }), k => {
       if (k === 'close') return close()
       close()
       const whose = k === 'only' ? null : k
-      doConnect(link, share, { both: !!whose, back: comesBack(share, N.data), whose })
+      doConnect(link, share, { both: !!whose, back: comesBack(share, N.data), whose, only: !whose })
     })
     return
   }
@@ -13583,7 +13620,8 @@ function askMote (link, share, unread = false) {
 }
 // One request, never repeated by the page. What it needs here goes on first, as the question said. When it was for nothing, sharing
 // goes off again; "play from your other Motes" stays on, since another claim may count on it by then, and that is said (as in doPlay).
-async function doConnect (link, share, { both, back, whose = null }) {
+async function doConnect (link, share, { both, back, whose = null, only = false }) {
+  const half = { ...link, whose: only ? 'only' : whose } // may this press also make the phone its remote?
   const title = h('h3', {}, CTEXT.connecting); const said = h('p', { role: 'status' }, CTEXT.half)
   const close = modal(title, said, h('div', { class: 'foot' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'))))
   let shared = false; let turned = false; let r
@@ -13617,13 +13655,13 @@ async function doConnect (link, share, { both, back, whose = null }) {
     const body = h('div', { class: 'ld', data: { pad: 'no' } })
     const shut = modal(body)
     $('#modal').firstElementChild.classList.add('linking')
-    return drawScreen(body, unreachScreen({ name: link.name, vpn: e.vpn, remote: !!link.pair && remoteAble(window) }), k => {
+    return drawScreen(body, unreachScreen({ name: link.name, vpn: e.vpn, remote: !!link.pair && remoteAble(window) && !['other', 'only'].includes(half.whose) }), k => {
       shut()
-      if (k === 'again') doConnect(link, share, { both, back, whose })
+      if (k === 'again') doConnect(link, share, { both, back, whose, only })
       if (k === 'remote') remoteWith({ pair: link.pair, sure: true })
     })
   }
-  if (takesRemote(link)) takeRemote(link) // at once and beside the rest: the other side keeps the remote's half only a moment
+  if (takesRemote(half)) takeRemote(link) // at once and beside the rest: the other side keeps the remote's half only a moment
   if (shared && r.both !== 'yes') await takeBack(was)
   R.last.delete(r.id); R.listings.delete(r.id); R.status.delete(r.id)
   await refreshCache(); await Promise.all([loadRemotes(), nearbyOn() && loadNearby()])
@@ -13645,14 +13683,21 @@ async function playsBack (p) {
 
 /* "whose is it?": the answer pressed here goes to the bridge, for both directions of that device */
 const pairFor = a => N.data?.pairs.find(p => a.pid ? p.pid === a.pid : !!a.ip && p.ip === a.ip && p.name === a.name)
+const inDoubt = a => !!a.rid && !!doubtOf(N.data, R.list.find(x => x.id === a.rid))
 async function sendOwn (a) {
   const pair = pairFor(a)
   const ids = ownIds({ whose: a.whose, pid: pair?.pid, rid: a.rid, needBoth: a.needBoth, own: pair ? { [pair.pid]: pair.own } : {}, sent: a.sent })
-  if (!ids.length || a.sending) return
+  if (!ids.length || a.sending || inDoubt(a)) return
   a.sending = true
   for (const id of ids) {
     a.sent[id] = (a.sent[id] || 0) + 1
     try { N.data = checkNearby(await N.reads.after(engine.nearby.own(id, a.whose))) } catch (e) {
+      // refused until the owner said what the other screen shows: that question comes up, and this is sent after it (facts)
+      if (heldBack(e.status ?? 0, e.message)) {
+        await Promise.all([loadNearby(), loadRemotes()])
+        if (inDoubt(a)) a.sent[id] = 0; else a.trouble = NTEXT.heldFirst(a.name)
+        break
+      }
       if (e.status !== 404) { a.trouble = answerError(e.status ?? 0, e.message); break } // 404: that direction is not there yet
     }
   }
@@ -13663,10 +13708,14 @@ async function sendOwn (a) {
   a.sending = false
   drawNearby()
 }
+// The remote's half of the same code: a stranger's with him, and somebody else's device never controls this Mote
+async function dropTaken (a) {
+  if (!a.pad) return
+  await padUpdate(r => r?.pads.some(p => p.id === a.pad.id) ? dropPad(r, a.pad.id) : null); padHostSync()
+}
 async function unlinkAnswer (a) {
   try { await N.reads.after(engine.nearby.unpair(pairFor(a)?.pid || a.pid, true)) } catch (e) { return toast(e.message, 'bad') }
-  // a remote taken with that code may be the same stranger's
-  if (a.pad) { await padUpdate(r => r?.pads.some(p => p.id === a.pad.id) ? dropPad(r, a.pad.id) : null); padHostSync() }
+  await dropTaken(a)
   a.close()
   await refreshCache(); await Promise.all([loadRemotes(), loadNearby()])
 }
@@ -13676,6 +13725,8 @@ function showAnswer (about) {
   const a = { sent: {}, began: Date.now(), read: 0, path: null, whose: null, needBoth: false, ...about, mine: N.data?.name, trouble: '' }
   const box = h('div', { class: 'ld', data: { pad: 'no' } })
   const old = (a.old || []).map(id => R.list.find(x => x.id === id)).filter(Boolean)
+  // linked anew: an entry of the same name that lets this Mote in no more
+  const refusedNow = () => R.list.filter(x => x.id !== a.rid && x.name === a.name && R.status.get(x.id) === 'revoked')
   let told = false
   const facts = () => {
     const pair = pairFor(a)
@@ -13703,11 +13754,12 @@ function showAnswer (about) {
     const returning = a.returning ? { code: a.p?.code, full: false, ...N.data?.returning.find(r => r.pid === a.returning) } : null
     if (a.settled && !a.rid && !a.missed) { a.missed = { text: CTEXT.noPress(a.name), steps: [] }; a.settled = false }
     if (a.missed && answer.state === 'works') a.missed = null // it came about all the same
+    const refused = answer.state === 'works' ? refusedNow() : []
     return {
       pair,
       s: {
         name: a.name, mine: a.mine, path: a.path, knows: CN.knows, whose: a.whose, byCode: a.byCode, ip: a.ip || pair?.ip || '', newCode: a.newCode, seeking: a.seeking,
-        typing: o?.state === 'wait' ? { name: a.name, code: o.code || '' } : null, returning, missed: a.missed, answer, trouble: a.trouble, old: answer.state === 'asking' ? [] : old.map(x => x.name)
+        typing: o?.state === 'wait' ? { name: a.name, code: o.code || '' } : null, returning, missed: a.missed, answer, trouble: a.trouble || (['mine', 'other'].includes(a.whose) && inDoubt(a) ? NTEXT.heldFirst(a.name) : ''), old: answer.state === 'asking' ? [] : old.map(x => x.name), refused: refused.map(x => x.name)
       }
     }
   }
@@ -13722,7 +13774,10 @@ function showAnswer (about) {
     return screen
   }
   const on = async k => {
-    if (k === 'mine' || k === 'other') { a.whose = k; a.byCode = false; return a.draw() }
+    if (k === 'mine' || k === 'other') {
+      if (k === 'other') dropTaken(a)
+      a.whose = k; a.byCode = false; return a.draw()
+    }
     if (k === 'unlink') return unlinkAnswer(a)
     if (k === 'ismine') { const p = pairFor(a); a.newCode = false; if (p) await sawPair(p, { quiet: true }); await playHere(p?.stream); await loadRemotes(); return a.draw() }
     if (k === 'stop') { const id = a.askId; a.askId = null; if (id) cancelAsk(id); a.missed = { text: CTEXT.oneDone(a.name), steps: [CTEXT.notFoundStep(a.name)] }; return a.draw() }
@@ -13732,7 +13787,7 @@ function showAnswer (about) {
       return a.draw()
     }
     if (k === 'oldrm') {
-      for (const o of old.splice(0)) try { await engine.remotes.remove(o.id) } catch (e) { toast(e.message, 'bad') }
+      for (const o of old.length ? old.splice(0) : refusedNow()) try { await engine.remotes.remove(o.id) } catch (e) { toast(e.message, 'bad') }
       await refreshCache(); await loadRemotes(); return a.draw()
     }
     if (k === 'close') return a.close()

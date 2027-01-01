@@ -64,13 +64,15 @@ describe('the computer that shows the code', () => {
   })
   it('opens only what is not open yet, and never a link for the list', () => {
     const plan = over => openPlan({ motes: 'yes', share: share({ on: false, wanted: false, listening: false }), nearby: near(), info: { settings: { meet: false }, locked: [] }, remote: true, ...over })
-    expect(plan()).toEqual({ share: { on: true, wait: true, link: false }, here: { here: true, for: 600 }, meet: { meet: true } })
+    expect(plan()).toEqual({ share: { on: true, wait: true, link: false }, asks: null, here: { here: true, for: 600 }, meet: { meet: true } })
     expect(plan({ share: share() }).share).toBe(null)
     expect(plan({ nearby: near({ here: false }) }).here).toBe(null)
     expect(plan({ remote: false }).meet).toBe(null)
+    // requests that an older page stopped are taken again, by the press that wants them
+    expect(plan({ nearby: near({ asks: false }) }).asks).toEqual({ asks: true })
     expect(plan({ info: { settings: { meet: false }, locked: ['meet'] } }).meet).toBe(null)
     // an older bridge is sent nothing it does not know: the phone's half works without
-    expect(plan({ motes: 'old' })).toEqual({ share: null, here: null, meet: { meet: true } })
+    expect(plan({ motes: 'old' })).toEqual({ share: null, asks: null, here: null, meet: { meet: true } })
   })
   it('closing takes back what it opened, unless somebody came or the link is on its way', () => {
     const is = (over, n) => undo({ turned: true, copied: false, nearby: near(n), was: ['p1'], ...over })
@@ -276,6 +278,7 @@ describe('the answer', () => {
     const at = confirm => undo({ turned: true, copied: false, nearby: near({ confirm }) })
     expect(at([{ pid: 'p0000abc' }])).toMatchObject({ share: false, later: true })
     expect(at([])).toMatchObject({ share: true, later: false })
+    expect(at([{ pid: null }])).toMatchObject({ share: true, later: false }) // no pair waits with it: nobody comes in
   })
   it('says the last press after four digits for both directions, on the side that typed them', () => {
     const at = returning => afterScreen({ name: 'Desk', mine: 'Laptop', knows: true, returning })
@@ -387,8 +390,6 @@ describe('the dialog before a link exists', () => {
     expect(textOf(o)).toContain('Neither downloads on the other')
     expect(textOf(at({ path: 'computer', rows: [] }))).toContain(TEXT.looking)
     expect(textOf(s)).toContain(TEXT.findable('Desk'))
-    expect(ways(at({ path: 'computer', rows, noAsks: true }))).toContain('asks')
-    expect(textOf(at({ path: 'computer', rows, noAsks: true, mine: '' }))).toContain(TEXT.noAsks)
   })
   it('has one next step at every dead end', () => {
     expect(at({ path: 'computer', searches: 2, myAddr: '192.168.1.2' })).toMatchObject({ id: 'notfound' })
@@ -478,6 +479,11 @@ describe('the dialog once there is a link', () => {
     const c = ok(claimScreen({ small: ['x-small'] }, { name: 'Desk', at: '192.168.1.2' }))
     expect(ways(c)).toEqual(['only', 'close', 'mine', 'other'])
     ok(claimScreen({ small: [] }, { name: '' }))
+    // a code from another app says so, and what "mine" does beside the library; nothing of it where it does not hold
+    const app = textOf(ok(claimScreen({ small: [] }, { name: 'Desk', sent: true, remote: true })))
+    for (const t of [TEXT.sent, 'Yours: this phone also becomes a remote for Desk.']) expect(app).toContain(t)
+    expect(textOf(c)).not.toContain(TEXT.sent)
+    expect(textOf(c)).not.toContain('a remote for')
     expect(ways(ok(unreachScreen({ name: 'Desk', vpn: true, remote: true })))).toEqual(['remote', 'again'])
     expect(textOf(ok(unreachScreen({ name: '' })))).toContain('may block it')
   })

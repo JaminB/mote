@@ -61,13 +61,27 @@ export function checkNearby (json) {
     timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
     left: Number.isSafeInteger(own(json, 'left')) && own(json, 'left') > 0 ? own(json, 'left') : null, // seconds of that time
     search: readSearch(own(json, 'search')),
-    // one typing for both directions: this bridge can offer that; pairs held until the owner's press here; and those whose
-    // other owner has that press still to make
+    // 0.12: the networks it is found on without an end, each known by the owner's devices that were linked there; left out by an older bridge
+    ...(Array.isArray(own(json, 'homes')) && {
+      homes: each(json, 'homes', 8, get => {
+        const id = ID(get('id')); const who = get('with'); const net = get('net')
+        return id && {
+          id,
+          net: typeof net === 'string' && /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(net) ? net.split('/')[0].replace(/\.0$/, '.x') : '',
+          here: get('here') === true,
+          with: (Array.isArray(who) ? who : []).slice(0, 16).map(n => cleanName(typeof n === 'string' ? n.slice(0, 256) : '')).filter(Boolean)
+        }
+      })
+    }),
+    // one typing for both directions: this bridge can offer that; the questions about the other screen, one for each bridge that
+    // let this one in (pid: the pair held with it, whose yes opens the way back; null: none, and a yes says only who it is);
+    // and the pairs whose other owner has that press still to make
     bothWays: own(json, 'bothWays') === true,
     confirm: each(json, 'confirm', 8, get => {
-      const pid = PID(get('pid')); const at = ip(get('ip')); const remote = ID(get('remote'))
+      const at = ip(get('ip')); const remote = ID(get('remote'))
       // code: only to a page on the bridge's own computer; without it nothing is asked there (confirmOf)
-      return pid && at && remote && { pid, name: named(get, at), ip: at, remote, code: CODE(get('code')) }
+      const pid = get('pid') ?? null
+      return at && remote && pid === (PID(pid) ?? null) && { pid, name: named(get, at), ip: at, remote, code: CODE(get('code')) }
     }),
     returning: each(json, 'returning', 8, get => { const pid = PID(get('pid')); return pid && { pid, code: CODE(get('code')), full: get('full') === true } }),
     pairs: each(json, 'pairs', 16, get => {
@@ -125,7 +139,10 @@ export function mergeHeard (shown, search, { asked, now, busy }) {
 export const TEXT = {
   saysSo: code => `yes, it says ${code}`,
   saysNot: 'no, it does not',
+  typedSo: code => `yes, I typed ${code}`,
+  typedNot: 'no, I did not',
   whichDigits: 'Which digits does the other screen show?',
+  whichTyped: 'Which digits did you type on the other device?',
   here: 'found on your home network',
   allowed: 'allowed',
   withLink: 'with a link',
@@ -134,8 +151,9 @@ export const TEXT = {
   off: 'Looking for Motes is turned off in this Mote’s settings.',
   tooOld: 'Finding Motes on your home network needs bridge 0.7.0.',
   held: 'More requests are waiting.',
-  stopAsks: 'stop taking requests',
-  stopped: 'Not taking requests',
+  hide: 'stop being found here',
+  hidden: 'Your home network no longer finds this Mote',
+  heldFirst: name => `First say what the screen of ${name || 'the other Mote'} shows.`,
   region: 'Request from another Mote',
   digits: 'the code',
   notIt: (left, name) => `Not the code. ${left === 1 ? 'One try' : `${left} tries`} left. Read it from ${name}’s screen.`,
@@ -220,7 +238,7 @@ export function answerBody (rid, allow, block, stream, lends, both = false) {
 /**
  * This Mote asked, the digits were typed there, and that one may come in here too: only once the owner has seen the other
  * screen say so, with the digits of this very connection, since somebody between, or a stranger with the same name, could have
- * answered in its place. All that wait are one question, never one after the other. -> { id, title, text, rows: the held ones }
+ * answered in its place. All that wait are one question, never one after the other. -> { id, title, text, rows: all that wait }
  * or null. ownPage: only a page on the bridge's own computer may press; said: the digits the owner said yes to a moment ago.
  */
 export function confirmOf (n, { ownPage = false, fullscreen = false, said = [] } = {}) {
@@ -229,28 +247,46 @@ export function confirmOf (n, { ownPage = false, fullscreen = false, said = [] }
   const me = n.name || 'this computer'; const [c] = rows
   const asked = n.out.filter(o => o.state === 'wait' && o.code).map(o => o.code)
   const many = rows.length > 1
+  const typed = rows.some(r => !r.pid) // that screen shows no digits any more: what was typed there is asked
   return {
-    id: rows.map(r => r.pid).join(' '),
+    // the bridge, never the pair: a question stays when its pair's time is over. But then a yes means less, so it is a new card
+    id: rows.map(r => r.remote + (r.pid ? '+' : '')).join(' '),
     rows,
-    title: many ? TEXT.whichDigits : `Does ${c.name} say “linked with ${me}, ${c.code}”?`,
+    title: many ? typed ? TEXT.whichTyped : TEXT.whichDigits : typed ? `Did you type ${c.code} on ${c.name}?` : `Does ${c.name} say “linked with ${me}, ${c.code}”?`,
     text: [
       many
-        ? `${rows.length} connections wait for your answer. Only the one whose digits stand beside “linked with ${me}” on the other screen is right. Say no to the rest.`
-        : `Look at the screen of ${c.name}. The digits must be the same: the name alone proves nothing.`,
+        ? `${rows.length} connections wait for your answer. ${typed ? `Only the one whose digits you typed there, so that its screen let ${me} in,` : `Only the one whose digits stand beside “linked with ${me}” on the other screen`} is right. Say no to the rest.`
+        : typed ? `Its screen must have said that it let ${me} in. The name alone proves nothing.` : `Look at the screen of ${c.name}. The digits must be the same: the name alone proves nothing.`,
       said.length > 0 && `You said yes to ${said.join(' and ')} already. This is another connection.`,
       asked.length > 0 && `Still being asked: ${asked.join(' and ')}.`
     ].filter(Boolean).join(' ')
   }
 }
-/** The POST /nearby/confirm body. */
-export const confirmBody = (pid, yes, stream) => ({ pid, yes: !!yes, ...(yes && stream && { stream: true }) })
+/** The POST /nearby/confirm body. c: the row of `confirm`; stream: only where a pair is held, which is what it opens. */
+export const confirmBody = ({ pid, remote }, yes, stream) => pid ? { pid, yes: !!yes, ...(yes && stream && { stream: true }) } : { remote, yes: !!yes }
+/**
+ * Has the owner yet to say what the screen of this linked Mote shows? remote: of GET /remotes. Until then it can be seen and played from,
+ * and nothing else. -> null (no doubt) | { state: 'ask', row } | 'elsewhere' (asked on the bridge's own computer) | 'lost' (the
+ * digits are gone with a restart: link again, or unlink)
+ */
+export function doubtOf (n, remote) {
+  if (!remote) return null
+  const row = (n?.confirm || []).find(c => c.remote === remote.id)
+  if (row) return row.code ? { state: 'ask', row } : { state: 'elsewhere' }
+  return remote.look === true ? { state: 'lost' } : null
+}
 
 /** A request that has just taken another's place must not be answered by a press meant for that one. */
 export const PRESS_AFTER = 600
 export const pressOk = (shownAt, now) => now - shownAt >= PRESS_AFTER
 
 /** Why the bridge did not take the owner's answer. */
-export const answerError = (status, error = '') => status === 404 ? TEXT.gone : status === 409 && /16/.test(error) ? TEXT.allowFull : error || 'The bridge did not answer.'
+export const answerError = (status, error = '') => status === 404 ? TEXT.gone : status === 409 && /16/.test(error) ? TEXT.allowFull : status === 409 && /remembers/.test(error) ? FULL : error || 'The bridge did not answer.'
+/**
+ * Was "mine" or "someone else's" refused because the owner has yet to say what the other screen shows? The bridge says so with a
+ * 409 and words of its own; the one other 409 there is the 8 places. The question stands in `confirm` then.
+ */
+export const heldBack = (status, error = '') => status === 409 && !/remembers|16/.test(error)
 
 const FULL = 'This Mote already remembers 8 others. Unlink one first.'
 /** One ask's words. -> { text, note, act } where act: 'cancel' | 'ask' | null */
@@ -262,7 +298,7 @@ export function outWords ({ state, name, code }, timed = true) {
       : code ? { text: `Type ${code} on ${name}`, note: '', act: 'cancel', steps: [onStep(name, 'if a code shows', 'check it matches and press “link”')] }
       : { text: `Asking ${name}…`, note: '', act: 'cancel' }
     case 'no': return { text: `${name} said no.`, note: '', act: null }
-    case 'off': return { ...again(`${name} isn’t taking requests right now.`), steps: [onStep(name, 'devices', 'press “change”, then “take requests”')] }
+    case 'off': return { ...again(`${name} isn’t taking requests right now.`), steps: [onStep(name, 'devices', 'press “change”, then turn on “Your home network can find this Mote”')] }
     case 'timeout': return { ...again(`No answer from ${name}.`), steps: [onStep(name, '', 'open Mote, then ask again from here')] }
     case 'silent': return again(`${name} stopped answering.`)
     case 'gone': return again(`${name} restarted.`)

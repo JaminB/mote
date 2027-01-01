@@ -69,7 +69,7 @@ export function motesHere ({ lan, share, nearby }) {
 }
 
 /**
- * What the press sends, in order: { share, here, meet }, each a body or null. share: sharing on, without a link for the list.
+ * What the press sends, in order: { share, asks, here, meet }, each a body or null. asks: requests are taken again where an older page stopped them. share: sharing on, without a link for the list.
  * here: this computer's name on this network, for 10 minutes; the bridge ends it. meet: where a phone asks for this
  * computer's address, only when the owner ticked the remote (uses.js). facts: { motes, share, nearby, info, remote: ticked and possible }
  */
@@ -77,6 +77,7 @@ export function openPlan ({ motes, share, nearby, info, remote }) {
   const yes = motes === 'yes'
   return {
     share: yes && shareState(share) === 'off' ? { ...shareChange(true, share), link: false } : null,
+    asks: yes && nearby.here && nearby.asks === false ? { asks: true } : null,
     here: yes && nearby.here ? { here: true, for: 600 } : null,
     meet: remote && info?.settings?.meet === false && !info.locked?.includes?.('meet') ? { meet: true } : null
   }
@@ -91,7 +92,7 @@ export function openPlan ({ motes, share, nearby, info, remote }) {
 export function undo ({ turned, copied, over = false, nearby, was = [], mine = [] }) {
   if (copied && !over) return { code: false, share: false, later: false }
   const came = !!nearby && nearby.pairs.some(p => !was.includes(p.pid))
-  const waits = !nearby || nearby.asking.length > 0 || nearby.confirm?.length > 0 || nearby.out.some(o => mine.includes(o.id) && ['wait', 'yes'].includes(o.state))
+  const waits = !nearby || nearby.asking.length > 0 || nearby.confirm?.some(c => c.pid) || nearby.out.some(o => mine.includes(o.id) && ['wait', 'yes'].includes(o.state))
   return { code: true, share: turned && !came && !waits, later: turned && !came && waits }
 }
 
@@ -146,6 +147,7 @@ export const TEXT = {
   noApp: ['No app yet? ', 'Get Mote for Android', ' first.'],
   copy: 'copy a link',
   sent: 'Opened from another app, such as your browser.',
+  remoteMine: name => `Yours: this phone also becomes a remote for ${name || 'it'}.`,
   remoteToo: name => `This phone also becomes a remote for ${name || 'that Mote'}.`,
   remoteIs: name => `This phone is a remote for ${name || 'that Mote'} too.`,
   remoteMissed: 'This phone did not become its remote. For that, show a new code and scan it.',
@@ -180,8 +182,6 @@ export const TEXT = {
   linked: 'linked already',
   notHere: 'it is not here',
   findable: name => `For 10 minutes your home network can find ${name || 'this Mote'}.`,
-  noAsks: 'This Mote takes no requests from others now.',
-  takeAsks: 'take requests',
   showCode: 'show a code instead',
   useCode: 'use a code instead',
   lookAgain: 'look again',
@@ -323,10 +323,9 @@ function foundScreen (s) {
     ['p', TEXT.found, 'lead'],
     rows.length ? ['rows', rows.map(x => ({ k: x.act === 'ask' ? 'link:' + x.bid : null, name: x.name, sub: [x.addr, x.state === 'known' ? TEXT.linked : x.text].filter(Boolean).join(' · '), steps: x.steps, label: TEXT.link, aria: `Link ${x.name} at ${x.addr}` }))] : ['status', TEXT.looking],
     s.path === 'other' && ['box', { k: 'tick', label: TEXT.box, on: s.tick, note: s.tick ? TEXT.boxOn : TEXT.boxOff }],
-    !s.noAsks && ['p', TEXT.findable(s.mine), 'small'],
-    s.noAsks && ['p', TEXT.noAsks, 'small'],
+    ['p', TEXT.findable(s.mine), 'small'],
     s.turnsOn && ['p', TEXT.askTurnsOn, 'small']
-  ], [s.noAsks && link('asks', TEXT.takeAsks), s.path === 'other' ? link('code', TEXT.showCode) : link('lost', TEXT.notHere), BACK], kicker(s.path, 1, of))
+  ], [s.path === 'other' ? link('code', TEXT.showCode) : link('lost', TEXT.notHere), BACK], kicker(s.path, 1, of))
 }
 
 /** The four digits that the other computer's owner types. o: { name, code, ip, words } (words: nearby.js outWords, once it no longer waits). */
@@ -375,7 +374,7 @@ const whoseBlocks = () => [['two', [{ k: 'mine', label: TEXT.mine, sub: TEXT.min
  * The dialog once there is a link. a: { name, mine, path, knows, whose: null (not asked) | 'ask' | 'mine' | 'other', byCode, ip,
  * newCode (a code let it in, and this bridge knows no "whose"), typing: { name, code, words } | null (this Mote's own ask for
  * the other way round), returning: { code, full } | null (that one's owner has yet to press), missed: { text, steps } | null, answer (answer()),
- * trouble, old: names of entries for the same computer }
+ * trouble, old: names of entries for the same computer, refused: those of this name that let this Mote in no more }
  * Never "done" while only one direction works: that is the 'half' screen.
  */
 export function afterScreen (a) {
@@ -406,7 +405,7 @@ export function afterScreen (a) {
   if (m.state === 'asking') return screen('connecting', TEXT.connecting, [['status', TEXT.half]], [sec('close', TEXT.close)])
   // the ticks under "linked" say it already
   const lines = m.lines.filter(t => !(a.whose && t === TEXT.bothPlay(a.name))).map(t => typeof t === 'string' ? ['p', t] : ['step', t])
-  const old = a.old?.length && ['old', a.old]
+  const old = a.old?.length ? ['old', a.old] : a.refused?.length && ['refused', a.refused]
   if (m.state === 'works') {
     const gets = a.whose === 'mine' ? [...TEXT.gets.mine, ...(a.path === 'phone' ? [TEXT.gets.phone] : [])] : a.whose === 'other' ? TEXT.gets.other : null
     return screen('done', TEXT.linkedTitle(a.mine, a.name), [['done', TEXT.linkedTitle(a.mine, a.name)], gets && ['gets', gets], ...lines, m.away && ['away', m], gets && ['p', TEXT.change, 'small'], old], [link('more', TEXT.another), btn('close', TEXT.done)])
@@ -421,11 +420,16 @@ export function ownIds ({ whose, pid, rid, needBoth = false, own = {}, sent = {}
   return [pid, rid].filter(id => id && own[id] !== whose && (!sent[id] || (own[id] === null && sent[id] < 3)))
 }
 
-/** The claiming side's question, where its bridge keeps whose a device is. w: moteAsk(); -> a screen. */
-export function claimScreen (w, { name, at = '' }) {
+/**
+ * The claiming side's question, where its bridge keeps whose a device is. w: moteAsk(); sent: another app handed the code over;
+ * remote: "mine" also makes this phone its remote, and somebody else's never does. -> a screen
+ */
+export function claimScreen (w, { name, at = '', sent = false, remote = false }) {
   return screen('claim', `link with ${name || 'that Mote'}?`, [
+    sent && ['p', TEXT.sent, 'small'],
     ['p', at ? TEXT.sawIt(name || 'The Mote', at) : 'Whose is it?', 'lead'],
     ...whoseBlocks(),
+    remote && ['p', TEXT.remoteMine(name), 'small'],
     ...w.small.map(t => ['p', t, 'small']),
     ['help']
   ], [link('only', TEXT.onlySee), sec('close', TEXT.close)])

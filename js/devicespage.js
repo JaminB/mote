@@ -10,6 +10,8 @@
 import { ago, day, isPrivate, remoteAddr, shareState, stateWords } from './remotes.js'
 import { linesOf, TEXT as STEP } from './instep.js'
 import { introOf, pairFetchRow } from './wants.js'
+import { doubtOf, TEXT as NEAR } from './nearby.js'
+import { heardLine, stoodOf } from './told.js'
 
 export const TEXT = {
   title: 'devices',
@@ -56,7 +58,14 @@ export const TEXT = {
   turnOn: 'turn it on',
   keepOn: 'keep it on for this network',
   here: 'find it on this network too',
-  takeAsks: 'take requests',
+  homes: 'It is found on:',
+  forget: 'forget',
+  oneStep: 'one step left',
+  askHeld: (code, name) => `Does the screen of ${name} say “linked with” and ${code}?`,
+  askTyped: (code, name) => `Did you type ${code} on ${name}?`,
+  elsewhere: 'Answer that on the computer Mote runs on.',
+  lost: name => `Nobody compared the code with ${name}, and it is gone now.`,
+  linkAgain: 'link again',
   padNote: 'A remote moves around and plays things here. It shows no library.',
   motesNote: 'This Mote plays what your linked Motes have downloaded, where they let it. Never private torrents.',
   motesLocked: 'Set when the bridge was started.',
@@ -130,14 +139,19 @@ function factsOf (f, pair, remote, listing, step) {
   return facts
 }
 
-// on here, and not there: only what a device that answers now has said
+// on here, and not there: what a device that answers now has said, else what it said last
 const offThere = (listing, here, there, name) => listing && here && !there ? `off on ${name}` : ''
+/** What the other one gives, by its list while it answers, else as this bridge last heard it (told.js); null: not known. */
+const givenBy = (live, stood) => live ?? (stood && Object.keys(stood.gives).length ? { relay: stood.gives.stream, fetch: stood.gives.fetch, plugins: stood.gives.plugins } : null)
+// since when, where the bridge noted that it was ended there
+const offSince = (stood, what, side, name) => side.startsWith('off on ') && stood?.since[what] ? [`${name} turned it off on ${day(stood.since[what])}.`] : []
 
-function switchesOf (f, { pair, remote, listing, step, name }) {
+function switchesOf (f, { pair, remote, listing, step, name, stood }) {
   const out = []
-  const live = get(f.states, remote?.id) === 'online' ? listing : null
+  const live = givenBy(get(f.states, remote?.id) === 'online' ? listing : null, stood)
+  const put = (what, s) => out.push({ ...s, notes: [...offSince(stood, what, s.side, name), ...s.notes] })
   if (pair && f.nearby?.lends === true) {
-    out.push({
+    put('stream', {
       id: 'play',
       label: TEXT.play,
       on: pair.stream,
@@ -151,7 +165,7 @@ function switchesOf (f, { pair, remote, listing, step, name }) {
     const notes = [pair?.isNew ? STEP.first : 'One library on both: what you add, remove and watch, your places, your playlists. No file is sent.']
     if (!step.isNew) notes.push(...linesOf(step, f.now * 1000))
     if (whoseOf(pair, remote) !== 'mine') notes.push(STEP.passes)
-    out.push({
+    put('sync', {
       id: 'sync',
       label: TEXT.sync,
       on: step.on,
@@ -165,7 +179,7 @@ function switchesOf (f, { pair, remote, listing, step, name }) {
   if (may) {
     const other = whoseOf(pair, remote) === 'other'
     const asks = may.box.on && pair.fetchAsk
-    out.push({
+    put('fetch', {
       id: 'fetch',
       label: other ? TEXT.fetchOther : TEXT.fetch,
       on: may.box.on,
@@ -177,7 +191,7 @@ function switchesOf (f, { pair, remote, listing, step, name }) {
     })
   }
   if (pair && typeof pair.plugins === 'boolean') {
-    out.push({
+    put('plugins', {
       id: 'plugins',
       label: TEXT.plugins,
       on: pair.plugins,
@@ -201,13 +215,25 @@ function footOf (f, pair, remote) {
 
 // Is this a link the owner has not said whose it is, that this bridge can keep an answer for, on a page that may give one?
 // An older bridge sends no `own`; a library that came by a link is no device.
-const unsaid = (f, pair, remote) => !!f.own && !f.lan && !pair?.isNew && whoseOf(pair, remote) === null &&
+// Nor while the owner has yet to say what its screen shows: the bridge takes no answer before that.
+const unsaid = (f, pair, remote) => !doubtOf(f.nearby, remote) && !!f.own && !f.lan && !pair?.isNew && whoseOf(pair, remote) === null &&
   (pair ? pair.knows === true : remote.via === 'nearby' && Object.hasOwn(remote, 'own'))
+
+// The one plain line of a device whose screen nobody has compared yet, with what can be pressed for it
+function doubtLine ({ state, row }, name) {
+  if (state === 'elsewhere') return { state, text: TEXT.elsewhere }
+  if (state === 'lost') return { state, text: TEXT.lost(name) }
+  return row.pid
+    ? { state, row, text: TEXT.askHeld(row.code, name), yes: NEAR.saysSo(row.code), no: NEAR.saysNot }
+    : { state, row, text: TEXT.askTyped(row.code, name), yes: NEAR.typedSo(row.code), no: NEAR.typedNot }
+}
 
 function moteRow (f, { pair, remote }) {
   const name = (pair ?? remote).name
   const listing = remote ? get(f.listings, remote.id) ?? null : null
-  const step = list(f.sync).find(d => d.id === pair?.pid || d.id === remote?.id) ?? null
+  const doubt = doubtOf(f.nearby, remote)
+  const step = doubt ? null : list(f.sync).find(d => d.id === pair?.pid || d.id === remote?.id) ?? null
+  const stood = stoodOf(f.told, remote?.id)
   const whose = whoseOf(pair, remote)
   const where = presence(f, pair, remote, name)
   const state = remote ? get(f.states, remote.id) || 'asking' : null
@@ -218,11 +244,13 @@ function moteRow (f, { pair, remote }) {
     key: 'mote:' + (pair?.pid ?? remote.id),
     kind: 'mote',
     name,
-    status: [whose === 'mine' ? TEXT.mine : whose === 'other' ? TEXT.other : '', where.text].filter(Boolean).join(' · '),
-    dot: where.dot,
+    status: [doubt ? TEXT.oneStep : whose === 'mine' ? TEXT.mine : whose === 'other' ? TEXT.other : '', where.text, state === 'offline' && stood?.paused && `sharing was paused on ${name}`].filter(Boolean).join(' · '),
+    dot: doubt ? 'wait' : where.dot,
+    doubt: doubt && doubtLine(doubt, name),
+    heard: heardLine(f.told, pair?.pid, f.now),
     facts: factsOf(f, pair, remote, listing, step),
     whose,
-    canSay: !!f.own && !f.lan && (pair ? pair.knows === true : remote.via === 'nearby' && Object.hasOwn(remote, 'own')),
+    canSay: !doubt && !!f.own && !f.lan && (pair ? pair.knows === true : remote.via === 'nearby' && Object.hasOwn(remote, 'own')),
     unsaid: unsaid(f, pair, remote),
     pid: pair?.pid ?? null,
     rid: remote?.id ?? null,
@@ -230,7 +258,7 @@ function moteRow (f, { pair, remote }) {
     remote: remote ?? null,
     step,
     isNew: !!pair?.isNew,
-    switches: switchesOf(f, { pair, remote, listing, step, name }),
+    switches: switchesOf(f, { pair, remote, listing, step, name, stood }),
     // a library that came by a link or from there plays here while the setting is on, with no pair of ours to switch
     motesOff: !pair && listing?.relay === true && f.fromMotes === false,
     trouble: words && { text: words.view, state, hint: words.hint || '', vpn: words.vpn || '', steps: words.steps || [], askAgain: state === 'revoked' && remote.via === 'nearby', retry: state === 'offline' },
@@ -252,22 +280,22 @@ export function foundRows (rows, pairs) {
 }
 
 /**
- * Can others find this Mote on its home network, and the press that changes it -> { on, disabled, change, notes,
+ * Can others find this Mote on its home network, and ask it -> { on, disabled, changes: what the press sends, in order, notes,
  * more: { label, change } | null, share (turning it on turns sharing on first) } or null where this bridge cannot tell.
+ * Found and not asked (an older page could stop that alone) is off: nobody new comes in, and the press takes requests again.
  * back: connect.js comesBack(), said before sharing goes on.
  */
 export function findSwitch ({ nearby: n, share, lan = false, back = '' }) {
   if (!n) return null
   const notes = []
   const off = share?.available === true && shareState(share) === 'off'
-  const on = !off && (n.kept === true || (n.visible && (n.allowed || n.elsewhere)))
+  const shown = n.kept === true || (n.visible && (n.allowed || n.elsewhere))
+  const on = !off && n.asks && shown
   let more = null
   if (off) notes.push('Sharing is off, so nothing finds it. Turning this on turns sharing on too.', ...(back ? [back] : []))
   else if (!n.port) notes.push(shareState(share) === 'waiting' ? 'Others cannot find this Mote yet: sharing has not started.' : 'Another program uses the discovery port, so others cannot find this Mote. Links still work.')
-  else if (!n.asks) {
-    notes.push('It takes no requests.')
-    more = { label: TEXT.takeAsks, change: { asks: true } }
-  } else if (on && n.kept) {
+  else if (shown && !n.asks) notes.push('Your home network sees it, but no new device can ask to link.')
+  else if (on && n.kept) {
     notes.push(TEXT.atHome)
     if (n.elsewhere) notes.push('Also visible on another network, which may be a VPN’s.')
   } else if (on && !n.allowed) {
@@ -284,14 +312,24 @@ export function findSwitch ({ nearby: n, share, lan = false, back = '' }) {
   if (!n.here) notes.push('This computer is on no home network now.')
   return {
     on,
-    disabled: lan || (!on && !n.here),
+    disabled: lan || (!on && !shown && !n.here),
     // where the router is known (0.12) the bridge keeps this network; else it is for 10 minutes
-    change: on ? { visible: false } : { here: true, ...(n.timed && !n.router && { for: 600 }) },
+    changes: on ? [{ visible: false }] : [!n.asks && { asks: true }, (!shown || off) && n.here && { here: true, ...(n.timed && !n.router && { for: 600 }) }].filter(Boolean),
     notes,
     more: lan ? null : more,
     share: off
   }
 }
+
+const together = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+/**
+ * The networks this Mote is found on without an end (0.12), each in the words its owner knows it by -> [{ id, text }], the one it
+ * is on now first. An older bridge says none, and then nothing is shown.
+ */
+export const homesOf = n => list(n?.homes).slice().sort((a, b) => b.here - a.here).map(x => {
+  const where = x.with.length ? `where you linked ${together(x.with)}` : 'where you turned this on'
+  return { id: x.id, text: x.here ? `the network you are on now, ${where}` : x.with.length ? `the network ${where}` : `a network ${where}${x.net ? ` (${x.net})` : ''}` }
+})
 
 // how many can read this Mote's library: the pairs; a link's guests are not counted by anybody
 function sharingFact (share, pairs, links) {
@@ -320,6 +358,8 @@ function selfRow (f) {
     dot: 'live',
     facts: [find && fact(find.on, find.on ? 'your devices find it here' : 'your devices cannot find it'), sharingFact(f.share, pairs, links)].filter(Boolean),
     find,
+    homes: homesOf(n),
+    lan: !!f.lan,
     motes,
     share: st && { state: st, button: st === 'off' ? (pairs || links ? TEXT.again : TEXT.share) : st === 'waiting' && !f.share.on ? TEXT.unwait : TEXT.pause, on: st !== 'off' }
   }
@@ -329,7 +369,7 @@ function selfRow (f) {
  * f: { bridge, nearby: checkNearby() | null, share: GET /share | null, remotes, states, listings, vpn: Set, sync: checkSync().devices,
  *      found: nearbyRows(), pads: [{ id, inst, name, line }], controls: [{ room, id, name, line }], fromMotes: bool | null, wants: bool,
  *      motes: { available, on, locked, figures } | null (playing from the others), later: key -> was "later" pressed,
- *      way, own: this page is on the bridge's computer, lan, back, now: Unix seconds }
+ *      told: checkTold() | null, way, own: this page is on the bridge's computer, lan, back, now: Unix seconds }
  * -> { notice, asks: the rows to ask "is it yours?", self, found, linked }
  */
 export function devicesModel (f) {

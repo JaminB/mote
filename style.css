@@ -910,10 +910,6 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .askcard .digsaid { min-height: 1.4em; margin: 0 0 var(--s2); color: var(--text); }
 .askcard .notice { margin: 0 0 var(--s4); }
 .askcard .askwhy { margin: var(--s2) 0 0; color: var(--dim); }
-.heldrow { margin-top: var(--s4); }
-.heldrow + .heldrow { border-top: 1px solid var(--ctl); padding-top: var(--s4); }
-.askcard .heldrow .askc { margin-top: 0; }
-.heldrows + .small { margin-top: var(--s3); color: var(--dim); }
 .askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
 .askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
 /* what a connected device may do here, and what it asked for */
@@ -948,7 +944,6 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .askcard .askc + .ld-says { margin-top: 0; }
 .askacts.whose { flex-wrap: wrap; margin-top: var(--s4); }
 .askcard .digsaid:empty { min-height: 0; margin: 0; }
-.askcard .askwhy { margin: var(--s2) 0 0; color: var(--dim); }
 .heldrow { margin-top: var(--s4); }
 .heldrow + .heldrow { border-top: 1px solid var(--ctl); padding-top: var(--s4); }
 .heldrow .heldwho { display: flex; align-items: center; gap: var(--s4); margin: 0 0 var(--s3); }
@@ -1448,6 +1443,12 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
 .dsw > .dside { grid-column: 2; grid-row: 1; color: var(--dim); font-size: var(--t-small); text-align: right; overflow-wrap: anywhere; max-width: min(16em, 34vw); }
 .dsw > .small, .dsw > .pmore, .dsw > button { margin: var(--s1) 0 0 calc(16px + var(--s2)); justify-self: start; }
 .dsw > .pmore { padding: 0; }
+.dhomes { margin: 0 0 var(--s3) calc(16px + var(--s2)); }
+.dhomes p { margin: 0; }
+.dhomes ul { list-style: none; margin: 0; padding: 0; }
+.dhomes li { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); padding: var(--s1) 0; font-size: var(--t-small); overflow-wrap: anywhere; }
+.ddoubt { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.ddoubt p { flex: 1 1 18em; margin: 0; overflow-wrap: anywhere; }
 .dfoot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s5); margin: 0; padding-top: var(--s3); border-top: 1px solid var(--line); color: var(--dim); font-size: var(--t-small); overflow-wrap: anywhere; }
 .dfoot .dlast { margin-left: auto; }
 .dadv > .dfoot { border-top: 0; color: var(--faint); gap: var(--s2) var(--s4); }

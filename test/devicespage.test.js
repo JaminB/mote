@@ -203,9 +203,9 @@ describe('your home network can find this Mote', () => {
     expect(findSwitch({ nearby: null, share: ON })).toBeNull()
   })
   it('turns on for 10 minutes, and off again', () => {
-    expect(find({})).toMatchObject({ on: false, disabled: false, change: { here: true, for: 600 }, share: false })
-    expect(find({ timed: false }).change).toEqual({ here: true })
-    expect(find({ visible: true, allowed: true, left: 90 })).toMatchObject({ on: true, change: { visible: false }, more: { change: { here: true } } })
+    expect(find({})).toMatchObject({ on: false, disabled: false, changes: [{ here: true, for: 600 }], share: false })
+    expect(find({ timed: false }).changes).toEqual([{ here: true }])
+    expect(find({ visible: true, allowed: true, left: 90 })).toMatchObject({ on: true, changes: [{ visible: false }], more: { change: { here: true } } })
     expect(find({ visible: true, allowed: true }).more).toBeNull()
     expect(find({ visible: true, allowed: true, elsewhere: true }).notes.join(' ')).toMatch(/VPN/)
   })
@@ -223,16 +223,83 @@ describe('your home network can find this Mote', () => {
     expect(find({}, { lan: true })).toMatchObject({ disabled: true, more: null })
   })
   it('where the router is known it stays on for good, else 10 minutes', () => {
-    expect(find({ router: true }).change).toEqual({ here: true })
+    expect(find({ router: true }).changes).toEqual([{ here: true }])
     expect(find({ router: true }).notes).toContain(TEXT.forGood)
-    expect(find({ router: false }).change).toEqual({ here: true, for: 600 })
-    expect(find({ kept: true, router: true })).toMatchObject({ on: true, change: { visible: false }, more: null })
+    expect(find({ router: false }).changes).toEqual([{ here: true, for: 600 }])
+    expect(find({ kept: true, router: true })).toMatchObject({ on: true, changes: [{ visible: false }], more: null })
     expect(find({ kept: true, elsewhere: true }).notes.join(' ')).toMatch(/VPN/)
     expect(find({ kept: false }).on).toBe(false)
   })
   it('says when requests are off, or the port is taken', () => {
-    expect(find({ asks: false }).more.change).toEqual({ asks: true })
+    // one switch for being found and for being asked: off where either is
+    expect(find({ asks: false })).toMatchObject({ on: false, more: null, changes: [{ asks: true }, { here: true, for: 600 }] })
+    const shown = find({ asks: false, visible: true, allowed: true })
+    expect(shown).toMatchObject({ on: false, disabled: false, more: null, changes: [{ asks: true }] })
+    expect(shown.notes[0]).toMatch(/no new device can ask/)
+    expect(find({ asks: false, visible: true, elsewhere: true, here: false })).toMatchObject({ disabled: false, changes: [{ asks: true }] })
     expect(find({ port: false }).notes[0]).toMatch(/discovery port/)
+  })
+})
+
+describe('where this Mote is found at home', () => {
+  const home = over => ({ id: '0a1b2c3d', net: '192.168.1.0/24', here: false, with: [], pressed: false, router: true, ...over })
+  const homes = list => devicesModel(facts({ nearby: { ...checkNearby({ available: true, left: null, net: { here: 'x' }, homes: list }) } })).self.homes
+  it('names each network by the devices linked there, this one first', () => {
+    expect(homes([home({ id: '00000001', with: ['Attic', 'Pocket'] }), home({ id: '00000002', here: true, with: ['Pocket'] }), home({ id: '00000003', pressed: true }), home({ id: '00000004', net: 'x' })])).toEqual([
+      { id: '00000002', text: 'the network you are on now, where you linked Pocket' },
+      { id: '00000001', text: 'the network where you linked Attic and Pocket' },
+      { id: '00000003', text: 'a network where you turned this on (192.168.1.x)' },
+      { id: '00000004', text: 'a network where you turned this on' }
+    ])
+  })
+  it('is nothing of an older bridge, and of nothing odd', () => {
+    expect(homes(undefined)).toEqual([])
+    expect(homes([null, home({ id: '../' }), home({ with: 'Attic' })])).toHaveLength(1)
+  })
+})
+
+describe('a device whose screen nobody has compared yet', () => {
+  const at = (confirm, r = {}, over = {}) => facts({ nearby: near([], { confirm }), remotes: [remote('Attic', 1, { own: null, ...r })], sync: [step('aaaaaaa1')], ...over })
+  const row = over => ({ remote: 'aaaaaaa1', pid: 'p0000009', name: 'Attic', ip: '192.168.1.21', code: '4827', ...over })
+  it('asks in its row, and nothing else of it is offered', () => {
+    const m = devicesModel(at([row()]))
+    expect(m.asks).toEqual([])
+    expect(m.linked[0]).toMatchObject({ dot: 'wait', canSay: false, unsaid: false, switches: [], doubt: { state: 'ask', text: 'Does the screen of Attic say “linked with” and 4827?', yes: 'yes, it says 4827', no: 'no, it does not' } })
+    expect(m.linked[0].status).toMatch(/^one step left/)
+  })
+  it('asks what was typed there where no pair is held any more', () => {
+    expect(first(at([row({ pid: null })])).doubt).toMatchObject({ text: 'Did you type 4827 on Attic?', yes: 'yes, I typed 4827', no: 'no, I did not' })
+  })
+  it('says where to answer, and what is left when the digits are gone', () => {
+    expect(first(at([row({ code: null })])).doubt).toEqual({ state: 'elsewhere', text: TEXT.elsewhere })
+    const lost = devicesModel(at([], { look: true }))
+    expect(lost.linked[0].doubt).toEqual({ state: 'lost', text: 'Nobody compared the code with Attic, and it is gone now.' })
+    expect(lost.asks).toEqual([])
+  })
+  it('is as any other once the owner pressed, or beside an older bridge', () => {
+    for (const r of [{}, { look: false }, { look: 1 }]) {
+      const m = devicesModel(at([], r))
+      expect([m.linked[0].doubt, m.asks.length, ids(m.linked[0])]).toEqual([null, 1, ['sync']])
+    }
+  })
+})
+
+describe('what a linked Mote ended, in its row', () => {
+  const told = over => ({ there: [{ id: 'aaaaaaa1', paused: false, gives: {}, since: {}, ...over }], told: [{ pair: 'p0000001', name: 'Laptop', state: 'later', at: 1, change: 2 }] })
+  const off = { states: new Map([['aaaaaaa1', 'offline']]), sync: [step('p0000001', { on: true, state: 'refused' })] }
+  it('says since when, also while it is away', () => {
+    const r = first(both({ ...off, told: told({ gives: { stream: false }, since: { stream: NOW, sync: NOW } }) }))
+    expect(sw(r, 'play')).toMatchObject({ side: 'off on Laptop' })
+    expect(sw(r, 'play').notes[0]).toMatch(/^Laptop turned it off on \d+ \w+\.$/)
+    expect(sw(r, 'sync').notes[0]).toMatch(/^Laptop turned it off on /)
+    expect(r.heard).toBe('Laptop did not answer. It hears this when it is back.')
+  })
+  it('claims nothing where that is not known, or where it is on', () => {
+    const r = first(both({ ...off, told: told({ gives: { stream: true }, since: { stream: NOW } }) }))
+    expect(sw(r, 'play')).toMatchObject({ side: 'on' })
+    expect(sw(r, 'play').notes.join()).not.toContain('turned it off')
+    expect(first(both()).heard).toBe('')
+    expect(first(both({ ...off, told: told({ paused: true }) })).status).toContain('sharing was paused on Laptop')
   })
 })
 

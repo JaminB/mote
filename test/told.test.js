@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { checkTold, wordOf, cardOf, missedLine, answersOf, toldPress, TEXT } from '../js/told.js'
+import { checkTold, wordOf, cardOf, missedLine, answersOf, toldPress, stoodOf, heardLine, TEXT } from '../js/told.js'
 
 const news = more => ({ n: 1, id: '0000000a', pair: 'p0000001', name: 'Laptop', what: 'sync', at: 1800000000, missed: false, here: true, ...more })
 const told = more => ({ pair: 'p0000001', name: 'Pocket', state: 'told', change: 3, ...more })
@@ -10,7 +10,8 @@ describe('what the bridge says of other Motes', () => {
     expect(read([news()], [told()])).toEqual({
       name: 'Desk',
       news: [{ n: 1, what: 'sync', pair: 'p0000001', name: 'Laptop', at: 1800000000, missed: false, here: true }],
-      told: [{ pair: 'p0000001', name: 'Pocket', state: 'told', change: 3 }]
+      told: [{ pair: 'p0000001', name: 'Pocket', state: 'told', at: 0, change: 3 }],
+      there: []
     })
   })
   it('is nothing when it is no such answer', () => {
@@ -51,12 +52,31 @@ describe('the card', () => {
     expect(card({ what: 'stream' }, { own: false }).off).toEqual({ what: 'stream', pair: 'p0000001' })
     expect(card({ here: false }).off).toBe(null)
     expect(card({ pair: null }).off).toBe(null)
-    for (const what of ['plugins', 'sharing', 'link']) expect(card({ what }).off).toBe(null)
+    expect(card({ what: 'plugins' }, { own: false }).off).toEqual({ what: 'plugins', pair: 'p0000001' })
+    for (const what of ['sharing', 'link']) expect(card({ what }).off).toBe(null)
   })
   it('comes for what ended while this Mote ran, one at a time', () => {
     expect(cardOf(null)).toBe(null)
     expect(card({ missed: true })).toBe(null)
     expect(cardOf(read([news({ n: 4, missed: true }), news({ n: 5 }), news({ n: 6 })]))).toMatchObject({ n: 5, count: '1 of 2' })
+  })
+})
+
+describe('what a row says of it', () => {
+  const there = more => ({ id: '0000000a', stands: 'on', gives: { stream: true, fetch: true, sync: false, plugins: 'x' }, since: { sync: 1800000000 }, ...more })
+  const all = rows => checkTold({ name: 'Desk', news: [], told: [], there: rows })
+  it('how the other one stood when it was last heard', () => {
+    expect(stoodOf(all([there()]), '0000000a')).toEqual({ id: '0000000a', paused: false, gives: { stream: true, fetch: true, sync: false }, since: { stream: 0, fetch: 0, sync: 1800000000, plugins: 0 } })
+    expect(stoodOf(all([there({ stands: 'paused', gives: null, since: null })]), '0000000a')).toMatchObject({ paused: true, gives: {} })
+    for (const [d, id] of [[all([there()]), '0000000b'], [all([there()]), null], [null, '0000000a'], [all([null, there({ id: '../' })]), '../'], [all('x'), '0000000a']]) expect(stoodOf(d, id)).toBe(null)
+  })
+  it('whether it heard of the last change here', () => {
+    const at = (rows, now = 1100) => heardLine(read([], rows), 'p0000001', now)
+    expect(at([told({ state: 'later' })])).toBe('Pocket did not answer. It hears this when it is back.')
+    expect(at([told({ at: 1000 })])).toBe('Pocket was told.')
+    expect(at([told({ at: 1000 })], 1400)).toBe('') // no news any more
+    expect(at([told({ state: 'later', change: 2 }), told({ state: 'asking', change: 4 })])).toBe('')
+    expect([at([]), heardLine(null, 'p0000001', 1), heardLine(read([], [told()]), null, 1)]).toEqual(['', '', ''])
   })
 })
 
