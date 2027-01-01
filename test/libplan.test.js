@@ -416,3 +416,20 @@ describe('plugins in a file', () => {
     expect(pluginRows([entry('io.x.s', { settings: undefined })], [inst('io.x.s', { settings: undefined })], new Map([['io.x.s', ok]]))[0].action).toBe(null)
   })
 })
+
+describe('places in books', () => {
+  const book = (i, c) => ({ b: 'b'.repeat(40), i, f: '', ti: i ? 'Short Tides' : '', au: '', pos: [c, 1000, 1700000000] })
+  const meta = { legacy: false, made: 0, parts: [], newer: false, dropped: {} }
+  const made = (mine, theirs, mode = 'add') => plan({ ...pay([]), books: mine }, { ...pay([]), books: theirs }, { mode })
+  it('what is the same here is not taken again', () => {
+    expect(made([book(1, 5)], [book(1, 5), book(2, 9)]).books).toEqual([book(2, 9)])
+    expect([made([book(1, 5)], [book(1, 6)]).books.length, made(undefined, undefined).books]).toEqual([1, []])
+  })
+  it('are said before the import, on its button, and after it with what undo does not do', () => {
+    const one = previewModel(made([], [book(0, 5)]), meta); const two = previewModel(made([], [book(0, 5), book(1, 5)]), meta)
+    expect([one.button.label, two.button.label]).toEqual(['import 1 place in a book', 'import 2 places in books'])
+    expect(two.rows.find(r => r.key === 'books')).toMatchObject({ n: '2', words: 'places in books', names: ['a book without a title', 'Short Tides'] })
+    const after = resultModel(made([], [book(0, 5), book(1, 5)]))
+    expect([after.line, after.note]).toEqual(['Imported. 2 places in books.', IO_TEXT.undoNote + ' ' + IO_TEXT.undoBooks])
+  })
+})

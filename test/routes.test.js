@@ -438,3 +438,12 @@ describe('this device as a remote (#/remote)', () => {
   })
   it('has nothing under it', () => expect(parseRoute('#/remote/x').view).toBe('home'))
 })
+
+describe('an ebook (#/read/<hash>/<index>)', () => {
+  it('has an address, under no pivot', () => {
+    expect(parseRoute(href.read(HASH, 3))).toEqual({ view: 'read', hash: HASH, idx: 3, query: {} })
+    expect(parseRoute('#/read/' + HASH.toUpperCase() + '/0').hash).toBe(HASH)
+    expect(pivotOf(parseRoute(href.read(HASH, 3)))).toBeNull()
+  })
+  it.each(['#/read', '#/read/' + HASH, '#/read/x/1', '#/read/' + HASH + '/x', '#/read/' + HASH + '/1/2', '#/read/' + HASH + '/-1'])('%s is not one', hash => expect(parseRoute(hash).view).toBe('home'))
+})

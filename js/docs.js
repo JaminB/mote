@@ -3,7 +3,8 @@
 // Every document has an id `h` and a last-updated stamp `u` (ms since epoch). A deleted item is a
 // tombstone { h, u, x: 1 }, kept TOMB_DAYS so the deletion reaches other browsers and a stale copy
 // cannot bring the item back. Collections are the singleton `_cols`; a playlist is a document of its
-// own, `_pl` + 12 letters (playlists.js). File lists may also travel as
+// own, `_pl` + 12 letters (playlists.js), and so is what a browser keeps about a book, `_bm` + 12
+// letters (bookmarks.js). File lists may also travel as
 // attachment documents `<hash>.fl` (see FILE_LIST_BACKUP in sync.js).
 //
 // Stamping rule: `u` moves only when what would be synced changes (canonical comparison), so
@@ -25,6 +26,8 @@ export const isSingletonId = id => typeof id === 'string' && /^_[a-z]{1,16}$/.te
 export const isAttachmentId = id => typeof id === 'string' && /^[0-9a-f]{40}\.[a-z]{1,8}$/.test(id)
 /** A playlist (playlists.js): '_pl' + 12 letters, so to the bridge and to older pages a singleton like any other. */
 export const isPlaylistId = id => typeof id === 'string' && /^_pl[a-z]{12}$/.test(id)
+/** What a browser keeps about a book (bookmarks.js): '_bm' + 12 letters. No tombstone is ever made for one. */
+export const isMarksId = id => typeof id === 'string' && /^_bm[a-z]{12}$/.test(id)
 export const isDocId = id => isItemId(id) || isSingletonId(id) || isAttachmentId(id)
 export const isTomb = d => !!d?.x
 export const fileListId = h => h + '.fl'

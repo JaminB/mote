@@ -52,7 +52,8 @@ const PIVOT_OF = {
   backup: null,
   playback: null,
   about: null, // the front page, at any time (front.js)
-  remote: null // a layer over whatever page is open (pad-mount.js overPage)
+  remote: null, // a layer over whatever page is open (pad-mount.js overPage)
+  read: null // the same: a book (reader.js)
 }
 export const pivotOf = route => route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
 
@@ -216,6 +217,8 @@ export function parseRoute (hash = '', offered = NETWORKS_OFFERED) {
       if (n === 3 && !/^\d+$/.test(b)) return home()
       return { view: 'torrent', hash: a.toLowerCase(), idx: n === 3 ? +b : null, query }
     }
+    // an ebook, open at its place: #/read/<hash>/<index>
+    case 'read': return n === 3 && HEX40.test(a) && /^\d{1,6}$/.test(b) ? { view: 'read', hash: a.toLowerCase(), idx: +b, query: {} } : home()
     case 'movies':
       if (n === 1) return { view: 'movies', query }
       if (n === 2) return { view: 'movie', id: a, query }
@@ -296,6 +299,7 @@ export const href = {
   // n: which find of the networks is open (netsearch.js)
   search: (q, n) => '#/search' + qs({ q, n }),
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : ''),
+  read: (hash, idx) => '#/read/' + hash + '/' + idx,
   settings: () => '#/settings',
   mote: () => '#/settings/mote', // what this Mote is for (uses.js)
   plugins: () => '#/settings/plugins',
