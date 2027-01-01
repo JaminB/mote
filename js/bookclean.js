@@ -325,6 +325,11 @@ function cleaner (entry, drawingName = n => `b-${n}~`) {
       return h
     }
     look(root, false)
+    // a gradient may take its colours from another, which may too, twice at most: a browser walks the whole row for each
+    const ends = (n, steps = 2) => {
+      const next = byNode.get(n)?.find(w => w.key === 'href')
+      return !next || (steps > 0 && (!inner.has(next.target) || ends(inner.get(next.target), steps - 1)))
+    }
     const refs = new Map() // clean node -> the nodes it draws
     for (const { me, key, target } of wants) {
       const to = inner.get(target)
@@ -333,7 +338,7 @@ function cleaner (entry, drawingName = n => `b-${n}~`) {
       if (key === 'href' && me.tag === 'use') {
         if (h.use || to === root || DEFS.has(to.tag) || (inDefs.has(me) && h.clip)) continue
       } else if (key === 'href' || key === 'fill' || key === 'stroke') {
-        if (!PAINT.has(to.tag)) continue
+        if (!PAINT.has(to.tag) || (key === 'href' && !ends(to))) continue
       } else if (key === 'clip-path' || key === 'mask') {
         if (to.tag !== (key === 'mask' ? 'mask' : 'clipPath') || inDefs.has(me)) continue
       } else continue

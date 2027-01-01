@@ -190,6 +190,13 @@ describe('drawings', () => {
     expect(draw('<clipPath id="c"><rect/></clipPath><g id="r" clip-path="url(#c)"/><mask id="m"><use href="#r"/></mask><g mask="url(#m)"/>')).not.toContain('s:use')
     expect(draw('<rect id="r"/><g clip-path="url(#r)" mask="url(#r)" fill="url(#r)" opacity="url(#r)"/><linearGradient href="#r"/><clipPath id="c"/><use href="#c"/>')).toBe('<s:rect id=b-1~r></><s:g></><s:linearGradient></><s:clipPath id=b-1~c></>')
   })
+  it('a gradient takes its colours from another over a few steps only', () => {
+    const row = n => Array.from({ length: n }, (_, i) => `<linearGradient id="g${i}" href="#g${i + 1}"/>`).join('') + `<linearGradient id="g${n}"/>`
+    const hrefs = s => draw(s).match(/href=/g)?.length ?? 0
+    expect([hrefs(row(1)), hrefs(row(3)), hrefs(row(100))]).toEqual([1, 3, 3])
+    expect(hrefs('<linearGradient id="a" href="#b"/><radialGradient id="b" href="#a"/><linearGradient id="c" href="#c"/>')).toBe(0)
+    expect(hrefs('<linearGradient id="a" href="#b"/><linearGradient id="b" href="#gone"/>')).toBe(1)
+  })
   it('each part counts as often as it is drawn', () => {
     const shapes = '<rect/>'.repeat(99)
     expect(draw(`<g id="g">${shapes}</g>${'<use href="#g"/>'.repeat(90)}`)).not.toBe(null)

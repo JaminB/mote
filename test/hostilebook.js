@@ -63,6 +63,6 @@ export function waysOut (far) {
 export const hostileChapter = far => `<?xml version="1.0"?><?xml-stylesheet href="${far}/pi.css"?>
 <!DOCTYPE html [ <!ENTITY ext SYSTEM "${far}/external"> <!ENTITY img "<img src='${far}/entity'/>"> <!ENTITY lol "lol"> <!ENTITY lol9 "&lol;&lol;&lol;"> <!-- ]> --> ]>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" manifest="${far}/cache"><head><title>A made-up book</title></head>
-<body onload="(top||self).__ran=['body']" background="${far}/body" style="background:url(${far}/bodystyle)"><h1>A made-up chapter</h1>
+<body onload="(top||self).__ran=((top||self).__ran||[]).concat('body')" background="${far}/body" style="background:url(${far}/bodystyle)"><h1>A made-up chapter</h1>
 ${Object.entries(waysOut(far)).map(([k, v]) => `<div title="${k}">${v}</div>`).join('\n')}
 </body></html>`
