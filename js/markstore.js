@@ -2,7 +2,9 @@
 // the page runs (progress and sync read them at once).
 //
 //   <id>    a document, this browser's own or another's
-//   _mine   { m: { '<40 hex>:<index>': id }, t }: which are this browser's own, and when its last sync finished (ms). Never synced
+//   _mine   { m: { '<40 hex>:<index>': id }, o: { <the same>: [id, …] }, t }: which are this browser's own now, all it wrote under
+//           (the last KEPT of each book, whatever their form), and when its last sync finished (ms). Never synced. An own document
+//           goes to the bridge only once its id is in here: without the database it would be another one at every start, for ever
 //
 // Nothing is written, and no document begun, before the store was read: a slow start would begin a second document for this
 // browser. Every change is one transaction that reads what is stored, joins it with the change and writes; so two tabs, a page
@@ -21,6 +23,7 @@ export const TEXTS_MAX = 300
 export const MINE = '_mine'
 const NOTE = 'mote:marks-late:' // localStorage: what a page that is going still had to write; gone at the next start
 const SYNCED_EVERY = 600000
+const KEPT = 8
 const AHEAD = 86400000 // ms: a stamp further ahead than this was made by a wrong clock
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const same = (a, b) => D.canon({ ...a, u: 0 }) === D.canon({ ...b, u: 0 })
@@ -37,6 +40,8 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
   const mine = new Map() // file -> id
   const fileOfMine = new Map() // id -> file, the same the other way round
   const left = new Set() // ids this browser wrote under and does no more (moveOn)
+  const former = new Map() // file -> ids this browser wrote under before (`o`)
+  const begun = new Set() // own ids that are not in `_mine` yet
   let syncedAt = 0
   let ready = false
   let durable = !!backend
@@ -46,6 +51,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
   let work = Promise.resolve()
 
   const isMine = id => fileOfMine.has(id)
+  const goes = id => !begun.has(id)
   const ownOf = file => docs.get(mine.get(keyOf(file)))
   const ofFile = key => Array.from(files.get(key) ?? [], id => docs.get(id))
   const isLater = d => isObj(d) && D.isMarksId(d.h) && Number.isInteger(d.k) && d.k > 1 && !d.x && bytesOf(d) <= MARK_LIMITS.refuse
@@ -69,6 +75,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
   /** This browser's own document goes on under a new id, and the old one stays where it is, as if another browser had made it. */
   function moveOn (was) {
     const d = { ...was, h: marksId() }
+    begun.add(d.h)
     claim(fileOf(d), d.h)
     left.add(was.h)
     unsaved.delete(was.h)
@@ -83,19 +90,35 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
   }
   const serial = fn => { work = work.then(fn, fn); return work }
   // add: what this write changes. Another tab may have moved on with other books since this one read the record
-  const mineRecord = (was, add) => ({ ...(isObj(was) ? was : {}), m: { ...(isObj(was?.m) ? was.m : {}), ...add }, t: Math.max(syncedAt, Number.isFinite(was?.t) ? was.t : 0) })
+  function mineRecord (was, key = null, id = null) {
+    const out = { ...(isObj(was) ? was : {}), m: isObj(was?.m) ? was.m : {}, t: Math.max(syncedAt, Number.isFinite(was?.t) ? was.t : 0) }
+    if (!key) return out
+    const old = [...formerIn(was, key), out.m[key]].filter(h => D.isMarksId(h) && h !== id)
+    return { ...out, m: { ...out.m, [key]: id }, o: { ...(isObj(was?.o) ? was.o : {}), [key]: [...new Set(old), id].slice(-KEPT) } }
+  }
+  const formerIn = (r, key) => { const l = isObj(r?.o) ? r.o[key] : null; return Array.isArray(l) ? l.filter(D.isMarksId) : [] }
   const tell = ids => { try { channel?.postMessage({ ids }) } catch { /* closed */ } }
   const failed = err => { durable = false; onFail(err) }
 
   function takeMine (r) {
     if (!isObj(r)) return
-    for (const [k, id] of Object.entries(isObj(r.m) ? r.m : {})) if (/^[0-9a-f]{40}:\d{1,6}$/.test(k) && D.isMarksId(id)) claim(k, id)
+    for (const [k, id] of Object.entries(isObj(r.m) ? r.m : {})) if (/^[0-9a-f]{40}:\d{1,6}$/.test(k) && D.isMarksId(id)) { claim(k, id); former.set(k, formerIn(r, k)) }
     if (Number.isFinite(r.t) && r.t <= now()) syncedAt = Math.max(syncedAt, r.t)
+  }
+
+  const sane = d => d.u <= now() + AHEAD
+  // Where this browser's own document is one this page cannot read, it goes on in the newest it can read of those it wrote before
+  function goOn () {
+    for (const [key, id] of [...mine]) {
+      if (docs.has(id)) continue
+      const old = (former.get(key) ?? []).map(h => docs.get(h)).filter(d => d && !left.has(d.h) && fileOf(d) === key && sane(d)).sort((a, b) => b.u - a.u)[0]
+      if (old) claim(key, old.h)
+    }
   }
 
   // a document that is stored, or comes from elsewhere, next to the one in memory. -> did memory change?
   function take (got) {
-    const d = cleanMarks(got)
+    const d = cleanMarks(got, now())
     if (!d) {
       if (!isLater(got) || !D.wins(got, later.get(got.h))) return false
       holdLater(got)
@@ -121,10 +144,13 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
       out = await backend.tx([MARKS], 'readwrite', async t => {
         const record = await t.get(MARKS, MINE)
         let kept = null; let was = null
-        for (const h of [isObj(record?.m) ? record.m[key] : null, id, marksId()]) { // the first that is free, or holds what this page can read
+        const current = isObj(record?.m) ? record.m[key] : null
+        // the first that is free, or holds what this page can read
+        for (const h of [current, ...(begun.has(id) ? formerIn(record, key).reverse() : []), id, marksId()]) {
           if (!D.isMarksId(h) || left.has(h) || later.has(h)) continue
           const there = await t.get(MARKS, h)
-          was = cleanMarks(there)
+          was = cleanMarks(there, now())
+          if (was && h !== current && h !== id && !sane(was)) continue
           if (was ? fileOf(was) === key : there === undefined) { kept = h; break }
           if (isLater(there)) found.push(there)
         }
@@ -133,7 +159,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
         let next = was ? afterOthers(joinSame(was, ours), ofFile(key).filter(d => d.h !== id && d.h !== kept), { now: now(), synced: syncedAt }) : ours
         if (was && !same(next, ours)) next = { ...next, u: D.stamp(Math.max(was.u, ours.u), now()) }
         await t.put(MARKS, kept, next)
-        await t.put(MARKS, MINE, mineRecord(record, { [key]: kept }))
+        await t.put(MARKS, MINE, mineRecord(record, key, kept))
         return next
       })
     } catch (err) { failed(err); return }
@@ -141,6 +167,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     const here = docs.get(id)
     if (left.has(out.h)) return // it moved on while this was written
     claim(key, out.h)
+    const fresh = begun.delete(out.h)
     if (out.h !== id) { forget(id); unsaved.delete(id) }
     const next = here === before ? out : joinSame(out, { ...here, h: out.h })
     hold(next)
@@ -148,7 +175,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     if (here === before) unsaved.delete(out.h); else { unsaved.add(out.h); serial(() => store(out.h)) }
     if (!unsaved.size && noted) { storage?.removeItem(note); noted = false }
     tell([out.h])
-    if (out.h !== id || !same(out, before)) { onStamp(out.h, 'normal'); onChange() }
+    if (fresh || out.h !== id || !same(out, before)) { onStamp(out.h, 'normal'); onChange() }
   }
 
   /** Others' documents, each only over an older one. */
@@ -170,7 +197,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     hold(next)
     unsaved.add(next.h)
     serial(() => store(next.h))
-    if (!stamped) onStamp(next.h, D.changeKind(was ?? null, next) ?? 'normal')
+    if (!stamped && goes(next.h)) onStamp(next.h, D.changeKind(was ?? null, next) ?? 'normal')
     onChange()
     return next
   }
@@ -205,6 +232,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
           })
           takeMine(all.find(([k]) => k === MINE)?.[1])
           for (const [k, v] of all) if (v?.h === k) take(v)
+          goOn()
         } catch (err) { failed(err) }
       }
       ready = true
@@ -215,10 +243,11 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
         let foreign = false // a later version left it: it waits for that version
         try { list = JSON.parse(raw) } catch { /* damaged: it goes */ }
         for (const got of Array.isArray(list) ? list : []) {
-          const d = cleanMarks(got)
+          const d = cleanMarks(got, now())
           if (!d) { if (isLater(got)) foreign = true; continue }
           let id = mine.get(fileOf(d)) ?? d.h
           if (later.has(id)) id = later.has(d.h) ? marksId() : d.h
+          if (!docs.has(id)) begun.add(id)
           claim(fileOf(d), id)
           const was = docs.get(id)
           const next = was ? joinSame(was, { ...d, h: id }) : { ...d, h: id }
@@ -240,7 +269,9 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
         try {
           const all = await backend.tx([MARKS], 'readonly', t => Promise.all([MINE, ...ids.filter(D.isMarksId)].map(k => t.get(MARKS, k))))
           takeMine(all[0])
-          if (all.slice(1).filter(Boolean).filter(take).length) onChange()
+          const news = all.slice(1).filter(Boolean).filter(take).length
+          goOn()
+          if (news) onChange()
         } catch { /* read at the next start */ }
       })
     },
@@ -267,6 +298,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
       const doc = was ?? newMarks({ b: file.b, i: file.i })
       const next = change(doc, this.read(file))
       if (!next || (was && same(next, was))) return was ?? null
+      if (!was) begun.add(next.h)
       claim(keyOf(file), next.h)
       return settle(next, was)
     },
@@ -280,8 +312,8 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     settled: async () => { let w; do { w = work; await w } while (w !== work) },
 
     /* ---- for sync.js ---- */
-    syncDocs: () => ready ? [...docs.values(), ...later.values()].filter(d => d.u > 0) : [],
-    wireDoc: id => docs.get(id) ?? later.get(id) ?? null,
+    syncDocs: () => ready ? [...docs.values(), ...later.values()].filter(d => d.u > 0 && goes(d.h)) : [],
+    wireDoc: id => goes(id) ? docs.get(id) ?? later.get(id) ?? null : null,
     applyRemote (list, sent = null) {
       const applied = []; const refused = []
       if (!ready) return { applied, refused }
@@ -294,10 +326,10 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
         if (isMine(got.h) && docs.has(got.h)) {
           // the same again, perhaps with a stamp the bridge held to its clock
           if (same(got, had)) { if (answer || got.u > had.u) settle({ ...had, u: got.u }, had, { stamped: true }); continue }
-          const d = cleanMarks(got)
+          const d = cleanMarks(got, now())
           const next = d && joinSame(had, d)
           // It was sent a newer one and keeps its own: its clock is behind a stamp of that document, and it takes nothing more under this id
-          if (d && sent?.get(got.h) > got.u && got.u > now() + AHEAD) { hold(d); others.push(d); applied.push(d.h); about.add(fileOf(d)); moveOn(next); continue }
+          if (d && sent?.get(got.h) > got.u && got.u > now() + AHEAD) { hold(d); others.push(got); applied.push(d.h); about.add(fileOf(d)); moveOn(next); continue }
           if (!next || same(next, had)) { // what is here has all of it, and more: it goes out again
             refused.push(got.h)
             if (!(had.u > got.u)) settle({ ...had, u: D.stamp(got.u, now()) }, had, { stamped: true })
@@ -308,12 +340,12 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
           applied.push(got.h); about.add(fileOf(next))
           continue
         }
-        const d = cleanMarks(got) ?? (isLater(got) ? got : null)
+        const d = cleanMarks(got, now()) ?? (isLater(got) ? got : null)
         if (!d) { if (had) refused.push(got.h); continue }
         if (!answer && had && !takes(d, had)) { if (had && !same(had, d)) refused.push(got.h); continue }
         if (had && D.canon(had) === D.canon(d)) continue
         if (d.k === 1) { hold(d); about.add(fileOf(d)) } else holdLater(d)
-        others.push(d); applied.push(d.h)
+        others.push(got); applied.push(d.h) // stored as it came: see the horizon in bookmarks.js
       }
       storeOthers(others)
       follow(about)

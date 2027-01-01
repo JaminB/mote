@@ -294,17 +294,17 @@ export function mountReader (layer, env) {
     if (!offer || moved) return
     sayLine('copy', R.fromCopy(offer),
       button('use them', () => {
-        env.marks.change(id, (d, seen) => useCopy(naming(d), offer.from, now(), seen))
+        env.marks.change(id, (d, seen) => useCopy(naming(d, seen), offer.from, now(), seen))
         shutCard()
         const p = env.marks.read(id)?.place
         if (p) jump(itemOf(known.s, readPlace(p, p[3], known).c), { quiet: true })
       }, { go: true }),
-      button('start fresh', () => { env.marks.change(id, (d, seen) => setFresh(naming(d), known.f, now(), seen)); shutCard() }, { link: true }))
+      button('start fresh', () => { env.marks.change(id, (d, seen) => setFresh(naming(d, seen), known.f, now(), seen)); shutCard() }, { link: true }))
   }
 
   /* ------------------------------------------------------------- counting */
 
-  const naming = d => setBook(d, { f: known?.f ?? '', n: known?.n ?? 0, ti: book.details.title || file.title, au: book.details.authors.join(', ') })
+  const naming = (d, seen) => setBook(d, { f: known?.f ?? '', n: known?.n ?? 0, ti: book.details.title || file.title, au: book.details.authors.join(', ') }, now(), seen)
   async function count (each = () => {}) {
     const got = await countBook(book, {
       contents: list.contents,
@@ -458,8 +458,8 @@ export function mountReader (layer, env) {
   /* ------------------------------------------------------------- turning */
 
   const keeper = createKeeper({
-    write: c => { env.marks.change(id, (d, seen) => setPlace(naming(d), c, known?.n ?? 0, now(), seen)); env.onPlace() },
-    back: c => env.marks.change(id, (d, seen) => addBack(naming(d), c, now(), seen)),
+    write: c => { env.marks.change(id, (d, seen) => setPlace(naming(d, seen), c, known?.n ?? 0, now(), seen)); env.onPlace() },
+    back: c => env.marks.change(id, (d, seen) => addBack(naming(d, seen), c, now(), seen)),
     timers,
     now
   })
@@ -506,7 +506,7 @@ export function mountReader (layer, env) {
   }
   function finish (yes) {
     const was = !!env.marks.read(id)?.w?.[0]
-    if (was !== yes) env.marks.change(id, (d, seen) => setFinished(naming(d), yes, now(), seen))
+    if (was !== yes) env.marks.change(id, (d, seen) => setFinished(naming(d, seen), yes, now(), seen))
     env.onPlace()
   }
   function showEnd () {

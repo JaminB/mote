@@ -27,7 +27,7 @@ A wide window shows two pages side by side. Mote chooses the size of the letters
 
 Mote keeps the place while you read, and the book opens there again. The place is a word, not a page number, so it stays right when the window or the size of the letters is another one.
 
-- **With the bridge**, your place is part of the library the bridge keeps, so other browsers on the same bridge open the book where you were. Each browser has its own place: one that has none yet opens where the other was, and says so with **start at the beginning**.
+- **With the bridge**, your place is part of the library the bridge keeps, so other browsers on the same bridge open the book where you were. Each browser has its own place: one that has none yet opens where the other was, and says so with **start at the beginning**. A browser that cannot store anything, as some private windows, keeps your place only until the page closes and does not send it to the bridge.
 - **Another copy**: when a book in another torrent has the same words, Mote offers the place you had there. **use them** takes it, **start fresh** does not ask again.
 - **Finished**: a book is finished when you turn to its last page. Turn once more for **not finished**, or for **mark finished** later on.
 - The place goes into a [library file](files.md#back-up-your-library) with **progress and watched**.

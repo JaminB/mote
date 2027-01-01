@@ -7,7 +7,7 @@ const ms = s => s * 1000
 const B = 'b'.repeat(40); const F = 'f'.repeat(32); const G = '0'.repeat(32)
 const REC = 'a'.repeat(40) + ':0'
 const id = n => '_bm' + n.padEnd(12, 'a')
-const doc = (h, at, o = {}) => ({ h: id(h), u: ms(at), k: 1, b: B, i: 2, f: F, ti: 'The Paper Lighthouse', au: 'Mara Quill', ...o })
+const doc = (h, at, o = {}) => ({ h: id(h), u: ms(at), k: 1, b: B, i: 2, f: F, ti: 'The Paper Lighthouse', au: 'Mara Quill', e: at, ...o })
 const mark = (name, at, c = 10, note) => [name.padEnd(8, '0'), 2, c, c + 5, at, 'the lamp', ...(note ? [note] : [])]
 const ids = t => t.m.map(r => r[0].replace(/0+$/, ''))
 const clean = d => cleanMarks(d, ms(T))
@@ -54,10 +54,10 @@ describe('a stranger\'s document', () => {
     const got = clean(doc('a', T, {
       f: 'no', ti: 'a\nb\u202e' + 'x'.repeat(500), au: 7, c: -1, pos: [5, 'x', T], w: [3, T], s: ['x', T],
       j: 'x', m: [null, ['short', 2, 1, 2, T, 'q'], ['aaaaaaaa', 3, 1, 2, T, 'q'], ['aaaaaaaa', 2, 5, 2, T, 'q'], ['bbbbbbbb', 2, 1, 2, T, 7, 9], ['cccccccc', 2, -1, 2, T, 'q'], ['dddddddd', 2, 1, 2, T, 'q\0\u202e', 'n\u0007\r\no' + 'x'.repeat(9000)]],
-      g: [['x', T], ['eeeeeeee', 'T'], ['hhhhhhhh', L.latest]], a: { nowhere: [], [REC]: [['ffffffff', 1, 0, -5, T], ['gggggggg', 1, 0, Infinity, T]] }, p: { [REC]: [7, T], x: [1, T] }
+      g: [['x', T], ['eeeeeeee', 'T'], ['hhhhhhhh', -T]], a: { nowhere: [], [REC]: [['ffffffff', 1, 0, -5, T], ['gggggggg', 1, 0, Infinity, T]] }, p: { [REC]: [7, T], x: [1, T] }
     }))
     expect([got.f, got.ti.length, got.ti.slice(0, 4), got.au]).toEqual(['', 120, 'a bx', ''])
-    expect(Object.keys(got).sort()).toEqual(['au', 'b', 'f', 'h', 'i', 'k', 'm', 'ti', 'u'])
+    expect(Object.keys(got).sort()).toEqual(['au', 'b', 'e', 'f', 'h', 'i', 'k', 'm', 'ti', 'u'])
     expect(got.m.map(r => [r[0], r[5], r[6]?.slice(0, 4), r[6]?.length])).toEqual([['aaaaaaaa', 'q', undefined, undefined], ['bbbbbbbb', '', undefined, undefined], ['dddddddd', 'q', 'n\nox', 4000]])
   })
   it('the caps of its lists: the newest stay', () => {
@@ -92,7 +92,7 @@ describe('the documents of several browsers', () => {
       expect(ids(t)).toEqual(['phone', 'both'])
       expect(t.m[1][6]).toBe('from the desktop')
       expect(t.a[REC].map(r => r[0])).toEqual(['shownone', 'showntwo'])
-      expect([t.ti, inProgress(t)]).toEqual(['Old', true])
+      expect([t.ti, inProgress(t)]).toEqual(['The Paper Lighthouse', true])
     }
   })
   it('at the same moment the document with the greater id holds', () => {
@@ -108,7 +108,7 @@ describe('the documents of several browsers', () => {
     const turned = clean(setPlace({ ...clean(phone), u: ms(T) }, 950, 5000, ms(T)))
     const after = readTogether([turned, cleared])
     expect([after.place[0], after.m]).toEqual([950, []])
-    expect(afterOthers(turned, [turned, cleared], { now: ms(T) })).toEqual({ ...turned, j: undefined, m: undefined, g: turned.g, w: undefined, a: undefined, p: undefined })
+    expect(afterOthers(turned, [turned, cleared], { now: ms(T) })).toEqual({ ...turned, f: '', ti: '', au: '', e: undefined, j: undefined, m: undefined, g: turned.g, w: undefined, a: undefined, p: undefined })
   })
   it('a finished book is not in progress, and one without a place neither', () => {
     expect([inProgress(readTogether([clean(doc('a', T, { pos: [1, 2, T], w: [1, T] }))])), inProgress(readTogether([clean(doc('a', T))]))]).toEqual([false, false])
@@ -139,7 +139,7 @@ describe('one document, in several states', () => {
     for (const o of orders([base, one, { ...cleared, u: ms(T - 20) }])) expect(o.reduce(joinSame)).toEqual({ ...cleared, u: ms(T - 20) })
   })
   it('keeps the small keys of a later version', () => {
-    expect(joinSame({ ...base, zz: 1 }, two).zz).toBe(1)
+    expect(joinSame({ ...base, zz: 1, e: T }, two).zz).toBe(1)
   })
 })
 
@@ -175,9 +175,9 @@ describe('changes', () => {
     const d = setPlace(me, 40, 0, ms(T))
     expect(d.pos).toEqual([40, 0, T])
     expect(setPlace(d, 41, 0, ms(T)).pos[2]).toBe(T + 1) // newer, also within the same second
-    const known = setBook({ ...d, f: '', ti: '' }, { f: G, n: 900, ti: 'Known\n', au: '' })
+    const known = setBook({ ...d, f: '', ti: '' }, { f: G, n: 900, ti: 'Known\n', au: '' }, ms(T))
     expect([known.pos, known.f, known.ti, known.au]).toEqual([[40, 900, T], G, 'Known', 'Mara Quill'])
-    expect(setBook(setPlace(me, 40, 800, ms(T)), { f: G, n: 900 }).pos[1]).toBe(800)
+    expect(setBook(setPlace(me, 40, 800, ms(T)), { f: G, n: 900 }, ms(T)).pos[1]).toBe(800)
     expect([setFinished(me, true, ms(T)).w, setFinished(setFinished(me, true, ms(T)), false, ms(T)).w]).toEqual([[1, T], [0, T + 1]])
     expect(setFresh(me, G, ms(T)).s).toEqual([G, T])
     expect([1, 2, 3, 4, 2].reduce((x, c, i) => addBack(x, c, ms(T + i)), me).j.map(r => r[0])).toEqual([2, 4, 3])
@@ -365,5 +365,89 @@ describe('a place from a backup', () => {
     expect(readTogether([got, phone], me.h).place[0]).toBe(300)
     const cleared = takeFile({ ...me, c: T - 50 }, { b: B, i: 2, f: F, ti: '', au: '', pos: [40, 900, T - 9000] }, null, ms(T))
     expect(cleared.pos).toEqual([40, 900, T - 49])
+  })
+})
+
+describe('the horizon: times nobody can have written', () => {
+  const END = T + L.horizon
+  const mine = () => newMarks({ h: id('me'), b: B, i: 2 })
+  const FAR = [END - 1, END, END + 1, 9999999950, 9999999999, 1e10, Number.MAX_SAFE_INTEGER]
+  const at = (d, s) => cleanMarks(structuredClone(d), ms(s))
+  /** Fifty changes, five seconds apart, each stored and read again; the last one has to hold. */
+  const fifty = (change, holds, far) => {
+    let d = mine()
+    for (let i = 1; i <= 50; i++) {
+      const now = T + i * 5; const others = far.map(x => at(x, now))
+      d = at({ ...change(d, i, ms(now), readTogether([d, ...others], d.h)), u: ms(now) }, now + 1)
+      holds(readTogether([d, ...far.map(x => at(x, now + 1))], d.h), i, d)
+    }
+  }
+  it('a place', () => {
+    for (const t of FAR) fifty((d, i, now, seen) => setPlace(d, i, 100, now, seen), (r, i) => expect([t, r.place?.[0], r.own?.[0]]).toEqual([t, i, i]), [doc('z', T, { pos: [99, 100, t] })])
+  })
+  it('a clearing', () => {
+    for (const t of FAR) fifty((d, i, now, seen) => setPlace(d, i, 100, now, seen), (r, i) => expect([t, r.place?.[0]]).toEqual([t, i]), [doc('z', T, { c: t })])
+    const cleared = clearAll(at(doc('me', T, { pos: [1, 2, END + 9], m: [mark('a', END + 9)] }), T), ms(T))
+    expect(cleared.c).toBe(T)
+  })
+  it('finished, and the answer about another copy', () => {
+    for (const t of FAR) fifty((d, i, now, seen) => setFresh(setFinished(d, i % 2, now, seen), G, now, seen), (r, i) => expect([t, r.w[0], r.s[0]]).toEqual([t, i % 2, G]), [doc('z', T, { w: [0, t], s: [F, t] }), doc('y', T, { w: [1, t] })])
+  })
+  it('what was taken away, and a mark', () => {
+    for (const t of FAR) {
+      for (const o of [{ g: [['a0000000', t]] }, { m: [mark('a', t, 10, 'theirs')] }]) fifty((d, i, now, seen) => putMark(d, { id: 'a0000000', kind: 2, c0: 1, note: 'n' + i }, now, seen).doc ?? d, (r, i) => expect([t, r.m[0]?.[6]]).toEqual([t, 'n' + i]), [doc('z', T, o)])
+      const theirs = at(doc('z', T, { m: [mark('a', t)] }), T + 5)
+      const gone = takeAway(mine(), [{ id: 'a0000000', at: theirs.m[0][4] }], ms(T + 5)).doc
+      expect(ids(readTogether([at(gone, T + 6), at(doc('z', T, { m: [mark('a', t)] }), T + 6)]))).toEqual([])
+    }
+  })
+  it('a library file: the place comes, and the next page turned is the newer one', () => {
+    for (const t of FAR) {
+      const [e] = fromFile([{ b: B, i: 2, f: F, ti: '', au: '', pos: [40, 900, t], w: [0, t], j: [[3, t]] }], ms(T))
+      let d = at(takeFile(mine(), e, null, ms(T)), T)
+      expect(d.pos[0]).toBe(40)
+      for (let i = 1; i < 50; i++) { d = at(setPlace(d, i, 900, ms(T + i * 5), readTogether([d], d.h)), T + i * 5 + 1); expect(d.pos[0]).toBe(i) }
+    }
+  })
+  it('the same in this browser\'s own document, and a broken one loses nothing by being read', () => {
+    for (const t of FAR) {
+      const d = at(doc('me', T, { pos: [7, 100, t], m: [mark('a', t)], zz: 1, e: t }), T)
+      expect([d.pos[0], ids(d), d.ti, d.zz]).toEqual([7, ['a'], 'The Paper Lighthouse', 1])
+      expect(at(setPlace(d, 8, 100, ms(T + 5), readTogether([d], d.h)), T + 6).pos[0]).toBe(8)
+    }
+  })
+  it('no change is stamped past it, and a clock at 1970 or a little behind reads what others wrote', () => {
+    const far = at(doc('z', T, { pos: [1, 2, END] }), T)
+    expect(setPlace(mine(), 5, 9, ms(T), readTogether([far])).pos[2]).toBe(END)
+    const real = doc('z', T, { pos: [5, 9, T], c: T - 9 })
+    for (const s of [0, 100, T - 60]) expect(at(real, s)).toEqual(real)
+    const d = setPlace(mine(), 6, 9, 0, readTogether([at(real, 0)]))
+    expect(readTogether([at(d, T), at(real, T)]).place[0]).toBe(6)
+  })
+})
+
+describe('what has no time of its own', () => {
+  const one = clean(doc('me', T - 50, { zz: 1, yy: 'x' })); const two = clean(doc('me', T - 9, { e: T - 50, zz: 2, ti: 'Another' })); const three = clean(doc('me', T - 20, { zz: 3, f: G }))
+  it('is the same in every order, and goes with a clearing', () => {
+    for (const set of [[one, two], [one, two, three]]) expect(new Set(orders(set).map(o => canon(o.reduce(joinSame)))).size).toBe(1)
+    expect(joinSame(one, three)).toMatchObject({ zz: 3, f: G })
+    const cleared = { ...clearAll(one, ms(T)), u: ms(T) }
+    expect('zz' in cleared).toBe(false)
+    for (const o of orders([one, two, cleared])) expect(o.reduce(joinSame)).toEqual(cleared)
+    expect(afterOthers(one, [one, { ...cleared, h: id('other') }], { now: ms(T) })).toEqual({ ...newMarks({ h: one.h, b: B, i: 2 }), u: one.u })
+    const named = setBook(cleared, { f: G, n: 9, ti: 'Again', au: '' }, ms(T))
+    for (const o of orders([one, two, { ...named, zz: 4 }])) expect(o.reduce(joinSame)).toMatchObject({ zz: 4, ti: 'Again', f: G })
+  })
+})
+
+describe('room for what a later version writes', () => {
+  it('its long tails go before marks do', () => {
+    const m = Array.from({ length: 300 }, (_, i) => [String(i).padStart(8, '0'), 2, i, i + 1, T - i, '灯'.repeat(150)])
+    const g = Array.from({ length: 1000 }, (_, i) => ['g' + String(i).padStart(7, '0'), T, 'x'.repeat(190)])
+    const all = joinSame(clean(doc('me', T, { m })), clean(doc('me', T, { g })))
+    expect([all.m.length, all.g.length, bytesOf(all) <= L.bytes]).toEqual([300, 1000, true])
+    expect(clean(all)).toEqual(all)
+    const tails = joinSame(clean(doc('me', T, { m: m.slice(0, 150).map(r => [...r.slice(0, 5), '灯'.repeat(280), '', '灯'.repeat(190)]) })), clean(doc('me', T, { m: m.slice(150).map(r => [...r.slice(0, 5), 'q', '', '灯'.repeat(190)]) })))
+    expect([tails.m.length, tails.m[0].length, clean(tails)]).toEqual([300, 6, tails])
   })
 })

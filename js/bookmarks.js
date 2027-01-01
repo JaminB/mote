@@ -10,6 +10,8 @@
 //   b i  the file: the torrent's id (40 hex) and the file's index in it
 //   f    the fingerprint of the book's text (bookplace.js), '' until it was counted
 //   ti au  title and author, 120 characters each
+//   e    when f, ti, au or a key of a later version was last set. Of two states the one with the newer `e` gives all of these, and a
+//        clearing takes them; where there was a clearing and no `e`, they are from before it
 //   c    cleared at: everything about this file up to that moment is gone, on every device. It never expires
 //   pos  [c, n, at]   this browser's place: characters before it, characters in the book (0: not counted yet), when
 //   w    [1 or 0, at] finished, or said not to be
@@ -23,7 +25,8 @@
 // Every `at` is unix seconds. A key that says nothing is left out. This form is stored and synced: it can only be added to.
 //
 // WHAT A LATER VERSION MAY ADD UNDER k 1, because this one keeps it, joins it and sends it on, without showing it:
-//   - keys at the top, MARK_LIMITS.more characters of JSON together. Never docs.js LOCAL, and never `x`
+//   - keys at the top, MARK_LIMITS.more characters of JSON together. Never docs.js LOCAL, and never `x`. Whoever sets
+//     one sets `e` as well
 //   - values at the end of any row (a mark's colour is its eighth; a mark without a note has '' there then), MARK_LIMITS.extra
 //     characters of JSON a row
 //   - kinds of marks from 3 to 99, whose row begins as the others' do: readTogether gives them apart, as `strange`
@@ -34,11 +37,18 @@
 // than all that this browser has seen of that thing, in any browser's document (`seen`: readTogether), or as now, whichever is later.
 // They are stored and read exactly as they were written: not held to this clock, which may be behind for one start, nor to `u`,
 // which the bridge lowers to its own clock.
-//   What holds: a clock that is wrong, now or once, here, there or on the bridge, changes nothing that is stored; and a change made
+//   What holds: a clock that is wrong, now or once, here, there or on the bridge, loses nothing that is stored; and a change made
 //   after seeing another is the newer one on every device, also when that other carries a time far ahead.
 //   What does not: a time far ahead wins over changes made WITHOUT having seen it, until the next change of the same thing; and a
 //   clearing with such a time takes what other browsers made before they saw it. A time may be ahead of the clock: shown, that is "just now".
-//   A time of MARK_LIMITS.latest or later is no time, and its row is left out.
+//   THE HORIZON: a time more than 20 years past now, and past MARK_LIMITS.since, is nobody's. What carries it is kept and read as
+//   the oldest there is (a clearing: as none), so that anything said later wins. The horizon moves on with the clock and no change
+//   is stamped past it, so nobody can write a time that later changes run into: within the second in which a stranger's time is
+//   the horizon itself a change may lose to it, and the next one does not. Two devices can differ only about such times, by as much
+//   as their clocks do; another browser's document is stored as it came, so a clock that is behind takes nothing out of it.
+//
+// A LATER FORM (another `k`) belongs in a document of its own beside the one of this form, both noted in `_mine` (markstore.js):
+// then going back and forth between two versions goes on in the same two.
 //
 // A document from elsewhere is a stranger's: cleanMarks() holds each field to its type, range and cap, every time it is read.
 import { isMarksId, isItemId, LOCAL, canon } from './docs.js'
@@ -65,7 +75,8 @@ export const MARK_LIMITS = {
   shown: 200, // places of one recording
   more: 4096, // all keys together that this page does not know
   keep: 180 * 86400, // seconds an entry of `g` is kept at least
-  latest: 1e10, // seconds (the year 2286)
+  since: 1798761600, // seconds: 2027, for a computer that starts with its clock at 1970
+  horizon: 20 * 31557600, // seconds
   extra: 200, // what a later version added to one row
   bytes: 240 * 1024 // the whole document as the bridge counts it, in UTF-8 and with `g`: below `refuse`, for whatever a change makes
 }
@@ -73,14 +84,15 @@ const L = MARK_LIMITS
 const ID = /^[0-9A-Za-z]{8}$/
 const FILE = /^[0-9a-f]{40}:\d{1,6}$/
 const PRINT = /^[0-9a-f]{32}$/
-const KEYS = new Set(['h', 'u', 'k', 'b', 'i', 'f', 'ti', 'au', 'c', 'pos', 'w', 'j', 'm', 'g', 'a', 'p', 's', 'x', '__proto__', ...LOCAL])
+const KEYS = new Set(['h', 'u', 'k', 'b', 'i', 'f', 'ti', 'au', 'e', 'c', 'pos', 'w', 'j', 'm', 'g', 'a', 'p', 's', 'x', '__proto__', ...LOCAL])
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const list = v => Array.isArray(v) ? v : []
 const count = v => Number.isSafeInteger(v) && v >= 0 && v <= PLACE.chars
-const time = v => Number.isSafeInteger(v) && v > 0 && v < L.latest
+const time = v => Number.isSafeInteger(v) && v > 0
 const index = v => Number.isInteger(v) && v >= 0 && v < 1e6
 const sec = now => Math.floor(now / 1000)
+const horizon = now => Math.max(sec(now), L.since) + L.horizon
 // text of several lines: no control characters but the line's end, no direction characters, no halves
 const text = (v, max) => typeof v === 'string' ? v.slice(0, max * 2).replace(/\r\n?/g, '\n').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]|(?!\n)\p{Cc}|\p{Cs}/gu, '').slice(0, max).replace(/[\ud800-\udbff]$/, '') : ''
 
@@ -138,27 +150,30 @@ const SECOND = r => r[1]
 const FIRST = r => r[0]
 const byPlace = (a, b) => a[2] - b[2] || (a[0] < b[0] ? -1 : 1)
 
-/** A document as this page reads it, or null when it is none of this form: the same answer on every device, and tomorrow. */
-export function cleanMarks (d) {
+/** A document as this page reads it, or null when it is none of this form. now: only for the horizon. */
+export function cleanMarks (d, now = Date.now()) {
   if (!isObj(d) || !isMarksId(d.h) || d.k !== 1 || d.x || !isItemId(d.b) || !index(d.i)) return null
   if (bytesOf(d) > L.refuse) return null
   const u = Number.isSafeInteger(d.u) && d.u > 0 ? d.u : 0
   const out = { h: d.h, u, k: 1, b: d.b, i: d.i, f: PRINT.test(d.f) ? d.f : '', ti: plainText(d.ti, L.name), au: plainText(d.au, L.name) }
-  if (time(d.c)) out.c = d.c
-  if (Array.isArray(d.pos) && count(d.pos[0]) && count(d.pos[1]) && time(d.pos[2])) out.pos = [d.pos[0], d.pos[1], d.pos[2], ...tail(d.pos, 3)]
-  if (Array.isArray(d.w) && (d.w[0] === 1 || d.w[0] === 0) && time(d.w[1])) out.w = [d.w[0], d.w[1], ...tail(d.w, 2)]
-  out.j = list(d.j).filter(r => Array.isArray(r) && count(r[0]) && time(r[1])).map(r => [r[0], r[1], ...tail(r, 2)])
+  const end = horizon(now)
+  if (time(d.c) && d.c <= end) out.c = d.c
+  const at = v => v <= end ? v : (out.c ?? 0) + 1
+  if (time(d.e)) out.e = at(d.e)
+  if (Array.isArray(d.pos) && count(d.pos[0]) && count(d.pos[1]) && time(d.pos[2])) out.pos = [d.pos[0], d.pos[1], at(d.pos[2]), ...tail(d.pos, 3)]
+  if (Array.isArray(d.w) && (d.w[0] === 1 || d.w[0] === 0) && time(d.w[1])) out.w = [d.w[0], at(d.w[1]), ...tail(d.w, 2)]
+  out.j = list(d.j).filter(r => Array.isArray(r) && count(r[0]) && time(r[1])).map(r => [r[0], at(r[1]), ...tail(r, 2)])
   out.m = list(d.m).filter(r => Array.isArray(r) && ID.test(r[0]) && Number.isInteger(r[1]) && r[1] > 0 && r[1] < 100 && count(r[2]) && count(r[3]) && r[2] <= r[3] && time(r[4]))
-    .map(r => { const note = text(r[6], L.note); const more = tail(r, 7); return [r[0], r[1], r[2], r[3], r[4], text(r[5], L.quote + 1), ...(note || more.length ? [note] : []), ...more] })
-  out.g = list(d.g).filter(r => Array.isArray(r) && ID.test(r[0]) && time(r[1])).map(r => [r[0], r[1], ...tail(r, 2)])
+    .map(r => { const note = text(r[6], L.note); const more = tail(r, 7); return [r[0], r[1], r[2], r[3], at(r[4]), text(r[5], L.quote + 1), ...(note || more.length ? [note] : []), ...more] })
+  out.g = list(d.g).filter(r => Array.isArray(r) && ID.test(r[0]) && time(r[1])).map(r => [r[0], at(r[1]), ...tail(r, 2)])
   out.a = {}
   for (const [k, rows] of Object.entries(isObj(d.a) ? d.a : {})) {
     if (!FILE.test(k)) continue
-    out.a[k] = list(rows).filter(r => Array.isArray(r) && ID.test(r[0]) && count(r[1]) && index(r[2]) && Number.isFinite(r[3]) && r[3] >= 0 && r[3] < 1e7 && time(r[4])).map(r => [r[0], r[1], r[2], r[3], r[4], ...tail(r, 5)])
+    out.a[k] = list(rows).filter(r => Array.isArray(r) && ID.test(r[0]) && count(r[1]) && index(r[2]) && Number.isFinite(r[3]) && r[3] >= 0 && r[3] < 1e7 && time(r[4])).map(r => [r[0], r[1], r[2], r[3], at(r[4]), ...tail(r, 5)])
   }
   out.p = {}
-  for (const [k, r] of Object.entries(isObj(d.p) ? d.p : {})) if (FILE.test(k) && Array.isArray(r) && [0, 1, 2].includes(r[0]) && time(r[1])) out.p[k] = [r[0], r[1], ...tail(r, 2)]
-  if (Array.isArray(d.s) && PRINT.test(d.s[0]) && time(d.s[1])) out.s = [d.s[0], d.s[1], ...tail(d.s, 2)]
+  for (const [k, r] of Object.entries(isObj(d.p) ? d.p : {})) if (FILE.test(k) && Array.isArray(r) && [0, 1, 2].includes(r[0]) && time(r[1])) out.p[k] = [r[0], at(r[1]), ...tail(r, 2)]
+  if (Array.isArray(d.s) && PRINT.test(d.s[0]) && time(d.s[1])) out.s = [d.s[0], at(d.s[1]), ...tail(d.s, 2)]
   return tidy({ ...moreOf(d), ...out })
 }
 
@@ -171,13 +186,18 @@ function dropShown (a) {
   return true
 }
 
+/** What has no time of its own: what names the book, and the keys of a later version. All of it is as old as `e`. */
+const namesOf = d => Object.fromEntries(Object.entries(d).filter(([k, v]) => v !== undefined && (!KEYS.has(k) || k === 'e' || k === 'f' || k === 'ti' || k === 'au')))
+const without = (d, keys) => Object.fromEntries(Object.entries(d).filter(([k]) => !(k in keys)))
+const NAMELESS = { f: '', ti: '', au: '' }
+
 /** One of each id, the order every browser gives, the caps; and nothing that says nothing. */
 function tidy (d) {
   const c = d.c ?? 0
   const away = newest(d.g ?? [], FIRST, SECOND)
   const gone = new Map(away)
   const stays = (id, at) => at > c && !(gone.get(id) >= at)
-  const out = { ...d }
+  const out = c && (d.e ?? 0) <= c ? { ...without(d, namesOf(d)), ...NAMELESS } : { ...d }
   if (d.pos && d.pos[2] <= c) delete out.pos
   if (d.w && d.w[1] <= c) delete out.w
   if (d.s && d.s[1] <= c) delete out.s
@@ -191,8 +211,10 @@ function tidy (d) {
   }
   out.p = Object.fromEntries(Object.keys(d.p ?? {}).filter(k => d.p[k][1] > c).sort().slice(0, L.recordings).map(k => [k, d.p[k]]))
   while (sizeOf(out) > L.doc && dropShown(out.a));
-  // Joining two nearly full states can make more than the bridge takes. Then the oldest marks go: a document that nobody takes, or
-  // reads again, would lose all of them
+  // Joining two nearly full states can make more than the bridge takes, and a document that nobody takes, or reads again, would lose
+  // everything. So what a later version wrote behind the rows goes, of `g` first, and then the oldest marks
+  if (bytesOf(out) > L.bytes) out.g = out.g.map(r => r.slice(0, 2))
+  if (bytesOf(out) > L.bytes) out.m = out.m.map(r => r.slice(0, r[6] ? 7 : 6))
   for (let over = bytesOf(out) - L.bytes; over > 0 && out.m.length; over = bytesOf(out) - L.bytes) {
     const old = upTo([...out.m], MARK_AT, Infinity)
     while (over > 0 && old.length) over -= bytesOf(old.pop()) + 1
@@ -213,12 +235,10 @@ export const newMarks = ({ h = marksId(), b, i }) => ({ h, u: 0, k: 1, b, i, f: 
  * that closed, or an older copy the bridge hands back. The order does not matter, nor does doing it twice.
  */
 export function joinSame (a, b) {
-  const [old, fresh] = a.u < b.u || (a.u === b.u && canon(a) < canon(b)) ? [a, b] : [b, a]
   const c = Math.max(a.c ?? 0, b.c ?? 0)
   const newer = (k, at) => a[k] && b[k] ? later(a[k], b[k], at) : a[k] ?? b[k]
-  // what names the book goes with a clearing, so a copy from before it does not bring it back
-  const named = k => fresh[k] || ((old.c ?? 0) === c ? old[k] : '')
-  const out = { ...old, ...fresh, f: named('f'), ti: named('ti'), au: named('au'), u: fresh.u }
+  const [na, nb] = [namesOf(a), namesOf(b)]
+  const out = { ...NAMELESS, ...later(na, nb, n => n.e ?? 0), h: a.h, u: Math.max(a.u, b.u), k: 1, b: a.b, i: a.i }
   for (const [k, v] of [['pos', newer('pos', r => r[2])], ['w', newer('w', SECOND)], ['s', newer('s', SECOND)], ['c', c || undefined]]) if (v) out[k] = v; else delete out[k]
   for (const k of ['j', 'm', 'g']) out[k] = [...(a[k] ?? []), ...(b[k] ?? [])]
   out.a = {}; out.p = {}
@@ -252,7 +272,7 @@ export function readTogether (docs, mine = null) {
   for (const d of sorted) for (const [k, r] of Object.entries(d.p ?? {})) if (r[1] > c && !(p[k]?.[1] > r[1])) p[k] = r
   const own = sorted.filter(d => d.h === mine)
   const all = rows(d => d.m ?? [], MARK_AT).sort(byPlace)
-  const named = sorted.filter(d => (d.c ?? 0) === c).sort((x, y) => x.u - y.u)
+  const named = sorted.filter(d => !c || (d.e ?? 0) > c).sort((x, y) => (x.e ?? 0) - (y.e ?? 0))
   const name = k => named.findLast(d => d[k])?.[k] ?? ''
   return {
     c,
@@ -286,7 +306,7 @@ export function afterOthers (own, docs, { now, synced = 0 }) {
   const c = Math.max(0, ...others.map(d => d.c ?? 0))
   const taken = new Map(newest(others.flatMap(d => d.g ?? []), FIRST, SECOND))
   const goes = (id, at) => at <= c || taken.get(id) >= at
-  const out = { ...own }
+  const out = c && (own.e ?? 0) <= c ? { ...without(own, namesOf(own)), ...NAMELESS } : { ...own }
   for (const [k, at] of [['pos', 2], ['w', 1], ['s', 1]]) if (own[k] && own[k][at] <= c) delete out[k]
   if (own.j) out.j = own.j.filter(r => r[1] > c)
   if (own.m) out.m = own.m.filter(r => !goes(r[0], r[4]))
@@ -305,15 +325,16 @@ export function afterOthers (own, docs, { now, synced = 0 }) {
 export const sizeOf = d => JSON.stringify({ ...d, g: undefined }).length
 // Later than what it changes, also within the same second and when a clock was ahead. `seen` in the changes below: readTogether()
 // of the file, so that what other browsers said is meant too
-const after = (now, ...were) => Math.max(sec(now), ...were.map(t => (t ?? 0) + 1))
+const after = (now, ...were) => Math.min(horizon(now), Math.max(sec(now), ...were.map(t => (t ?? 0) + 1)))
 
 export const setPlace = (d, c, n, now, seen = null) => ({ ...d, pos: [c, n, after(now, d.c, d.pos?.[2], seen?.c, seen?.place?.[2])] })
 export const setFinished = (d, yes, now, seen = null) => ({ ...d, w: [yes ? 1 : 0, after(now, d.c, d.w?.[1], seen?.c, seen?.w?.[1])] })
 export const setFresh = (d, f, now, seen = null) => ({ ...d, s: [f, after(now, d.c, d.s?.[1], seen?.c, seen?.s?.[1])] })
 export const addBack = (d, c, now, seen = null) => tidy({ ...d, j: [...(d.j ?? []), [c, after(now, d.c, seen?.c, ...(d.j ?? []).map(SECOND))]] })
 /** What the book is, once it is known. A place written before the count was done gets its total. */
-export function setBook (d, { f, n, ti, au }) {
-  const out = { ...d, f: f || d.f, ti: plainText(ti, L.name) || d.ti, au: plainText(au, L.name) || d.au }
+export function setBook (d, { f, n, ti, au }, now, seen = null) {
+  const names = { f: f || d.f, ti: plainText(ti, L.name) || d.ti, au: plainText(au, L.name) || d.au }
+  const out = ['f', 'ti', 'au'].every(k => names[k] === d[k]) ? { ...d } : { ...d, ...names, e: after(now, d.e, d.c, seen?.c) }
   if (d.pos && !d.pos[1] && n && d.pos[0] <= n) out.pos = [d.pos[0], n, ...d.pos.slice(2)]
   return out
 }
@@ -343,7 +364,10 @@ export function takeAway (d, things, now) {
 }
 
 /** Everything about this file up to now goes, on every device: what names the book too. last: the newest time in any document of the file. */
-export const clearAll = (d, now, last = 0) => ({ h: d.h, u: d.u, k: 1, b: d.b, i: d.i, f: '', ti: '', au: '', c: after(now, d.c, last - 1) })
+export function clearAll (d, now, last = 0) {
+  const own = [d.e, d.pos?.[2], d.w?.[1], d.s?.[1], ...[d.j, d.g, ...Object.values(d.p ?? {}).map(r => [r])].flatMap(l => l?.map(SECOND) ?? []), ...[d.m, ...Object.values(d.a ?? {})].flatMap(l => l?.map(MARK_AT) ?? [])]
+  return { h: d.h, u: d.u, k: 1, b: d.b, i: d.i, ...NAMELESS, c: after(now, d.c, Math.max(0, last, ...own.map(t => t ?? 0)) - 1) }
+}
 
 /**
  * The same words in another copy: what was read together there (readTogether) comes into this document. Twice is once. It was
@@ -362,7 +386,7 @@ export function useCopy (d, from, now, seen = null) {
   const come = [...from.m, ...(from.strange ?? [])].map(r => lift(r, 4)).filter(r => !(have.get(r[0]) >= r[4]))
   const bare = tidy({ ...out, a: {}, g: undefined })
   let chars = L.doc - L.held - sizeOf(bare)
-  let bytes = L.bytes - bytesOf({ ...bare, g: d.g })
+  let bytes = L.bytes - bytesOf({ ...bare, g: d.g?.map(r => r.slice(0, 2)) })
   let room = L.marks - have.size
   out.m = [...(d.m ?? [])]
   for (const r of upTo(come, MARK_AT, Infinity)) {
@@ -402,11 +426,11 @@ export function toFile ({ b, i, ...t }) {
 }
 
 /** Entries of a library file, cleaned: one for each file, and only the keys of toFile. */
-export function fromFile (rows) {
+export function fromFile (rows, now = Date.now()) {
   const out = new Map()
   for (const r of list(rows).slice(0, 50000)) {
     if (!isObj(r)) continue
-    const d = cleanMarks({ h: '_bmaaaaaaaaaaaa', u: 0, k: 1, b: r.b, i: r.i, f: r.f, ti: r.ti, au: r.au, pos: r.pos, w: r.w, j: r.j, a: r.a, s: r.s })
+    const d = cleanMarks({ h: '_bmaaaaaaaaaaaa', u: 0, k: 1, b: r.b, i: r.i, f: r.f, ti: r.ti, au: r.au, pos: r.pos, w: r.w, j: r.j, a: r.a, s: r.s }, now)
     if (!d || !(d.pos || d.w || d.j || d.a || d.s) || out.has(fileOf(d))) continue
     for (const k of ['h', 'u', 'k']) delete d[k]
     out.set(fileOf(d), d)
@@ -420,7 +444,7 @@ export function fromFile (rows) {
  * later than that, since it was asked for).
  */
 export function takeFile (d, e, here, now) {
-  const out = { ...d, f: d.f || e.f, ti: d.ti || e.ti, au: d.au || e.au }
+  const out = setBook(d, { f: d.f || e.f, n: 0, ti: d.ti || e.ti, au: d.au || e.au }, now, here)
   out.j = [...(d.j ?? []), ...(e.j ?? [])]
   if (e.pos && !here?.place) out.pos = [e.pos[0], e.pos[1], Math.max(e.pos[2], ...[d.c, here?.c].map(c => (c ?? 0) + 1))]
   else if (e.pos && e.pos[0] !== here.place[0] && e.pos[0] !== here.own?.[0]) out.j.push([e.pos[0], after(now, d.c)])

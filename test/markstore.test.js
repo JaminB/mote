@@ -277,7 +277,7 @@ describe('with the bridge', () => {
   })
   it('beside the library: sync sends and takes both kinds, each to its own', async () => {
     const { s } = await opened()
-    place(s, 5)
+    place(s, 5); await s.settled()
     const torrent = { h: B, u: 3, t: [0] }
     const fake = { status: () => ({ readOnly: fake.ro }), syncDocs: () => [torrent], wireDoc: h => h === B ? torrent : null, applyRemote: vi.fn(docs => ({ applied: docs.map(d => d.h), arrived: 1, arrivedIds: [B] })) }
     const both = withMarks(fake, s)
@@ -439,6 +439,48 @@ describe('a document this page cannot read', () => {
     expect(mine(db)).not.toBe(h)
     place(b, 11, NOW + 99000); await b.settled()
     expect([at(db, h), at(db, mine(db)).pos[0], db.stores.get(MARKS).size]).toEqual([two, 11, 4])
+  })
+})
+
+describe('this browser\'s own documents', () => {
+  it('without the database none is sent: it would be another at every start', async () => {
+    const bridge = new Map()
+    for (let i = 0; i < 30; i++) {
+      const { s, stamps } = await opened({ backend: null, storage: new MemStorage() })
+      s.applyRemote([...bridge.values()]); place(s, i, NOW + i * 1000); await s.settled()
+      for (const d of s.syncDocs()) bridge.set(d.h, d)
+      expect([s.read(FILE).own[0], stamps]).toEqual([i, []])
+    }
+    expect(bridge.size).toBe(0)
+  })
+  it('one that could not be stored is sent once it is', async () => {
+    const db = database(); const { s, stamps } = await opened({ backend: db })
+    db.fail = new Error('full'); place(s, 5); await s.settled()
+    expect([s.syncDocs(), stamps]).toEqual([[], []])
+    db.fail = null; place(s, 6, NOW + 1000); await s.settled()
+    const [d] = s.syncDocs()
+    expect([d.pos[0], s.wireDoc(d.h), stamps]).toEqual([6, d, [[d.h, 'normal']]])
+  })
+  it('going back and forth between two versions stays in the same two, also with a tab left open', async () => {
+    for (const open of [false, true]) {
+      const db = database(); const m = db.stores.get(MARKS); let s = null
+      for (let i = 0; i < 30; i++) {
+        if (!s || !open) s = (await opened({ backend: db })).s
+        if (i) expect(s.read(FILE).own[0]).toBe(i - 1)
+        place(s, i, NOW + i * 9000); await s.settled()
+        const was = m.get(MINE) // the later version: it goes on in its own, and says so
+        m.set(id('later'), { h: id('later'), u: NOW + i * 9000 + 1, k: 2, b: B, i: 2 }); m.set(MINE, { ...was, m: { ...was.m, [KEY]: id('later') } })
+        if (open) await s.heard({ ids: [id('later')] })
+      }
+      expect([open, m.size]).toEqual([open, 3])
+      expect(s.syncDocs()).toHaveLength(2)
+    }
+  })
+  it('another browser\'s document with a time beyond the horizon is stored as it came', async () => {
+    const db = database(); const { s } = await opened({ backend: db })
+    const far = other('phone', SEC, { pos: [70, 1000, 9999999999] })
+    s.applyRemote([far]); place(s, 5); await s.settled()
+    expect([db.stores.get(MARKS).get(far.h), s.read(FILE).place[0]]).toEqual([far, 5])
   })
 })
 
