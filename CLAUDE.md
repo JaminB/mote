@@ -109,7 +109,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
    for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
    HTTP), a MAC under the pair's secret over the whole request as sent (the `tid` included), checked before any
-   lookup, with a counter that is never accepted twice, the answer sealed to its request and status. They give only whole pieces (at most 16 MiB) of a torrent in this bridge's own index that is not
+   lookup, with a counter that is never accepted twice, the answer sealed to its request and status. They give only whole pieces (at most 64 MiB) of a torrent in this bridge's own index that is not
    private and that this bridge already holds, verified in its bitfield or in a kept file, read only from the cache or
    keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Every connection of the share
    listener is closed 90 s after it was accepted, and one address holds at most 8 (`share::Conns`). Lending never loads, starts,
@@ -2163,7 +2163,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   **Lending to a pair** (0.9, `relay_host.rs`, `stream` per pair in `nearby.json`; the bridge's default is off, the page's box beside the four digits
   is ticked (the owner's decision of 0.11: typing the digits is the yes to what the box says), and the pair row has **can play from here**): unit-tested, and over HTTP in process on 127.0.0.1 (ask, allow with
   stream on, the epoch learnt from a sealed 409, `have` and every held piece opened and hash-checked, and the refusals:
-  a piece not held, past the end, private, over 16 MiB, unknown, replayed, another epoch, a bad MAC, a pair that may
+  a piece not held, past the end, private, over 64 MiB, unknown, replayed, another epoch, a bad MAC, a pair that may
   not stream, an unknown pair, wrong `Host`, an `Origin`, `HEAD`/`POST`, a link's key, another field, over the places,
   streaming turned off, the info-hash or another pair's id in the path, the last counter, a refusal not opening as an
   answer, a replay not counted as a use); the guard's dispatch (`pair_path_ok`) and the router's wiring by a table and
@@ -2177,8 +2177,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   real network or over Tailscale. A torrent not loaded in this run is lent from its stored `.bitv` and info dict; the
   `.bitv` may be up to 16 MiB of pieces behind librqbit's memory (fewer lent, never a wrong one: every piece is
   hash-checked before it is sent). A paired bridge with the switch on learns which torrents of the list this one has
-  downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. Reads of up to 16 MiB a
-  piece, 4 at once: up to about 64 MiB in memory while lending. `upload` and `upLimit` do not apply to lending.
+  downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. 4 pieces
+  at once: up to about 64 MiB in memory while lending pieces of up to 16 MiB. Larger ones (to 64 MiB, 0.11.3, `relay::large`) have a room
+  of their own beside that (`relay::Room`: 128 MiB, 64 on Android, at most two at once), so up to about 160 MiB, 112 on
+  Android. `upload` and `upLimit` do not apply to lending.
   **Playing from a pair** (0.9, reworked in 0.10: `relay_pull.rs`, `relay_peer.rs`, setting `fromMotes`, **off by
   default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings): when a request loads or starts a torrent
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
@@ -2196,13 +2198,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   under way and every send of a request already holding that bridge check after each wait); one at another address or
   re-paired is asked there from the next load, the old pair sending nothing more and its 2 places shared with the new.
   Turned off, a prepare under way attaches nothing and nothing more is sent. **Worst case added to a play**: a piece only
-  the lender was asked for and that it stalls on: `piece_bound` (6 s for pieces up to 2 MiB, up to 48 s for 16 MiB)
+  the lender was asked for and that it stalls on: `piece_bound` (6 s for pieces up to 2 MiB, up to 48 s for 16 MiB, 60 s over that)
   before it is counted as failed, unless librqbit asked another peer for it meanwhile; at most 4 times in a run (2, 4, 8 s apart), and answering its
   `have` between them does not start that count again (it did in 0.9); one busy (429, 503) is waited for (1 s, 2 s)
   within the same bound while a request still has room (12 s, at most
   a quarter of the bound), another lender not waiting asked first, and counted as a failure only when the request after
   the refusal brings less than half of the piece in time, or for the second time in a row not all of it (`late_counts`,
-  `Standing::nearly`). Unit-tested, against `relay_host`'s own routes and a scripted lender on
+  `Standing::nearly`). **Pieces over 16 MiB** (0.11.3): only from a bridge whose list says how large a piece it lends (`relayPiece`,
+  `lend_size`; else `why` is `too-big` and nobody is asked), one at a time of each. The 90 s cut of every connection stays, so they need a
+  faster way: 64 MiB in 60 s. A lender found too slow for a size (`too_slow`) is not asked for it again in this run
+  (`Peer::slow_from`) and still gives smaller ones. Under way and here they take the same room in memory as on the lending side. Never run
+  between two devices, nor beside a real swarm. Unit-tested, against `relay_host`'s own routes and a scripted lender on
   127.0.0.1, and against real librqbit sessions (`relay_proof_*`; the ones with a real seed not on Windows).
   Never run between two real bridges, on a real network or over Tailscale. A wrong piece from one lender ends the
   torrent's connection to all its lenders for a moment (they are one peer). **A bridge before 0.10**
