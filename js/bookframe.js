@@ -141,10 +141,19 @@ function hearsIn (doc, env) {
  *   { type: 'move', y, height }   the mouse moved
  * size(): { width, height } of what x and y are measured in. chosen(): is text selected? hit(x, y): the link at a point, for a plate.
  */
-export function hearPages (target, tell, { size, chosen = () => false, hit = null }) {
+export function hearPages (target, tell, { size, chosen = () => false, hit = null, timers = globalThis }) {
   const linkOf = ev => hit ? hit(ev.clientX, ev.clientY) : linkAt(ev.target)
   let down = null
   let moved = false
+  // Chrome sends no click for a tap soon after a swipe (it takes it for the end of a scroll), so a tap that is not followed
+  // by its click counts without it. The click is waited for first: one that came after the page had answered could land on
+  // what the answer put there.
+  let owed = null
+  let paid = -Infinity
+  const press = ev => {
+    const link = linkOf(ev)
+    if (link) tell({ type: 'link', ...link }); else tell({ type: 'press', x: ev.clientX, width: size().width })
+  }
   target.addEventListener('pointerdown', ev => {
     moved = false
     down = ev.isPrimary === false ? null : { x: ev.clientX, y: ev.clientY, t: ev.timeStamp, touch: ev.pointerType !== 'mouse' }
@@ -153,14 +162,21 @@ export function hearPages (target, tell, { size, chosen = () => false, hit = nul
     if (!down) return
     const dx = ev.clientX - down.x; const dy = ev.clientY - down.y
     moved = Math.hypot(dx, dy) > 10
-    if (moved && down.touch && !chosen()) tell({ type: 'swipe', dx, dy, ms: ev.timeStamp - down.t })
+    const ms = ev.timeStamp - down.t
+    if (moved && down.touch && !chosen()) tell({ type: 'swipe', dx, dy, ms })
+    if (!moved && down.touch && ms < 400) {
+      timers.clearTimeout(owed)
+      const tap = { clientX: ev.clientX, clientY: ev.clientY, target: ev.target }
+      owed = timers.setTimeout(() => { owed = null; paid = ev.timeStamp; if (!chosen()) press(tap) }, 80)
+    }
     down = null
   })
   target.addEventListener('pointercancel', () => { down = null })
   target.addEventListener('click', ev => {
+    timers.clearTimeout(owed); owed = null
+    if (ev.timeStamp - paid < 700) { paid = -Infinity; return }
     if (moved || chosen()) { moved = false; return }
-    const link = linkOf(ev)
-    if (link) tell({ type: 'link', ...link }); else tell({ type: 'press', x: ev.clientX, width: size().width })
+    press(ev)
   })
   target.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse') tell({ type: 'move', y: ev.clientY, height: size().height }) })
   target.addEventListener('wheel', ev => {

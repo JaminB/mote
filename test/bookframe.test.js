@@ -328,6 +328,18 @@ describe('what is done on a page', () => {
     chosen = true; el.dispatch('click', at(5)); el.dispatch('pointerdown', at(250)); el.dispatch('pointerup', at(0))
     expect(told).toHaveBeenCalledTimes(1)
   })
+  it('a tap whose click the browser keeps counts once, a little later', () => {
+    vi.useFakeTimers()
+    const { el, told, last, at } = pane()
+    const tap = t => { el.dispatch('pointerdown', at(9, 0, { timeStamp: t })); el.dispatch('pointerup', at(9, 0, { timeStamp: t + 50 })) }
+    tap(0); expect(told).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(80); expect([last(), told.mock.calls.length]).toEqual([{ type: 'press', x: 9, width: 300 }, 1])
+    el.dispatch('click', at(9, 0, { timeStamp: 200 })); expect(told).toHaveBeenCalledTimes(1) // it came after all
+    tap(2000); el.dispatch('click', at(9, 0, { timeStamp: 2051 })); vi.advanceTimersByTime(500); expect(told).toHaveBeenCalledTimes(2)
+    el.dispatch('pointerdown', at(9, 0, { timeStamp: 4000 })); el.dispatch('pointerup', at(9, 0, { timeStamp: 4900 })); vi.advanceTimersByTime(500) // held: the browser's own
+    expect(told).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
   it('a swipe by a finger; a second finger and a gesture the browser took are none', () => {
     const { el, told, last, at } = pane()
     el.dispatch('pointerdown', at(250)); el.dispatch('pointerup', at(100, 8, { timeStamp: 120 }))
