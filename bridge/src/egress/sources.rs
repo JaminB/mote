@@ -56,6 +56,8 @@ const NETWORK: &[&str] = &[
     // past a VPN, by the home network card: for a pair's bridge alone
     "remotes::client_on",
     "beside::send",
+    // the notes between linked Motes
+    "dhtnet::Dht",
     // Java's, from the Android app's library: a class by its name can be a socket
     "find_class",
     "load_class",
@@ -93,6 +95,12 @@ const MAY_NETWORK: &[Row] = &[
         &["Client", "remotes::client", "remotes::client_on"],
         "M",
         "to a bridge that let this one in, at home: from the home network card when the usual way leads nowhere",
+    ),
+    (
+        "dhtnet.rs",
+        &["UdpSocket"],
+        "M",
+        "notes for linked Motes in the DHT: one socket, from the gate, by a held VPN alone",
     ),
     (
         "egress/bound.rs",
@@ -1009,6 +1017,32 @@ fn nothing_but_a_linked_motes_connection_goes_beside_a_vpn() {
     for (f, c) in gate {
         assert!(!holds(&c.t, "beside"), "{f}");
     }
+}
+
+/// The notes of #422 are built and not in use: no other file names them, so a running bridge sends nothing for them. What
+/// puts them to use changes this test, and brings the switch.
+#[test]
+fn nothing_calls_the_notes_yet() {
+    let all = sources();
+    let own = ["dhtnet.rs", "dhtnote.rs", "dhtwire.rs"];
+    for w in ["dhtnet", "dhtnote", "dhtwire"] {
+        let its = all
+            .iter()
+            .filter(|(f, c)| !own.contains(&&f[..]) && holds(&c.t, w));
+        assert_eq!(its.map(|(f, _)| &f[..]).collect::<Vec<_>>(), ["lib.rs"]);
+        // there as `mod` and no more
+        let said = all["lib.rs"].t.iter().filter(|x| *x == w).count();
+        assert!(
+            said == 1 && holds(&all["lib.rs"].t, &format!("mod {w};")),
+            "{w}"
+        );
+    }
+    let asks = all.iter().filter(|(_, c)| holds(&c.t, "Purpose::Note"));
+    let asks: Vec<&str> = asks.map(|(f, _)| &f[..]).collect();
+    assert_eq!(asks, ["dhtnet.rs", "egress/way.rs"]);
+    // and that one has its socket from the gate, never by itself
+    assert!(holds(&all["dhtnet.rs"].t, "gate.udp"));
+    assert!(!holds(&all["dhtnet.rs"].t, "UdpSocket::bind"));
 }
 
 /// The gate's ages come from `egress/clock.rs`, which counts sleep. `decide` gets ages and never a time.

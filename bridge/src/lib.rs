@@ -12,6 +12,13 @@ mod api;
 mod beside;
 mod browser;
 mod cache;
+#[allow(dead_code)]
+// nothing calls it until the notes have their switch (#422); a test in egress/sources.rs holds it to that
+mod dhtnet;
+#[allow(dead_code)]
+mod dhtnote;
+#[allow(dead_code)]
+mod dhtwire;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // no listener there
 mod door;
 mod downloads;

@@ -836,6 +836,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 instep.rs linked Motes keep in step (#446): the ledger (`sync.json`), the records, the merge and its bounds; pure (tested)
                 instep_back.rs what linked Motes removed here, kept for 30 days to be put back (`sync-back.json`, tested)
                 instep_run.rs its door (`POST /pair/{pid}/sync`), its runner, the owner's routes (tested with two bridges in one process on 127.0.0.1)
+                dhtwire.rs, dhtnet.rs, dhtnote.rs the notes linked Motes will leave each other in the DHT (#422), called by nothing yet
+                (`nothing_calls_the_notes_yet`, `egress/sources.rs`): the messages of BEP 44, 42 and 43 (pure); the search and the store over one
+                socket of the gate (`Purpose::Note`: by a held VPN alone), against nodes on 127.0.0.1; keys, layout, sealing and refusals (pure) (tested)
                 steady.rs sharing and the UDP port come up by themselves: when to try again, what to log, `waiting` (tested)
                 playlink.rs play links: a code that makes one device a pair that may play; both sides' protocol (tested)
                 meet.rs the meeting point: which STUN request is answered, to whom, how often, `/bridge`'s `meet` (tested)
@@ -2740,6 +2743,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never put back for data the bridge itself moved (`Resume::Discard`: a moved cache, a kept file moved back). Data changed
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
+* Notes in the DHT (#422, `dhtwire.rs`, `dhtnet.rs`, `dhtnote.rs`): nothing calls them. Run in tests only, against nodes made there on 127.0.0.1 and a gate held to the loopback
+  adapter; never the real DHT, never through a VPN. Not known: how many nodes take a value of the full 1000 bytes, and whether a note is found after 10 minutes and after 2 hours.
+  Whoever keeps a note sees that the address that writes it and the one that reads it belong together. Nodes whose id does not fit their address (BEP 42) are asked and given notes like others.
 * Keeping in step (#446, `instep.rs`, `instep_run.rs`, `js/instep.js`, `Y` in `js/app.js`): run in tests with two bridges in one process and in headless Chrome against a stand-in
   bridge, never between two real Motes, over Tailscale, beside a VPN or on Android. Locks: `nearby`, then the ledger, then the library; the switch is read under the first at every step. On the
   disk the library comes before the ledger. A browser that was behind when it changed the same item (no `seen`, or an older one) cannot clear a mark that came from
