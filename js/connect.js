@@ -184,13 +184,9 @@ export const TEXT = {
   noCard: name => `No card? Open Mote on ${name}.`,
   roundTwo: name => `Now the other way round: then this Mote plays from ${name} too.`,
   stop: 'stop',
-  confirmTitle: (name, mine) => `does ${name} say “linked with ${mine}”?`,
-  confirmLead: 'Look at its screen. This one press makes it work both ways.',
-  confirmNo: 'no: undo',
-  confirmYes: 'yes, it does',
   undone: name => onStep(name, 'devices', 'unlink this Mote if it is listed'),
-  pressThere: name => `one press is left on ${name}`,
-  pressThereStep: name => onStep(name, '', 'press “yes, it does”'),
+  pressThereStep: (name, code) => onStep(name, '', `press “yes, it says ${code || 'so'}”`),
+  noRoom: name => `This Mote remembers 8 others already, so it cannot play from ${name} yet. Remove one under devices, and the rest happens by itself.`,
   whose: name => `${name} is linked. Whose is it?`,
   used: name => `${name} used your code`,
   at: ip => `A device at ${ip}.`,
@@ -200,7 +196,7 @@ export const TEXT = {
   connecting: 'linking…',
   half: 'This can take up to half a minute.',
   bothPlay: name => `${name} and this Mote see and play each other’s library.`,
-  linkedWith: name => `linked with ${name}`,
+  linkedWith: (name, code) => `linked with ${name}${code ? `, ${code}` : ''}`,
   onePress: name => `One press is left, on ${name}. Then this Mote plays from it too.`,
   noPress: name => `${name} can play from this Mote. The press on ${name} did not come, so this Mote cannot play from it.`,
   linkedTitle: (mine, name) => `${mine || 'This Mote'} and ${name} are linked`,
@@ -336,7 +332,7 @@ function typingScreen (o, { step = '', two = false, buttons }) {
  * The dialog while nothing is linked yet. s: { path (null: choose), knows, old, lan, motes (motesHere), busy, back (comesBack),
  * unread, over, trouble: { kind: 'full' | 'other', text } | null, url, plays (the code lets another Mote in), pad (it makes a
  * remote), remoteNote, remote: the phone that became one, mine, tick, note, turnsOn, useCode, rows, searches, searchOff,
- * lost, myAddr, ask: { name, code, words } | null, confirm: { name } | null }
+ * lost, myAddr, ask: { name, code, words } | null, confirm: nearby.js confirmOf, its rows with { tick } | null }
  */
 export function pathScreen (s) {
   if (s.remote && s.path === 'remote') return screen('remotedone', TEXT.remoteDone(s.remote, s.mine), [['done', TEXT.remoteDone(s.remote, s.mine)], ['p', TEXT.remoteTry, 'lead']], [link('more', TEXT.another), btn('close', TEXT.done)])
@@ -344,7 +340,8 @@ export function pathScreen (s) {
   const title = sentence(s.path)
   const no = blocked(s)
   if (no) return no
-  if (s.confirm) return screen('confirm', TEXT.confirmTitle(s.confirm.name, s.mine || 'this Mote'), [['p', TEXT.confirmLead, 'lead']], [link('no', TEXT.confirmNo), btn('yes', TEXT.confirmYes)], kicker(s.path, 3, 3))
+  // the last press: the digits are the main thing on it, and all that wait are one question. key: other rows, another screen
+  if (s.confirm) return { ...screen('confirm', s.confirm.title, [['p', s.confirm.text, 'lead'], ['held', s.confirm.rows]], [link('close', TEXT.later)], kicker(s.path, 3, 3)), key: s.confirm.id }
   if (s.ask) return typingScreen(s.ask, { step: kicker(s.path, 2, s.path === 'computer' ? 3 : 2), buttons: [link('stop', TEXT.stop)] })
   if (s.busy) return screen('starting', title, [['status', TEXT.starting]], [BACK])
   if (s.unread) return screen('unread', title, [['status', TEXT.unread]], [BACK, btn('again', TEXT.tryAgain)])
@@ -362,7 +359,7 @@ const whoseBlocks = () => [['two', [{ k: 'mine', label: TEXT.mine, sub: TEXT.min
 /**
  * The dialog once there is a link. a: { name, mine, path, knows, whose: null (not asked) | 'ask' | 'mine' | 'other', byCode, ip,
  * newCode (a code let it in, and this bridge knows no "whose"), typing: { name, code, words } | null (this Mote's own ask for
- * the other way round), returning (that one's owner has yet to press), missed: { text, steps } | null, answer (answer()),
+ * the other way round), returning: { code, full } | null (that one's owner has yet to press), missed: { text, steps } | null, answer (answer()),
  * trouble, old: names of entries for the same computer }
  * Never "done" while only one direction works: that is the 'half' screen.
  */
@@ -371,7 +368,10 @@ export function afterScreen (a) {
   // the other computer's card first: it is what runs out
   if (a.typing) return typingScreen(a.typing, { two: true, buttons: [link('stop', TEXT.leave)] })
   // these words are what the other one's owner is asked to look for
-  if (a.returning) return screen('returning', TEXT.linkedWith(a.name), [['p', TEXT.onePress(a.name), 'lead'], ['step', TEXT.pressThereStep(a.name)]], [sec('close', TEXT.close)])
+  if (a.returning) {
+    const { code = '', full = false } = a.returning
+    return screen('returning', TEXT.linkedWith(a.name, code), full ? [['p', TEXT.noRoom(a.name), 'warn']] : [['p', TEXT.onePress(a.name), 'lead'], ['step', TEXT.pressThereStep(a.name, code)]], [sec('close', TEXT.close)])
+  }
   if (a.whose === 'ask') {
     // the question stands once: in the title, or after the sentence under it
     return screen('whose', a.byCode ? TEXT.used(a.name) : TEXT.whose(a.name), [

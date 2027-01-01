@@ -59,9 +59,10 @@ export function checkNearby (json) {
     bothWays: own(json, 'bothWays') === true,
     confirm: each(json, 'confirm', 8, get => {
       const pid = PID(get('pid')); const at = ip(get('ip')); const remote = ID(get('remote'))
-      return pid && at && remote && { pid, name: named(get, at), ip: at, remote }
+      // code: only to a page on the bridge's own computer; without it nothing is asked there (confirmOf)
+      return pid && at && remote && { pid, name: named(get, at), ip: at, remote, code: CODE(get('code')) }
     }),
-    returning: each(json, 'returning', 8, get => { const pid = PID(get('pid')); return pid && { pid } }),
+    returning: each(json, 'returning', 8, get => { const pid = PID(get('pid')); return pid && { pid, code: CODE(get('code')), full: get('full') === true } }),
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
       return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...owned(get), ...asks(get) }
@@ -115,6 +116,9 @@ export function mergeHeard (shown, search, { asked, now, busy }) {
 }
 
 export const TEXT = {
+  saysSo: code => `yes, it says ${code}`,
+  saysNot: 'no, it does not',
+  whichDigits: 'Which digits does the other screen show?',
   here: 'on this network',
   allowed: 'allowed',
   blocked: 'blocked',
@@ -252,6 +256,31 @@ const comparing = (p, name) => ({ ...p, typed: false, both: false, title: `${nam
 /** The POST /nearby/answer body. `stream` only with an allow, and only to a bridge that knows it (older ones refuse the key). */
 export function answerBody (rid, allow, block, stream, lends, both = false) {
   return allow && stream && lends ? { rid, allow: true, block: false, stream: true, ...(both && { both: true }) } : { rid, allow: !!allow, block: !!block }
+}
+/**
+ * This Mote asked, the digits were typed there, and that one may come in here too: only once the owner has seen the other
+ * screen say so, with the digits of this very connection, since somebody between, or a stranger with the same name, could have
+ * answered in its place. All that wait are one question, never one after the other. -> { id, title, text, rows: the held ones }
+ * or null. ownPage: only a page on the bridge's own computer may press; said: the digits the owner said yes to a moment ago.
+ */
+export function confirmOf (n, { ownPage = false, fullscreen = false, said = [] } = {}) {
+  const rows = (n?.confirm || []).filter(c => c.code)
+  if (!rows.length || !ownPage || fullscreen) return null
+  const me = n.name || 'this computer'; const [c] = rows
+  const asked = n.out.filter(o => o.state === 'wait' && o.code).map(o => o.code)
+  const many = rows.length > 1
+  return {
+    id: rows.map(r => r.pid).join(' '),
+    rows,
+    title: many ? TEXT.whichDigits : `Does ${c.name} say “linked with ${me}, ${c.code}”?`,
+    text: [
+      many
+        ? `${rows.length} connections wait for your answer. Only the one whose digits stand beside “linked with ${me}” on the other screen is right. Say no to the rest.`
+        : `Look at the screen of ${c.name}. The digits must be the same: the name alone proves nothing.`,
+      said.length > 0 && `You said yes to ${said.join(' and ')} already. This is another connection.`,
+      asked.length > 0 && `Still being asked: ${asked.join(' and ')}.`
+    ].filter(Boolean).join(' ')
+  }
 }
 /** The POST /nearby/confirm body. */
 export const confirmBody = (pid, yes, stream) => ({ pid, yes: !!yes, ...(yes && stream && { stream: true }) })

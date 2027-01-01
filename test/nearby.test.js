@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
-  seenLine, pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, confirmBody, typeDigits, mergeFound, mergeHeard
+  seenLine, pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, confirmBody, confirmOf, typeDigits, mergeFound, mergeHeard
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -99,6 +99,18 @@ describe('whose a device is, and one round for both directions (0.12)', () => {
 })
 
 describe('the press that confirms', () => {
+  const held = (pid, code) => ({ pid, name: 'Attic', ip: '192.168.1.33', remote: 'aaaaaaaa', code })
+  const n = confirm => checkNearby({ available: true, name: 'Desk', confirm })
+  it('asks with the digits, once for all that wait, and only on the own computer', () => {
+    const one = confirmOf(n([held('p0000001', '4827')]), { ownPage: true })
+    expect(one.title).toBe('Does Attic say “linked with Desk, 4827”?')
+    const two = confirmOf(n([held('p0000001', '4827'), held('p0000002', '1093')]), { ownPage: true, said: ['5555'] })
+    expect(two.title).toBe(TEXT.whichDigits)
+    expect(two.rows.map(r => r.code)).toEqual(['4827', '1093'])
+    expect(two.text).toContain('You said yes to 5555 already.')
+    expect(confirmOf(n([held('p0000001', '4827')]), {})).toBe(null)
+    expect(confirmOf(n([held('p0000001', undefined)]), { ownPage: true })).toBe(null)
+  })
   it('says yes or no, and lets play only with a yes', () => {
     expect(confirmBody('p0000001', true, true)).toEqual({ pid: 'p0000001', yes: true, stream: true })
     expect(confirmBody('p0000001', true, false)).toEqual({ pid: 'p0000001', yes: true })
