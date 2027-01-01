@@ -318,7 +318,7 @@ export const RETRIED = new Set(['unmet', 'asleep', 'apart', 'cut'])
 const RAN_OUT = 'The link may also have run out: it works for 10 minutes.'
 // a step on the Mote being controlled, or on the phone itself
 const onTv = (tv, path, press) => onStep(tv === 'Mote' ? '' : tv, path, press, 'the TV')
-const newPair = tv => onTv(tv, 'devices, remotes', 'press “pair a remote”')
+const newPair = tv => onTv(tv, 'devices, Advanced', 'press “pair a remote”')
 
 /**
  * What to say under the header, and on the card when it is not connected. tv: the page's name; gesture: the TV
@@ -343,7 +343,7 @@ export function statusLine (state, tv, { gesture = false, others = [], saw = nul
       dot: 'off',
       text: `${It} is not answering.`,
       note: fresh ? RAN_OUT : '',
-      steps: [onTv(name, '', 'open Mote, in a tab you can see'), fresh ? newPair(name) : onTv(name, 'devices, remotes', 'read why, if Mote is open')],
+      steps: [onTv(name, '', 'open Mote, in a tab you can see'), fresh ? newPair(name) : onTv(name, 'devices, Advanced', 'read why, if Mote is open')],
       retry: true,
       check: true
     }
@@ -402,7 +402,7 @@ export const REMOTE_TEXT = {
   title: 'mote remote',
   pairHead: 'pair a mote',
   pairHow: 'Then scan the code, or paste the link here.',
-  pairStep: onStep('', 'devices, remotes', 'press “pair a remote”', 'the TV'),
+  pairStep: onStep('', 'devices, Advanced', 'press “pair a remote”', 'the TV'),
   pairPlaceholder: 'link from the TV',
   pairBad: 'That is not a remote link from Mote.',
   pairAsk: 'Pair with this Mote?',
@@ -445,7 +445,7 @@ export function deviceWords (text, ...names) {
 export function wordsFor (shell) {
   if (shell !== 'app') return { TEXT: REMOTE_TEXT, w: text => text }
   const w = (text, ...names) => typeof text === 'string' ? deviceWords(text, ...names) : text
-  return { w, TEXT: { ...Object.fromEntries(Object.entries(REMOTE_TEXT).map(([k, v]) => [k, w(v)])), search: 'search that Mote', pairHow: 'Then copy the link and paste it here.', pairStep: onStep('', 'devices, remotes', 'press “pair a remote”', 'the Mote to control'), pairPlaceholder: 'link from the other Mote' } }
+  return { w, TEXT: { ...Object.fromEntries(Object.entries(REMOTE_TEXT).map(([k, v]) => [k, w(v)])), search: 'search that Mote', pairHow: 'Then copy the link and paste it here.', pairStep: onStep('', 'devices, Advanced', 'press “pair a remote”', 'the Mote to control'), pairPlaceholder: 'link from the other Mote' } }
 }
 /** What statusLine says, in the shell's words. While connected it names other people's devices: left alone. */
 export const lineWords = (line, w, name) => {

@@ -825,7 +825,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       forget: () => h('button', { type: 'button', class: 'danger', onclick: () => { close(); askForget(S.tv) } }, `forget ${tvName()}`),
       install: () => h('button', { type: 'button', onclick: () => { close(); installNow() } }, INSTALL_TEXT.button),
       'install-ios': () => h('p', {}, TEXT.iosInstall),
-      phones: () => h('a', { href: '#/devices/remotes' }, TEXT.phones),
+      phones: () => h('a', { href: '#/devices' }, TEXT.phones),
       'own-app': () => h('a', { href: at('./'), target: '_blank', rel: 'noopener' }, TEXT.ownApp),
       help: () => h('a', { href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, TEXT.help)
     }
@@ -845,7 +845,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   function askForget (t) {
     if (!t) return
-    const close = modal(h('h3', {}, TEXT.forgetAsk(t.name || 'this Mote')), h('p', {}, w('This phone stops being its remote.'), stepLine(stepWords(onStep(t.name, 'devices, remotes', ['press “remove” beside ', { name: myName(), else: 'this phone' }], 'the TV'), w))),
+    const close = modal(h('h3', {}, TEXT.forgetAsk(t.name || 'this Mote')), h('p', {}, w('This phone stops being its remote.'), stepLine(stepWords(onStep(t.name, 'devices', ['press “change”, then “unlink”, on the row of ', { name: myName(), else: 'this phone' }], 'the TV'), w))),
       h('div', { class: 'r-acts' },
         h('button', { class: 'r-btn sec', type: 'button', onclick: () => close() }, 'cancel'),
         h('button', { class: 'r-btn', type: 'button', onclick: () => { close(); forget(t) } }, 'forget')))

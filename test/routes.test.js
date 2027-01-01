@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { parseRoute, href, pivotOf, PIVOTS, DEVICE_TABS, sharedHash, launchHash, SHARED_MAX, pluginPathOk, canonicalHash, docsHref } from '../js/routes.js'
+import { parseRoute, href, pivotOf, PIVOTS, OLD_DEVICE_TABS, sharedHash, launchHash, SHARED_MAX, pluginPathOk, canonicalHash, docsHref } from '../js/routes.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
 
@@ -368,21 +368,23 @@ describe('other bridges', () => {
   const KEY = '3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40'
   const CODE = '192.168.1.20.6683.' + KEY
 
-  it('opens the devices view, its panes and one bridge by its id', () => {
+  it('opens the devices page and one bridge by its id', () => {
     expect(href.devices()).toBe('#/devices')
     expect(href.bridges()).toBe('#/devices')
-    expect(href.devices('nearby')).toBe('#/devices/nearby')
-    expect(href.devices('sharing')).toBe('#/devices/sharing')
     expect(href.on('a1b2c3d4')).toBe('#/devices/a1b2c3d4')
-    expect(parseRoute('#/devices')).toEqual({ view: 'bridges', tab: 'libraries', query: {} })
-    expect(parseRoute('#/devices/nearby')).toEqual({ view: 'bridges', tab: 'nearby', query: {} })
-    expect(parseRoute('#/devices/sharing')).toEqual({ view: 'bridges', tab: 'sharing', query: {} })
-    for (const t of DEVICE_TABS) expect(parseRoute(href.devices(t))).toEqual({ view: 'bridges', tab: t, query: {} })
+    expect(parseRoute('#/devices')).toEqual({ view: 'bridges', query: {} })
     expect(parseRoute(href.on('a1b2c3d4'))).toEqual({ view: 'on', id: 'a1b2c3d4', query: {} })
   })
 
+  it('the addresses of the old tabs lead to the one page', () => {
+    for (const t of OLD_DEVICE_TABS.filter(t => t !== 'libraries')) {
+      expect(parseRoute('#/devices/' + t)).toEqual({ view: 'bridges', query: {} })
+      expect(canonicalHash('#/devices/' + t)).toBe('#/devices')
+    }
+  })
+
   it('still opens the old forms', () => {
-    expect(parseRoute('#/bridges')).toEqual({ view: 'bridges', tab: 'libraries', query: {} })
+    expect(parseRoute('#/bridges')).toEqual({ view: 'bridges', query: {} })
     expect(parseRoute('#/on/a1b2c3d4')).toEqual({ view: 'on', id: 'a1b2c3d4', query: {} })
   })
 
@@ -395,7 +397,7 @@ describe('other bridges', () => {
 
   it('underlines the devices pivot for every bridge and the devices view', () => {
     expect(pivotOf({ view: 'on', id: 'a1b2c3d4' })).toBe('devices')
-    expect(pivotOf({ view: 'bridges', tab: 'nearby' })).toBe('devices')
+    expect(pivotOf({ view: 'bridges' })).toBe('devices')
     expect(pivotOf(parseRoute('#/devices/sharing'))).toBe('devices')
   })
 

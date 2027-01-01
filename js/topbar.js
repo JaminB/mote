@@ -53,7 +53,7 @@ export function remoteMark ({ remotes = [], control = null } = {}) {
     live: n > 0,
     text: n > 1 ? n + ' remotes' : 'remote',
     title: n ? remotes.join(', ') + (n > 1 ? ' are connected' : ' is connected') : '',
-    href: href.devices('remotes')
+    href: href.devices()
   }
 }
 

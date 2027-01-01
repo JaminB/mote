@@ -297,7 +297,7 @@ export function pairingPlan (info, here) {
   const back = d.open === true && here
   return {
     lines: [
-      'Every page paired with this bridge loses it. Sharing links, paired Motes and remotes stay: remove those under devices. ' + why,
+      'Every page paired with this bridge loses it. Sharing links, paired Motes and remotes stay: unlink those under devices. ' + why,
       d.open !== true ? link : back ? 'This page connects again by itself; other browsers on this computer ask once before they do.' : 'Browsers on this computer ask once before they connect again. For this page, start the bridge again on its computer: it opens the link.',
       `With “${CLOSE_OUT}” none connects by itself any more. The new link opens in your default browser.`
     ],

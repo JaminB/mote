@@ -45,8 +45,8 @@ const ID = /^k[0-9a-f]{7}$/
 const STATES = new Set(['open', 'used', 'expired', 'void'])
 
 // on the computer a code came from. name: its name, '' where unknown
-const there = (name, press, path = 'devices, sharing') => onStep(name, path, press, 'the other computer')
-const newCode = name => there(name, 'press “new link” and tick “can play from here”')
+const there = (name, press, path = 'devices') => onStep(name, path, press, 'the other computer')
+const newCode = name => there(name, 'press “new link” and tick “can play from here”', 'devices, Advanced')
 
 /** Is this a play link's key? */
 export const isPlayKey = key => typeof key === 'string' && KEY.test(key)
@@ -152,12 +152,12 @@ const ADDRESS = 'That computer is on no network this device is on.'
 export function codeSteps (status, why = '', error = '', { name = '', mine = '' } = {}) {
   const me = thisMote(mine, 'this device')
   switch (why) {
-    case 'used': return [there(name, 'remove devices you do not know, then “new link”')]
+    case 'used': return [there(name, 'remove devices you do not know, then make a new link')]
     case 'expired': case 'void': case 'refused': case 'bad': return [newCode(name)]
-    case 'full': return [there(name, 'press “remove” on one device')]
-    case 'no': return [there(name, ['under “blocked”, press “unblock” beside ', me])]
-    case 'unreachable': return [there(name, 'press “share this bridge’s list” if sharing is off')]
-    case 'lost': return [there(name, ['remove ', me, ' if listed, then “new link”'])]
+    case 'full': return [there(name, 'press “unlink” on one device')]
+    case 'no': return [there(name, ['under “hidden devices”, press “unblock” beside ', me])]
+    case 'unreachable': return [there(name, 'press “share” if sharing is off')]
+    case 'lost': return [there(name, ['remove ', me, ' if listed, then make a new link'])]
   }
   return status === 403 && /address/.test(String(error || ''))
     ? [onStep('', '', 'join its home network, or turn on Tailscale', 'this device'), there(name, 'turn on Tailscale, if this device is away', '')]
@@ -167,10 +167,10 @@ export function codeSteps (status, why = '', error = '', { name = '', mine = '' 
 /** Why a play link did not connect, in words. why: the bridge's word for it (POST /remotes/play). */
 export function codeError (status, why = '', error = '', addr = '') {
   switch (why) {
-    case 'used': return 'That code was used already. It works for one device, once. If you just used it here, look under devices, then libraries.'
+    case 'used': return 'That code was used already. It works for one device, once. If you just used it here, look under devices.'
     case 'expired': return 'That code ran out: it works for 10 minutes.'
     case 'void': return 'That code was ended: the bridge that made it was started again, or its key was sent over the network unprotected.'
-    case 'full': return 'The other computer allows 16 devices already. Open this code again once one is removed.'
+    case 'full': return 'The other computer allows 16 devices already. Open this code again once one is unlinked.'
     case 'no': return 'The other computer does not let this device in: this device is blocked, or the code is from this very device.'
     case 'refused': return 'The other computer does not know that code. It may have been revoked, or its bridge is older than 0.10.'
     case 'busy': return 'Too many wrong codes came from here. Try again in a few minutes.'
@@ -180,7 +180,7 @@ export function codeError (status, why = '', error = '', addr = '') {
   }
   const e = String(error || '')
   if (status === 0) return 'This needs the bridge on this device.'
-  if (status == null) return 'The bridge on this device stopped answering. Look under devices, then libraries, before you open the code again: it may have connected.'
+  if (status == null) return 'The bridge on this device stopped answering. Look under devices before you open the code again: it may have connected.'
   if (status === 403 && /address/.test(e)) return ADDRESS
   if (status === 403) return TEXT.notOwn
   if (status === 404 || status === 405) return TEXT.tooOld

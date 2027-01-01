@@ -240,7 +240,7 @@ function letPlaySteps (f, online) {
   if (paired.length) {
     return paired.slice(0, 2).map(x => onStep(x.name, 'settings, this mote', ['tick ', thisMote(f.nearby.name), ` under “${useOf('motes').name}”`]))
   }
-  return [onStep(online[0].name, 'devices, sharing', 'press “new link” and tick “can play from here”'), onStep('', '', 'open that code within 10 minutes', 'this computer')]
+  return [onStep(online[0].name, 'devices, Advanced', 'press “new link” and tick “can play from here”'), onStep('', '', 'open that code within 10 minutes', 'this computer')]
 }
 
 const LINKED = 'a Mote with your link' // whoever has a link gives no name
@@ -330,7 +330,7 @@ function fetch (f) {
   if (!pairs.length) return say('waits', 'No Mote is connected that could ask this one.')
   const shut = shareShut(f, pairs.length)
   if (shut) return shut
-  const setting = 'may' // under devices, sharing: what each device may
+  const setting = 'may' // under devices: what each device may
   if (!may.length) {
     return say('missing', pairs.some(p => !p.isNew) ? `“${WANT_TEXT.box}” is off for ${names(pairs)}.` : `Say first that ${names(pairs)} ${verb(pairs, 'is', 'are')} yours.`, { setting })
   }
@@ -515,7 +515,7 @@ function linksOpen (f, requests) {
   if (!requests.some(r => r.path === '/share' && r.body.on)) return []
   const n = list(f.share?.links).length
   if (n) return [n === 1 ? 'The link you made for the list works again too.' : `The ${n} links you made for the list work again too.`]
-  return f.nearby?.timed === true ? [] : ['This bridge also makes a link for the list by itself. You can revoke it under devices, sharing.']
+  return f.nearby?.timed === true ? [] : ['This bridge also makes a link for the list by itself. You can revoke it under devices, Advanced.']
 }
 
 /**
@@ -690,52 +690,6 @@ export function awayGuide (facts) {
   }
 }
 
-/**
- * The connected Motes and remotes in one list -> [{ k, name, kind, dot, text, pid, rid, pad }].
- * A Mote that this one lets in (pid) and one whose list this one reads (rid) are one row when one code made both (`pair`, bridge 0.11), or when one address and one name fit
- * exactly one of each: that is a guess for the eye only, and removing the row says both.
- */
-export function devices (f) {
-  const remotes = remotesOf(f)
-  const addrs = x => [x.ip, x.from, x.reached, ...list(x.addrs), typeof x.addr === 'string' ? x.addr.split(':')[0] : null].filter(Boolean)
-  const same = (p, r) => nameOf(p) === nameOf(r) && addrs(p).some(a => addrs(r).includes(a))
-  const taken = new Set()
-  const rows = pairsOf(f).map(p => {
-    const made = remotes.find(r => r.pair === p.pid && !taken.has(r.id))
-    const fits = remotes.filter(r => !r.pair && same(p, r))
-    const r = made ?? (fits.length === 1 && pairsOf(f).filter(q => same(q, fits[0])).length === 1 ? fits[0] : null)
-    if (r) taken.add(r.id)
-    return moteRow(f, p, r)
-  })
-  rows.push(...remotes.filter(r => !taken.has(r.id)).map(r => moteRow(f, null, r)))
-  for (const p of padsOf(f)) {
-    const live = !!f.live?.has?.(p.id)
-    rows.push({ k: 'pad:' + p.id, name: nameOf(p), kind: 'remote', dot: live ? 'live' : '', text: 'remote · ' + (live ? 'connected' : p.seen > 0 ? `last here ${since(f, Math.floor(p.seen / 1000))}` : 'not here yet'), pid: null, rid: null, pad: p.id })
-  }
-  return f.lost ? rows.map(d => ({ ...d, dot: '', text: d.kind })) : rows
-}
-function moteRow (f, p, r) {
-  const state = r && stateOf(f, r)
-  const online = state === 'online'
-  const takes = online && f.listings?.get?.(r.id)?.relay === true // it lets this one play
-  const gives = !!p?.stream && sharing(f)
-  const out = p && !sharing(f) ? 'sharing is off here' : gives ? 'plays from this one' : p ? 'sees this one’s list' : ''
-  const words = gives && takes ? ['shares both ways'] : [out, r && (takes ? 'this one plays from it' : 'this one sees its list')]
-  if (p?.isNew) words.push('new')
-  if (r && !online) words.push({ asking: 'looking for it', offline: 'not reached now', revoked: 'lets this one in no more', gone: 'lets this one in no more' }[state] ?? 'no list from it now')
-  else if (!r && p.used > 0) words.push(`last asked ${since(f, p.used)}`)
-  return { k: 'mote:' + (p?.pid ?? r.id), name: nameOf(p ?? r), kind: 'Mote', dot: online || (!r && gives && p.used > 0) ? 'live' : state === 'asking' ? 'wait' : '', text: ['Mote', ...words].filter(Boolean).join(' · '), pid: p?.pid ?? null, rid: r?.id ?? null, pad: null }
-}
-
-/** What removing a device ends -> { title, lines }. */
-export function removal (d) {
-  if (d.pad) return { title: `remove ${d.name}?`, lines: ['It loses control at once. It can be paired again.'] }
-  return {
-    title: `remove ${d.name}?`,
-    lines: [d.pid && 'It can no longer see this Mote’s list or play from it, at once.', d.rid && 'This Mote forgets it. Things you opened from it stay in your library.'].filter(Boolean)
-  }
-}
-
 /* ---- the first run, and those who have Mote already ---- */
 
 export const LINE_PREF = 'usesline' // library pref: the line on home was answered
@@ -830,9 +784,9 @@ export const TEXT = {
   under: ['These set the switches under ', 'network', ' for you. A switch you change there by hand shows here as “one thing is missing”, with its name.'],
   fewer: 'This bridge does not have every use. A newer one may.',
   devices: 'your devices',
-  none: 'No other device is connected.',
-  connect: 'connect a device',
-  connectNote: 'A computer, an Android phone with the Mote app, or any phone as a remote.',
+  devicesLink: 'devices',
+  connect: 'link a device',
+  connectNote: 'Computers, phones and remotes you linked are listed in one place:',
   // beside a bridge before 0.11 (connect.js does the rest)
   connectAsk: 'What do you want to connect?',
   connectMote: 'another Mote',

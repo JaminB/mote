@@ -191,7 +191,7 @@ describe('padLine / ago', () => {
   })
   it('has its words', () => {
     expect(PAD_TEXT.full(4)).toBe('4 remotes at most. Remove one first.')
-    expect(PAD_TEXT.removeAsk('Pixel')).toBe('Remove Pixel?')
+    expect(PAD_TEXT.removeAsk('Pixel')).toBe('Unlink Pixel?')
     expect(PAD_TEXT.connected('Pixel')).toBe('Pixel connected')
     expect(PAD_TEXT.pairedToast('Pixel')).toBe('Pixel paired')
   })

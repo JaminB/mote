@@ -28,9 +28,9 @@ describe('what the bridge says of keeping in step', () => {
 describe('the lines of a device', () => {
   const says = more => linesOf(one(more), NOW)
   it('say when both last had everything, and what waits', () => {
-    expect(says()).toEqual(['In step · last in step 2 min ago'])
-    expect(says({ waits: 1 })).toEqual(['1 change waits · last in step 2 min ago'])
-    expect(says({ state: 'silent', waits: 4 })).toEqual(['No answer · last in step 2 min ago · 4 changes wait'])
+    expect(says()).toEqual(['In sync · last in sync 2 min ago'])
+    expect(says({ waits: 1 })).toEqual(['1 change waits · last in sync 2 min ago'])
+    expect(says({ state: 'silent', waits: 4 })).toEqual(['No answer · last in sync 2 min ago · 4 changes wait'])
     expect(says({ state: 'silent', last: 0 })).toEqual(['No answer'])
   })
   it('say what to do when it does not go', () => {
@@ -62,7 +62,7 @@ describe('errors', () => {
     expect(switchError(0)).toBe('The bridge did not answer.')
   })
   it('words with a name', () => {
-    expect([TEXT.box('A'), TEXT.started('A'), TEXT.stopped('A')].every(t => t.includes('A'))).toBe(true)
+    expect([TEXT.started('A'), TEXT.stopped('A')].every(t => t.includes('A'))).toBe(true)
     expect([1, 24].map(TEXT.removed)).toEqual(['1 thing was removed from there in the last 30 days.', '24 things were removed from there in the last 30 days.'])
   })
 })

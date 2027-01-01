@@ -4,7 +4,7 @@ When two of your computers run the bridge on the same home network (or over Tail
 
 ## On the computer that has the files
 
-To let another of your bridges play from this one, [connect it](devices.md#connect-a-device): **share files with it** is ticked there, and works in both directions with bridge 0.11. With an older bridge, or for one you connected before, open **devices**, then **sharing**, and tick **can play from here** beside it under **allowed**. No bridge can play from this one before you did one of the two.
+To let another of your bridges play from this one, [link it](devices.md#link-a-device): **share files with it** is ticked there, and works in both directions with bridge 0.11. With an older bridge, or for one you linked before, open **devices**, press **change** on its row and turn on **Play from each other**. No bridge can play from this one before you did one of the two.
 
 With bridge 0.10 on both, a code does this in one step, also over Tailscale: see [A code that may also play from here](devices.md#a-code-that-may-also-play-from-here).
 
@@ -50,22 +50,22 @@ It never asks for a private torrent. Turned off, the bridge stops using your oth
 
 ## Download on another Mote
 
-With bridge 0.11 on both, one of your other Motes can download something for you, on its own computer. Its owner allows it once, on that computer: **devices**, **sharing**, **can download on this Mote** beside this device (see [Download for another Mote](bridge.md#download-for-another-mote)). Until then nothing of it is shown here.
+With bridge 0.11 on both, one of your other Motes can download something for you, on its own computer. Its owner allows it once, on that computer: **devices**, **change** on this device's row, **Download on each other** or **Let it download here** (see [Download for another Mote](bridge.md#download-for-another-mote)). Until then nothing of it is shown here.
 
 - **download on Desk** (Desk being that Mote's name) stands beside **warm** and **keep** on a film's, season's, album's or audiobook's page, and in the choice on a tile. With several Motes the page says **download on…** and opens them.
 - One press is all. It starts on that computer at once, unless its owner wants to be asked each time; the line says which.
-- The line then says how far it is, or why it did not start. **take back** ends it. One episode or track of something larger that you asked for has no **take back** of its own: its line leads to that Mote's page. What was asked is also listed under **asked there** on that Mote's own page under **devices**.
+- The line then says how far it is, or why it did not start. **take back** ends it. One episode or track of something larger that you asked for has no **take back** of its own: its line leads to that Mote's page. What was asked is also listed under **asked there** on that Mote's own page, from **open library** on its row.
 - A season in many torrents goes in many requests, and a Mote takes 30 new ones a minute and 64 at once. The page then says **30 of 33 asked** and sends the rest by itself while it is open.
 - Nothing is downloaded here. Once it is there, that Mote's list shows it.
 - Desk downloads over its own connection. A VPN or a proxy of this device does not cover it, and the page says so.
 
 A private torrent cannot be asked for. A Mote you only have a link to cannot be asked.
 
-## Keep in step
+## Keep in sync
 
-With bridge 0.11.3 on both, two of your Motes can keep one library: what you add, remove and watch, your places in films and books, and your playlists. Open **devices** on each of the two computers, and tick **keep in step with** the other one. Nothing is sent until both are ticked. It can be changed only on the computer Mote runs on.
+With bridge 0.11.3 on both, two of your Motes can keep one library: what you add, remove and watch, your places in films and books, and your playlists. Open **devices** on each of the two computers, press **change** on the other one's row and turn on **Keep in sync**. Nothing is sent until both are on. It can be changed only on the computer Mote runs on.
 
-- Two Motes that allowed each other under **nearby** may be in the list twice at first. Once **devices** has been open for a moment while both run, they are one line, ticked if one of the two was.
+- Two Motes that allowed each other on the home network may have two rows at first. Once **devices** has been open for a moment while both run, they are one row, with the switch on if it was on in one of the two.
 - The first time, both libraries are put together. Nothing is taken away by that.
 - After that a change is on the other one within about a minute while both run, else once they see each other again. Under the tick Mote says when both were last in step and how many changes wait.
 - **Files are not sent.** A film that comes from the other library plays as any other does. See above for playing it from the other Mote.
@@ -85,7 +85,7 @@ This has been run only in tests on one computer, not yet between two real ones.
 
 ## What the other Mote learns
 
-The bridge that lends learns which of its torrents you play, change or resume, when, and which pieces you fetch from it. It learns nothing else: not what you watch from the swarm, not your library, unless you both turned on [Keep in step](#keep-in-step).
+The bridge that lends learns which of its torrents you play, change or resume, when, and which pieces you fetch from it. It learns nothing else: not what you watch from the swarm, not your library, unless you both turned on [Keep in sync](#keep-in-sync).
 
 ## What the swarm can see
 

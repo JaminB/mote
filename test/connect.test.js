@@ -203,7 +203,7 @@ describe('the other way round after four digits', () => {
     for (const found of [[], null, [{ ...f, name: 'Den' }], [f, { ...f, bid: 'b' }]]) {
       const { missed } = seekOther(found, p)
       expect(missed.text).toBe('Laptop can play from this Mote. This Mote does not find Laptop, so it cannot play from it yet.')
-      expect(missed.steps.map(stepText)).toEqual(['On Laptop: devices, nearby, press “make visible for 10 minutes”.'])
+      expect(missed.steps.map(stepText)).toEqual(['On Laptop: devices, press “change”, turn on “Your home network can find this Mote”.'])
     }
     expect(seekOther([], p, [{ id: '00000001', addr: '192.168.1.99:6683' }]).missed).toBeTruthy()
   })

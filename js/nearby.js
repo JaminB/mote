@@ -3,7 +3,7 @@
 //
 // Names come from other computers on the network: they are read strictly, cleaned, and always drawn as
 // text. The page never gives the bridge an address: it asks by the id a search returned.
-import { cleanName, isPrivate, day, ago, shareState } from './remotes.js'
+import { cleanName, isPrivate, day } from './remotes.js'
 import { ROOMS } from './wants.js'
 import { onStep } from './otherstep.js'
 
@@ -32,6 +32,11 @@ function each (json, key, max, read) {
 const named = (get, at) => cleanName(typeof get('name') === 'string' ? get('name').slice(0, 256) : '') || at
 
 // what it may ask this Mote to download (0.11, wants.js): off, with no question and no limit where nothing is said
+// 0.12: whose the owner said the device is, and whether it is told the plugins here; left out by an older bridge, so no switch
+const since012 = get => ({
+  ...(['mine', 'other'].includes(get('own')) && { own: get('own') }),
+  ...(typeof get('plugins') === 'boolean' && { plugins: get('plugins') })
+})
 const asks = get => ({ fetch: get('fetch') === true, fetchAsk: get('fetchAsk') === true, fetchRoom: ROOMS.includes(get('fetchRoom')) ? get('fetchRoom') : null })
 
 /** GET /nearby -> the model, or null when this bridge does not do this (before 0.7, or no data directory). */
@@ -54,7 +59,7 @@ export function checkNearby (json) {
     search: readSearch(own(json, 'search')),
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
-      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...asks(get) }
+      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...asks(get), ...since012(get) }
     }),
     blocked: each(json, 'blocked', 32, get => {
       const bid = BID(get('bid'))
@@ -107,15 +112,11 @@ export function mergeHeard (shown, search, { asked, now, busy }) {
 export const TEXT = {
   here: 'on this network',
   allowed: 'allowed',
-  blocked: 'blocked',
-  links: 'links',
-  nearby: 'nearby',
   withLink: 'with a link',
-  noOne: 'No one yet.',
   looking: 'Looking on this network…',
-  nothing: 'No bridges found on this network.',
-  nothingStep: onStep('', 'devices, sharing', 'press “share this bridge’s list”'),
-  onlyBridges: 'Only devices running the bridge on this network appear here; it does not look over Tailscale. A phone without the bridge is paired under',
+  nothing: 'No Mote found on this network.',
+  nothingStep: onStep('', 'devices', 'press “share” on this Mote’s row'),
+  onlyBridges: 'Only Motes on this network appear here; it does not look over Tailscale. A phone without the Mote app is linked as a remote.',
   off: 'Looking for bridges is turned off in this bridge’s settings.',
   tooOld: 'Finding bridges nearby needs bridge 0.7.0.',
   held: 'More requests are waiting.',
@@ -129,7 +130,7 @@ export const TEXT = {
   denied: 'Denied',
   gone: 'That request is over.',
   allowFull: '16 bridges are allowed already. Remove one first.',
-  removeAsk: name => `remove ${name}?`,
+  removeAsk: name => `unlink ${name}?`,
   removeBody: 'It loses access at once. It can ask again.',
   removeBoth: 'It loses access at once, and this Mote forgets it too. Things you opened from it stay in your library.',
   allowedToast: name => `${name} can see this Mote’s list`,
@@ -138,58 +139,14 @@ export const TEXT = {
   streamNote: 'It can play what this computer has downloaded, and so learns what that is. Never private torrents.',
   streamMore: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
   streamBack: 'If it shares too, this Mote then asks it for the same.',
-  streamRow: 'can play from here',
   streamOn: name => `${name} can play what this computer has downloaded`,
   streamOff: name => `${name} no longer plays from here`,
   blockedToast: name => `${name} is blocked`,
   connected: name => `Connected to ${name}`,
-  show: 'make visible for 10 minutes',
-  noPort: 'Another program uses the discovery port, so others cannot find this computer.',
-  unseenShare: 'Others cannot find this computer: sharing is off.',
   linked: 'already connected',
-  qr: 'For another device that runs the bridge: a computer, or Android with Termux. A phone without the bridge cannot use this code: pair it here, under devices, then remotes.'
+  qr: 'For another device that runs the bridge: a computer, or Android with Termux. A phone without the bridge cannot use this code: pair it here, under devices, Advanced.'
 }
 
-/** Can other bridges here find this one? -> { text, act: { label, change } | null, more: a second act or none }; change: a PUT /nearby body. */
-export function nearbyLine (n) {
-  if (!n.port) return { text: 'Another program uses the discovery port, so this bridge cannot be found. Links still work.', act: null }
-  if (!n.asks) return { text: 'Not taking requests.', act: { label: 'take requests', change: { asks: true } } }
-  if (!n.here) return { text: 'This computer is not on a home network right now.', act: null }
-  if (!n.visible) return { text: 'Hidden. Bridges here cannot find this computer.', act: { label: 'let them find it', change: { here: true } } }
-  const here = { label: 'make visible here', change: { here: true } }
-  const hide = { label: 'hide', change: { visible: false } }
-  if (!n.allowed && n.elsewhere) return { text: 'Not visible on this network, but visible on another one this computer is on, which may be a VPN’s. “hide” ends that.', act: hide, more: here }
-  if (!n.allowed) return { text: 'Not visible on this network.', act: here }
-  const as = n.name ? `Visible as ${n.name}` : 'Visible by its address'
-  return { text: n.elsewhere ? `${as}, on this network and on another one this computer is on, which may be a VPN’s. Bridges there can ask; you allow or deny. “hide” ends both.` : `${as}. Bridges here can ask; you allow or deny.`, act: hide }
-}
-
-/**
- * "nearby": can others find this computer, and the press that changes it, here and never in the settings.
- * -> { text, note, acts: [{ label, id?: 'share', change?: PUT /nearby body }] }, or null where that cannot be told or a
- * bridge before 0.11 has no time for it. share: GET /share; back: connect.js comesBack(); lan: the page is not on the
- * bridge's own computer, so it presses nothing.
- */
-export function seenLine (n, { share, back = '', lan = false } = {}) {
-  if (!n?.timed || share?.available !== true) return null
-  const line = (text, acts = [], note = '') => ({ text, note, acts: lan ? [] : acts })
-  const show = { label: TEXT.show, change: { here: true, for: 600 } }
-  const hide = { label: 'hide', change: { visible: false } }
-  // the port is open only while sharing is, so what is said of it comes after that
-  if (shareState(share) === 'off') return line(TEXT.unseenShare, [{ id: 'share', label: 'turn sharing on' }], back)
-  if (!n.here) return line('This computer is on no home network now.')
-  if (!n.port) return line(shareState(share) === 'waiting' ? 'Others cannot find this computer yet: sharing has not started.' : TEXT.noPort)
-  if (!n.asks) return line('Not taking requests.', [{ label: 'take requests', change: { asks: true } }])
-  if (n.visible && n.allowed) return line(n.left ? `Others can find this computer for ${Math.ceil(n.left / 60)} more min.` : 'Others can find this computer.', [hide])
-  if (n.visible && n.elsewhere) return line('Visible on another network only, which may be a VPN’s.', [show, hide])
-  return line('Others cannot find this computer.', [show])
-}
-
-/** An allowed bridge's line. now: Unix seconds. */
-export function pairLine (p, now) {
-  const used = p.used ? `last asked ${ago(Math.max(0, now - p.used))}${p.from && p.from !== p.ip ? ' from ' + p.from : ''}` : ''
-  return [p.ip, `${p.via ? 'came with a code' : 'allowed'} ${day(p.made)}`, used].filter(Boolean).join(' · ')
-}
 export const blockedLine = b => `blocked ${day(b.at)}`
 
 /**
@@ -256,7 +213,7 @@ export function outWords ({ state, name, code }, timed = true) {
       : code ? { text: `Type ${code} on ${name}`, note: '', act: 'cancel', steps: [onStep(name, 'if a code shows', 'check it matches and press “allow”')] }
       : { text: `Asking ${name}…`, note: '', act: 'cancel' }
     case 'no': return { text: `${name} said no.`, note: '', act: null }
-    case 'off': return { ...again(`${name} isn’t taking requests right now.`), steps: [onStep(name, 'devices, sharing', 'press “take requests”')] }
+    case 'off': return { ...again(`${name} isn’t taking requests right now.`), steps: [onStep(name, 'devices', 'press “change”, then “take requests”')] }
     case 'timeout': return { ...again(`No answer from ${name}.`), steps: [onStep(name, '', 'open Mote, then ask again from here')] }
     case 'silent': return again(`${name} stopped answering.`)
     case 'gone': return again(`${name} restarted.`)

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { stepText } from '../js/otherstep.js'
 import { describe, it, expect, vi } from 'vitest'
-import { FIRST, LABEL, LINE_PREF, PREF, TEXT, USES, awayGuide, devices, firstRows, greet, pick, plan, press, readAll, readWishes, removal, send, sharedRead, startPlan, tabModel, tickedOf, useState, writeWishes } from '../js/uses.js'
+import { FIRST, LABEL, LINE_PREF, PREF, TEXT, USES, awayGuide, firstRows, greet, pick, plan, press, readAll, readWishes, send, sharedRead, startPlan, tabModel, tickedOf, useState, writeWishes } from '../js/uses.js'
 import { settingFields } from '../js/bridgeinfo.js'
 import { checkNearby } from '../js/nearby.js'
 import { GATE_TEXT, gateOf, shownGate } from '../js/gate.js'
@@ -604,8 +604,6 @@ describe('uses: the tab', () => {
     expect(m.rows.map(r => r.ticked)).toEqual(tabModel(true, f).rows.map(r => r.ticked))
     expect(m.rows[0]).toMatchObject({ fixed: true, state: 'missing', words: 'The bridge does not answer.' })
     for (const r of m.rows.slice(1)) expect([r.state, r.label, r.words, r.action, r.opens], r.key).toEqual(['off', 'not known', '', null, ''])
-    expect(devices(f).some(d => d.dot)).toBe(true)
-    expect(devices({ ...f, lost: true }).map(d => [d.dot, d.text])).toEqual(devices(f).map(d => ['', d.kind]))
     expect(tabModel(true, { ...f, lost: false })).toEqual(tabModel(true, f))
   })
   it('asks only where somebody is cut off', () => {
@@ -615,41 +613,6 @@ describe('uses: the tab', () => {
     expect(ask('motes', share(off(), { links: [{}] }))).not.toBeNull()
     expect(ask('motes', off({ remotes: [remote('Den', 1)] }))).not.toBeNull()
     expect(ask('motes', off({ nearby: near(pair('Den', 1)) }))).not.toBeNull()
-  })
-})
-
-describe('uses: your devices', () => {
-  it('is one row for a Mote that shares both ways, when name and address fit', () => {
-    const f = both({ remotes: [remote('Laptop', 1)], states: new Map([['aaaaaaa1', 'online']]) })
-    expect(devices(f)).toEqual([{ k: 'mote:p0000001', name: 'Laptop', kind: 'Mote', dot: 'live', text: 'Mote · shares both ways', pid: 'p0000001', rid: 'aaaaaaa1', pad: null }])
-    expect(devices({ ...f, remotes: [remote('Laptop', 9)] })).toHaveLength(2) // another address
-    // one code made both (0.11): the bridge says so, whatever the names and addresses
-    expect(devices({ ...f, remotes: [remote('Den', 9, { pair: 'p0000001' })] })).toEqual([expect.objectContaining({ pid: 'p0000001', rid: expect.any(String) })])
-    expect(devices({ ...f, remotes: [remote('Laptop', 1, { pair: 'p0000009' })] })).toHaveLength(2) // its pair is gone
-    expect(devices({ ...f, remotes: [remote('Desk', 1)] })).toHaveLength(2) // another name
-    expect(devices({ ...f, remotes: [remote('Laptop', 1), remote('Laptop', 1, { id: 'aaaaaaa2' })] })).toHaveLength(3) // no telling which
-    expect(devices({ ...f, nearby: near(pair('Laptop', 1), pair('Laptop', 2, { from: '192.168.1.1' })) })).toHaveLength(3)
-  })
-  it.each([
-    [{ nearby: near(pair('Den', 1, { used: NOW - 120 })), remotes: [] }, ON, 'Mote · plays from this one · last asked 2 min ago', 'live'],
-    [{ nearby: near(pair('Den', 1, { stream: false, new: true })), remotes: [] }, ON, 'Mote · sees this one’s list · new', ''],
-    [{ nearby: near(pair('Den', 1)), remotes: [] }, { on: false, wanted: false }, 'Mote · sharing is off here', ''],
-    [{ nearby: near(), remotes: [remote('Den', 1)], states: new Map() }, ON, 'Mote · this one sees its list · looking for it', 'wait'],
-    [{ nearby: near(), remotes: [remote('Den', 1)], states: new Map([['aaaaaaa1', 'offline']]) }, ON, 'Mote · this one sees its list · not reached now', ''],
-    [{ nearby: near(), remotes: [remote('Den', 1, { addr: 7 })], states: new Map([['aaaaaaa1', 'bad']]) }, ON, 'Mote · this one sees its list · no list from it now', ''],
-    [{ nearby: near(), remotes: [remote('Den', 1)] }, ON, 'Mote · this one plays from it', 'live']
-  ])('words %#', (more, s, text, dot) => {
-    expect(devices(share(both({ states: new Map([['aaaaaaa1', 'online']]), ...more }), s))).toMatchObject([{ name: 'Den', text, dot }])
-  })
-  it('lists the phones after the Motes', () => {
-    const f = facts({ pads: [pad('Pocket', 'p1', (NOW - 60) * 1000), pad('Sofa', 'p2'), pad('Hall', 'p3')], live: new Set(['p3']) })
-    expect(devices(f).map(d => [d.pad, d.text, d.dot])).toEqual([['p1', expect.stringMatching(/^remote · last here 1 min/), ''], ['p2', 'remote · not here yet', ''], ['p3', 'remote · connected', 'live']])
-  })
-  it('says what removing ends', () => {
-    expect(removal({ name: 'Den', pid: 'p', rid: 'r' }).lines).toHaveLength(2)
-    expect(removal({ name: 'Den', pid: 'p' }).lines).toEqual([expect.stringMatching(/no longer see/)])
-    expect(removal({ name: 'Den', rid: 'r' }).lines).toEqual([expect.stringMatching(/forgets it/)])
-    expect(removal({ name: 'Pocket', pad: 'x' })).toMatchObject({ title: 'remove Pocket?', lines: [expect.stringMatching(/loses control/)] })
   })
 })
 
@@ -846,7 +809,7 @@ describe('uses: what goes to the bridge', () => {
     const f = { ...was, ...await readAll(b.read) }
     expect(greet({ bridge: true, paired: true, empty: true, facts: f })).toBe('line')
     expect(row(false, f, 'motes').state).toBe('works')
-    devices(f); firstRows(f)
+    firstRows(f)
     expect(b.asked).toEqual(['GET /bridge', 'GET /share', 'GET /nearby', 'GET /remotes'])
   })
   it('one answer that fails leaves it unread', async () => {
@@ -952,6 +915,6 @@ describe('uses: the step on the other Mote', () => {
   it('one connected with a link has no tick there: a new code, then this computer', () => {
     const f = silent({ remotes: [{ id: 'aaaaaaa1', name: 'study', via: 'link', addr: '192.168.1.2:6683' }] })
     f.states = new Map([['aaaaaaa1', 'online']])
-    expect(steps(f)).toEqual(['On study: devices, sharing, press “new link” and tick “can play from here”.', 'On this computer: open that code within 10 minutes.'])
+    expect(steps(f)).toEqual(['On study: devices, Advanced, press “new link” and tick “can play from here”.', 'On this computer: open that code within 10 minutes.'])
   })
 })
