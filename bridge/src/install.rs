@@ -3,7 +3,7 @@
 //! On its first run a release build copies itself to one fixed per-user place (`target`), registers
 //! that copy to start at login, and hands over to it; only the installed copy ever listens, so the
 //! system firewall asks once, for one path. Everything this module changes outside the bridge's own
-//! directories is listed in CLAUDE.md rule 8: the program file (plus an empty `.lock` file and the
+//! directories is listed in bridge/AGENTS.md rule 8: the program file (plus an empty `.lock` file and the
 //! transient `.new` / `.setup` / `.old` copies) and one start-at-login entry. Nothing here takes a path from the
 //! page: every path is computed from the environment by `target` / `autostart_file`.
 //!

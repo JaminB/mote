@@ -16,7 +16,7 @@ The page talks to the bridge on your own computer. Your library and what you wat
 
 ## What it does not do
 
-It plays only what the browser can decode (MP4/H.264, WebM, MP3, AAC, FLAC, Ogg; many `.mkv` files in Chromium), with AC3/DTS sound converted in the page. It does not transcode video, scan folders on your disk, or run on a server. iPhone and iPad cannot run the bridge. Only the Windows bridge has been run by hand; [CLAUDE.md](CLAUDE.md) lists every known gap.
+It plays only what the browser can decode (MP4/H.264, WebM, MP3, AAC, FLAC, Ogg; many `.mkv` files in Chromium), with AC3/DTS sound converted in the page. It does not transcode video, scan folders on your disk, or run on a server. iPhone and iPad cannot run the bridge. Only the Windows bridge has been run by hand; [AGENTS.md](AGENTS.md) names the files that list every known gap.
 
 ## Development
 
@@ -28,7 +28,7 @@ python -m http.server 8137 --bind 127.0.0.1
 
 The bridge (`bridge/`, Rust): `cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked`, and `cargo run -- --site http://127.0.0.1:8137` to pair it with a local page. Its HTTP contract is [bridge/API.md](bridge/API.md). Plugins: [PLUGINS.md](PLUGINS.md) and [SOURCES.md](SOURCES.md).
 
-The rules for changes (tests and coverage are gates; every user-visible change updates `docs/`) are in [CLAUDE.md](CLAUDE.md). CI runs everything on each pull request and deploys `dist/` to GitHub Pages from `main`.
+The rules for changes (tests and coverage are gates; every user-visible change updates `docs/`) are in [AGENTS.md](AGENTS.md). CI runs everything on each pull request and deploys `dist/` to GitHub Pages from `main`.
 
 To publish a bridge release: set `version` in `bridge/Cargo.toml`, merge, then push a tag `bridge-v<version>`; `.github/workflows/bridge-release.yml` builds every target and attaches the files. Forks set the repository variable `MOTE_SITE` to their own page address and change `RELEASES` in `js/platform.js`.
 
