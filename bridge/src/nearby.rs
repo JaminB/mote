@@ -7054,6 +7054,7 @@ mod tests {
             here: None,
             nets: vec![],
             port: true,
+            own: true,
         };
         let v = &n.view(0, &facts)["pairs"][0];
         let shown = (&v["fetch"], &v["fetchAsk"], &v["fetchRoom"]);
