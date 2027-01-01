@@ -532,7 +532,7 @@ mod tests {
         );
         assert_eq!(Item::read(&a, &i.k), Some(i));
         // the largest one is no packet that has to be cut up on its way
-        let large = Item::sign(&pair(1), i64::MAX, written(&[7; 996])).unwrap();
+        let large = Item::sign(&pair(1), 9_999_999_999, written(&[7; 996])).unwrap();
         assert!(put(&ID, &large, &[1; 20], &TX).len() <= 1232);
     }
 

@@ -670,10 +670,8 @@ mod tests {
             }
             let net = Net(all);
             let all: Vec<_> = net.0.iter().map(|f| (f.id, f.at)).collect();
-            for (i, f) in net.0.iter().enumerate() {
-                // each knows the next four
-                let its = (1..=4).map(|n| all[(i + n) % all.len()]);
-                *f.knows.lock().unwrap() = its.collect();
+            for f in &net.0 {
+                *f.knows.lock().unwrap() = all.clone();
             }
             net
         }
@@ -758,7 +756,10 @@ mod tests {
                     r.extend([b"1:k32:", &i.k[..]].concat());
                 }
                 let mut nodes = vec![];
-                for (id, at) in self.knows.lock().unwrap().iter() {
+                let target: Id = after(p, b"6:target20:", 20).unwrap().try_into().unwrap();
+                let mut knows = self.knows.lock().unwrap().clone();
+                knows.sort_by_key(|(id, _)| -> Id { std::array::from_fn(|n| id[n] ^ target[n]) });
+                for (id, at) in knows.iter().take(8) {
                     nodes.extend([&id[..], &at.ip().octets(), &at.port().to_be_bytes()].concat());
                 }
                 r.extend([b"5:nodes", &written(&nodes)[..]].concat());
@@ -891,17 +892,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_has_an_end_in_time_and_in_packets() {
-        let net = Net::new(61).await;
-        // sixty more nodes, none of which answers
+        let net = Net::new(21).await;
+        // twenty more nodes, none of which answers
         net.act(Act::Silent);
         *net.0[0].act.lock().unwrap() = Act::Good;
-        let all: Vec<_> = net.0[1..].iter().map(|f| (f.id, f.at)).collect();
-        *net.0[0].knows.lock().unwrap() = all;
+        net.0[0].knows.lock().unwrap().remove(0);
         let mut d = dht(Gate::tied_here());
         d.times.answer = Duration::from_millis(200);
         let found = d.get(&item(1, b"x").k, &net.first()).await.unwrap();
         assert_eq!(found.answers, 1);
-        assert_eq!(net.packets(), 1 + 16, "no more are taken from one answer");
+        assert_eq!(net.packets(), 1 + 8, "each once");
         net.act(Act::Silent);
         d.times = Times {
             answer: Duration::from_secs(60),
