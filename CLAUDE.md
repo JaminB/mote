@@ -2199,7 +2199,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. 4 pieces
   at once: up to about 64 MiB in memory while lending pieces of up to 16 MiB. Larger ones (to 64 MiB, 0.11.3, `relay::large`) have a room
   of their own beside that (`relay::Room`: 128 MiB, 64 on Android, at most two at once), so up to about 160 MiB, 112 on
-  Android. `upload` and `upLimit` do not apply to lending.
+  Android. By hand once (2027-01-01): a phone got a whole piece of 32 MiB from a Windows computer and played on smoothly; not the other way round. `upload` and `upLimit` do not apply to lending.
   **Playing from a pair** (0.9, reworked in 0.10: `relay_pull.rs`, `relay_peer.rs`, setting `fromMotes`, **off by
   default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings): when a request loads or starts a torrent
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
@@ -2744,7 +2744,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
 * Keeping in step (#446, `instep.rs`, `instep_run.rs`, `js/instep.js`, `Y` in `js/app.js`): run in tests with two bridges in one process and in headless Chrome against a stand-in
-  bridge, never between two real Motes, over Tailscale, beside a VPN or on Android. Locks: `nearby`, then the ledger, then the library; the switch is read under the first at every step. On the
+  bridge. By hand once (2027-01-01, a Windows computer and an Android phone on one Wi-Fi, builds of `main`): what was added on one came to the other, what was removed on the phone went from the computer, and "put back" there
+  brought it back. Never run: over Tailscale, beside a VPN, among three. Locks: `nearby`, then the ledger, then the library; the switch is read under the first at every step. On the
   disk the library comes before the ledger. A browser that was behind when it changed the same item (no `seen`, or an older one) cannot clear a mark that came from
   another Mote: it is put back. A song or torrent that did not fit (`full`) is not told again until the pair is turned off and on. A library file that was lost is filled again from the other Motes (`Peer::all`), but without what never travels: names given by hand, covers, tags, trackers.
   A library that went back to an earlier state is known by its lower `rev` (`note`): one that was lost while an older bridge ran, and grew past that number since, is not, and then only the age of a tombstone

@@ -81,7 +81,7 @@ Untick it on either of the two, or remove the device, and it ends at once. Both 
 
 With somebody else’s Mote, think first: both of you then get everything of the other’s library, also what comes from a third Mote that one of you keeps in step with.
 
-This has been run only in tests on one computer, not yet between two real ones.
+This has worked between a Windows computer and an Android phone on one Wi-Fi. Two computers, and two devices over Tailscale, have only been run in tests.
 
 ## What the other Mote learns
 
