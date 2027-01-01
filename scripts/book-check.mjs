@@ -3,7 +3,7 @@
 //   node scripts/book-check.mjs [chrome | edge | <path of a Chromium browser>]
 //
 // It serves this working copy on 127.0.0.1, opens a page of its own in a headless browser with an empty temporary
-// profile, and shows it a hostile book (test/hostilebook.js) as the reader will. A second server on 127.0.0.1 stands
+// profile, and shows it a hostile book (test/hostilebook.js) as the reader will. It also turns the pages of a made-up one. A second server on 127.0.0.1 stands
 // for a stranger's: a request, or a mere connection, that reaches it is a way out. It fails on that, on any program that
 // ran, on a frame that went elsewhere, and on anything that runs when a picture of the book is opened in a tab of its
 // own. No name but 127.0.0.1 resolves. It first shows the same book without any protection: a check that finds nothing
@@ -250,6 +250,42 @@ for (let x = 10; x < 200; x += 20) await t.cmd('Input.dispatchMouseEvent', { typ
 await t.cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box[0] + 190, y: box[1] + 25, button: 'left', clickCount: 1 })
 const heard = await t.ev('return { ...K.heard, asked: K.book.hears, selected: String(K.doc().getSelection()) }')
 check('the page hears a press, a key and a selection, and the question at the start said so', heard.asked && heard.pointerdown && heard.click && heard.keydown && heard.selectionchange && heard.selected.length > 5, heard)
+
+/* ---- 5b. pages: turned by a press, a swipe, a key and the wheel ---- */
+await t.ev(`K.told = []; K.turns = 0
+  const more = document.createElement('div'); more.style.cssText = 'position:fixed;inset:0 auto auto 0;z-index:2'; document.body.append(more)
+  const R = await import('/js/reading.js'); const wheel = R.createWheel({ now: () => performance.now() })
+  const turn = way => { if (way === 'next' || way === 'prev') { K.turns++; K.paged.pages.go(K.paged.pages.page() + (way === 'next' ? 1 : -1)) } return true }
+  K.paged = await K.F.createFrame(more, { pages: ev => { K.told.push(ev.type); return turn(ev.type === 'press' ? R.pressAt(ev.x, ev.width) : ev.type === 'swipe' ? R.swipeTurn(ev) : ev.type === 'wheel' ? wheel(ev) : ev.type === 'key' ? { ArrowRight: 'next', ArrowLeft: 'prev' }[ev.key] : null) } })
+  const shape = R.pageShape({ width: 800, height: 600 })
+  K.paged.pages.look(shape, { bg: '#fff', text: '#111', dim: '#555', line: '#ccc', accent: '#06c', plate: '#eee', chosen: '#cde' }, { face: 'serif', rtl: false, lang: 'en', even: false })
+  K.words = Array.from({ length: 4000 }, (_, i) => 'word' + i).join(' ')
+  const { pieces } = K.C
+  const [piece] = pieces(K.clean('<html><body><p>' + K.words + '</p></body></html>').root)
+  await K.paged.show(piece, K.source); K.paged.pages.go(0)
+  K.inside = more.querySelector('iframe').contentDocument`)
+const page = async () => t.ev('return { page: K.paged.pages.page(), first: K.paged.pages.first(), count: K.paged.pages.count(), told: K.told.splice(0) }')
+const pressPage = async x => { for (const type of ['mousePressed', 'mouseReleased']) await t.cmd('Input.dispatchMouseEvent', { type, x, y: 300, button: 'left', clickCount: 1 }); await sleep(150) }
+const start = await page()
+check('a long chapter is many pages, and the first begins with its first word', start.count > 10 && start.page === 0 && start.first === 0, start)
+await pressPage(780); const pressedOn = await page()
+check('a press on the right is heard, and the page moved', pressedOn.told.includes('press') && pressedOn.page === 1 && pressedOn.first > 100, pressedOn)
+await key('ArrowRight', 39); await sleep(150); const keyed = await page()
+check('a key is heard, and the page moved', keyed.told.includes('key') && keyed.page === 2 && keyed.first > pressedOn.first, keyed)
+await t.cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 400, y: 300, deltaX: 0, deltaY: -120 }); await sleep(400); const wheeled = await page()
+check('the wheel is heard, and the page moved back', wheeled.told.includes('wheel') && wheeled.page === 1 && wheeled.first === pressedOn.first, wheeled)
+await t.cmd('Emulation.setTouchEmulationEnabled', { enabled: true })
+await t.cmd('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 600, y: 300 }] })
+for (let x = 520; x >= 200; x -= 80) { await t.cmd('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: 300 }] }); await sleep(15) }
+await t.cmd('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(300); const swiped = await page()
+check('a swipe is heard, and the page moved', swiped.told.includes('swipe') && swiped.page === 2 && swiped.first === keyed.first, swiped)
+await t.cmd('Emulation.setTouchEmulationEnabled', { enabled: false })
+const places = await t.ev(`const P = K.paged.pages, out = []
+  for (let p = 0; p < P.count(); p++) { P.go(p); const c = P.first(); if (P.pageOf(c) !== p) out.push([p, c]) }
+  return out`)
+check('every page is found again by the place of its first word', !places.length, places.slice(0, 5))
+await t.ev('K.paged.destroy(); document.body.lastElementChild.remove()')
+hits = []
 
 /* ---- 6. if the allow-list had a hole ---- */
 // Put into the frame as the browser would build it, past the allow-list: the sandbox and the policy must hold it alone.

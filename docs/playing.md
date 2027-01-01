@@ -77,7 +77,7 @@ An item's page has a line such as **stream health 82 · streams well · 140 shar
 - When the torrent's pieces are 4 MiB or bigger, the sheet says the first seconds can take a while to arrive, even with a high score.
 - When the forecast is poor and **incoming connections** are off, the sheet links to that setting.
 - **check again** asks the trackers again, and also the peer network (DHT) for 2 seconds.
-- When one of your other Motes has the torrent and **play from your other Motes** is on, the sheet says it can play from there, whatever the score. The score itself only counts strangers: what your other Motes lend never counts toward it. See [Streaming between your Motes](motes.md).
+- When one of your other Motes has the torrent and **play from each other** is on, the sheet says it can play from there, whatever the score. The score itself only counts strangers: what your other Motes lend never counts toward it. See [Streaming between your Motes](motes.md).
 
 ### How the score is made
 
@@ -229,8 +229,13 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Audiobook in the dock | `Left`, `Right` | back or ahead 30 seconds |
 | Audiobook in the dock | `Shift+Left`, `Shift+Right` | the previous or next chapter |
 | Audiobook in the dock | `F` | the full-screen player, and back |
+| Open [ebook](books.md) | `Right`, `Space` or `Page Down` | the next page |
+| Open ebook | `Left`, `Shift+Space` or `Page Up` | the page before |
+| Open ebook | `Shift+Left`, `Shift+Right` | back or ahead by a chapter |
+| Open ebook | `Up` or `Enter` | show the controls |
+| Open ebook | `Down` or `Esc` | put the controls away; without them, `Esc` closes the book |
 
-On a button or the video's own controls, `Space` and the arrows do what those controls do. The letters for music work on the page's buttons too, but not while a video is open: there the video's own keys count.
+In a book read from right to left, `Left` and `Right` change places. On a button or the video's own controls, `Space` and the arrows do what those controls do. The letters for music work on the page's buttons too, but not while a video is open: there the video's own keys count.
 
 ## Why a file may not play
 

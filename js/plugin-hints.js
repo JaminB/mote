@@ -27,7 +27,7 @@ export const HINT_TEXT = {
   again: 'try again',
   // the answer of a Mote that keeps it to itself, of an older bridge and of one without plugins look the same from here
   silent: 'None of them names its plugins (that needs bridge 0.10.1).',
-  silentStep: name => onStep(name, 'settings, network', 'tick “tell your other Motes your plugins”'),
+  silentStep: name => onStep(name, 'devices', 'turn on “Show each other’s plugins”'),
   gone: id => `${id}: your other Motes no longer name it.`,
   here: id => `${id} is installed here by now.`,
   nothing: 'You have every plugin they name.',

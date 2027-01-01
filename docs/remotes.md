@@ -7,26 +7,26 @@ A phone can be a remote for Mote: move around the screen, play and pause, seek, 
 
 ## Pair a phone
 
-The quickest way, with bridge 0.11: open **settings**, then **this mote**, press **connect a device** and scan the code with the phone. The phone asks once, then it is the remote (see [Connect a device](devices.md#connect-a-device)). Without the bridge, or to make a code for a remote only:
+The quickest way, with bridge 0.11: open **devices**, press **link a device**, then **Use my phone as a remote**, and scan the code with the phone. The phone asks once, then it is the remote (see [Link a device](devices.md#link-a-device)). Without the bridge, or to make a code for a remote only:
 
-1. On the computer or TV, open **devices**, then **remotes**, and press **pair a remote**.
+1. On the computer or TV, open **devices**, then **remotes** under **Advanced**, and press **link a remote**.
 2. A code and a link appear: "Scan with the phone's camera. The link works once, for 10 minutes." Scan the code with the phone's camera, or press **send link** or **copy link** and open the link on the phone.
-3. The phone opens Mote's remote and asks "Pair with this Mote?". Give the phone a name if you like, then press **pair**. Nothing is contacted until you press it.
+3. The phone opens Mote's remote and asks "Link with this Mote?". Give the phone a name if you like, then press **link**. Nothing is contacted until you press it.
 4. The dialog on the TV closes by itself, and the TV says the phone is paired.
 
-Use the code under **remotes**, not the one under **sharing**: that one is for another device that runs the bridge, and a phone without the bridge cannot use it (see [Other devices and sharing](devices.md#with-a-link)).
+Use the code under **remotes**, not the one under **a link that only shows this library**: that one is for another device that runs the bridge, and a phone without the bridge cannot use it (see [Other devices and sharing](devices.md#with-a-link)).
 
 A link works for one phone only: the first one to use it. Up to 4 phones can be paired with one Mote; when there are 4, remove one first. A phone can be the remote of up to 8 Motes and switches between them from the name at the top of its screen.
 
 On the phone, you can also open the remote without a link and paste one into the field **link from the TV**.
 
-The list under **phones that control this Mote** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header shows a ring with a dot in it and **remote** (or **2 remotes**; in a narrower window only the ring), beside the bridge's dot. Select it to come back to this list (if this device controls a Mote itself, the ring shows and opens that remote instead, and names the phones when you point at it). **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
+Each phone has its row on **devices**, which says whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header shows a ring with a dot in it and **remote** (or **2 remotes**; in a narrower window only the ring), beside the bridge's dot. Select it to come back to this page (if this device controls a Mote itself, the ring shows and opens that remote instead, and names the phones when you point at it). Under **change** on a phone's row, **rename** gives it another name on the TV (yours wins over the phone's own), and **unlink** takes control away at once; it can be linked again.
 
-On the phone, the menu (**⋯**) has **name:** to change the phone's name, and **forget** to stop being that Mote's remote. Forgetting on the phone does not remove it on the TV: remove it there too.
+On the phone, the menu (**⋯**) has **name:** to change the phone's name, and **forget** to stop being that Mote's remote. Forgetting on the phone does not unlink it on the TV: unlink it there too.
 
-## The meeting point
+## Phones find this Mote
 
-With the bridge (0.10 or newer) on this computer, the remotes pane has one more switch: **let phones find this computer on your network and over Tailscale**. It is off until you turn it on, and is the same setting as **meeting point** under **settings**, then **network**.
+With the bridge (0.10 or newer) on this computer, the remotes pane has one more switch: **let phones find this computer on your network and over Tailscale**. It is off until you turn it on, and is the same setting as **phones find this Mote** under **settings**, then **network**.
 
 A browser often does not know, or does not say, which address another device can reach it at, above all while a VPN carries the computer's traffic. With the switch on, the phone and this page each ask your bridge "what is my address?" and then try that address too. The bridge answers nothing else, and only devices on this computer's private networks.
 
@@ -39,12 +39,12 @@ This was run only in headless Chrome on one computer, with a stand-in for the br
 
 ## In the Mote app
 
-A device with Mote open can itself be the remote of another Mote, without leaving Mote. To pair, open **devices**, then **remotes** on the other Mote, press **pair a remote** and copy the link. On this device, paste it in the same place under **Motes this device controls**, and press **pair**. A pairing link pasted into **open** does the same. It is the same remote as the one below, with the same list of Motes: one paired in either place is in both.
+A device with Mote open can itself be the remote of another Mote, without leaving Mote. To link, open **devices**, then **remotes** under **Advanced** on the other Mote, press **link a remote** and copy the link. On this device, paste it in the same place under **Motes this device controls**, and press **link**. A pairing link pasted into **open** does the same. It is the same remote as the one below, with the same list of Motes: one paired in either place is in both.
 
 Once a Mote is paired, the remote is one press away:
 
 - The ring in the header is always there. Select it to open the remote on the Mote used last. While it is connected, the ring is filled with color and shows that Mote's name.
-- **Motes this device controls** lists each Mote with **open remote** and **forget**. Forgetting works on this device only: remove the device on the other Mote too.
+- Each Mote this device controls has its row on **devices**, with **open remote** and **forget**. Forgetting works on this device only: unlink the device on the other Mote too.
 - The installed Mote has **Remote** in the menu of its icon, where the system shows one (a long press or a right click). The address is `#/remote`.
 
 While it is open:
@@ -64,7 +64,7 @@ This was run only in headless Chrome, between tabs of one browser.
 
 ## Install the remote on the phone
 
-The remote can be installed as an app of its own. Android browsers offer it from the menu, and the remote shows an install button once a press has worked. On iPhone and iPad, choose Share, then Add to Home Screen. On iOS the installed remote keeps its own storage, apart from Safari, so pair again from the TV after installing. The installed Mote on iOS is apart in the same way: a scanned code opens Safari, so paste the link in Mote instead.
+The remote can be installed as an app of its own. Android browsers offer it from the menu, and the remote shows an install button once a press has worked. On iPhone and iPad, choose Share, then Add to Home Screen. On iOS the installed remote keeps its own storage, apart from Safari, so link again from the TV after installing. The installed Mote on iOS is apart in the same way: a scanned code opens Safari, so paste the link in Mote instead.
 
 ## The remote screen
 
@@ -104,7 +104,7 @@ A remote can do what a keyboard in the next room could, and no more. It cannot b
 
 - It cannot open a magnet link, a share link or a pairing code.
 - It cannot use **settings** (this mote, plugins, playback, bridge, network, backup).
-- Under **devices** it can only move between the tabs: it cannot pair, share, link another library or press any of the buttons there.
+- Under **devices** it can only move between the rows and press **open library** and **change**: it cannot pair, share, link another library, turn a switch or unlink.
 - It never reads a password field.
 - Back never leaves Mote: from the first page it goes home.
 
@@ -119,22 +119,22 @@ What the phone says, and what to do (here the TV's Mote is called Living room):
 - "Connecting…", then "Still looking for Living room…". Wait a few seconds. When a connection that worked is lost, the phone tries again by itself after 1, 2, 4 and 8 seconds.
 - "This phone is offline." Connect the phone to a network, best the same Wi-Fi as the TV, and press **try again**.
 - "This phone cannot reach the service that introduces it to Living room." The phone has a network, but no tracker that introduces the two devices could be reached, or each closed the connection. Check that the phone's internet works. A network that blocks those trackers cannot pair or connect remotes: try another one.
-- "Living room is not answering. Mote must be open on it, in a tab you can see." The trackers were reached, and nothing answered through them. Open Mote on the TV, bring its tab to the front (a browser may put a hidden tab to sleep) and press **try again**. If Mote is open there, look under **devices**, then **remotes** on the TV: it says when it cannot be reached. On a phone that never connected yet, the link may also have run out: it works for 10 minutes. Press **pair a remote** on the TV for a new one.
-- "Living room answered, but this phone cannot reach it directly." The two found each other, and then no direct way between them worked. Put both on the same Wi-Fi, not a guest network. If they are, a VPN or a firewall on either of them may be in the way ([what to turn on in a VPN app](vpn.md)). With the bridge on that computer, [the meeting point](#the-meeting-point) may help. See also [VPNs, kill switches and Tailscale](troubleshooting.md#vpns-kill-switches-and-tailscale).
+- "Living room is not answering. Mote must be open on it, in a tab you can see." The trackers were reached, and nothing answered through them. Open Mote on the TV, bring its tab to the front (a browser may put a hidden tab to sleep) and press **try again**. If Mote is open there, look under **devices**, then **remotes** (under **Advanced**) on the TV: it says when it cannot be reached. On a phone that never connected yet, the link may also have run out: it works for 10 minutes. Press **pair a remote** on the TV for a new one.
+- "Living room answered, but this phone cannot reach it directly." The two found each other, and then no direct way between them worked. Put both on the same Wi-Fi, not a guest network. If they are, a VPN or a firewall on either of them may be in the way ([what to turn on in a VPN app](vpn.md)). With the bridge on that computer, [phones find this Mote](#phones-find-this-mote) may help. See also [VPNs, kill switches and Tailscale](troubleshooting.md#vpns-kill-switches-and-tailscale).
 - "This phone is on mobile data, and could not reach Living room from there." Connect the phone to the same Wi-Fi as the TV. Only some browsers tell Mote this.
 - "The browser on Living room gave no address to connect to", or the same about the phone's browser. A setting or an extension in that browser may have turned WebRTC off.
 - "The connection to Living room broke off while it was being set up." Press **try again**.
 - "Press any key on Living room once." Press a key or click once on the TV. Its browser does not start playing for a page nobody has touched yet.
-- "Removed on Living room." The TV removed this phone. Press **pair again** and scan a new code.
-- "That link no longer works: it ran out or was removed. Make a new one on the TV." Press **pair a remote** on the TV again.
-- "That link is used up. Make a new one on the TV." Each link works once, for 10 minutes. Press **pair a remote** on the TV again.
+- "Removed on Living room." The TV removed this phone. Press **link again** and scan a new code.
+- "That link no longer works: it ran out or was removed. Make a new one on the TV." Press **link a remote** on the TV again.
+- "That link is used up. Make a new one on the TV." Each link works once, for 10 minutes. Press **link a remote** on the TV again.
 - "Something answered as Living room but could not prove it. Pair again." Something other than your Mote answered. Pair again from the TV.
 
 When the two could not reach each other, a small line below says what was seen: how many ways were tried, when the browser still knows, and whether each side offered an address of its own (on the home network or a VPN's: it cannot tell), the address the internet sees, or none. It names no address. Quote it when you ask for help.
 
 It also tries again by itself when you turn the phone's screen back on and when the network comes back.
 
-The TV says its half under **devices**, then **remotes**, and in the pairing dialog:
+The TV says its half under **devices**, **remotes**, and in the pairing dialog:
 
 - "This Mote cannot reach the service that introduces a phone to it." None of the trackers answers the TV. Check its internet connection.
 - "A phone asked to connect 2 min ago, but no connection came about." The TV answered the phone, and no direct way worked, or the phone stopped trying. This goes away when a phone connects, or after 10 minutes.

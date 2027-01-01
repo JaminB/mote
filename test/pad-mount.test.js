@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, turns, overPage, putAddress, layerExit, controlled, controlMark, rowFocus, remoteAble } from '../js/pad-mount.js'
+import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, yieldsTo, turns, overPage, putAddress, layerExit, controlled, controlMark, remoteAble } from '../js/pad-mount.js'
 import { checkPhone } from '../js/pad-pair.js'
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
@@ -236,7 +236,7 @@ describe('the page under the layer', () => {
     p.visit('#/remote'); expect(p.under('#/remote')).toBe('#/search?q=ab')
     // put there while the layer is open (a share link read meanwhile): it is closed
     putAddress(p, '#/t/x', shut, { history, location }); expect([shut.mock.calls.length, p.open(), location.hash]).toEqual([1, false, '#/t/x'])
-    expect(read('js/app.js')).toContain('const putPage = hash => putAddress(RM.at, hash, shutRemote)')
+    expect(read('js/app.js')).toContain('const putPage = hash => { putAddress(RM.at, hash, shutRemote);')
   })
   const at = () => overPage(h => h === '#/remote')
   it('opens over the page, which is not drawn again, there or on the way back', () => {
@@ -295,20 +295,5 @@ describe('the Motes this device controls', () => {
   })
   it('a damaged record shows nothing', () => {
     for (const raw of [null, 7, {}, { v: 2, tvs }, { v: 1, tvs: 'x' }, { v: 1, tvs }]) expect(controlMark(controlled({ rec: checkPhone(raw) }))).toBeNull()
-  })
-})
-
-describe('the focus when that list is drawn again', () => {
-  it('stays on its button while the row is there, also when the order changed', () => {
-    expect(rowFocus('co:b', ['a', 'b'], ['b', 'a'])).toBe('co:b')
-  })
-  it('its row gone: the same button of the row that took its place, else of the last one', () => {
-    expect(rowFocus('cf:a', ['a', 'b', 'c'], ['b', 'c'])).toBe('cf:b')
-    expect(rowFocus('cf:a', ['a', 'b', 'c'], ['c'])).toBe('cf:c')
-    expect(rowFocus('co:c', ['a', 'b', 'c'], ['a', 'b'])).toBe('co:b')
-  })
-  it('no row left: the heading; another key is left alone', () => {
-    expect(rowFocus('cf:a', ['a'], [])).toBe('controls')
-    expect(rowFocus('remote-link', ['a'], [])).toBe('remote-link')
   })
 })

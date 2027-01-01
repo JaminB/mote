@@ -761,7 +761,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
         h('div', { class: 'r-acts' },
           line.retry && h('button', { class: 'r-btn', type: 'button', data: { k: 'retry' }, onclick: askNow }, line.again || 'try again'),
           line.check && h('a', { class: 'help', href: at(REMOTE_CHECK), target: '_blank', rel: 'noopener' }, TEXT.check),
-          line.forget && h('button', { class: 'r-btn', type: 'button', onclick: () => pairScreen() }, 'pair again'),
+          line.forget && h('button', { class: 'r-btn', type: 'button', onclick: () => pairScreen() }, 'link again'),
           line.forget && h('button', { class: 'r-btn sec', type: 'button', onclick: () => askForget(S.tv) }, 'forget'))),
       h('h3', {}, TEXT.pairedHere),
       h('ul', { class: 'tvs' },
@@ -825,7 +825,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       forget: () => h('button', { type: 'button', class: 'danger', onclick: () => { close(); askForget(S.tv) } }, `forget ${tvName()}`),
       install: () => h('button', { type: 'button', onclick: () => { close(); installNow() } }, INSTALL_TEXT.button),
       'install-ios': () => h('p', {}, TEXT.iosInstall),
-      phones: () => h('a', { href: '#/devices/remotes' }, TEXT.phones),
+      phones: () => h('a', { href: '#/devices' }, TEXT.phones),
       'own-app': () => h('a', { href: at('./'), target: '_blank', rel: 'noopener' }, TEXT.ownApp),
       help: () => h('a', { href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, TEXT.help)
     }
@@ -845,7 +845,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
 
   function askForget (t) {
     if (!t) return
-    const close = modal(h('h3', {}, TEXT.forgetAsk(t.name || 'this Mote')), h('p', {}, w('This phone stops being its remote.'), stepLine(stepWords(onStep(t.name, 'devices, remotes', ['press “remove” beside ', { name: myName(), else: 'this phone' }], 'the TV'), w))),
+    const close = modal(h('h3', {}, TEXT.forgetAsk(t.name || 'this Mote')), h('p', {}, w('This phone stops being its remote.'), stepLine(stepWords(onStep(t.name, 'devices', ['press “change”, then “unlink”, on the row of ', { name: myName(), else: 'this phone' }], 'the TV'), w))),
       h('div', { class: 'r-acts' },
         h('button', { class: 'r-btn sec', type: 'button', onclick: () => close() }, 'cancel'),
         h('button', { class: 'r-btn', type: 'button', onclick: () => { close(); forget(t) } }, 'forget')))
@@ -875,7 +875,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       h('p', {}, stepLine(TEXT.pairStep), TEXT.pairHow),
       h('p', {}, h('a', { class: 'help', href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, TEXT.help)),
       h('form', { onsubmit: e => { e.preventDefault(); const p = parsePair(input.value); if (!p) { toast(TEXT.pairBad, 'bad'); return } askPair(p) } },
-        input, h('button', { class: 'r-btn', type: 'submit' }, 'pair'))))
+        input, h('button', { class: 'r-btn', type: 'submit' }, 'link'))))
   }
 
   // A pairing link opened: nothing is contacted until "pair" is pressed (the same as a bridge's join link).
@@ -891,7 +891,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       h('h2', {}, w('this phone')), name,
       h('form', { id: 'r-pairing', onsubmit: e => { e.preventDefault(); pairWith(p, name.value) } },
         h('button', { class: 'r-btn sec', type: 'button', onclick: home }, 'cancel'),
-        h('button', { class: 'r-btn', type: 'submit' }, 'pair'))))
+        h('button', { class: 'r-btn', type: 'submit' }, 'link'))))
     name.focus()
   }
 

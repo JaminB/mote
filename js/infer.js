@@ -9,7 +9,8 @@ const EXT = {
   audio: 'mp3 flac wav ogg oga opus m4a m4b aac wma aiff aif alac mka weba ape wv tta mpc tak',
   image: 'jpg jpeg png gif webp avif bmp svg',
   subtitle: 'srt vtt ass ssa sub',
-  text: 'txt nfo md log cue'
+  text: 'txt nfo md log cue',
+  ebook: 'epub mobi azw3 azw fb2 cbz' // only epub is read (reading.js says so for the others); pdf is none of Mote's
 }
 const KIND_BY_EXT = {}
 for (const [k, v] of Object.entries(EXT)) for (const e of v.split(' ')) KIND_BY_EXT[e] = k

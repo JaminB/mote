@@ -421,6 +421,7 @@ export async function openEpub (read, size, limits = {}) {
     spine,
     hidden: locks.hidden,
     type: name => types.get(name) ?? '',
+    size: name => zip.info(name)?.size ?? 0,
     find,
     contents,
     cover,

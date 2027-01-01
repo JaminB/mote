@@ -88,14 +88,19 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 nearby.rs bridges on the home network: finding (who is asked and when, and when each address is), asking
                 (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
+                bothways.rs four digits for both directions: the offer in a knock's reveal, the pair held until the owner's press, the bridge tried until then, the doubt
+                until it (tested in process, a test for each line of the threat table in API.md)
                 beside.rs a request to a paired bridge at home once more from the network card, when a VPN took the usual way: which address may go so
                 (`card`), the order of the two ways, which one worked last (tested on 127.0.0.1; `egress/sources.rs` holds who may use it)
-                neighbours.rs the system's neighbour table, read only (parsers tested)
+                neighbours.rs the system's neighbour table and its ways out, read only (parsers tested)
+                home.rs the networks the bridge is found on for good: subnet and router's hardware address (tested)
                 wants.rs what other Motes asked this one to download: the wire, the book and its states, wants.json (tested)
                 want_host.rs the door for such a request (`POST /pair/{pid}/want`), and the one place that keeps the book and saves it
                 want_ask.rs asking another Mote to download there: sealed, only where its list said `fetch`, its book checked before the page gets it (tested on 127.0.0.1)
                 instep.rs linked Motes keep in step (#446): the ledger (`sync.json`), the records, the merge and its bounds; pure (tested)
                 instep_back.rs what linked Motes removed here, kept for 30 days to be put back (`sync-back.json`, tested)
+                nudge.rs "ask me now" (`POST /pair/{pid}/nudge`): its door, who is told of a change, whose list is read; told.rs what linked Motes ended, kept for the owner (tested,
+                with two bridges in one process on 127.0.0.1)
                 instep_run.rs its door (`POST /pair/{pid}/sync`), its runner, the owner's routes (tested with two bridges in one process on 127.0.0.1)
                 steady.rs sharing and the UDP port come up by themselves: when to try again, what to log, `waiting` (tested)
                 playlink.rs play links: a code that makes one device a pair that may play; both sides' protocol (tested)

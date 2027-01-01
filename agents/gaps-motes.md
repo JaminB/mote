@@ -9,14 +9,15 @@ The entries were written when they all stood in one file with the rules: "above"
 mean another entry, named by its title, which may now stand in another of these files; "rule N" is the
 numbered rule of the root `AGENTS.md`.
 
-Topics, in the order they stand below (the parts of "Bridges nearby" are named in bold inside it: Finding,
+Topics, in the order they stand below (the parts of "Bridges nearby" are named in bold inside it: Finding, Found at home,
 Beside a VPN, The meeting point, Plugins told to allowed bridges, Addresses that follow, Play links, Sharing
-that waits, Lending to a pair, Playing from a pair):
+that waits, Lending to a pair, Playing from a pair, Whose it is):
 
 - Other bridges
 - Bridges nearby
 - Plugins on your other Motes
 - Remotes
+- "Ask me now"
 - Keeping in step
 - Download on another Mote
 
@@ -46,11 +47,22 @@ that waits, Lending to a pair, Playing from a pair):
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and
   UDP together), the Local Network prompt of macOS 15 for a bridge started at login, telling Tailscale's interface from others on
   each system, a DHCP change, and a phone camera reading the code from the screen (the code was read back from screenshots). Android
-  filters incoming broadcasts, so a Termux bridge can search and ask but is not found. A network is remembered by
-  its subnet only: another network with the same subnet (a café on `192.168.1.0/24`) counts as home until the owner
-  presses hide. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
+  filters incoming broadcasts, so a Termux bridge can search and ask but is not found. A network from before 0.11.4, or one whose
+  router could not be read, is remembered by its subnet only: another network with the same subnet (a café on `192.168.1.0/24`)
+  counts as home until the owner presses hide.
+  **Found at home** (0.11.4; `home.rs`, `neighbours::routers`, `Data::found_at` / `show_at_home` / `linked_at`, `linked_at` in `api.rs`): a network kept without an end is its
+  subnet and its router's hardware address. The router is the one in the system's table of ways out that lies on the network card's own
+  subnet, as that card's neighbour table has it, whatever holds the default route; nothing is sent to learn it. Unit-tested over
+  made-up tables; never run on a real network, nor beside any VPN. Silent at home, until a press or the next linking: after a new router,
+  and while the system has no neighbour entry for the router (an idle card) or a VPN took the card's own route. Each way to link a device notes where (`met` in `nearby.json`), and it counts only while
+  that device is the owner's own: an old link has no such note, so calling it "mine" keeps no network. Nothing is noted when
+  the device came over Tailscale. A café where the owner links a device of his own is
+  kept as well. Who copies the router's hardware address passes for home. `nets` and `visible` stay beside `homes`, and an older
+  bridge that reads the file is hidden where only `homes` or `met` was. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
+  The page of the new linking (0.11.4: the four ways, the question after four digits, "whose is it?", the networks list, the told card) ran in headless Chrome against a stand-in
+  bridge at 390 and 1280 px: never with a real bridge, two real Motes, a real phone or a television's keys.
   **Finding** (0.11.2, #378; `ask_directly`, `neighbours.rs`, `usual_errands`, `sweep_errands`, `ask_each`, `Sweeps`): a search also
   asks, one by one, the neighbour table's addresses and those that answered before. When it found no Mote (the page's, from this
   computer), or did not bring the paired bridge looked for (only on the network of its stored address), each address around this
@@ -89,8 +101,8 @@ that waits, Lending to a pair, Playing from a pair):
   bound to every address and the system picks by its route to the sender, as for a search's answer; a browser drops an answer from another
   address than it asked, as happens with two adapters on one subnet when it asked the other one), to an on-link and to
   a Tailscale sender. Any device on the home network can use up the 40 answers a second, and phones then ask in vain.
-  **Plugins told to allowed bridges** (0.10.1, setting `sharePlugins`, off by default, `share::pair_listing`): the bridge's half only. Unit-tested,
-  and off Windows both list routes over the whole `App` without a listener. The page neither has the switch nor reads the field yet. Never run between
+  **Plugins told to allowed bridges** (0.10.1, `plugins` on a pair since 0.11.4, `share::pair_listing`; the setting `sharePlugins` is left for older pages and is a change of every pair): unit-tested,
+  and off Windows both list routes over the whole `App` without a listener. The page's switch is in the device's row. Never run between
   two bridges. The field is a claim of the other bridge: a page may use it as a hint, never as a source or a proof.
   **Addresses that follow** (0.10, `learn_home`, `find_hosts_again`): decisions unit-tested, the proof in process on 127.0.0.1. Never run
   between two bridges or across a real address change. A link without a Tailscale address stays dead after one. The proof sends a
@@ -135,8 +147,8 @@ that waits, Lending to a pair, Playing from a pair):
   at once: up to about 64 MiB in memory while lending pieces of up to 16 MiB. Larger ones (to 64 MiB, 0.11.3, `relay::large`) have a room
   of their own beside that (`relay::Room`: 128 MiB, 64 on Android, at most two at once), so up to about 160 MiB, 112 on
   Android. `upload` and `upLimit` do not apply to lending.
-  **Playing from a pair** (0.9, reworked in 0.10: `relay_pull.rs`, `relay_peer.rs`, setting `fromMotes`, **off by
-  default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings): when a request loads or starts a torrent
+  **Playing from a pair** (0.9, reworked in 0.10: `relay_pull.rs`, `relay_peer.rs`, setting `fromMotes`, on by
+  default from 0.11.4, off where bridges were linked before that, applied at once; never run between two real bridges; the page's switch **Play from each other** in this Mote's row under devices): when a request loads or starts a torrent
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
   page's, or one it asks itself, at most once a minute, again after 15 minutes; a list that could not be had is not asked
   again for 1, then 5, then 15 minutes; that of a lender left for its silence only for the minute, `silenced`) said `"relay": 1` and named the torrent what it holds (`have`, at most every
@@ -182,7 +194,10 @@ that waits, Lending to a pair, Playing from a pair):
   next load asks; `downLimit` also limits pieces from a pair; a lender's list knowledge is in memory only, so after a
   restart a play's first pieces come from the swarm while its lists are had. The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
   a resume) and which pieces. Plain HTTP on the home network: the bodies are sealed, the piece numbers and sizes are not.
-  Going back to a 0.8 bridge: one whose owner turned `fromMotes` on has a `settings.json` that 0.8 sets aside.
+  Going back to a 0.8 bridge: from 0.11.4 on `settings.json` always holds `fromMotes`, and 0.8 sets it aside.
+  **Whose it is** (0.11.4, `Nearby::set_own`, `PUT /nearby/own/{id}`): the owner's answer and what it opens, and `settle_links` in `lib.rs` for the first start after the
+  update: unit-tested, off Windows over the whole `App`; the page asks it. Never run between two bridges. A bridge whose four-digit hold ran out without the press stays linked in one direction and
+  in doubt (`look`): it is seen and played from, and cannot be called "mine" or kept in step before that press.
 * Plugins on your other Motes (`plugins` in a paired bridge's list, bridge 0.10.1): a stranger's claim (`checkPlugins`: the first 64
   entries, id pattern, `parseVersion`, 64 hex, each id once), kept in memory with the listing, never stored. It is a hint only:
   drawing it asks nobody; **review** reads the user's own repositories and goes through the consent dialog, which compares
@@ -309,6 +324,11 @@ that waits, Lending to a pair, Playing from a pair):
   one takes a minute of retries) and try again reconnecting, both layouts with nothing off the screen, and no
   installability errors for `remote/`. Never run: a real phone, a real touch, haptics, a playing file (so the bar, seeking,
   volume and the chapter keys moving a playing book), and a real Mote going away.
+* "Ask me now" (`nudge.rs`, `told.rs`, `js/told.js`, `TD` in `js/app.js`): run in tests with two bridges in one process, never between two real Motes, over Tailscale or on Android; the page in headless Chrome against a stand-in. Locks: `nearby` first and let go,
+  then one of its own at a time. `changed` is called after a change of the owner's only, never for what another Mote sent: a new route that changes a pair, sharing or what is shared calls it. That a Mote paused is
+  worked out (its message came, then nobody answers), so one that is switched off seconds after a change is said to have stopped sharing. A `404` for a pair has no seal, so another bridge at the
+  same address can say it; it counts after a minute. Only a device linked in both directions, known to be one, is told. Whatever writes `nearby.json` is in `api.rs`, and
+  `every_route_that_changes_a_pair_tells_the_linked_mote` goes over it: a new route calls `nudge::changed`, and `nudge::remember` before a device may go, or is named there with its reason.
 * Keeping in step (#446, `instep.rs`, `instep_run.rs`, `js/instep.js`, `Y` in `js/app.js`): run in tests with two bridges in one process and in headless Chrome against a stand-in
   bridge, never between two real Motes, over Tailscale, beside a VPN or on Android. Locks: `nearby`, then the ledger, then the library; the switch is read under the first at every step. On the
   disk the library comes before the ledger. A browser that was behind when it changed the same item (no `seen`, or an older one) cannot clear a mark that came from

@@ -3,7 +3,7 @@
 //
 // Names come from other computers on the network: they are read strictly, cleaned, and always drawn as
 // text. The page never gives the bridge an address: it asks by the id a search returned.
-import { cleanName, isPrivate, day, ago, shareState } from './remotes.js'
+import { cleanName, isPrivate, day } from './remotes.js'
 import { ROOMS } from './wants.js'
 import { onStep } from './otherstep.js'
 
@@ -31,7 +31,13 @@ function each (json, key, max, read) {
 // a name that has nothing to show is replaced by the address
 const named = (get, at) => cleanName(typeof get('name') === 'string' ? get('name').slice(0, 256) : '') || at
 
+// 0.11.4: whose the owner said a device is, and whether this bridge keeps that at all (`knows`)
+const owned = get => ({ own: ['mine', 'other'].includes(get('own')) ? get('own') : null, knows: get('own') !== undefined })
 // what it may ask this Mote to download (0.11, wants.js): off, with no question and no limit where nothing is said
+// 0.11.4: whether the device is told the plugins here; left out by an older bridge, so no switch
+const since012 = get => ({
+  ...(typeof get('plugins') === 'boolean' && { plugins: get('plugins') })
+})
 const asks = get => ({ fetch: get('fetch') === true, fetchAsk: get('fetchAsk') === true, fetchRoom: ROOMS.includes(get('fetchRoom')) ? get('fetchRoom') : null })
 
 /** GET /nearby -> the model, or null when this bridge does not do this (before 0.7, or no data directory). */
@@ -45,8 +51,9 @@ export function checkNearby (json) {
     here: typeof own(net, 'here') === 'string',
     allowed: own(net, 'allowed') === true,
     elsewhere: own(net, 'elsewhere') === true, // 0.10.1: visible on another network this computer is on
-    kept: own(net, 'kept') === true, // 0.12: found here without an end, on this network by its router and on no other with its numbers
-    router: own(net, 'router') === true, // 0.12: this network's router is known, so a press can keep it that way
+    // 0.11.4: found on this network without an end, and its router is known, so `here` keeps it; left out by an older bridge
+    ...(typeof own(net, 'kept') === 'boolean' && { kept: own(net, 'kept') }),
+    ...(typeof own(net, 'router') === 'boolean' && { router: own(net, 'router') }),
     port: own(json, 'port') === true,
     held: num(own(json, 'held')),
     // 0.9: an allowed bridge may stream from this one (`stream` per pair; off until the owner ticks it)
@@ -54,18 +61,32 @@ export function checkNearby (json) {
     timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
     left: Number.isSafeInteger(own(json, 'left')) && own(json, 'left') > 0 ? own(json, 'left') : null, // seconds of that time
     search: readSearch(own(json, 'search')),
-    // one typing for both directions: this bridge can offer that; pairs held until the owner's press here; and those whose
-    // other owner has that press still to make
+    // 0.11.4: the networks it is found on without an end, each known by the owner's devices that were linked there; left out by an older bridge
+    ...(Array.isArray(own(json, 'homes')) && {
+      homes: each(json, 'homes', 8, get => {
+        const id = ID(get('id')); const who = get('with'); const net = get('net')
+        return id && {
+          id,
+          net: typeof net === 'string' && /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(net) ? net.split('/')[0].replace(/\.0$/, '.x') : '',
+          here: get('here') === true,
+          with: (Array.isArray(who) ? who : []).slice(0, 16).map(n => cleanName(typeof n === 'string' ? n.slice(0, 256) : '')).filter(Boolean)
+        }
+      })
+    }),
+    // one typing for both directions: this bridge can offer that; the questions about the other screen, one for each bridge that
+    // let this one in (pid: the pair held with it, whose yes opens the way back; null: none, and a yes says only who it is);
+    // and the pairs whose other owner has that press still to make
     bothWays: own(json, 'bothWays') === true,
     confirm: each(json, 'confirm', 8, get => {
-      const pid = PID(get('pid')); const at = ip(get('ip')); const remote = ID(get('remote'))
+      const at = ip(get('ip')); const remote = ID(get('remote'))
       // code: only to a page on the bridge's own computer; without it nothing is asked there (confirmOf)
-      return pid && at && remote && { pid, name: named(get, at), ip: at, remote, code: CODE(get('code')) }
+      const pid = get('pid') ?? null
+      return at && remote && pid === (PID(pid) ?? null) && { pid, name: named(get, at), ip: at, remote, code: CODE(get('code')) }
     }),
     returning: each(json, 'returning', 8, get => { const pid = PID(get('pid')); return pid && { pid, code: CODE(get('code')), full: get('full') === true } }),
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
-      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...asks(get) }
+      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...owned(get), ...asks(get), ...since012(get) }
     }),
     blocked: each(json, 'blocked', 32, get => {
       const bid = BID(get('bid'))
@@ -116,102 +137,52 @@ export function mergeHeard (shown, search, { asked, now, busy }) {
 }
 
 export const TEXT = {
-  here: 'on this network',
+  saysSo: code => `yes, it says ${code}`,
+  saysNot: 'no, it does not',
+  typedSo: code => `yes, typed ${code}`,
+  typedNot: 'no, not typed',
+  whichDigits: 'Which digits does the other screen show?',
+  whichTyped: 'Which digits did you type on the other device?',
+  here: 'found on your home network',
   allowed: 'allowed',
-  blocked: 'blocked',
-  links: 'links',
-  nearby: 'nearby',
   withLink: 'with a link',
-  noOne: 'No one yet.',
-  looking: 'Looking on this network…',
-  nothing: 'No bridges found on this network.',
-  nothingStep: onStep('', 'devices, sharing', 'press “share this bridge’s list”'),
-  onlyBridges: 'Only devices running the bridge on this network appear here; it does not look over Tailscale. A phone without the bridge is paired under',
-  off: 'Looking for bridges is turned off in this bridge’s settings.',
-  tooOld: 'Finding bridges nearby needs bridge 0.7.0.',
+  looking: 'Looking on your home network…',
+  nothing: 'No Mote found on your home network.',
+  off: 'Looking for Motes is turned off in this Mote’s settings.',
+  tooOld: 'Finding Motes on your home network needs bridge 0.7.0.',
   held: 'More requests are waiting.',
-  stopAsks: 'stop taking requests',
-  stopped: 'Not taking requests',
+  hide: 'stop being found here',
+  hidden: 'Your home network no longer finds this Mote',
+  heldFirst: name => `First say what the screen of ${name || 'the other Mote'} shows.`,
   region: 'Request from another Mote',
-  digits: 'the four digits',
-  notIt: left => `Those are not the digits. ${left === 1 ? 'One try is' : `${left} tries are`} left.`,
-  threeWrong: 'Denied: the digits were wrong three times.',
+  digits: 'the code',
+  notIt: (left, name) => `Not the code. ${left === 1 ? 'One try' : `${left} tries`} left. Read it from ${name}’s screen.`,
+  threeWrong: name => `Denied: wrong three times. Start again on ${name}.`,
   clash: 'Another device already uses this name.',
   denied: 'Denied',
   gone: 'That request is over.',
-  allowFull: '16 bridges are allowed already. Remove one first.',
-  removeAsk: name => `remove ${name}?`,
+  allowFull: '16 devices are linked already. Unlink one first.',
+  removeAsk: name => `unlink ${name}?`,
   removeBody: 'It loses access at once. It can ask again.',
   removeBoth: 'It loses access at once, and this Mote forgets it too. Things you opened from it stay in your library.',
-  allowedToast: name => `${name} can see this Mote’s list`,
-  streamBox: 'Share files with it',
-  streamAsk: name => `let ${name} play what this computer has downloaded`,
-  streamNote: 'It can play what this computer has downloaded, and so learns what that is. Never private torrents.',
-  streamMore: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
+  allowedToast: name => `${name} can see this Mote’s library`,
+  streamBox: 'Play from each other',
+  streamAsk: name => `let ${name} play what this Mote has downloaded`,
+  streamNote: 'It can play what this Mote has downloaded, and so learns what that is. Never private torrents.',
+  streamMore: 'It can then fetch the parts this Mote has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
   streamBack: 'If it shares too, this Mote then asks it for the same.',
-  streamBoth: name => `This Mote can then play from ${name} too, once “yes” is pressed there.`,
-  saysSo: code => `yes, it says ${code}`,
-  saysNot: 'no, it does not',
-  whichDigits: 'Which digits does the other screen show?',
-  confirmed: name => `${name} can use this Mote too`,
-  refused: name => `Not linked with ${name}. Check that it is the right computer, then ask again.`,
-  streamRow: 'can play from here',
-  streamOn: name => `${name} can play what this computer has downloaded`,
+  cardNote: 'Each plays what the other has. Never private ones.',
+  streamOn: name => `${name} can play what this Mote has downloaded`,
   streamOff: name => `${name} no longer plays from here`,
   blockedToast: name => `${name} is blocked`,
-  connected: name => `Connected to ${name}`,
-  show: 'make visible for 10 minutes',
-  keep: 'let my home network find it',
-  keepNote: 'Found here from then on, and on no other network.',
-  noPort: 'Another program uses the discovery port, so others cannot find this computer.',
-  unseenShare: 'Others cannot find this computer: sharing is off.',
-  linked: 'already connected',
-  qr: 'For another device that runs the bridge: a computer, or Android with Termux. A phone without the bridge cannot use this code: pair it here, under devices, then remotes.'
+  connected: name => `Linked with ${name}`,
+  linked: 'linked already',
+  qr: 'For another Mote: a computer, or Android with Termux. A phone without the bridge cannot use this code: link it here, under devices, Advanced.'
 }
 
-/** Can other bridges here find this one? -> { text, act: { label, change } | null, more: a second act or none }; change: a PUT /nearby body. */
-export function nearbyLine (n) {
-  if (!n.port) return { text: 'Another program uses the discovery port, so this bridge cannot be found. Links still work.', act: null }
-  if (!n.asks) return { text: 'Not taking requests.', act: { label: 'take requests', change: { asks: true } } }
-  if (!n.here) return { text: 'This computer is not on a home network right now.', act: null }
-  if (!n.visible) return { text: 'Hidden. Bridges here cannot find this computer.', act: { label: 'let them find it', change: { here: true } } }
-  const here = { label: 'make visible here', change: { here: true } }
-  const hide = { label: 'hide', change: { visible: false } }
-  if (!n.allowed && n.elsewhere) return { text: 'Not visible on this network, but visible on another one this computer is on, which may be a VPN’s. “hide” ends that.', act: hide, more: here }
-  if (!n.allowed) return { text: 'Not visible on this network.', act: here }
-  const as = n.name ? `Visible as ${n.name}` : 'Visible by its address'
-  return { text: n.elsewhere ? `${as}, on this network and on another one this computer is on, which may be a VPN’s. Bridges there can ask; you allow or deny. “hide” ends both.` : `${as}. Bridges here can ask; you allow or deny.`, act: hide }
-}
+/** Has it asked at a time worth saying? A count near zero is no time (it read "20819 days ago"). */
+export const wasAsked = p => p.used > 1e9
 
-/**
- * "nearby": can others find this computer, and the press that changes it, here and never in the settings.
- * -> { text, note, acts: [{ label, id?: 'share', change?: PUT /nearby body }] }, or null where that cannot be told or a
- * bridge before 0.11 has no time for it. share: GET /share; back: connect.js comesBack(); lan: the page is not on the
- * bridge's own computer, so it presses nothing.
- */
-export function seenLine (n, { share, back = '', lan = false } = {}) {
-  if (!n?.timed || share?.available !== true) return null
-  const line = (text, acts = [], note = '') => ({ text, note, acts: lan ? [] : acts })
-  const show = { label: TEXT.show, change: { here: true, for: 600 } }
-  const hide = { label: 'hide', change: { visible: false } }
-  // the port is open only while sharing is, so what is said of it comes after that
-  if (shareState(share) === 'off') return line(TEXT.unseenShare, [{ id: 'share', label: 'turn sharing on' }], back)
-  if (!n.here) return line('This computer is on no home network now.')
-  if (!n.port) return line(shareState(share) === 'waiting' ? 'Others cannot find this computer yet: sharing has not started.' : TEXT.noPort)
-  if (!n.asks) return line('Not taking requests.', [{ label: 'take requests', change: { asks: true } }])
-  if (n.kept) return line('Your home network can find this computer.', [hide])
-  if (n.visible && n.allowed) return line(n.left ? `Others can find this computer for ${Math.ceil(n.left / 60)} more min.` : 'Others can find this computer.', [hide])
-  if (n.visible && n.elsewhere) return line('Visible on another network only, which may be a VPN’s.', [show, hide])
-  return n.router
-    ? line('Others cannot find this computer.', [{ label: TEXT.keep, change: { here: true } }, show], TEXT.keepNote)
-    : line('Others cannot find this computer.', [show])
-}
-
-/** An allowed bridge's line. now: Unix seconds. */
-export function pairLine (p, now) {
-  const used = p.used ? `last asked ${ago(Math.max(0, now - p.used))}${p.from && p.from !== p.ip ? ' from ' + p.from : ''}` : ''
-  return [p.ip, `${p.via ? 'came with a code' : 'allowed'} ${day(p.made)}`, used].filter(Boolean).join(' · ')
-}
 export const blockedLine = b => `blocked ${day(b.at)}`
 
 /**
@@ -225,10 +196,10 @@ export function promptOf (n, { fullscreen = false } = {}) {
     rid: a.rid,
     typed: true,
     name: a.name,
-    title: `${a.name} wants to connect`,
+    title: `${a.name} wants to link`,
     ip: a.ip,
     code: a.code, // never on the screen: whoever sees it here could type it without looking at the other device
-    check: `Type the code ${a.name} shows. If ${a.name} shows no code, press deny.`,
+    check: `Type the code ${a.name} shows. No code there? Press deny.`,
     clash: a.clash ? TEXT.clash : '',
     both: a.both, // it lets this Mote in as well, if that is taken up with the same digits
     count: n.asking.length > 1 ? `1 of ${n.asking.length}` : '',
@@ -255,7 +226,7 @@ export function typeDigits (was, p, text, ready) {
 }
 
 /** The card beside a bridge before 0.11: as it was, both compare the code and the owner presses "allow". */
-const comparing = (p, name) => ({ ...p, typed: false, title: `${name} wants to see this bridge’s list`, check: 'check that it shows the same code', ask: p.stream ? `also ${TEXT.streamAsk(name)}` : '' })
+const comparing = (p, name) => ({ ...p, typed: false, both: false, title: `${name} wants to link`, check: 'check that it shows the same code', ask: p.stream ? `also ${TEXT.streamAsk(name)}` : '' })
 
 /**
  * The POST /nearby/answer body. `stream` only with an allow, and only to a bridge that knows it (older ones refuse the key).
@@ -264,11 +235,10 @@ const comparing = (p, name) => ({ ...p, typed: false, title: `${name} wants to s
 export function answerBody (rid, allow, block, stream, lends, both = false) {
   return allow && stream && lends ? { rid, allow: true, block: false, stream: true, ...(both && { both: true }) } : { rid, allow: !!allow, block: !!block }
 }
-
 /**
  * This Mote asked, the digits were typed there, and that one may come in here too: only once the owner has seen the other
  * screen say so, with the digits of this very connection, since somebody between, or a stranger with the same name, could have
- * answered in its place. All that wait are one question, never one after the other. -> { id, title, text, rows: the held ones }
+ * answered in its place. All that wait are one question, never one after the other. -> { id, title, text, rows: all that wait }
  * or null. ownPage: only a page on the bridge's own computer may press; said: the digits the owner said yes to a moment ago.
  */
 export function confirmOf (n, { ownPage = false, fullscreen = false, said = [] } = {}) {
@@ -277,46 +247,69 @@ export function confirmOf (n, { ownPage = false, fullscreen = false, said = [] }
   const me = n.name || 'this computer'; const [c] = rows
   const asked = n.out.filter(o => o.state === 'wait' && o.code).map(o => o.code)
   const many = rows.length > 1
+  const typed = rows.some(r => !r.pid) // that screen shows no digits any more: what was typed there is asked
   return {
-    id: rows.map(r => r.pid).join(' '),
+    // the bridge, never the pair: a question stays when its pair's time is over. But then a yes means less, so it is a new card
+    id: rows.map(r => r.remote + (r.pid ? '+' : '')).join(' '),
     rows,
-    title: many ? TEXT.whichDigits : `Does ${c.name} say “linked with ${me}, ${c.code}”?`,
+    title: many ? typed ? TEXT.whichTyped : TEXT.whichDigits : typed ? `Did you type ${c.code} on ${c.name}?` : `Does ${c.name} say “linked with ${me}, ${c.code}”?`,
     text: [
       many
-        ? `${rows.length} connections wait for your answer. Only the one whose digits stand beside “linked with ${me}” on the other screen is right. Say no to the rest.`
-        : `Look at the screen of ${c.name}. The digits must be the same: the name alone proves nothing.`,
+        ? `${rows.length} connections wait for your answer. ${typed ? `Only the one whose digits you typed there, so that its screen let ${me} in,` : `Only the one whose digits stand beside “linked with ${me}” on the other screen`} is right. Say no to the rest.`
+        : typed ? `Its screen must have said that it let ${me} in. The name alone proves nothing.` : `Look at the screen of ${c.name}. The digits must be the same: the name alone proves nothing.`,
       said.length > 0 && `You said yes to ${said.join(' and ')} already. This is another connection.`,
       asked.length > 0 && `Still being asked: ${asked.join(' and ')}.`
     ].filter(Boolean).join(' ')
   }
 }
-/** The POST /nearby/confirm body. */
-export const confirmBody = (pid, yes, stream) => ({ pid, yes: !!yes, ...(yes && stream && { stream: true }) })
+/**
+ * Is that question asked in the devices' own rows, so that no card repeats it? Only on the devices page, with nothing over it, and where
+ * every bridge it is about has its row. q: confirmOf; remotes: of GET /remotes; page: the devices page is what the owner looks at.
+ */
+export const inRows = (q, remotes, page) => !!q && !!page && q.rows.every(r => remotes.some(x => x.id === r.remote))
+/** The POST /nearby/confirm body. c: the row of `confirm`; stream: only where a pair is held, which is what it opens. */
+export const confirmBody = ({ pid, remote }, yes, stream) => pid ? { pid, yes: !!yes, ...(yes && stream && { stream: true }) } : { remote, yes: !!yes }
+/**
+ * Has the owner yet to say what the screen of this linked Mote shows? remote: of GET /remotes. Until then it can be seen and played from,
+ * and nothing else. -> null (no doubt) | { state: 'ask', row } | 'elsewhere' (asked on the bridge's own computer) | 'lost' (the
+ * digits are gone with a restart: link again, or unlink)
+ */
+export function doubtOf (n, remote) {
+  if (!remote) return null
+  const row = (n?.confirm || []).find(c => c.remote === remote.id)
+  if (row) return row.code ? { state: 'ask', row } : { state: 'elsewhere' }
+  return remote.look === true ? { state: 'lost' } : null
+}
 
 /** A request that has just taken another's place must not be answered by a press meant for that one. */
 export const PRESS_AFTER = 600
 export const pressOk = (shownAt, now) => now - shownAt >= PRESS_AFTER
 
 /** Why the bridge did not take the owner's answer. */
-export const answerError = (status, error = '') => status === 404 ? TEXT.gone : status === 409 && /16/.test(error) ? TEXT.allowFull : error || 'The bridge did not answer.'
+export const answerError = (status, error = '') => status === 404 ? TEXT.gone : status === 409 && /16/.test(error) ? TEXT.allowFull : status === 409 && /remembers/.test(error) ? FULL : error || 'The bridge did not answer.'
+/**
+ * Was "mine" or "someone else's" refused because the owner has yet to say what the other screen shows? The bridge says so with a
+ * 409 and words of its own; the one other 409 there is the 8 places. The question stands in `confirm` then.
+ */
+export const heldBack = (status, error = '') => status === 409 && !/remembers|16/.test(error)
 
-const FULL = 'This bridge already remembers 8 others. Remove one first.'
+const FULL = 'This Mote already remembers 8 others. Unlink one first.'
 /** One ask's words. -> { text, note, act } where act: 'cancel' | 'ask' | null */
 export function outWords ({ state, name, code }, timed = true) {
   const again = text => ({ text, note: '', act: 'ask' })
   switch (state) {
     case 'wait': return code && !timed
-      ? { text: `Waiting for ${name} to allow it · code ${code}`, note: '', act: 'cancel', steps: [onStep(name, '', 'check that the code matches and press “allow”')] }
-      : code ? { text: `Type ${code} on ${name}`, note: '', act: 'cancel', steps: [onStep(name, 'if a code shows', 'check it matches and press “allow”')] }
+      ? { text: `Waiting for ${name} to link · code ${code}`, note: '', act: 'cancel', steps: [onStep(name, '', 'check that the code matches and press “link”')] }
+      : code ? { text: `Type ${code} on ${name}`, note: '', act: 'cancel', steps: [onStep(name, 'if a code shows', 'check it matches and press “link”')] }
       : { text: `Asking ${name}…`, note: '', act: 'cancel' }
     case 'no': return { text: `${name} said no.`, note: '', act: null }
-    case 'off': return { ...again(`${name} isn’t taking requests right now.`), steps: [onStep(name, 'devices, sharing', 'press “take requests”')] }
+    case 'off': return { ...again(`${name} isn’t taking requests right now.`), steps: [onStep(name, 'devices', 'press “change”, then turn on “Your home network can find this Mote”')] }
     case 'timeout': return { ...again(`No answer from ${name}.`), steps: [onStep(name, '', 'open Mote, then ask again from here')] }
     case 'silent': return again(`${name} stopped answering.`)
     case 'gone': return again(`${name} restarted.`)
     case 'busy': return again(`${name} has too many requests right now. Try again in a few minutes.`)
     case 'full': return again(FULL)
-    case 'error': return again('This bridge could not save the connection.')
+    case 'error': return again('This Mote could not save the link.')
     default: return again(`${name} sent an answer this page cannot read.`)
   }
 }
@@ -347,8 +340,6 @@ export function nearbyRows ({ found: heard = [], off = false, out = [], remotes 
   return [...seen.map(row), ...linked]
 }
 
-/** The line where rows would be, or '' when there are some. searches: how many came back. */
-export const emptyLine = (rows, searches) => rows ? '' : searches < 2 ? TEXT.looking : TEXT.nothing
 
 export const SEARCH = { soon: 5000, later: 15000, eager: 60000 }
 /** Is a search due? Only while the bridges view is on screen: every 5 s for a minute, then every 15 s. */
@@ -387,7 +378,7 @@ export function askError (status, error = '', name = '') {
   const e = String(error)
   if (status === 409 && /remembers/.test(e)) return { text: FULL }
   if (status === 409 && /turned off/.test(e)) return { text: TEXT.off }
-  if (status === 429) return { text: 'Two bridges are being asked already. Wait for one or cancel it.' }
-  if (status === 404) return { text: `${name} is not on this network any more.`, again: true }
+  if (status === 429) return { text: 'Two Motes are being asked already. Wait for one or cancel it.' }
+  if (status === 404) return { text: `${name} is not on your home network any more.`, again: true }
   return { text: e || 'The bridge did not answer.' }
 }

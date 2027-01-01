@@ -187,16 +187,3 @@ export function putAddress (at, hash, shut, { history, location } = globalThis) 
  * a reload, a bookmark or a way back into it, the entry becomes the page's (nothing to go back over).
  */
 export const layerExit = ({ fresh }) => fresh ? 'back' : 'replace'
-
-/**
- * Where the focus goes when the list of those Motes is drawn again. had: the key of the button that had it ('co:<id>'
- * opens, 'cf:<id>' forgets); was, now: the ids of the rows before and after. The same button; its row gone, the one of
- * the row that took its place, else of the last row; none left, the list's heading (a field would open a keyboard).
- */
-export function rowFocus (had, was, now) {
-  const [, kind, id] = /^(c[of]:)(.*)$/.exec(had) || []
-  if (!kind || now.includes(id)) return had
-  const at = was.indexOf(id)
-  const next = was.slice(at + 1).find(x => now.includes(x)) ?? now.at(-1)
-  return next === undefined ? 'controls' : kind + next
-}

@@ -23,6 +23,7 @@ import { parseRoute } from '../js/routes.js'
 import { PERMISSIONS } from '../js/plugin-manifest.js'
 import { REMOTE_HELP } from '../js/pad-remote.js'
 import { USES, TEXT as UTEXT } from '../js/uses.js'
+import { TEXT as CTEXT } from '../js/connect.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const docsDir = join(root, 'docs')
@@ -172,21 +173,22 @@ describe('docs: what a user can see or set is described', () => {
 
   const sections = () => {
     const row = pivotRow({ tabs: [{ pid: 'a.b', id: 't', label: 't', name: 'A' }] }).map(p => p.label)
-    const devices = subnavFor({ view: 'bridges', tab: 'libraries' }, { bridge: true, nearbyKnown: true }).links.map(l => l.label)
     const settings = subnavFor({ view: 'plugins' }).links.map(l => l.label)
-    return [...new Set([...row, NAV_TEXT.settings, ...devices, ...settings])]
+    return [...new Set([...row, NAV_TEXT.settings, ...settings])]
   }
   it.each(sections())('the section or tab **%s**', label => {
     expect(inBold(label), `docs/ does not name the section "${label}" (js/routes.js, js/nav.js). In docs/getting-started.md, under "Finding your way around", write **${label}** and say what it holds.`).toBe(true)
   })
 
-  const KEY_WORD = { ' ': 'Space', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Escape: 'Esc' }
+  const KEY_WORD = { ' ': 'Space', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Escape: 'Esc', PageUp: 'Page Up', PageDown: 'Page Down' }
   const keyWord = k => KEY_WORD[k] || (k.length === 1 ? k.toUpperCase() : k)
   const keys = () => [
     ...SHORTCUT_KEYS.everywhere.map(keyWord),
     ...SHORTCUT_KEYS.theater.map(keyWord),
     ...SHORTCUT_KEYS.book.map(keyWord),
     ...SHORTCUT_KEYS.bookShift.map(k => 'Shift+' + keyWord(k)),
+    ...SHORTCUT_KEYS.reader.map(keyWord),
+    ...SHORTCUT_KEYS.readerShift.map(k => 'Shift+' + keyWord(k)),
     ...SHORTCUT_KEYS.music.map(keyWord),
     ...SHORTCUT_KEYS.musicShift.map(k => 'Shift+' + keyWord(k))
   ]
@@ -265,7 +267,8 @@ describe('docs: VPNs and your home network', () => {
     const app = read('js/app.js')
     expect(app).toMatch(/const vpnHelp = \(\) => docsLink\([^)]*, 'vpn', undefined, 'vpn-help'\)/)
     expect(app).toMatch(/words\.vpn, ' ', vpnHelp\(\)/) // a linked Mote's own page
-    expect(app).toMatch(/t === BTEXT\.vpnMay && \[' ', vpnHelp\(\)\]/) // the answer after connecting a device
+    expect(app).toMatch(/VPN_SAID\.includes\(x\) && \[' ', vpnHelp\(\)\]/) // every screen of the dialog that links a device
+    expect(app).toMatch(/t\.vpn, ' ', vpnHelp\(\)/) // its row on the devices page
     expect(app.match(/words\.vpn\b/g)).toHaveLength(2)
   })
   it('the pages that speak of a VPN in the way link to it', () => {
@@ -277,9 +280,9 @@ describe('docs: VPNs and your home network', () => {
 
 describe('docs: connect your devices', () => {
   const page = read('docs/connect.md')
-  it('names every use case of the tab as the tab does, and the controls of "connect a device"', () => {
+  it('names every use case of the tab as the tab does, and the controls of "link a device"', () => {
     for (const u of USES.filter(u => !u.soon)) expect(page, u.name).toContain(`**${u.name}**`)
-    for (const s of [UTEXT.connect, UTEXT.connectAsk, UTEXT.connectMote, UTEXT.connectPad, UTEXT.devices]) expect(page, s).toContain(`**${s}**`)
+    for (const s of [UTEXT.connect, UTEXT.startConnect, CTEXT.remoteDot, CTEXT.phoneDot, CTEXT.computerDot, CTEXT.otherDot, CTEXT.listOnly, CTEXT.mine, CTEXT.other, UTEXT.devices]) expect(page, s).toContain(`**${s}**`)
   })
   it('the app links to it from "this mote", from the question and from the code', () => {
     const app = read('js/app.js')

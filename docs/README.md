@@ -32,12 +32,13 @@ The app talks to the bridge on your computer, and your library and what you watc
 - [Getting started](getting-started.md): open the page, add a magnet link, play it, and find your way around.
 - [The library](library.md): the views, searching, fixing what was filed wrongly, and the details looked up online.
 - [Playing](playing.md): the player, what its loader says, subtitles, audio the browser cannot play, audiobooks and keyboard shortcuts.
+- [Reading ebooks](books.md): open an EPUB, turn its pages, where your place is kept, what Mote leaves out.
 - [Remotes](remotes.md): a phone as a remote for Mote, what it can and cannot do, and what to do when it does not connect.
 - [Plugins and sources](plugins.md): installing plugins, what each permission means, searching with them, and the apps section.
 - [Pictures for the music player](pictures.md): writing a picture that moves with the music, as a plugin without code.
 - [Backups, keeping files and offline use](files.md): library files (`.mote`), keeping files on disk, the installed app and using Mote without a network.
 - [The bridge](bridge.md): getting it, pairing, start at login, updating, uninstalling, every setting (under **settings**, then **bridge** or **network**) and start flag, where its files are.
-- [Connect your devices](connect.md): what you can ask for, how to connect another Mote or a phone, and what Mote cannot do.
+- [Connect your devices](connect.md): what you can ask for, how to link another Mote or a phone, and what Mote cannot do.
 - [Other devices and sharing](devices.md): sharing a bridge's list, linking another Mote's library with a link or nearby, and what each side learns.
 - [Streaming between your Motes](motes.md): playing a torrent from what another of your bridges already downloaded, and what each side learns.
 - [VPNs and your home network](vpn.md): the setting that lets your devices reach each other while a VPN is on, app by app.

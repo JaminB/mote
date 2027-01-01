@@ -20,6 +20,11 @@ describe('padAction', () => {
     expect(padAction('ok', c)).toBe('submit')
     expect(padAction('back', c)).toBe('blur')
   })
+  it('in an open book the arrows, ok and back are the book\'s; a dialog over it goes first', () => {
+    const c = { reader: true }
+    expect(['left', 'right', 'up', 'down', 'ok', 'back'].map(k => padAction(k, c))).toEqual(['read-left', 'read-right', 'read-up', 'read-down', 'read-ok', 'read-escape'])
+    expect([padAction('home', c), padAction('left', { ...c, modal: true }), padAction('back', { ...c, modal: true })]).toEqual(['home', 'move:left', 'close-modal'])
+  })
   it('in the theater with nothing focused: seeks sideways and plays on ok', () => {
     const c = { theater: true }
     expect(padAction('left', c)).toBe('seek-back')
@@ -190,10 +195,10 @@ describe('padLine / ago', () => {
     expect(ago(30 * 3600e3)).toBe('yesterday')
   })
   it('has its words', () => {
-    expect(PAD_TEXT.full(4)).toBe('4 remotes at most. Remove one first.')
-    expect(PAD_TEXT.removeAsk('Pixel')).toBe('Remove Pixel?')
+    expect(PAD_TEXT.full(4)).toBe('4 remotes at most. Unlink one first.')
+    expect(PAD_TEXT.removeAsk('Pixel')).toBe('Unlink Pixel?')
     expect(PAD_TEXT.connected('Pixel')).toBe('Pixel connected')
-    expect(PAD_TEXT.pairedToast('Pixel')).toBe('Pixel paired')
+    expect(PAD_TEXT.pairedToast('Pixel')).toBe('Pixel linked')
   })
 })
 

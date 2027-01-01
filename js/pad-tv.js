@@ -29,10 +29,12 @@ const DIRS = new Set(['up', 'down', 'left', 'right'])
  *   typing   focus is in a text field            focused  focus is on a remote's target (pad-focus.js)
  *   peers    the peers' panel is open: back closes it
  *   offer    the player's up-next card is up: ok plays the next one, back puts the card away
+ *   reader   a book is open to be read: the arrows, ok and back are its own (reading.js readerDoes)
  * Actions: move:<dir>, click, back, blur, submit, home, caret:<dir>, vol-up, vol-down, mute, offer-play,
  * offer-close, theater-seek, and the keyboard's own (toggle, seek-back, seek-forward, next, prev, book-*, dock-*, close-*, fill).
  */
 export function padAction (k, ctx = {}) {
+  if (ctx.reader && !ctx.menu && !ctx.modal && (DIRS.has(k) || k === 'ok' || k === 'back')) return 'read-' + (k === 'back' ? 'escape' : k)
   if (DIRS.has(k)) {
     if (ctx.typing) return k === 'left' || k === 'right' ? 'caret:' + k : 'blur-move:' + k
     if (ctx.theater && !ctx.modal && !ctx.focused && (k === 'left' || k === 'right')) return k === 'left' ? 'seek-back' : 'seek-forward'
@@ -293,32 +295,32 @@ export function stateChanged (a, b) {
 /** Words on the page, in Mote's voice. */
 export const PAD_TEXT = {
   title: 'remotes',
-  pair: 'pair a remote',
+  pair: 'link a remote',
   off: 'No phone can control this Mote.',
   intro: 'A phone can be its remote: arrows, play and pause, typing. It works while Mote is open here.',
   paired: 'phones that control this Mote',
   qr: 'The link works once, for 10 minutes.',
   qrStep: onStep('', '', 'scan this code with the camera', 'your phone'),
-  full: n => `${n} remotes at most. Remove one first.`,
+  full: n => `${n} remotes at most. Unlink one first.`,
   insecure: 'Remotes need Mote opened over https.',
   noHost: 'A phone cannot control Mote in this browser.',
   controls: 'Motes this device controls',
   control: 'This device can be the remote of another Mote. Paste its link here.',
-  controlStep: onStep('', 'devices, remotes', 'press “pair a remote”, then copy the link', 'the other Mote'),
+  controlStep: onStep('', 'devices, Advanced', 'press “link a remote”, then copy the link', 'the other Mote'),
   linkField: 'link from the other Mote',
-  linkPair: 'pair',
+  linkPair: 'link',
   linkBad: 'That is not a remote link from Mote.',
   openRemote: 'open remote',
   forget: 'forget',
   forgetAsk: name => `Forget ${name}?`,
   forgetBody: 'This device stops being its remote.',
-  forgetStep: (name, mine) => onStep(name, 'devices, remotes', ['press “remove” beside ', { name: mine, else: 'this device' }]),
+  forgetStep: (name, mine) => onStep(name, 'devices', ['press “change”, then “unlink”, on the row of ', { name: mine, else: 'this device' }]),
   noRemote: 'The remote could not be loaded. Check the connection and try again.',
-  removeAsk: name => `Remove ${name}?`,
-  removeBody: 'It loses control at once. It can be paired again.',
+  removeAsk: name => `Unlink ${name}?`,
+  removeBody: 'It loses control at once. It can be linked again.',
   refused: 'Do that on this device.',
   connected: name => `${name} connected`,
-  pairedToast: name => `${name} paired`,
+  pairedToast: name => `${name} linked`,
   waiting: 'waiting for the phone',
   unnamed: 'phone',
   meet: 'let phones find this computer on your network and over Tailscale',

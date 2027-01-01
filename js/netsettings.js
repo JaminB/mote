@@ -67,7 +67,7 @@ export const NETSET_TEXT = {
   checking: 'checking…',
   off: 'off',
   stopped: 'stopped',
-  missing: 'one thing is missing',
+  missing: 'one step left',
   silent: 'The bridge is not answering.',
   reading: 'Asking the bridge about it.',
   noDriver: 'This bridge cannot speak to it. A newer one may.',

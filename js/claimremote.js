@@ -5,10 +5,10 @@ import { addTv, addedTv, checkPhone, readPhone, usedTv, withoutAdded } from './p
 
 /**
  * Is the remote's half of a code taken with its library? Only by the app, which can be a remote, and not where the code is of this
- * device itself. whose: what the owner said of the device the code is from ('mine', 'other', or nothing yet): with somebody else's the
- * half is left alone, since a remote controls that Mote.
+ * device itself. whose: what the owner said of the device the code is from ('mine', 'other', 'only' to see its library and no more, or
+ * nothing yet): with somebody else's the half is left alone, since a remote controls that Mote.
  */
-export const takesHalf = ({ app, able, pair, rooms = [], whose }) => !!app && !!able && !!pair && whose !== 'other' && !rooms.includes(pair.room)
+export const takesHalf = ({ app, able, pair, rooms = [], whose }) => !!app && !!able && !!pair && !['other', 'only'].includes(whose) && !rooms.includes(pair.room)
 
 /**
  * pair: the code's { room, id, key, h? }; store: localStorage; key: the remote's record; connect({ tv, inst, name }) ->

@@ -57,5 +57,6 @@ describe('whether that half is taken', () => {
   })
   it('never where the owner said that the device is someone else’s', () => {
     expect(takesHalf({ ...all, whose: 'other' })).toBe(false)
+    expect(takesHalf({ ...all, whose: 'only' })).toBe(false) // "only see its library"
   })
 })
