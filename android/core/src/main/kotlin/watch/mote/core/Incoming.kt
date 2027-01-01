@@ -15,6 +15,11 @@ sealed class Incoming {
   data object Refused : Incoming()
   data class Text(val text: String) : Incoming()
 
+  /** A `mote:` address with a connect code. It holds keys: the page asks before it uses one, and nothing prints it. */
+  data class Code(val address: String) : Incoming() {
+    override fun toString() = "Code"
+  }
+
   /** The address of the other app's file, not read yet. */
   data class File(val address: String) : Incoming()
 
@@ -25,6 +30,10 @@ sealed class Incoming {
     // A .torrent has 20 bytes for each piece and about 100 for each file: 10 MB is one of a hundred thousand files. A larger library
     // file still goes in through the settings.
     const val MAX_FILE = 16 * 1024 * 1024
+    const val MAX_CODE = 1024 // a connect code with its name is under half of this
+    // The fragment of a connect link (js/connect.js) and nothing else. All of it after "#": Android leaves that out of the
+    // intents it writes to the device's log.
+    private val CODE = Regex("""mote:#c=[A-Za-z0-9._~&=-]+""")
     private val MAGNET = Regex("""magnet:\?[^\s"'<>\p{Cntrl}]+""", RegexOption.IGNORE_CASE)
     private val BRIDGE = Regex("(?:#|%23)b(?:=|%3d)", RegexOption.IGNORE_CASE)
 
@@ -33,6 +42,7 @@ sealed class Incoming {
         data == null -> Refused
         data.startsWith("content://") -> File(data)
         MAGNET.matches(data) -> text(data)
+        data.length <= MAX_CODE && CODE.matches(data) -> Code(data) // from VIEW alone: shared text is never a code
         else -> Refused
       }
       SEND -> text(text.orEmpty())
@@ -85,13 +95,14 @@ class Pieces(private val list: List<ByteArray>, val size: Int) {
  * which brings the page down does not do so again when the page is back. Main thread only.
  */
 class Inbox(private val encode: (ByteArray) -> String) {
-  private class Item(val id: Long, val text: String?, val kind: String?, val bytes: Pieces?)
+  private class Item(val id: Long, val text: String?, val kind: String?, val bytes: Pieces?, val code: String? = null)
 
   private var last = 0L
   private var waits: Item? = null
   private var given: Item? = null // a file on its way to the page
 
   fun text(text: String) { waits = Item(++last, text, null, null) }
+  fun code(address: String) { waits = Item(++last, null, null, null, address) }
   fun drop() { waits = null }
   fun file(kind: String, bytes: Pieces) { waits = Item(++last, null, kind, bytes) }
 
@@ -106,7 +117,13 @@ class Inbox(private val encode: (ByteArray) -> String) {
     val it = waits
     waits = null
     given = it?.takeIf { x -> x.bytes != null }
-    return c.ok(it?.let { x -> if (x.bytes == null) mapOf("text" to x.text) else mapOf("id" to x.id, "kind" to x.kind, "size" to x.bytes.size) })
+    return c.ok(it?.let { x ->
+      when {
+        x.code != null -> mapOf("code" to x.code)
+        x.bytes == null -> mapOf("text" to x.text)
+        else -> mapOf("id" to x.id, "kind" to x.kind, "size" to x.bytes.size)
+      }
+    })
   }
 
   private fun part(c: Call): String {
