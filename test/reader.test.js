@@ -348,7 +348,11 @@ describe('the place', () => {
     await r.press('next'); expect([r.at().card, r.text('.rcard')]).toEqual(['end', 'The Paper Lighthousefinishednot finishedshow the fileback to the page'])
     r.button('not finished').click(); expect(r.marks.read(ID).w[0]).toBe(0)
     r.button('mark finished').click(); expect(r.marks.read(ID).w[0]).toBe(1)
-    r.button('back to the page').click(); expect(r.at().card).toBe(null)
+    expect([r.layer.attrs['data-end'], r.text('.rfoot')]).toEqual(['', 'Third100 %'])
+    r.button('back to the page').click(); expect([r.at().card, r.layer.attrs['data-end']]).toEqual([null, undefined])
+    await r.press('next', 'prev'); expect([r.at().card, r.at().percent]).toEqual([null, 100])
+    await r.press('next'); r.$('.rstage').click(); r.$('.rstage').dispatch('click', { target: r.$('.rstage') }); expect(r.at().card).toBe(null)
+    await r.press('prev'); expect(r.at().percent).toBe(80)
   })
   it('what waits is written when the reader goes, and the sign with it', async () => {
     const r = await open()
@@ -361,5 +365,16 @@ describe('the place', () => {
     const r = await open({ over: { memory: true }, book: { ...three, spineAttrs: 'page-progression-direction="rtl"', meta: '<dc:title>x</dc:title><dc:language>ja</dc:language>' } })
     expect(r.text('.rcard')).toContain('storage did not open')
     await r.press('next'); expect(r.text('.rcard p')).toBe('This book is set in vertical lines. Mote shows it in horizontal lines for now.')
+  })
+})
+
+describe('the end of the book', () => {
+  it('is 100 % on its last page, in a short book too', async () => {
+    const r = await open({ book: { files: { 'one.xhtml': page('<p>one</p>'), 'two.xhtml': page(`<p>${words(130, 't')}</p>`), 'blank.xhtml': page('<p> </p>') } } })
+    expect(r.at().percent).toBe(0)
+    await r.press('next'); expect(r.at().percent).toBeLessThan(10)
+    await r.press('next'); expect([r.at().percent, r.text('.sr').endsWith('100 %')]).toEqual([100, true])
+    r.reader.fit(); await flush(); expect(r.at().percent).toBe(100)
+    const one = await open({ book: { files: { 'one.xhtml': page('<p>one</p>') } } }); expect(one.at().percent).toBe(100)
   })
 })

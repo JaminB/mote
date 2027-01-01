@@ -357,3 +357,144 @@ describe('a page from before 0.12.0', () => {
     } finally { vi.unstubAllGlobals(); old.remove() }
   })
 })
+
+describe('a document this page cannot read', () => {
+  const grown = d => ({ ...d, k: 2, u: d.u + 5000, m: { all: 'in another form' } })
+  const at = (db, h) => db.stores.get(MARKS).get(h)
+  const mine = db => at(db, MINE).m[KEY]
+  /** A browser with a place, whose document a later version then wrote. */
+  async function later () {
+    const db = database(); const a = (await opened({ backend: db })).s
+    mark(a, 'old'); place(a, 5); await a.settled()
+    const h = mine(db); const two = grown(at(db, h))
+    return { db, a, h, two, put: () => db.stores.get(MARKS).set(h, structuredClone(two)) }
+  }
+  it('an old tab that turns a page leaves it, and goes on in a new document', async () => {
+    const { db, a, h, two, put } = await later(); put()
+    place(a, 9, NOW + 9000); await a.settled()
+    expect(at(db, h)).toEqual(two)
+    expect(mine(db)).not.toBe(h)
+    expect([at(db, mine(db)).pos[0], ids(a), a.read(FILE).own[0]]).toEqual([9, ['old'], 9])
+    expect([a.wireDoc(h), a.syncDocs().filter(d => d.h === h)]).toEqual([two, [two]]) // and that is what goes to the bridge
+    place(a, 10, NOW + 99000); await a.settled()
+    expect([at(db, h), at(db, mine(db)).pos[0], db.stores.get(MARKS).size]).toEqual([two, 10, 3])
+  })
+  it('a page that went back a version, and one that finds garbage', async () => {
+    for (const bad of [null, { h: 'x' }, 7]) {
+      const { db, h, two, put } = await later(); put()
+      if (bad) db.stores.get(MARKS).set(h, bad)
+      const b = (await opened({ backend: db })).s
+      expect(b.read(FILE)).toBe(null)
+      place(b, 9, NOW + 9000); await b.settled()
+      expect(at(db, h)).toEqual(bad ?? two)
+      expect((await opened({ backend: db })).s.read(FILE).own[0]).toBe(9)
+    }
+  })
+  it('what a closing page left, of either form', async () => {
+    const { db, h, two, put } = await later(); put()
+    const storage = new MemStorage()
+    storage.setItem('mote:marks-late:a', JSON.stringify([other(h.slice(3), SEC, { pos: [77, 1000, SEC + 9] })]))
+    const note = JSON.stringify([{ ...two, u: two.u + 1 }]); storage.setItem('mote:marks-late:b', note)
+    const b = (await opened({ backend: db, storage })).s
+    expect([at(db, h), b.read(FILE).own[0], at(db, mine(db)).pos[0]]).toEqual([two, 77, 77])
+    expect([storage.getItem('mote:marks-late:a'), storage.getItem('mote:marks-late:b')]).toEqual([null, note]) // the later version's waits for it
+  })
+  it('another tab says it is there: what this one has goes on by itself', async () => {
+    const { db, a, h, two, put } = await later(); put()
+    db.fail = null; place(a, 8, NOW + 1); await a.heard({ ids: [h] }); await a.settled()
+    expect([at(db, h), at(db, mine(db)).pos[0], ids(a)]).toEqual([two, 8, ['old']])
+    expect(mine(db)).not.toBe(h)
+  })
+  it('the bridge brings it, also while a page is being stored', async () => {
+    for (const busy of [false, true]) {
+      const { db, a, h, two } = await later()
+      if (busy) { place(a, 8, NOW + 1); await Promise.resolve() }
+      expect(a.applyRemote([two])).toEqual({ applied: [h], refused: [] })
+      expect(a.wireDoc(h)).toEqual(two)
+      place(a, 9, NOW + 9000); await a.settled()
+      expect([at(db, h), at(db, mine(db)).pos[0], ids(a)]).toEqual([two, 9, ['old']])
+      const again = (await opened({ backend: db })).s
+      expect([again.read(FILE).own[0], again.wireDoc(h)]).toEqual([9, two])
+    }
+  })
+  it('an older page\'s index, and an import', async () => {
+    const { db, h, two } = await later()
+    const b = (await opened({ backend: db, moved: [two] })).s
+    await b.settled()
+    expect(at(db, h)).toEqual(two)
+    b.fromFile(fromFile([{ b: B, i: 2, pos: [40, 900, SEC - 9] }])); await b.settled()
+    expect(at(db, h)).toEqual(two)
+  })
+  it('what a later version added to the record of which are this browser\'s own stays', async () => {
+    const { db, a } = await later()
+    db.stores.get(MARKS).set(MINE, { ...at(db, MINE), name: 'Desk' })
+    place(a, 9, NOW + 9000); await a.settled(); a.synced(NOW); await a.settled()
+    expect(at(db, MINE)).toMatchObject({ name: 'Desk', t: NOW })
+  })
+  it('a tab that writes about one book does not undo where another moved on with a second', async () => {
+    const { db, a, h, two, put } = await later()
+    const b = (await opened({ backend: db })).s; put()
+    place(a, 9, NOW + 9000); await a.settled()
+    b.change({ b: B, i: 7 }, d => setPlace(d, 1, 9, NOW)); await b.settled()
+    expect(mine(db)).not.toBe(h)
+    place(b, 11, NOW + 99000); await b.settled()
+    expect([at(db, h), at(db, mine(db)).pos[0], db.stores.get(MARKS).size]).toEqual([two, 11, 4])
+  })
+})
+
+describe('stamps of a wrong clock', () => {
+  const YEAR = 365 * 86400000
+  it('a bridge whose clock is behind lowers the stamp, and nothing in the document changes', async () => {
+    const db = database(); const { s } = await opened({ backend: db })
+    mark(s, 'a'); place(s, 5); await s.settled()
+    const d = s.syncDocs()[0]
+    s.applyRemote([{ ...d, u: d.u - 9 * YEAR }], new Map([[d.h, d.u]])); await s.settled()
+    const again = (await opened({ backend: db })).s
+    expect({ ...again.wireDoc(d.h), u: 0 }).toEqual({ ...d, u: 0 })
+    again.change(FILE, x => takeAway(x, [{ id: 'a0000000', at: SEC }], NOW + 5000).doc); await again.settled()
+    expect(ids((await opened({ backend: db })).s)).toEqual([])
+  })
+  it('the bridge holds this browser\'s document with a stamp far ahead and takes no newer one: it goes on under another id', async () => {
+    const db = database(); const { s, stamps } = await opened({ backend: db })
+    mark(s, 'a'); place(s, 5); await s.settled()
+    const stuck = { ...s.syncDocs()[0], u: NOW + YEAR }
+    s.applyRemote([stuck]); place(s, 9, NOW + 5000); await s.settled()
+    const now = s.syncDocs()[0]
+    expect(now.u).toBe(NOW + YEAR + 1)
+    stamps.length = 0
+    s.applyRemote([stuck], new Map([[now.h, now.u]])); await s.settled()
+    const fresh = s.syncDocs().find(d => d.h !== stuck.h)
+    expect([fresh.u, fresh.pos[0], fresh.m.length, s.read(FILE).own[0], s.read(FILE).place[0]]).toEqual([NOW, 9, 1, 9, 9])
+    expect(stamps[0]).toEqual([fresh.h, 'normal'])
+    expect(s.wireDoc(stuck.h)).toEqual(stuck)
+    const again = (await opened({ backend: db })).s
+    expect([again.change(FILE, () => null).h, again.read(FILE).own[0]]).toEqual([fresh.h, 9])
+  })
+  it('another browser\'s document with such a stamp is replaced by what the bridge has', async () => {
+    const db = database(); const { s } = await opened({ backend: db })
+    s.applyRemote([other('phone', SEC + YEAR / 1000, { pos: [1, 9, SEC] })]); await s.settled()
+    const right = other('phone', SEC, { pos: [2, 9, SEC + 1] })
+    expect(s.applyRemote([right]).applied).toEqual([right.h]); await s.settled()
+    expect(db.stores.get(MARKS).get(right.h)).toEqual(right)
+  })
+})
+
+describe('many books', () => {
+  it('are read in steps that grow as their number does, not as its square', async () => {
+    const steps = async n => {
+      const db = database(); const m = {}
+      for (let i = 0; i < n; i++) { const h = '_bm' + Array.from(String(i).padStart(12, '0'), c => 'abcdefghij'[c]).join(''); m[B + ':' + i] = h; db.stores.get(MARKS).set(h, { h, u: NOW, k: 1, b: B, i, f: '', ti: '', au: '', pos: [1, 9, SEC] }) }
+      db.stores.get(MARKS).set(MINE, { m, t: NOW })
+      let seen = 0
+      const spies = ['filter', 'includes', 'map', 'flatMap', 'find', 'some'].map(k => { const real = Array.prototype[k]; return vi.spyOn(Array.prototype, k).mockImplementation(function (...a) { seen += this.length; return real.apply(this, a) }) })
+      const from = Array.from; Array.from = (x, ...a) => { const out = from(x, ...a); seen += out.length; return out }
+      const s = createMarkStore({ backend: db, now: () => NOW })
+      try { await s.load(); s.read(FILE); s.toFile() } finally { for (const x of spies) x.mockRestore(); Array.from = from }
+      expect(s.syncDocs()).toHaveLength(n)
+      return seen
+    }
+    const few = await steps(100); const many = await steps(400)
+    expect(few).toBeGreaterThan(100)
+    expect(many / few).toBeLessThan(5)
+  })
+})

@@ -127,13 +127,13 @@ describe('the page', () => {
   })
   const shape = (width, height) => R.pageShape({ width, height })
   it('fits the window: one column, two when it is wide, larger on a television', () => {
-    expect(shape(390, 844)).toMatchObject({ size: 18, cols: 1, width: 338, left: 26, top: 52, foot: 48, high: 744 })
+    expect(shape(390, 844)).toMatchObject({ size: 18, cols: 1, width: 338, left: 26, top: 64, foot: 48, high: 732 })
     expect(shape(820, 1180)).toMatchObject({ size: 18, cols: 1, width: 594 })
     expect(shape(1000, 700)).toMatchObject({ size: 20, cols: 1, width: 660 })
     expect(shape(1280, 800)).toMatchObject({ size: 20, cols: 2, gap: 80, column: 552, width: 1184, left: 48 })
     expect(shape(1100, 1400).cols).toBe(1)
     expect(shape(1920, 1080)).toMatchObject({ size: 27, cols: 2, top: 96, foot: 88 })
-    expect(shape(800, 360)).toMatchObject({ top: 40, foot: 36 })
+    expect(shape(800, 360)).toMatchObject({ top: 52, foot: 36 })
     for (let w = 200; w < 2600; w += 37) for (const x of [500, 1000]) { const s = shape(w, x); expect([s.width, s.column, s.left, s.high].every(Number.isInteger)).toBe(true); expect(s.left * 2 + s.width).toBeLessThanOrEqual(w) }
   })
   it('both edges are straight only with room and a browser that breaks the words', () => {

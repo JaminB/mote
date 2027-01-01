@@ -189,7 +189,7 @@ export function pageShape ({ width, height }) {
   const size = wide ? 27 : small ? 18 : 20
   const lead = small ? 1.5 : 1.55
   const low = height < 480
-  const top = low ? 40 : wide ? 96 : small ? 52 : 72
+  const top = low ? 52 : wide ? 96 : small ? 64 : 72 // room for the bar of the controls (style.css .rbar.t)
   const foot = low ? 36 : wide ? 88 : small ? 48 : 64
   const side = small ? 26 : width < 1100 ? 72 : 48
   const cols = width >= 1100 && width > height ? 2 : 1

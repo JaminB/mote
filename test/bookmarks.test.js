@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { LOCAL, canon, isMarksId, isSingletonId, isPlaylistId, changeKind } from '../js/docs.js'
-import { MARK_LIMITS as L, cleanMarks, joinSame, readTogether, afterOthers, newMarks, marksId, markId, quoteOf, setPlace, setFinished, setFresh, addBack, setBook, putMark, takeAway, clearAll, useCopy, copyOffer, toFile, fromFile, takeFile, sizeOf, inProgress, fileOf } from '../js/bookmarks.js'
+import { MARK_LIMITS as L, cleanMarks, joinSame, readTogether, afterOthers, newMarks, marksId, markId, quoteOf, bytesOf, setPlace, setFinished, setFresh, addBack, setBook, putMark, takeAway, clearAll, useCopy, copyOffer, toFile, fromFile, takeFile, sizeOf, inProgress, fileOf } from '../js/bookmarks.js'
 
 const T = 1_800_000_000 // seconds
 const ms = s => s * 1000
@@ -54,11 +54,11 @@ describe('a stranger\'s document', () => {
     const got = clean(doc('a', T, {
       f: 'no', ti: 'a\nb\u202e' + 'x'.repeat(500), au: 7, c: -1, pos: [5, 'x', T], w: [3, T], s: ['x', T],
       j: 'x', m: [null, ['short', 2, 1, 2, T, 'q'], ['aaaaaaaa', 3, 1, 2, T, 'q'], ['aaaaaaaa', 2, 5, 2, T, 'q'], ['bbbbbbbb', 2, 1, 2, T, 7, 9], ['cccccccc', 2, -1, 2, T, 'q'], ['dddddddd', 2, 1, 2, T, 'q\0\u202e', 'n\u0007\r\no' + 'x'.repeat(9000)]],
-      g: [['x', T], ['eeeeeeee', 'T']], a: { nowhere: [], [REC]: [['ffffffff', 1, 0, -5, T], ['gggggggg', 1, 0, Infinity, T]] }, p: { [REC]: [7, T], x: [1, T] }
+      g: [['x', T], ['eeeeeeee', 'T'], ['hhhhhhhh', L.latest]], a: { nowhere: [], [REC]: [['ffffffff', 1, 0, -5, T], ['gggggggg', 1, 0, Infinity, T]] }, p: { [REC]: [7, T], x: [1, T] }
     }))
     expect([got.f, got.ti.length, got.ti.slice(0, 4), got.au]).toEqual(['', 120, 'a bx', ''])
     expect(Object.keys(got).sort()).toEqual(['au', 'b', 'f', 'h', 'i', 'k', 'm', 'ti', 'u'])
-    expect(got.m.map(r => [r[0], r[5], r[6]?.slice(0, 4), r[6]?.length])).toEqual([['bbbbbbbb', '', undefined, undefined], ['dddddddd', 'q', 'n\nox', 4000]])
+    expect(got.m.map(r => [r[0], r[5], r[6]?.slice(0, 4), r[6]?.length])).toEqual([['aaaaaaaa', 'q', undefined, undefined], ['bbbbbbbb', '', undefined, undefined], ['dddddddd', 'q', 'n\nox', 4000]])
   })
   it('the caps of its lists: the newest stay', () => {
     const got = clean(doc('a', T, {
@@ -72,14 +72,9 @@ describe('a stranger\'s document', () => {
     const got = clean(doc('a', T, { zz: { a: 1 }, big: 'x'.repeat(5000), t: 1, fb: 1 }))
     expect([got.zz, 'big' in got, 't' in got, 'fb' in got]).toEqual([{ a: 1 }, false, false, false])
   })
-  it('a clock set ahead wins nothing: a later time is read as now, and tomorrow as the moment the document was made', () => {
-    const YEAR = 365 * 86400
-    const far = doc('far', T, { u: ms(T + YEAR), pos: [9, 100, T + YEAR], m: [mark('a', T + YEAR)] })
-    expect(clean(far).pos[2]).toBe(T + L.ahead)
-    const held = { ...far, u: ms(T) } // the bridge holds a document's stamp to its own clock
-    expect(cleanMarks(held, ms(T + 9000)).pos[2]).toBe(T + L.ahead)
-    const t = readTogether([cleanMarks(held, ms(T + 9000)), cleanMarks(doc('me', T + 8000, { pos: [50, 100, T + 8000] }), ms(T + 9000))], id('me'))
-    expect(t.place.slice(0, 3)).toEqual([50, 100, T + 8000])
+  it('is never one the bridge would refuse, counted as it counts', () => {
+    expect(clean(doc('a', T, { ti: 'x', pad: '灯'.repeat(90000) }))).toBe(null)
+    expect(bytesOf({ a: '灯' })).toBe(11)
   })
 })
 
@@ -252,12 +247,123 @@ describe('in a library file', () => {
   })
   it('a place from a file is the place only where there is none, else a way back', () => {
     const e = { ...entry, pos: [40, 900, T - 500] }
-    expect(takeFile(newMarks({ h: id('new'), b: B, i: 2 }), e, null, ms(T))).toMatchObject({ h: id('new'), pos: [40, 900, T], f: F, w: [0, T - 9], j: [[7, T - 9]], s: [G, T] })
+    expect(takeFile(newMarks({ h: id('new'), b: B, i: 2 }), e, null, ms(T))).toMatchObject({ h: id('new'), pos: [40, 900, T - 500], f: F, w: [0, T - 9], j: [[7, T - 9]], s: [G, T] })
     const me = clean(doc('me', T, { pos: [300, 900, T - 1], w: [1, T - 1] }))
     const next = takeFile(me, e, readTogether([me], me.h), ms(T))
     expect([next.pos, next.w, next.j.map(r => r[0])]).toEqual([[300, 900, T - 1], [1, T - 1], [40, 7]])
     const fresh = newMarks({ h: id('new'), b: B, i: 2 }) // another device has a place
     expect(takeFile(fresh, e, readTogether([me], fresh.h), ms(T))).toMatchObject({ j: [[40, T], [7, T - 9]] })
     expect(takeFile(me, { ...e, pos: [300, 900, T], j: undefined, a: undefined, s: undefined, w: undefined }, readTogether([me], me.h), ms(T)).j).toBe(undefined)
+  })
+})
+
+describe('clocks that are wrong', () => {
+  const YEAR = 365 * 86400
+  const me = doc('me', T, { c: T - 500, pos: [9, 100, T - 5], w: [0, T - 6], j: [[2, T - 8], [1, T - 9]], m: [mark('a', T - 90), mark('b', T - 80)], g: [['gone0000', T - 70]], s: [G, T - 60] })
+  it('a document reads the same whatever the clock and its own stamp say', () => {
+    const was = vi.spyOn(Date, 'now')
+    for (const at of [0, T - 9 * YEAR, T, T + 9 * YEAR]) {
+      was.mockReturnValue(ms(at))
+      for (const u of [1, ms(T - 9 * YEAR), ms(T), ms(T + 9 * YEAR)]) expect(cleanMarks({ ...me, u }, ms(at))).toEqual({ ...me, u })
+    }
+    was.mockRestore()
+  })
+  it('a change on a start with the clock behind is the newest all the same', () => {
+    const early = ms(T - 9 * YEAR)
+    const r = putMark(takeAway(clean(me), [{ id: 'a0000000', at: T - 90 }], early).doc, { id: 'b0000000', kind: 2, c0: 1, c1: 2, note: 'the edit' }, early)
+    const d = clean({ ...setPlace(r.doc, 50, 100, early), u: early })
+    for (const all of [d, joinSame(d, clean(me)), joinSame(clean(me), d)]) expect([all.pos[0], ids(all), all.m[0][6]]).toEqual([50, ['b'], 'the edit'])
+  })
+  it('after a clock that was ahead: the first page turn and the first bookmark after a clearing stay', () => {
+    const cleared = { ...clearAll(clean(me), ms(T + YEAR)), u: ms(T + YEAR) }
+    for (const u of [ms(T), ms(T + YEAR) + 1]) { // the bridge lowered it, or not
+      const d = clean({ ...putMark(setPlace(clean(cleared), 7, 100, ms(T)), { id: 'new00000', kind: 1, c0: 7 }, ms(T)).doc, u })
+      expect([d.pos[0], ids(d)]).toEqual([7, ['new']])
+      const t = readTogether([d, clean(doc('old', T, { m: [mark('a', T - 1)] }))], id('me'))
+      expect([t.place[0], ids(t)]).toEqual([7, ['new']])
+    }
+  })
+  it('another device\'s times far ahead win until this one says something new about the same thing, and not after', () => {
+    const far = clean(doc('zfar', T, { u: ms(T + YEAR), c: T + YEAR, pos: [9, 100, T + YEAR + 5], w: [1, T + YEAR + 5], s: [F, T + YEAR + 5], m: [mark('a', T + YEAR + 5, 10, 'theirs')] }))
+    const seen = d => readTogether([d, far], id('me'))
+    let d = newMarks({ h: id('me'), b: B, i: 2 })
+    d = setPlace(d, 50, 100, ms(T), seen(d)); d = setFinished(d, false, ms(T), seen(d)); d = setFresh(d, G, ms(T), seen(d)); d = addBack(d, 3, ms(T), seen(d))
+    d = putMark(d, { id: 'a0000000', kind: 2, c0: 10, note: 'mine' }, ms(T), seen(d)).doc
+    d = putMark(d, { id: 'n0000000', kind: 1, c0: 1 }, ms(T), seen(d)).doc
+    const t = seen(clean({ ...d, u: ms(T) }))
+    expect([t.place[0], t.w[0], t.s[0], t.j[0][0], ids(t), t.m[1][6]]).toEqual([50, 0, G, 3, ['n', 'a'], 'mine'])
+    const gone = takeAway(d, [{ id: 'a0000000', at: t.m[1][4] }], ms(T)).doc
+    expect(ids(seen(clean(gone)))).toEqual(['n'])
+    const back = putMark(newMarks({ h: id('third'), b: B, i: 2 }), { id: 'a0000000', kind: 1, c0: 4 }, ms(T), seen(gone)).doc
+    expect(ids(readTogether([back, gone, far]))).toEqual(['n', 'a'])
+  })
+})
+
+describe('what a later version adds under k 1', () => {
+  const more = doc('me', T, {
+    zz: { tone: 1 }, pos: [5, 9, T, 'x'], w: [1, T, { how: 1 }], j: [[1, T, 7]], s: [G, T, 0],
+    m: [['aaaaaaaa', 2, 1, 2, T, 'q', '', 3], ['bbbbbbbb', 2, 2, 3, T, 'q', 'note', 4, [5]], ['cccccccc', 7, 3, 4, T, 'q', 'of a new kind']],
+    g: [['dddddddd', T, 1]], a: { [REC]: [['eeeeeeee', 1, 0, 1, T, 'by ear']] }, p: { [REC]: [1, T, 0.5] }
+  })
+  it('stays, and is joined and sent on', () => {
+    expect(clean(more)).toEqual(more)
+    expect(joinSame(clean(more), clean({ ...more, u: ms(T - 5), m: [], g: [] }))).toEqual(more)
+    const t = readTogether([clean(more)], id('me'))
+    expect([t.place, t.m.map(r => r[0][0]), t.strange.map(r => r[0][0])]).toEqual([[5, 9, T, F], ['a', 'b'], ['c']])
+  })
+  it('a mark that is changed here keeps it', () => {
+    const r = putMark(clean(more), { id: 'bbbbbbbb', kind: 2, c0: 2, c1: 3, quote: 'q' }, ms(T)).doc
+    expect(r.m[1]).toEqual(['bbbbbbbb', 2, 2, 3, T + 1, 'q', '', 4, [5]])
+    const other = putMark(newMarks({ b: B, i: 2 }), { id: 'aaaaaaaa', kind: 2, c0: 1, note: 'n' }, ms(T), readTogether([clean(more)])).doc
+    expect(other.m[0].slice(6)).toEqual(['n', 3])
+  })
+  it('within the caps; a row that holds more keeps what this version knows', () => {
+    const loop = []; loop.push(loop)
+    for (const big of ['x'.repeat(L.extra), loop]) expect(cleanMarks({ ...more, m: [['aaaaaaaa', 2, 1, 2, T, 'q', 'n', 'x'.repeat(L.extra)]], pos: [5, 9, T, big === loop ? 'x'.repeat(L.extra) : big] })).toMatchObject({ m: [['aaaaaaaa', 2, 1, 2, T, 'q', 'n']], pos: [5, 9, T] })
+    expect(clean({ ...more, m: [['aaaaaaaa', 100, 1, 2, T, 'q'], ['bbbbbbbb', 1.5, 1, 2, T, 'q'], ['cccccccc', 0, 1, 2, T, 'q']] }).m).toBe(undefined)
+  })
+})
+
+describe('room, as the bridge counts it', () => {
+  const full = (h, at, n = 15) => { // as many of the longest notes as there is room for, in letters of three bytes
+    let d = { ...newMarks({ h: id(h), b: h[0].repeat(40).replace(/[^a-f]/g, 'c'), i: 0 }), f: F, u: ms(at) }
+    for (let i = 0; i < n; i++) { const r = putMark(d, { id: h.padEnd(5, '0') + String(i).padStart(3, '0'), kind: 2, c0: i, c1: i + 1, quote: '灯'.repeat(280), note: '灯'.repeat(4000) }, ms(at)); if (!r.ok) break; d = r.doc }
+    return d
+  }
+  it('another copy\'s marks come while there is room, the newest first, and never make a document nobody takes', () => {
+    let d = full('mine', T)
+    const had = d.m.length
+    for (let k = 0; k < 6; k++) d = useCopy(d, readTogether([full('copy' + k, T - 100 * k - 50)]), ms(T))
+    expect(d.m.length).toBe(had)
+    expect(bytesOf(d)).toBeLessThanOrEqual(L.bytes)
+    const some = useCopy(full('mine', T, 9), readTogether([full('copy', T - 50, 0), { ...full('copy', T - 50), m: full('copy', T - 50).m.map((r, i) => [...r.slice(0, 4), T - 50 + i, ...r.slice(5)]) }]), ms(T))
+    expect(some.m.length).toBe(had)
+    expect(some.m.filter(r => r[0].startsWith('copy')).map(r => r[2])).toEqual([9, 10, 11, 12].slice(-(had - 9)))
+    expect(clean({ ...some, u: ms(T) })).not.toBe(null)
+  })
+  it('two full states joined stay one the bridge takes and this page reads; the oldest marks give way', () => {
+    const a = full('mine', T); const b = { ...full('tab', T - 500), h: a.h, b: a.b, i: a.i }
+    const g = Array.from({ length: L.gone }, (_, i) => ['g' + String(i).padStart(7, '0'), T])
+    const all = joinSame({ ...a, g }, b)
+    expect(bytesOf(all)).toBeLessThanOrEqual(L.bytes)
+    expect(bytesOf(all)).toBeGreaterThan(L.bytes - 14000)
+    expect(all.m.filter(r => r[4] === T)).toHaveLength(a.m.length)
+    expect([clean(all), joinSame(b, { ...a, g }), joinSame(all, b)]).toEqual([all, all, all])
+  })
+  it('a copy that is asked for comes also after a clearing here', () => {
+    const d = { ...newMarks({ h: id('me'), b: B, i: 2 }), c: T }
+    const got = useCopy(d, readTogether([full('copy', T - 50, 2)]), ms(T))
+    expect([got.m.length, got.m[0][4]]).toEqual([2, T + 1])
+  })
+})
+
+describe('a place from a backup', () => {
+  it('keeps its own time, so a phone that read on since has the newer one', () => {
+    const me = newMarks({ h: id('zzz'), b: B, i: 2 })
+    const got = takeFile(me, { b: B, i: 2, f: F, ti: '', au: '', pos: [40, 900, T - 9000] }, null, ms(T))
+    const phone = clean(doc('phone', T, { pos: [300, 900, T - 100] }))
+    expect(readTogether([got, phone], me.h).place[0]).toBe(300)
+    const cleared = takeFile({ ...me, c: T - 50 }, { b: B, i: 2, f: F, ti: '', au: '', pos: [40, 900, T - 9000] }, null, ms(T))
+    expect(cleared.pos).toEqual([40, 900, T - 49])
   })
 })

@@ -1,7 +1,9 @@
 // A place in an ebook is a count of characters. THE COUNTING RULE, frozen: places are stored, in this browser, on the
 // user's other devices and in library files, and nothing in them says under which rule they were counted.
 //
-//   1  The book's text is the text of every item of the spine, in the order of the spine, the first 20,000 items. An item
+//   1  The book's text is the text of every item of the spine, in the order of the spine, the first 20,000 items. The spine is
+//      the one openEpub (epub.js) gives: the package file the container names first, parsed by parseDocument in mode 'xml'; each
+//      `itemref` is an item, with the file the manifest gives for it. How that is read is part of the rule. An item
 //      that stands there twice counts twice; one that is marked as not part of the reading order counts as well.
 //   2  An item has text when it is a page: countable() decides from its type, or its name when it has no type that
 //      says something. A picture or a drawing in the spine has none.
@@ -10,7 +12,8 @@
 //      and line ends stay as they are in the file.
 //   4  Its text is that of all text nodes under `body` (bodyIn, bookclean.js), in order, also what is never shown, the
 //      inside of a program included.
-//   5  An item that is not in the file, is locked or damaged, or is over a cap (16 MiB, 200,000 elements) has no text.
+//   5  An item that is not in the file, is locked or damaged, or is over a cap (16 MiB, 200,000 elements, 800,000
+//      marks: each `<` that begins a tag, a comment or the like, four times the elements in source-dom.js) has no text.
 //      What is nested deeper than 256 elements, or stands after an element's 64th attribute, counts all the same. The
 //      caps are part of the rule.
 //   6  It is counted in UTF-16 units. A place is the number of units before it, from 0 to the count of the whole book.
@@ -18,7 +21,7 @@
 // The fingerprint: SHA-256 of each item's text as UTF-8 (an item without text: of nothing), then SHA-256 of those
 // hashes, 32 bytes each, one after the other; the first 32 hex digits. The same fingerprint is the same characters.
 //
-// A change to any of this, or to what 'xhtml' gives, is a change of stored data: it needs a migration.
+// A change to any of this, or to what 'xhtml' or 'xml' gives, is a change of stored data: it needs a migration.
 // test/bookplace.test.js has made-up books with their numbers written out. Pure; the hash is crypto.subtle's.
 import { BookError } from './bookzip.js'
 import { parseDocument, DomError } from './source-dom.js'

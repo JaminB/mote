@@ -52,6 +52,7 @@ export function mountReader (layer, env) {
   let moved = false // a page was turned or jumped to since opening
   let doubt = null // the stored place, while the count has yet to say whether it is this book's
   let ended = false
+  let atEnd = false // the last page of the book is open
   let agreed = { fixed: false, holes: false }
   let uiTimer = null
   let restTimer = null
@@ -60,7 +61,7 @@ export function mountReader (layer, env) {
   /* ------------------------------------------------------------- what stands around the book */
 
   const button = (label, run, { go = false, link = false, k = null } = {}) => h('button', { type: 'button', class: link ? 'rlk' : go ? 'rbtn go' : 'rbtn', onclick: run, data: k ? { k } : {} }, label)
-  const stage = h('div', { class: 'rstage' })
+  const stage = h('div', { class: 'rstage', onclick: ev => { if (ev.target === stage && shown?.kind === 'end') shutCard() } }) // the page is not there then
   const headLine = h('div', { class: 'rhead', 'aria-hidden': 'true' })
   const footName = h('span', { class: 'rname' }); const footPct = h('span', {})
   const footLine = h('div', { class: 'rfoot', 'aria-hidden': 'true' }, footName, footPct)
@@ -89,6 +90,7 @@ export function mountReader (layer, env) {
     shown = { kind, modal }
     card.setAttribute('class', 'rcard' + (modal ? ' big' : ''))
     card.setAttribute('data-kind', kind)
+    if (kind === 'end') layer.setAttribute('data-end', '') // a page of its own, after the last one: it covers no words
     card.setAttribute('role', modal ? 'dialog' : 'group')
     if (title) card.setAttribute('aria-label', title); else card.removeAttribute?.('aria-label')
     card.replaceChildren(...[title && h('h3', {}, title), ...kids].filter(Boolean))
@@ -99,6 +101,7 @@ export function mountReader (layer, env) {
     if (!shown) return
     const inside = card.contains(layer.ownerDocument?.activeElement)
     shown = null
+    layer.removeAttribute('data-end')
     card.hidden = true
     card.replaceChildren()
     if (inside) layer.focus({ preventScroll: true })
@@ -291,12 +294,12 @@ export function mountReader (layer, env) {
     if (!offer || moved) return
     sayLine('copy', R.fromCopy(offer),
       button('use them', () => {
-        env.marks.change(id, d => useCopy(naming(d), offer.from, now()))
+        env.marks.change(id, (d, seen) => useCopy(naming(d), offer.from, now(), seen))
         shutCard()
         const p = env.marks.read(id)?.place
         if (p) jump(itemOf(known.s, readPlace(p, p[3], known).c), { quiet: true })
       }, { go: true }),
-      button('start fresh', () => { env.marks.change(id, d => setFresh(naming(d), known.f, now())); shutCard() }, { link: true }))
+      button('start fresh', () => { env.marks.change(id, (d, seen) => setFresh(naming(d), known.f, now(), seen)); shutCard() }, { link: true }))
   }
 
   /* ------------------------------------------------------------- counting */
@@ -408,6 +411,7 @@ export function mountReader (layer, env) {
     const p = frame.pages
     p.go(end ? p.count() - 1 : name != null ? p.pageOfId(name) ?? 0 : at != null ? p.pageOf(at) : 0, slide)
     arrived(at)
+    endSeen()
     // the neighbours, when this page has been drawn
     soon(() => { for (const by of [1, -1]) if (!gone && book?.spine[i + by]) prepare(i + by).catch(() => {}) })
   }
@@ -415,6 +419,7 @@ export function mountReader (layer, env) {
   function arrived (at = null) {
     const first = frame.pages.first()
     anchor = at != null && first != null ? Math.max(at, first) : first
+    atEnd = false
     frame.update()
     drawPlace()
   }
@@ -423,6 +428,13 @@ export function mountReader (layer, env) {
     if (!pos || sums.length < pos.item) return null
     return startsOf(sums.slice(0, pos.item))[pos.item] + (anchor ?? pos.firsts[pos.piece] ?? 0)
   }
+  // the last page is all of the book, wherever its first word stands
+  async function endSeen () {
+    const at = pos; const page = frame.pages.page()
+    const last = await atLast().catch(() => false) // what is wrong with the next chapter is said when it is turned to
+    if (last && !gone && pos === at && frame.pages.page() === page) { atEnd = true; drawPlace() }
+    return atEnd
+  }
   const atLast = async () => pos && pos.piece === pos.pieces - 1 && frame.pages.page() >= frame.pages.count() - 1 && (await beside(pos.item, 1)) == null
 
   const chapterName = () => {
@@ -430,7 +442,7 @@ export function mountReader (layer, env) {
     const e = known?.toc.length && c != null ? chapterAt(known.toc, c) : null
     return (e ? e[1] : list.contents.filter(x => x.at >= 0 && x.at <= pos.item).at(-1)?.title) ?? ''
   }
-  const pct = () => known && placeNow() != null ? percent(placeNow(), known.n) : null
+  const pct = () => known && placeNow() != null ? atEnd && known.n ? 100 : percent(placeNow(), known.n) : null
   function drawPlace () {
     if (!pos) return
     const name = chapterName(); const p = pct()
@@ -438,7 +450,7 @@ export function mountReader (layer, env) {
     for (const el of [footPct, metaPct]) setText(el, p == null ? '' : p + ' %')
     line.hidden = p == null
     if (p == null) return
-    const share = known.n ? placeNow() / known.n * 100 : 0
+    const share = atEnd ? 100 : known.n ? placeNow() / known.n * 100 : 0
     fill.style.width = knob.style.left = share.toFixed(2) + '%'
     if (!ticks.children.length && known.n) ticks.append(...known.toc.filter(e => !e[0]).slice(0, 200).map(e => { const i = h('i', {}); i.style.left = (e[2] / known.n * 100).toFixed(2) + '%'; return i }))
   }
@@ -446,8 +458,8 @@ export function mountReader (layer, env) {
   /* ------------------------------------------------------------- turning */
 
   const keeper = createKeeper({
-    write: c => { env.marks.change(id, d => setPlace(naming(d), c, known?.n ?? 0, now())); env.onPlace() },
-    back: c => env.marks.change(id, d => addBack(naming(d), c, now())),
+    write: c => { env.marks.change(id, (d, seen) => setPlace(naming(d), c, known?.n ?? 0, now(), seen)); env.onPlace() },
+    back: c => env.marks.change(id, (d, seen) => addBack(naming(d), c, now(), seen)),
     timers,
     now
   })
@@ -487,12 +499,14 @@ export function mountReader (layer, env) {
     if (gone) return
     moved = true
     keep()
+    const last = atEnd || await endSeen()
+    if (gone) return
     announce()
-    if (by > 0 && await atLast()) finish(true)
+    if (by > 0 && last) finish(true)
   }
   function finish (yes) {
     const was = !!env.marks.read(id)?.w?.[0]
-    if (was !== yes) env.marks.change(id, d => setFinished(naming(d), yes, now()))
+    if (was !== yes) env.marks.change(id, (d, seen) => setFinished(naming(d), yes, now(), seen))
     env.onPlace()
   }
   function showEnd () {
@@ -592,6 +606,7 @@ export function mountReader (layer, env) {
       if (['up', 'down', 'left', 'right'].includes(name) && all.length) { const at = all.indexOf(active); all[(at + (name === 'up' || name === 'left' ? -1 : 1) + all.length) % all.length].focus(); return true }
       return false
     }
+    if (name === 'prev' && shown?.kind === 'end') { shutCard(); return true }
     const does = ['prev', 'next', 'chapter-prev', 'chapter-next'].includes(name) && !walking && !shown?.modal ? name : name.startsWith('chapter-') ? name : R.readerDoes(name, { rtl, card: !!shown?.modal, controls: shows(), walking })
     switch (does) {
       case 'next': then(() => turn(1)); return true
@@ -619,8 +634,10 @@ export function mountReader (layer, env) {
       look()
       frame.pages.go(at != null ? frame.pages.pageOf(at) : frame.pages.page())
       anchor = at
+      atEnd = false
       frame.update()
       drawPlace()
+      endSeen()
     })
   }
 
