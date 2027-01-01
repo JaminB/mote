@@ -163,7 +163,9 @@ export function markTexts (files, { name = '', hash = '' } = {}) {
       const home = homeOf(f.p).join('/')
       // two books the user named differently in one folder stay as they said
       const said = f.ov?.type === 'ebook' && f.ov.title ? '|' + slug(f.ov.title) + '~' + slug(f.ov.author) : ''
-      const k = home + '|' + (slug(from.title) || slug(stem(f.p)) || base(f.p)) + said
+      let k = home + '|' + (slug(from.title) || slug(stem(f.p)) || base(f.p)) + said
+      // one title by two authors is two books ("M. Vell" and "Mara Vell" are one)
+      if (strangers(by.get(k)?.from.author, from.author)) k += '~' + slug(from.author)
       if (!by.has(k)) by.set(k, { k, home, from, files: [] })
       const g = by.get(k)
       if (!g.from.author && from.author) g.from = from
@@ -207,6 +209,7 @@ export function markTexts (files, { name = '', hash = '' } = {}) {
     }
   }
 }
+const strangers = (a, b) => !!slug(a) && !!slug(b) && !slug(a).split('-').some(w => slug(b).split('-').includes(w))
 // A folder and all those above it, '' (the torrent itself) too.
 function above (dir) {
   const out = ['']
