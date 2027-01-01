@@ -12,6 +12,7 @@
 # Both raised with holding to a VPN (#376): the watch, the names asked through it, reading the adapters; that run, plus 1 %.
 # Both raised with trying out free proxies (#278) on top of the first choice (#382): 17,668 and 18,536 bytes over in that pull request's run; its size + 1 %.
 # Both raised with networks and the first driver in them (#440): 1,162,542 and 1,428,625 bytes over in that pull request's run; its size + 1 %.
+# x86_64 raised with lending pieces of up to 64 MiB (#450): 6,905 bytes over in that pull request's run; its size + 1 %.
 # Both raised with linked Motes that keep in step (#446): 207,935 and 270,905 bytes over in that pull request's run; its size + 1 %.
 libmote_bridge_jni-arm64-v8a.so 9618667
 libmote_bridge_jni-x86_64.so 11307694

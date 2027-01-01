@@ -92,7 +92,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    port taken, `api::keep_up` keeps trying until the exit begins (`PUT /share` saves such a wish only with
    `"wait": true`; without it, as an older page sends, it fails and saves nothing), at most every 2 s and at least every 30 s, and a failure
    never turns it off, `steady.rs`), a separate listener on its own port
-   with exactly six routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
+   with exactly seven routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
    progress, plugins or plugin data), and this machine's own addresses. It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
@@ -109,7 +109,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
    for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
    HTTP), a MAC under the pair's secret over the whole request as sent (the `tid` included), checked before any
-   lookup, with a counter that is never accepted twice, the answer sealed to its request and status. They give only whole pieces (at most 16 MiB) of a torrent in this bridge's own index that is not
+   lookup, with a counter that is never accepted twice, the answer sealed to its request and status. They give only whole pieces (at most 64 MiB) of a torrent in this bridge's own index that is not
    private and that this bridge already holds, verified in its bitfield or in a kept file, read only from the cache or
    keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Every connection of the share
    listener is closed 90 s after it was accepted, and one address holds at most 8 (`share::Conns`). Lending never loads, starts,
@@ -119,7 +119,15 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the pair's secret over the whole request is right; a counter that is never accepted twice; the answer sealed. The engine gets the hash, and which file numbers to fetch, and nothing else that came from the other side:
    never a name, tracker, address or path. What it fetches goes through the gate, only into the cache, never to `keep`, never a private torrent, and gives way to
    what the owner has: nothing of the owner's leaves the cache for it but a torrent the bridge knows, at that moment, to be watched to the end. While a download of his own gets something, it waits. A torrent that was not here before is in the lists of the pairs that asked for it,
-   lent to them, and in no other list and lent to nobody else until the owner makes it his own; one that was his stays in the lists it was in, with what is fetched in it. The switch off, the pair removed or sharing stopped ends what waits and runs, once that is saved. Beside them the
+   lent to them, and in no other list and lent to nobody else until the owner makes it his own; one that was his stays in the lists it was in, with what is fetched in it. The switch off, the pair removed or sharing stopped ends what waits and runs, once that is saved.
+   The seventh is `POST /pair/{pid}/sync` (`instep_run.rs`), for a pair whose owner turned on keeping in step (`sync` on that pair, off until then, only on the computer
+   the bridge runs on: `own_computer`). Peer, `Host` and no `Origin` as for a pair's list; the body sealed, at most 300 KiB before the sealing, and nothing of it opened before
+   a MAC under a key of its own is right; only a counter above the highest one seen from that pair in this run, also after the switch was off; the answer sealed. It changes only
+   entries, marks and playlists of the library (`Ledger::take`): it never deletes a file, starts a torrent or makes this bridge fetch. A removal from there always follows, without a
+   bound or a question, but only one that is a tombstone in that Mote's library and was made after the switch was turned on here; a library that is missing, empty, set aside or
+   from a backup removes nothing. What it removed is kept for 30 days, and only the owner puts it back, on this computer (`put_back`); when a linked Mote adds it again, it returns from
+   that kept document. Other Motes add nothing new once the library holds 25,000 documents, removed ones included, nor more than 200,000 marks in all. No private torrent is told,
+   nor one of which the bridge cannot tell, unless that pair's list shows it or that Mote named it first; never a tracker, setting, plugin or key. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key and, to a seeker that reads them,
    its home addresses on the networks it was made visible on, never more bytes than it was asked with; nothing is announced unasked. Being visible may have an end (`PUT /nearby` with `for`, 60 to 600 s,
@@ -157,7 +165,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    checked in `relay_pull.rs` (`Motes::piece`, where a wrong one is known to be its lender's); librqbit checks it again and writes it.
    The log says a lender's join, refusal and leaving with `logln!`, never a title, hash, key, name or address.
    Nothing from another bridge is trusted: every answer opens only for its own request and status under the pair's key. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
-   the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
+   the library and fetched from the swarm; every device keeps its own cache. Never add an eighth route to the share
    listener or a third UDP message (beside `MOTE-FIND` and the bare STUN Binding request). Never add another tokenless route.
    **The door** (`hello.rs`, issue 173) is the one exception that gives the token itself, never another: a listener of its own,
    `127.0.0.1` only (never `::1` or another address; exclusive on Windows), at the first free one of three fixed ports, for exactly `POST /hello` and its preflight
@@ -226,6 +234,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    A sixth is the book of what other Motes asked this one to download (`wants.rs`, #280), `<data>/wants.json`, owner-only: per request the
    pair, the hash, a name, the size it expects, file numbers, the time, the state and whether the owner said yes (one that was taken back stays a day, for the owner only), and per torrent and file whose the bytes are; never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
    are off, off and none in every file without them. They, and every change to a request (`/wants`), are taken only from this bridge's own computer (`own_computer`).
+   Beside it, owner-only too, the two files of keeping in step: `<data>/sync.json` (`instep.rs`): when each entry and mark of the library changed and how far each linked Mote is, only while a pair keeps in step;
+   `<data>/sync-back.json` (`instep_back.rs`): the library's documents that linked Motes removed here, for 30 days, only while there are any; it outlives the switch and ends with the device.
    A seventh kind is an item of a network
    (`POST /net/items`, `net/`): the page's document names the network, a person, a folder and at most 2,000 files with their sizes (128 KiB body), or handles the bridge gave out itself. `document` (`net/api.rs`) takes no other field, `Item::make`
    (`net/item.rs`) checks each part by `net/rules.rs`, and the id must be the hash over all of it. It is written as the bridge's own serialisation into the one file `<cache>/<id>/item.json`. What song a file is (`want`: artist, title, album, two numbers and a quality, `Want::parse` in `net/again.rs`; `POST /net/items` beside handles, `/net/find` with a file, `/net/{id}/looking`) is taken
@@ -332,7 +342,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    It goes out by `Gate::connect` and only while the way is plain: never while the gate is closed, a VPN is held to or a proxy is set; a test that the gate cut short is no word about the address. The bridge
    alone names the sites: `mote.watch` and `one.one.one.one` through the proxy being tried, and `SPEED`, one fixed file of `mote.watch`. Any other host or use is a question to the owner first.
    The caller gets back a word, a rounded time, how many sites were reached and a step of speed, never a byte a proxy sent nor which site it was. Requests to other bridges
-   (`remotes.rs`, `nearby.rs`, `relay_pull.rs`, `want_ask.rs`) are only for their list, to knock, to ask a bridge that allowed this one and whose own list said `fetch` to download a torrent the page names there, to look at what became of that, or to take it back
+   (`remotes.rs`, `nearby.rs`, `relay_pull.rs`, `want_ask.rs`, `instep_run.rs`) are only for their list, to keep in step with a bridge that allowed this one (only while the owner turned that on here), to knock, to ask a bridge that allowed this one and whose own list said `fetch` to download a torrent the page names there, to look at what became of that, or to take it back
    (sealed: the hash, a name, a size and file numbers, never a tracker, address or path; never one this bridge knows to be private or cannot tell; the page lets no plugin and no remote start it), or, to a bridge that allowed this one
    and said it lets it stream, for what it holds of a torrent this bridge is loading that its list names (never a private
    torrent; a fresh connection each, at most 2 at once to one bridge, its own time limits, every body capped), and go only to an address a search in this run
@@ -399,6 +409,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `fits` / `handshake_ok` / `parse_message` / `Asks` (never a cancelled block, never an unverified piece) in `relay_peer.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` / `parse_fetch` / `set_fetch` / `check_want` / `fetching` in `nearby.rs`, `Request::parse` / `parse_op` / `parse_file` and every bound of `Wants` in `wants.rs`, `is_want` / `request_ok` / `Host::admit` / `answer` (the MAC before the body is opened) / `settle` in `want_host.rs`, `begin` / `clear_one` / `undo` / `warm` in `store/asked.rs`, `asked_room` / `watched_out` / `unasked` in `cache.rs`, `parse_told` / `takes_old` / `plays_again` / `known` in `store/watched.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` / `send_want` in
    `remotes.rs`, `card` / `differs` / `either` / `Memory` in `beside.rs`, `is_there` / `client_on` in `remotes.rs`, `vpn_there` in `nearby.rs`,
+   `parse_sync` / `check_sync` / `set_sync` in `nearby.rs`, `links` / `host_key` / `devices` / `Steps::admit` / `answer` / `tellable` / `turn` / `put_back` in `instep_run.rs`,
+   `read` / `Rec::parse` / `Ledger::take` / `note` / `gone_here` in `instep.rs`, `Back::parse_file` in `instep_back.rs`, `Door` in `wants.rs`,
    `ask_body` / `check_book` / `Asker::ask` / `Asker::forget` in `want_ask.rs`, `stays_here` in `store/asked.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
@@ -2167,7 +2179,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   **Lending to a pair** (0.9, `relay_host.rs`, `stream` per pair in `nearby.json`; the bridge's default is off, the page's box beside the four digits
   is ticked (the owner's decision of 0.11: typing the digits is the yes to what the box says), and the pair row has **can play from here**): unit-tested, and over HTTP in process on 127.0.0.1 (ask, allow with
   stream on, the epoch learnt from a sealed 409, `have` and every held piece opened and hash-checked, and the refusals:
-  a piece not held, past the end, private, over 16 MiB, unknown, replayed, another epoch, a bad MAC, a pair that may
+  a piece not held, past the end, private, over 64 MiB, unknown, replayed, another epoch, a bad MAC, a pair that may
   not stream, an unknown pair, wrong `Host`, an `Origin`, `HEAD`/`POST`, a link's key, another field, over the places,
   streaming turned off, the info-hash or another pair's id in the path, the last counter, a refusal not opening as an
   answer, a replay not counted as a use); the guard's dispatch (`pair_path_ok`) and the router's wiring by a table and
@@ -2181,8 +2193,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   real network or over Tailscale. A torrent not loaded in this run is lent from its stored `.bitv` and info dict; the
   `.bitv` may be up to 16 MiB of pieces behind librqbit's memory (fewer lent, never a wrong one: every piece is
   hash-checked before it is sent). A paired bridge with the switch on learns which torrents of the list this one has
-  downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. Reads of up to 16 MiB a
-  piece, 4 at once: up to about 64 MiB in memory while lending. `upload` and `upLimit` do not apply to lending.
+  downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. 4 pieces
+  at once: up to about 64 MiB in memory while lending pieces of up to 16 MiB. Larger ones (to 64 MiB, 0.11.3, `relay::large`) have a room
+  of their own beside that (`relay::Room`: 128 MiB, 64 on Android, at most two at once), so up to about 160 MiB, 112 on
+  Android. `upload` and `upLimit` do not apply to lending.
   **Playing from a pair** (0.9, reworked in 0.10: `relay_pull.rs`, `relay_peer.rs`, setting `fromMotes`, **off by
   default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings): when a request loads or starts a torrent
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
@@ -2200,13 +2214,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   under way and every send of a request already holding that bridge check after each wait); one at another address or
   re-paired is asked there from the next load, the old pair sending nothing more and its 2 places shared with the new.
   Turned off, a prepare under way attaches nothing and nothing more is sent. **Worst case added to a play**: a piece only
-  the lender was asked for and that it stalls on: `piece_bound` (6 s for pieces up to 2 MiB, up to 48 s for 16 MiB)
+  the lender was asked for and that it stalls on: `piece_bound` (6 s for pieces up to 2 MiB, up to 48 s for 16 MiB, 60 s over that)
   before it is counted as failed, unless librqbit asked another peer for it meanwhile; at most 4 times in a run (2, 4, 8 s apart), and answering its
   `have` between them does not start that count again (it did in 0.9); one busy (429, 503) is waited for (1 s, 2 s)
   within the same bound while a request still has room (12 s, at most
   a quarter of the bound), another lender not waiting asked first, and counted as a failure only when the request after
   the refusal brings less than half of the piece in time, or for the second time in a row not all of it (`late_counts`,
-  `Standing::nearly`). Unit-tested, against `relay_host`'s own routes and a scripted lender on
+  `Standing::nearly`). **Pieces over 16 MiB** (0.11.3): only from a bridge whose list says how large a piece it lends (`relayPiece`,
+  `lend_size`; else `why` is `too-big` and nobody is asked), one at a time of each. The 90 s cut of every connection stays, so they need a
+  faster way: 64 MiB in 60 s. A lender found too slow for a size (`too_slow`) is not asked for it again in this run
+  (`Peer::slow_from`) and still gives smaller ones. Under way and here they take the same room in memory as on the lending side. Never run
+  between two devices, nor beside a real swarm. Unit-tested, against `relay_host`'s own routes and a scripted lender on
   127.0.0.1, and against real librqbit sessions (`relay_proof_*`; the ones with a real seed not on Windows).
   Never run between two real bridges, on a real network or over Tailscale. A wrong piece from one lender ends the
   torrent's connection to all its lenders for a moment (they are one peer). **A bridge before 0.10**

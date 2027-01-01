@@ -485,7 +485,7 @@ a restart (of the page or of the bridge).
   | `not-allowed` | one has it, and none that has it allowed this one to play from it (also a library linked with a share link); or the one that did refuses now, and refuses its list too or no longer says there that this bridge may play |
   | `old-bridge` | the same, and every one that has it is from before 0.10 |
   | `off-here` | one allows it, and `fromMotes` is off here |
-  | `too-big` (0.11.2) | one allows it, and the torrent cannot be lent for its size: pieces over 16 MiB (or more of them than a peer's bitfield holds). Nobody is asked for it; only for a torrent that was played (or kept, or resumed) meanwhile |
+  | `too-big` (0.11.2) | one allows it, and the torrent cannot be lent for its size: pieces over 64 MiB (16 MiB before 0.11.3), or over what those that allow it say they lend (16 MiB for a bridge from before 0.11.3), or more pieces than a peer's bitfield holds. Nobody is asked for it. From 0.11.3 also when the way to the one that has it turned out too slow for pieces of that size; only for a torrent that was played (or kept, or resumed) meanwhile |
   | `unreachable` | one allows it, and does not answer (or failed too often) |
   | `not-held` | one allows it and answered, and holds no piece of it; or it refuses it after it held some, and its list, read again since, still allows it |
   | `no-list` (0.10.1) | no list names it, and that of a paired bridge could not be had in this run, so nobody can say whether that one has it; only for a torrent that was played (or kept, or resumed) meanwhile |
@@ -2722,8 +2722,11 @@ turns it on). The bridge that plays from them is described below ("Playing from 
   `"{status}\n" + msg` as the AAD (`200` or `409`): an answer opens only for its own request and status.
 - At most 4 answers are being read or sent at once in all and 2 for one pair; past this pair's 2, `429`, past the 4,
   `503`. One `have` a second per pair and torrent (`429`). Empty bodies.
-- An answer is read off disk within 10 s (`503` past it) and sent within 10 s, or as long as the asking side waits for a
-  piece of that size at 256 KiB/s (at most 64 s); past that its places are freed and the answer ends.
+- An answer is read off disk within 10 s (`503` past it) and sent within 10 s, or as long as a piece of that size takes at
+  256 KiB/s (at most 64 s), one over 16 MiB within 80 s; past that its places are freed and the answer ends.
+- Pieces over 16 MiB (0.11.3) take their length of a room in memory, and at least half of it, from before the read until they
+  are sent: 128 MiB, on Android 64 MiB. Without room, `503`. So at most two go at once, and smaller pieces and `have` are
+  answered beside them as before.
 - From 0.10, once it is saved, turning `stream` off, removing or blocking the pair, revoking its play link or stopping sharing also ends answers under way: one
   being read is `404`, one being sent is cut at its next chunk (what the system already took to send still goes).
 - The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
@@ -2734,7 +2737,9 @@ turns it on). The bridge that plays from them is described below ("Playing from 
   numbers, sizes and timing, not which torrent it is.
 
 What is lent: only a torrent in this bridge's own index, not private, whose info dict is on disk and whose pieces are
-at most 16 MiB; anything else is `404` for both routes, so they say nothing of a torrent they do not lend. A piece is
+at most 64 MiB (16 MiB before 0.11.3); anything else is `404` for both routes, so they say nothing of a torrent they do not
+lend. How large a piece a bridge lends is in its sealed list: `"relayPiece": 67108864`, in bytes, beside `"relay": 1` and like it
+outside the etag and on the short answer. A list without it is from a bridge that lends up to 16 MiB. A piece is
 lent only when every file it covers gives its part: a kept file on disk at its full length, or the cache when the
 piece is verified there (librqbit's bitfield when the torrent is loaded, `<cache>/.session/<hash>.bitv` when not;
 nothing while librqbit checks it, and nothing from the cache when the index says it holds none), the file holding
@@ -2933,10 +2938,16 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   connection each), at most 2 at once to one bridge and 4 pieces at once in all. The `tid` is made from the pair's
   secret, the MAC covers the request as sent, each request takes the next counter (never back, never `2^64-1`); a `409`
   is opened and taken only as exactly `{"epoch","next"}`, and an epoch moved asks `have` again.
+- A torrent of pieces over 16 MiB (0.11.3) is asked only of the bridges whose list says `relayPiece` and at least that size
+  (not even `have` of the others). Such pieces are asked of one bridge one at a time, and those under way or here hold
+  at most 128 MiB (64 MiB on Android) over all torrents; one more waits until there is room, and smaller ones do not.
 - Of several lenders that hold a piece the fastest one measured is asked (one not measured yet counts as 256 KiB/s), one
   that waits out a refusal last; each piece of one lender at a time.
 - Time limits: 3 s to connect, 12 s for the answer's headers, and for one piece, from the first of a lender's 2 places it
-  gets, everything included: 6 s, or 3/4 of the piece at 256 KiB/s when that is longer (48 s at 16 MiB). No
+  gets, everything included: 6 s, or 3/4 of the piece at 256 KiB/s when that is longer (48 s at 16 MiB), and 60 s for one over 16 MiB (so 64 MiB need about 1.1 MiB/s, 32 MiB half
+  of that). One over 16 MiB that is still coming when its time is over, or after half of it when another peer was faster, and would not have
+  come in time at that rate, is no failure: its lender is not asked for pieces of that size or larger again in this run,
+  and smaller ones come from it as before. The same when its `503` came only after 10 s: it could not read one in time. No
   request starts with less than half of it left. A lender sent the request that brings no piece within it counts as
   failed, except one asked again (after a `429`/`503`, or after another lender) that sent at least half the piece by then. Bodies over what was
   asked (the piece's length, or 128 bytes for a refusal, plus the seal) are refused, by their `Content-Length` before a

@@ -5,10 +5,77 @@
 use crate::nearby::{hex, mac, mac_ok, pid_ok, unhex};
 use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 use librqbit::dht::Id20;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// The largest piece ever lent or relayed: a bigger one is fetched from the swarm only.
-pub const MAX_PIECE: u64 = 16 << 20;
+pub const MAX_PIECE: u64 = 64 << 20;
+/// The largest piece a bridge from before 0.11.3 lends, whose list does not say (`list_piece`). A larger
+/// one (`large`) has a time limit, a place in memory and a turn of its own; nothing changes for the others.
+pub const SMALL_PIECE: u64 = 16 << 20;
+/// What the large pieces may take in memory at once, over every torrent and pair: on the lending side and
+/// again on the asking side (`Room`).
+pub const LARGE_ROOM: u64 = if cfg!(target_os = "android") { 64 } else { 128 } << 20;
+const _: () = assert!(LARGE_ROOM >= MAX_PIECE);
+
+/// A piece over `SMALL_PIECE`.
+pub fn large(len: u64) -> bool {
+    len > SMALL_PIECE
+}
+
+/// What a list that lends says of the largest piece its bridge lends (`relayPiece`), never more than this
+/// bridge takes: `SMALL_PIECE` when it says nothing, or nothing that makes sense.
+pub fn list_piece(said: Option<&serde_json::Value>) -> u64 {
+    said.and_then(serde_json::Value::as_u64)
+        .map_or(SMALL_PIECE, |n| n.clamp(SMALL_PIECE, MAX_PIECE))
+}
+
+/// The bytes of large pieces in memory. One takes its length, and at least half of all: so never more
+/// than two are under way, and two of the four places for pieces stay for the small ones.
+#[derive(Clone)]
+pub struct Room {
+    free: Arc<Semaphore>,
+    /// KiB
+    all: u32,
+}
+
+/// Room taken, given back when dropped; `None` in it: a small piece takes none.
+pub type Hold = Option<OwnedSemaphorePermit>;
+
+impl Default for Room {
+    fn default() -> Room {
+        Room::new(LARGE_ROOM)
+    }
+}
+
+impl Room {
+    pub fn new(bytes: u64) -> Room {
+        let all = (bytes >> 10) as u32;
+        Room {
+            free: Arc::new(Semaphore::new(all as usize)),
+            all,
+        }
+    }
+
+    fn charge(&self, len: u64) -> Option<u32> {
+        large(len).then(|| (len.div_ceil(1024) as u32).max(self.all / 2))
+    }
+
+    /// `None`: a large piece, and no room for it now.
+    pub fn try_take(&self, len: u64) -> Option<Hold> {
+        match self.charge(len) {
+            None => Some(None),
+            Some(n) => self.free.clone().try_acquire_many_owned(n).ok().map(Some),
+        }
+    }
+
+    /// Waits for it.
+    pub async fn take(&self, len: u64) -> Hold {
+        let n = self.charge(len)?;
+        self.free.clone().acquire_many_owned(n).await.ok()
+    }
+}
 
 /// A torrent's pieces as its own info dict gives them: the only thing a relayed piece is checked
 /// against.
@@ -78,10 +145,17 @@ pub const PIECE_TIMEOUT: Duration = Duration::from_secs(8);
 /// 2 MB/s, where 8 s would fail every 16 MiB piece).
 pub const SLOWEST_BPS: u64 = 256 * 1024;
 
+/// What a large piece is given, whatever its size: with the read before it (`relay_host::READ_TIMEOUT`)
+/// all that the lender's cut of every connection leaves (`relay_host::CONN_DEADLINE`).
+pub const LARGE_TIMEOUT: Duration = Duration::from_secs(80);
+
 /// How long one piece is given to be sent, and at most to come: `PIECE_TIMEOUT`, or the piece at
-/// `SLOWEST_BPS`, whichever is longer, never more than a `MAX_PIECE` piece at that rate.
+/// `SLOWEST_BPS`, whichever is longer; a large one `LARGE_TIMEOUT`, so it needs a faster path.
 pub fn piece_timeout(len: u64) -> Duration {
-    let at_slowest = Duration::from_millis(len.min(MAX_PIECE).saturating_mul(1000) / SLOWEST_BPS);
+    if large(len) {
+        return LARGE_TIMEOUT;
+    }
+    let at_slowest = Duration::from_millis(len * 1000 / SLOWEST_BPS);
     at_slowest.max(PIECE_TIMEOUT)
 }
 
@@ -783,6 +857,53 @@ mod tests {
         }
     }
 
+    /// Rule 9, `list_piece`: 16 MiB from a list that says nothing, or anything odd; never over our own.
+    #[test]
+    fn a_list_that_names_no_largest_piece_lends_16_mib() {
+        for (said, want) in [
+            (None, SMALL_PIECE),
+            (Some(serde_json::json!(64 << 20)), 64 << 20),
+            (Some(serde_json::json!(32 << 20)), 32 << 20),
+            (Some(serde_json::json!(u64::MAX)), MAX_PIECE),
+            (Some(serde_json::json!(1)), SMALL_PIECE),
+            (Some(serde_json::json!(-1)), SMALL_PIECE),
+            (Some(serde_json::json!("67108864")), SMALL_PIECE),
+            (Some(serde_json::json!(null)), SMALL_PIECE),
+            (Some(serde_json::json!(3.5e7)), SMALL_PIECE),
+        ] {
+            assert_eq!(list_piece(said.as_ref()), want, "{said:?}");
+        }
+    }
+
+    /// The bound in bytes: never more than the room, never more than two large pieces; a small one
+    /// takes nothing, whatever is taken.
+    #[tokio::test]
+    async fn large_pieces_share_a_room_and_small_ones_take_none() {
+        let mib = |n: u64| n << 20;
+        for (room, len, fit) in [
+            (128, 64, 2),
+            (128, 17, 2),
+            (64, 64, 1),
+            (64, 32, 2),
+            (64, 33, 1),
+        ] {
+            let r = Room::new(mib(room));
+            let held: Vec<Hold> = std::iter::from_fn(|| r.try_take(mib(len))).collect();
+            assert_eq!(held.len(), fit, "{len} in {room}");
+            assert!(held.len() as u64 * len <= room);
+            assert!(held.iter().all(Option::is_some));
+            assert!(matches!(r.try_take(SMALL_PIECE), Some(None)), "small");
+            assert!(r.take(SMALL_PIECE).await.is_none());
+            let (r2, n) = (r.clone(), mib(len));
+            let waits = tokio::spawn(async move { r2.take(n).await.is_some() });
+            tokio::task::yield_now().await;
+            assert!(!waits.is_finished());
+            drop(held);
+            assert!(waits.await.unwrap());
+        }
+        assert!(!large(SMALL_PIECE) && large(SMALL_PIECE + 1));
+    }
+
     #[test]
     fn a_bigger_piece_is_given_longer() {
         let s = |n: u64| Duration::from_secs(n);
@@ -793,8 +914,9 @@ mod tests {
             ((2 << 20) + 262_144, s(9)),
             (4 << 20, s(16)),
             (16 << 20, s(64)),
-            (32 << 20, s(64)),
-            (u64::MAX, s(64)),
+            ((16 << 20) + 1, s(80)),
+            (64 << 20, s(80)),
+            (u64::MAX, s(80)),
         ] {
             assert_eq!(piece_timeout(len), want, "{len}");
         }
