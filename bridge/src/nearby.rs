@@ -1192,18 +1192,23 @@ pub fn seal_for(secret: &[u8; 32], aad: &[u8], mut plain: Vec<u8>) -> Option<Vec
 }
 
 pub fn open_for(secret: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
-    let (nonce, body) = sealed.split_first_chunk::<12>()?;
-    let mut body = body.to_vec();
+    open_own(secret, aad, sealed.to_vec())
+}
+
+/// `open_for` in place: a large answer is never in memory twice.
+pub fn open_own(secret: &[u8; 32], aad: &[u8], mut sealed: Vec<u8>) -> Option<Vec<u8>> {
+    let (nonce, body) = sealed.split_first_chunk_mut::<12>()?;
     let len = list_key(secret)?
         .open_in_place(
             aead::Nonce::assume_unique_for_key(*nonce),
             aead::Aad::from(aad),
-            &mut body,
+            body,
         )
         .ok()?
         .len();
-    body.truncate(len);
-    Some(body)
+    sealed.truncate(12 + len);
+    sealed.drain(..12);
+    Some(sealed)
 }
 
 /// The path of one sealed request, with its MAC.

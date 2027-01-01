@@ -16,9 +16,10 @@
 //!
 //! Memory: at most `FETCHES` pieces under way in all; per connection the pieces librqbit has asked
 //! for (its window: one and at most three more) and, for `KEEP_LAST`, the last one, each at most
-//! `relay::MAX_PIECE`.
+//! `relay::SMALL_PIECE`. Larger ones, under way or here, hold `relay::LARGE_ROOM` at most, over every
+//! torrent: one more waits until there is room, and a last one kept makes way for it.
 
-use crate::relay::{bit, bitfield_ok, Geometry};
+use crate::relay::{bit, bitfield_ok, Geometry, Hold, Room};
 use librqbit::{LocalPace, LocalPeer};
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -36,7 +37,7 @@ pub type Hash = [u8; 20];
 /// librqbit drops a peer it has heard nothing from for 10 s (its read timeout).
 pub const KEEPALIVE: Duration = Duration::from_secs(3);
 /// The last piece fetched, once nothing of it is wanted, is let go after this long (looked at every
-/// `KEEPALIVE`): idle connections of many torrents would hold 16 MiB each.
+/// `KEEPALIVE`): idle connections of many torrents would hold 16 MiB each (or all the room of the large).
 pub const KEEP_LAST: Duration = Duration::from_secs(6);
 /// librqbit reads and writes its end at once: longer than this and it is gone.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -50,7 +51,7 @@ pub const LIBRQBIT_READ_BUF: usize = 0x8000;
 pub const MAX_FRAME: u32 = 128 * 1024;
 pub const MAX_CHUNK: u32 = 16 * 1024;
 /// Blocks asked and not yet sent: librqbit asks for at most three pieces ahead of the one on its
-/// way, 1024 blocks each at 16 MiB; more than one such piece above that is not librqbit.
+/// way, 1024 blocks each at 16 MiB; more than one such piece above that is not librqbit (`queue`).
 pub const QUEUE: usize = 5 * 1024;
 /// New pieces told one by one; more go as a whole bitfield.
 pub const HAVES_MAX: usize = 8;
@@ -88,6 +89,11 @@ pub trait PieceSource: Send + Sync + 'static {
 /// The bytes of a bitfield message of `g`: what librqbit must hold at once.
 pub fn bitfield_frame(g: &Geometry) -> usize {
     5 + g.bitfield_bytes()
+}
+
+/// `QUEUE`, or as many pieces of this torrent if those have more blocks.
+pub fn queue(g: &Geometry) -> usize {
+    QUEUE.max(5 * g.piece_len().div_ceil(u64::from(MAX_CHUNK)) as usize)
 }
 
 /// A torrent whose pieces are small enough to lend and whose bitfield librqbit can read.
@@ -231,11 +237,12 @@ pub struct Stats {
     pub failed: AtomicU64,
 }
 
-/// What every torrent's lender shares: the places for fetches, the counts, and the bell rung when a
+/// What every torrent's lender shares: the places for fetches, the room for large pieces, the counts, and the bell rung when a
 /// connection ended because a piece failed (another lender may take over at once).
 #[derive(Clone)]
 pub struct Shared {
     fetches: Arc<Semaphore>,
+    room: Room,
     pub stats: Arc<Stats>,
     pub again: Arc<Notify>,
 }
@@ -244,6 +251,7 @@ impl Default for Shared {
     fn default() -> Shared {
         Shared {
             fetches: Arc::new(Semaphore::new(FETCHES)),
+            room: Room::default(),
             stats: Arc::default(),
             again: Arc::default(),
         }
@@ -448,10 +456,18 @@ impl Out {
     }
 }
 
+/// A piece fetched, and its room if it is a large one.
+struct Piece {
+    bytes: Vec<u8>,
+    room: Hold,
+}
+
 /// A piece being fetched in its own task; given up when dropped.
 struct Fetch {
     index: u32,
     begun: Arc<AtomicBool>,
+    /// A large one, and there is no room for it yet.
+    waits: Arc<AtomicBool>,
     task: AbortHandle,
 }
 
@@ -467,7 +483,7 @@ impl Drop for Fetch {
 struct Asks {
     asked: Vec<(u32, VecDeque<Block>)>,
     fetching: Vec<Fetch>,
-    here: Vec<(u32, Vec<u8>)>,
+    here: Vec<(u32, Piece)>,
     /// The last piece fetched, and when it was last of use: kept for `KEEP_LAST` though nothing of it
     /// is wanted.
     last: Option<(u32, Instant)>,
@@ -482,7 +498,7 @@ impl Asks {
         self.asked.iter().map(|a| a.1.len()).sum()
     }
 
-    fn piece(&self, piece: u32) -> Option<&Vec<u8>> {
+    fn piece(&self, piece: u32) -> Option<&Piece> {
         self.here.iter().find(|h| h.0 == piece).map(|h| &h.1)
     }
 
@@ -511,7 +527,7 @@ impl Asks {
         })?;
         let b = blocks.pop_front()?;
         let at = b.begin as usize;
-        let m = piece_msg(&b, &data[at..at + b.length as usize]);
+        let m = piece_msg(&b, &data.bytes[at..at + b.length as usize]);
         if let Some(l) = self.last.as_mut().filter(|l| l.0 == b.index) {
             l.1 = Instant::now();
         }
@@ -524,7 +540,7 @@ impl Asks {
     }
 
     /// The fetch `task` ended. A piece nobody waits for any more may fail unnoticed.
-    fn arrived(&mut self, task: tokio::task::Id, got: Option<Vec<u8>>) -> Result<bool, Close> {
+    fn arrived(&mut self, task: tokio::task::Id, got: Option<Piece>) -> Result<bool, Close> {
         // one given up since it ended
         let Some(i) = self.fetching.iter().position(|f| f.task.id() == task) else {
             return Ok(false);
@@ -546,17 +562,22 @@ impl Asks {
     fn idle(&mut self) {
         if self.last.is_some_and(|l| l.1.elapsed() >= KEEP_LAST) {
             self.last = None;
-            self.settle();
         }
+        self.settle();
     }
 
-    /// What nothing is wanted of any more makes way (the rule at the top of this file).
+    /// What nothing is wanted of any more makes way (the rule at the top of this file), a large last piece
+    /// as soon as another waits for room.
     fn settle(&mut self) {
         self.asked.retain(|a| !a.1.is_empty());
         let asked = &self.asked;
         let wanted = |p: u32| asked.iter().any(|a| a.0 == p);
-        self.here
-            .retain(|h| wanted(h.0) || self.last.is_some_and(|l| l.0 == h.0));
+        let waits =
+            (self.fetching.iter()).any(|f| wanted(f.index) && f.waits.load(Ordering::Relaxed));
+        self.here.retain(|h| {
+            let last = self.last.is_some_and(|l| l.0 == h.0);
+            wanted(h.0) || (last && !(waits && h.1.room.is_some()))
+        });
         let another = self.fetching.iter().any(|f| wanted(f.index));
         self.fetching
             .retain(|f| wanted(f.index) || (!another && f.begun.load(Ordering::Relaxed)));
@@ -564,16 +585,32 @@ impl Asks {
 }
 
 /// Piece `index` fetched in a task of `tasks`, once one of the `FETCHES` places is free (they are
-/// given in the order asked).
-fn fetch<S: PieceSource>(ctx: &Ctx<S>, tasks: &mut JoinSet<Option<Vec<u8>>>, index: u32) -> Fetch {
+/// given in the order asked), and there is room if it is large: that first, so that one waiting for it
+/// keeps no place from the small.
+fn fetch<S: PieceSource>(ctx: &Ctx<S>, tasks: &mut JoinSet<Option<Piece>>, index: u32) -> Fetch {
     let begun = Arc::new(AtomicBool::new(false));
     let (source, hash) = (ctx.source.clone(), ctx.hash);
     let (places, b) = (ctx.shared.fetches.clone(), begun.clone());
+    let (all, len) = (ctx.shared.room.clone(), ctx.g.len_of(index).unwrap_or(0));
+    let now = all.try_take(len);
+    let waits = Arc::new(AtomicBool::new(now.is_none()));
+    let w = waits.clone();
     let task = tasks.spawn(async move {
+        let room = match now {
+            Some(r) => r,
+            None => all.take(len).await,
+        };
+        w.store(false, Ordering::Relaxed);
         let _place = places.acquire_owned().await.ok()?;
-        source.fetch(hash, index, b).await.ok()
+        let bytes = source.fetch(hash, index, b).await.ok()?;
+        Some(Piece { bytes, room })
     });
-    Fetch { index, begun, task }
+    Fetch {
+        index,
+        begun,
+        waits,
+        task,
+    }
 }
 
 /// The seeder's side after the handshakes: ends only with a reason.
@@ -595,13 +632,14 @@ async fn talk<S: PieceSource>(
     let mut ever = told.clone();
     let mut asks = Asks::default();
     let mut tasks = JoinSet::new();
+    let most = queue(&ctx.g);
     loop {
         tokio::select! {
             // what librqbit says comes first: a block cancelled is not sent
             biased;
             m = rx.recv() => match m.ok_or(Close::Gone)? {
                 Msg::Request(b) => {
-                    if !bit(&ever, b.index) || asks.blocks() >= QUEUE {
+                    if !bit(&ever, b.index) || asks.blocks() >= most {
                         return Err(Close::Protocol);
                     }
                     if !bit(&told, b.index) {
@@ -1093,8 +1131,8 @@ mod tests {
         for (g, want) in [
             (of(16384, most), true),
             (of(16384, most + 1), false),
-            (of(16 << 20, 1), true),
-            (of(32 << 20, 1), false),
+            (of(64 << 20, 1), true),
+            (of((64 << 20) + 1, 1), false),
         ] {
             assert_eq!(fits(&g), want, "{} x {}", g.pieces(), g.piece_len());
             let source = Fake::new(vec![], g.clone(), true);
@@ -1127,7 +1165,7 @@ mod tests {
         // the source's check, before any piece leaves it
         let pull = include_str!("relay_pull.rs");
         let pull = &pull[..pull.find("#[cfg(test)]\nmod tests").unwrap()];
-        assert_eq!(pull.matches("piece_ok(&b, index, &g) =>").count(), 1);
+        assert_eq!(pull.matches("piece_ok(&b, index, &g)) =>").count(), 1);
         assert_eq!(pull.matches("return Ok(b);").count(), 1);
         assert_eq!(
             code.matches("piece_msg(&b,").count(),
@@ -1324,7 +1362,11 @@ mod tests {
     async fn a_cancelled_piece_that_fails_closes_nothing() {
         let g = geometry_of(&pattern(40000, 1), 32768);
         let mut a = Asks::default();
-        let mut tasks: JoinSet<Option<Vec<u8>>> = JoinSet::new();
+        let mut tasks: JoinSet<Option<Piece>> = JoinSet::new();
+        let one = || Piece {
+            bytes: vec![1],
+            room: None,
+        };
         let b = Block {
             index: 0,
             begin: 0,
@@ -1338,6 +1380,7 @@ mod tests {
             a.fetching.push(Fetch {
                 index: 0,
                 begun: Arc::new(true.into()),
+                waits: Arc::default(),
                 task,
             });
             if !wanted {
@@ -1350,7 +1393,7 @@ mod tests {
                 Ok(false)
             };
             assert_eq!(a.arrived(id, None), want);
-            assert_eq!(a.arrived(id, Some(vec![1])), Ok(false), "given up: ignored");
+            assert_eq!(a.arrived(id, Some(one())), Ok(false), "given up: ignored");
             assert!(a.here.is_empty());
         }
     }
@@ -1443,6 +1486,106 @@ mod tests {
         assert!(l.is_open(), "room for its whole window");
         s.write_all(&request(0, 0, 16384)).await.unwrap();
         assert!(closes_without_a_piece(&mut s).await);
+    }
+
+    /// The window of a torrent of 64 MiB pieces fits, one piece's blocks more than librqbit can have out
+    /// and no more; that of every torrent of pieces up to 16 MiB is what it was.
+    #[tokio::test]
+    async fn the_window_of_large_pieces_fits_and_small_ones_keep_theirs() {
+        let of = |len: u64| Geometry::new(len, len, &[0; 20]).unwrap();
+        for (len, want) in [
+            (16 << 10, 5 * 1024),
+            (16 << 20, 5 * 1024),
+            (32 << 20, 5 * 2048),
+            (64 << 20, 5 * 4096),
+        ] {
+            assert_eq!(queue(&of(len)), want, "{len}");
+        }
+        let g = Arc::new(of(64 << 20));
+        let fake = Fake::new(vec![], g.clone(), true);
+        fake.mode(0, Mode::Hang { begun: false });
+        let l = Lender::new(H, g, fake, Shared::default()).unwrap();
+        let mut s = opened(&l, 0x80).await;
+        // one on its way, three ahead and the first block of another
+        for _ in 0..4 * 4096 + 1 {
+            s.write_all(&request(0, 0, 16384)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(l.is_open(), "room for its whole window");
+        for _ in 0..4096 {
+            s.write_all(&request(0, 0, 16384)).await.unwrap();
+        }
+        assert!(closes_without_a_piece(&mut s).await);
+    }
+
+    const LARGE: usize = 17 << 20;
+
+    /// A lender of `n` large pieces, with what it shares.
+    fn large(n: usize, shared: Shared) -> (Lender<Fake>, Arc<Fake>) {
+        let data = vec![5; n * LARGE];
+        let g = Geometry::new(LARGE as u64, data.len() as u64, &vec![0; n * 20]).unwrap();
+        let g = Arc::new(g);
+        let fake = Fake::new(data, g.clone(), true);
+        (Lender::new(H, g, fake.clone(), shared).unwrap(), fake)
+    }
+
+    /// Large pieces of several torrents: two under way in all, the others wait and hold no place, so small
+    /// ones go on beside them.
+    #[tokio::test]
+    async fn large_pieces_wait_for_room_and_small_ones_do_not() {
+        let shared = Shared::default();
+        let (a, fa) = large(3, shared.clone());
+        let (b, fb) = large(3, shared.clone());
+        fa.set_all(Mode::Hang { begun: true });
+        fb.set_all(Mode::Hang { begun: true });
+        let (mut sa, mut sb) = (opened(&a, 0xe0).await, opened(&b, 0xe0).await);
+        for i in 0..3 {
+            sa.write_all(&request(i, 0, 16384)).await.unwrap();
+        }
+        settle(|| fa.running() == 2).await;
+        sb.write_all(&request(0, 0, 16384)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!((fa.fetched().len(), fb.fetched().len()), (2, 0));
+        let data = pattern(32768 * 2 + 20000, 1);
+        let g = geometry_of(&data, 32768);
+        let fake = Fake::new(data, g.clone(), true);
+        let l = Lender::new(H, g, fake.clone(), shared).unwrap();
+        let mut s = opened(&l, 0xe0).await;
+        fake.set_all(Mode::Hang { begun: true });
+        for i in 0..2 {
+            s.write_all(&request(i, 0, 16384)).await.unwrap();
+        }
+        settle(|| fake.running() == 2).await;
+        // the first torrent gone: all it held is free
+        drop(sa);
+        settle(|| fb.running() == 1).await;
+        assert_eq!(fa.fetched().len(), 2, "its third was never fetched");
+    }
+
+    /// A large last piece is kept as a small one is while there is room, and makes way at once for one
+    /// that waits.
+    #[tokio::test]
+    async fn a_large_last_piece_makes_way_for_one_that_waits() {
+        for (room, kept) in [(2 * LARGE, true), (LARGE, false)] {
+            let shared = Shared {
+                room: Room::new(room as u64),
+                ..Shared::default()
+            };
+            let (l, fake) = large(2, shared);
+            let mut s = opened(&l, 0xc0).await;
+            s.write_all(&request(0, 0, 16384)).await.unwrap();
+            assert_eq!(brings(&not_keepalive(&mut s).await.unwrap()), (0, 0));
+            fake.mode(1, Mode::Hang { begun: true });
+            s.write_all(&request(1, 0, 16384)).await.unwrap();
+            let at = Instant::now();
+            settle(|| fake.fetched() == [0, 1]).await;
+            assert!(at.elapsed() < KEEPALIVE, "no wait for the next look");
+            s.write_all(&cancel(1, 0, 16384)).await.unwrap();
+            s.write_all(&request(0, 16384, 16384)).await.unwrap();
+            assert_eq!(brings(&not_keepalive(&mut s).await.unwrap()), (0, 16384));
+            let want = if kept { vec![0, 1] } else { vec![0, 1, 0] };
+            assert_eq!(fake.fetched(), want, "{room}");
+        }
     }
 
     /// Two torrents each asking for more than a few pieces: `FETCHES` run in all, the others wait

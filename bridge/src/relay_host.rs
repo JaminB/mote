@@ -13,7 +13,7 @@
 use crate::nearby::{hex, seal_for, Nearby, SEAL_EXTRA};
 use crate::paths::join_inside;
 use crate::relay::{
-    b64_encode, bit, piece_ok, tid_key, tid_with, Ask, Geometry, Request, Window64,
+    b64_encode, bit, piece_ok, tid_key, tid_with, Ask, Geometry, Request, Room, Window64, MAX_PIECE,
 };
 use axum::{
     body::{Body, Bytes},
@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -147,8 +147,8 @@ pub struct Span {
     pub from: Src,
 }
 
-/// Can piece `i` be lent, and from where? Never of a private torrent or one with pieces over 16
-/// MiB, nothing while librqbit checks (`bits` `None`). Each file the piece overlaps must give its
+/// Can piece `i` be lent, and from where? Never of a private torrent or one with pieces over
+/// `MAX_PIECE`, nothing while librqbit checks (`bits` `None`). Each file the piece overlaps must give its
 /// part: a kept file whole on disk, else the cache when the piece is verified there (its bit) and
 /// the file holds those bytes. A piece shared with a file that has neither is not lent.
 pub fn servable(
@@ -334,10 +334,12 @@ pub enum Refusal {
     Full,
 }
 
-/// A place among the answers in flight: this pair's and one of all.
+/// A place among the answers in flight: this pair's and one of all, and for a large piece its room in
+/// memory.
 pub struct Places {
     _pair: OwnedSemaphorePermit,
     _all: OwnedSemaphorePermit,
+    large: OnceLock<OwnedSemaphorePermit>,
 }
 
 #[derive(Default)]
@@ -366,6 +368,8 @@ pub struct Lender {
     epoch: [u8; 8],
     gate: Mutex<Gate>,
     all: Arc<Semaphore>,
+    /// What the large pieces being read or sent hold in memory.
+    room: Room,
     layouts: Mutex<Vec<(Id20, Arc<Layout>)>>,
     /// Each pair's ids behind a lock of its own: only that pair's requests, past their MAC, wait
     /// on it while its ids are worked out.
@@ -388,6 +392,7 @@ impl Lender {
             epoch,
             gate: Mutex::default(),
             all: Arc::new(Semaphore::new(IN_FLIGHT)),
+            room: Room::default(),
             layouts: Mutex::default(),
             tids: Mutex::default(),
             cuts: Mutex::default(),
@@ -510,6 +515,7 @@ impl Lender {
         Ok(Places {
             _pair: pair,
             _all: all,
+            large: OnceLock::new(),
         })
     }
 
@@ -550,10 +556,12 @@ impl Lender {
 }
 
 /// A pair's list says it may stream (`"relay": 1`, beside `addrs`, outside the etag, also on the
-/// short answer): a bridge sees it only in a list sealed to it.
+/// short answer): a bridge sees it only in a list sealed to it. And how large a piece this one lends
+/// (`relayPiece`, 0.11.3), since a refusal does not say why: a bridge from before does not look at it.
 pub fn mark_list(v: &mut serde_json::Value, streams: bool) {
     if streams {
         v["relay"] = 1.into();
+        v["relayPiece"] = MAX_PIECE.into();
     }
 }
 
@@ -620,6 +628,15 @@ pub struct Asked<'a> {
     pub tid: &'a str,
     pub index: Option<&'a str>,
     pub query: Option<&'a str>,
+}
+
+/// What came of reading an answer.
+enum Got {
+    /// Sealed, and how long it may take to go out.
+    Sealed(Vec<u8>, Duration),
+    /// A large piece, and no room for it now.
+    NoRoom,
+    NotSealed,
 }
 
 fn empty(code: StatusCode) -> Response {
@@ -699,13 +716,13 @@ pub async fn answer(
     let (held_places, l) = (places.clone(), lender.clone());
     // the place stays taken until the read ends, even when the answer stopped waiting for it
     let job = tokio::task::spawn_blocking(move || {
-        let _places = held_places;
+        let places = held_places;
         let lay = l.layout(hash, &held.info)?;
         // a torrent never lent says nothing of itself either
         if lay.private || !lay.g.lendable() || held.kept.len() != lay.files.len() {
             return None;
         }
-        match r.ask {
+        let plain = match r.ask {
             Ask::Have => {
                 let b = read_have(&held, &lay, &l.epoch())?;
                 if l.say_due(now, r.pid.as_str()) {
@@ -713,31 +730,42 @@ pub async fn answer(
                         logln!("{line}");
                     }
                 }
-                Some(b)
+                b
             }
             Ask::Piece(i) => {
+                // before a byte of it is read, and until the last is sent
+                let Some(hold) = l.room.try_take(lay.g.len_of(i)?) else {
+                    return Some(Got::NoRoom);
+                };
+                if let Some(p) = hold {
+                    let _ = places.large.set(p);
+                }
                 let b = read_piece(&held, &lay, i)?;
                 let of = spans(&lay.files, &lay.g, i)?.into_iter().map(|s| s.0);
                 let real: Vec<usize> = of.filter(|k| !lay.files[*k].padding).collect();
                 holder.lent(hash, &real);
-                Some(b)
+                b
             }
-        }
+        };
+        // here too: sealing a large piece takes a moment no other request should wait for
+        let bound = send_bound(plain.len());
+        Some(match seal_for(&secret, &r.aad(200), plain) {
+            Some(b) => Got::Sealed(b, bound),
+            None => Got::NotSealed,
+        })
     });
     let read = tokio::select! {
         biased;
         _ = cut.cancelled() => return empty(StatusCode::NOT_FOUND),
         r = tokio::time::timeout(read_for, job) => r,
     };
-    let plain = match read {
-        Ok(Ok(Some(b))) => b,
-        Ok(_) => return empty(StatusCode::NOT_FOUND),
-        Err(_) => return empty(StatusCode::SERVICE_UNAVAILABLE),
-    };
-    let bound = send_bound(plain.len());
-    match seal_for(&secret, &r.aad(200), plain) {
-        Some(b) => sealed(StatusCode::OK, timed_body(b, places, bound, cut)),
-        None => empty(StatusCode::INTERNAL_SERVER_ERROR),
+    match read {
+        Ok(Ok(Some(Got::Sealed(b, bound)))) => {
+            sealed(StatusCode::OK, timed_body(b, places, bound, cut))
+        }
+        Ok(Ok(Some(Got::NotSealed))) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(_) | Ok(Ok(Some(Got::NoRoom))) => empty(StatusCode::SERVICE_UNAVAILABLE),
+        Ok(_) => empty(StatusCode::NOT_FOUND),
     }
 }
 
@@ -750,8 +778,8 @@ pub fn send_bound(len: usize) -> Duration {
 }
 
 /// Every connection of the share listener is closed this long after it was accepted, whatever it
-/// is doing: the longest answer's read (`READ_TIMEOUT`) and send (`send_bound` of a 16 MiB piece,
-/// 64 s) and a margin. A reader that stops reading cannot hold one past it (`share::Conns`).
+/// is doing: the longest answer's read (`READ_TIMEOUT`) and send (`send_bound`: 64 s for a 16 MiB piece,
+/// 80 s for a larger one, whose asker gives up 20 s before that). A reader that stops reading cannot hold one past it (`share::Conns`).
 pub const CONN_DEADLINE: Duration = Duration::from_secs(90);
 
 struct Left {
@@ -998,18 +1026,18 @@ mod tests {
             None,
             "private"
         );
-        let big = torrent(vec![f("x.bin", 100)], 32 << 20, false);
+        let big = torrent(vec![f("x.bin", 100)], 128 << 20, false);
         let lb = layout(&big.info, big.id).unwrap();
         assert_eq!(
             servable(&lb, Some(&[0x80]), |_| ok(100), 0),
             None,
-            "pieces over 16 MiB"
+            "pieces over 64 MiB"
         );
-        let edge = torrent(vec![f("x.bin", 100)], 16 << 20, false);
+        let edge = torrent(vec![f("x.bin", 100)], 64 << 20, false);
         let le = layout(&edge.info, edge.id).unwrap();
         assert!(
             servable(&le, Some(&[0x80]), |_| ok(100), 0).is_some(),
-            "16 MiB exactly"
+            "64 MiB exactly"
         );
         // what have says is what servable gives
         let av = [ok(40_000), NONE, ok(20_000), ok(6_000)];
@@ -1113,10 +1141,14 @@ mod tests {
         let big = 16 << 20;
         assert_eq!(send_bound(big), crate::relay::piece_timeout(big as u64));
         assert!(send_bound(big) > SEND_TIMEOUT, "not flat");
-        assert!(
-            CONN_DEADLINE >= READ_TIMEOUT + send_bound(big),
-            "a connection outlives its longest answer"
-        );
+        for len in [big, big + 1, crate::relay::MAX_PIECE as usize] {
+            assert!(
+                CONN_DEADLINE >= READ_TIMEOUT + send_bound(len),
+                "a connection outlives its longest answer"
+            );
+            let asked = crate::relay_pull::piece_bound(len as u64);
+            assert!(asked < send_bound(len), "the asker gives up first");
+        }
         assert_eq!(CONN_DEADLINE, Duration::from_secs(90));
     }
 
@@ -1154,10 +1186,11 @@ mod tests {
             let mut v = crate::share::list_answer(full.clone(), asked);
             mark_list(&mut v, true);
             assert_eq!(v["relay"], 1, "{asked:?}");
+            assert_eq!(v["relayPiece"], 64 << 20, "{asked:?}");
             assert_eq!(v["etag"], "0123456789abcdef", "the etag is unchanged");
             let mut v = crate::share::list_answer(full.clone(), asked);
             mark_list(&mut v, false);
-            assert!(v.get("relay").is_none());
+            assert!(v.get("relay").is_none() && v.get("relayPiece").is_none());
         }
     }
 
@@ -1412,6 +1445,7 @@ mod tests {
             Arc::new(Places {
                 _pair: s.clone().try_acquire_owned().unwrap(),
                 _all: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+                large: OnceLock::new(),
             })
         };
         let body = timed_body(vec![1; 3 * CHUNK + 5], take(&all), SEND_TIMEOUT, no_cut());
@@ -1761,6 +1795,82 @@ mod tests {
         }
     }
 
+    /// A large piece over HTTP: whole, and only while there is room in memory for it; a small piece and a
+    /// `have` are answered all the same. Its room is free again once it is sent.
+    #[tokio::test]
+    async fn a_large_piece_is_lent_within_its_room_and_a_small_one_beside_it() {
+        let d = dir("large");
+        let mut n = Nearby::new(crate::nearby::Data {
+            bid: "aaaaaaaaaaaaaaaa".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .0;
+        let (pid, secret) = pair(&mut n, true);
+        const LARGE: u64 = 17 << 20;
+        let big = torrent(vec![f("big.bin", LARGE as usize + 100)], LARGE, false);
+        let small = three();
+        let mut torrents: Vec<(Id20, Box<dyn Fn() -> Held + Send + Sync>)> = Vec::new();
+        for (x, sub, all) in [(&big, "b", 2), (&small, "s", 5)] {
+            let root = d.0.join(sub);
+            std::fs::create_dir_all(&root).unwrap();
+            held(&root, x);
+            std::fs::write(root.join("x.bitv"), bits(all, &[0, 1])).unwrap();
+            let (cache, files) = (root.join("cache").join(hex(&x.id.0)), x.files.len());
+            torrents.push((
+                x.id,
+                Box::new(move || Held {
+                    info: root.join("x.info"),
+                    cache: cache.clone(),
+                    bitv: root.join("x.bitv"),
+                    cached: true,
+                    kept: vec![None; files],
+                    loaded: None,
+                }),
+            ));
+        }
+        let epoch = [0x5a; 8];
+        let lender = Arc::new(Lender::with_epoch(epoch).reading_within(Duration::from_secs(120)));
+        let host = Arc::new(Host {
+            lender: lender.clone(),
+            nearby: Mutex::new(n),
+            torrents: Arc::new(Torrents(torrents, Default::default())),
+            port: Default::default(),
+        });
+        let port = serve(host).await;
+        let mut c = Client {
+            port,
+            pid,
+            secret,
+            epoch,
+            c: 0,
+        };
+        let whole = lender.room.try_take(LARGE).unwrap();
+        let other = lender.room.try_take(LARGE).unwrap();
+        assert!(whole.is_some() && other.is_some());
+        assert_eq!(c.ask(Ask::Piece(0), big.id).await, (503, vec![]), "no room");
+        assert_eq!(c.ask(Ask::Have, big.id).await.0, 200);
+        let (code, b) = c.ask(Ask::Piece(1), big.id).await;
+        assert!(
+            code == 200 && b == big.data[LARGE as usize..],
+            "its short last piece"
+        );
+        assert_eq!(c.ask(Ask::Piece(0), small.id).await.0, 200);
+        drop((whole, other));
+        for _ in 0..3 {
+            let (code, b) = c.ask(Ask::Piece(0), big.id).await;
+            assert!(code == 200 && b == big.data[..LARGE as usize]);
+        }
+        let at = std::time::Instant::now();
+        while lender.room.try_take(crate::relay::LARGE_ROOM).is_none() {
+            assert!(
+                at.elapsed() < Duration::from_secs(5),
+                "its room is free again"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// Ask, allow with streaming on, then `have` and every piece over HTTP, sealed and checked;
     /// and the refusals of the routes themselves.
     #[tokio::test]
@@ -1768,7 +1878,7 @@ mod tests {
         let d = dir("http");
         let t = three();
         let p = torrent(vec![f("p.bin", 20_000)], P, true);
-        let big = torrent(vec![f("big.bin", 100)], 32 << 20, false);
+        let big = torrent(vec![f("big.bin", 100)], 128 << 20, false);
         let mut n = Nearby::new(crate::nearby::Data {
             bid: "aaaaaaaaaaaaaaaa".into(),
             ..Default::default()
@@ -1881,7 +1991,7 @@ mod tests {
             ("past the last piece", Ask::Piece(5), t.id),
             ("a private torrent", Ask::Piece(0), p.id),
             ("its have too", Ask::Have, p.id),
-            ("pieces over 16 MiB", Ask::Piece(0), big.id),
+            ("pieces over 64 MiB", Ask::Piece(0), big.id),
             ("not in the index", Ask::Piece(0), Id20::new([1; 20])),
         ] {
             let (code, b) = c.ask(ask, hash).await;
