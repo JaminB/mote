@@ -1,7 +1,7 @@
 // A small, forgiving HTML/XML reader and CSS selector engine for source definitions (SOURCES.md).
 // The page's DOMParser would do, but a definition's fixtures are also run in Node (scripts/plugin.mjs,
 // the plugin repository's CI), and a definition must extract exactly the same rows there as in the
-// page. So the page and the tools share this one reader. It builds a plain tree (no scripts, no
+// page. So the page and the tools share this one reader (and so do books' chapters: bookclean.js). It builds a plain tree (no scripts, no
 // loading, no styles: it is data), with hard limits on input size, element count and depth, and the
 // selector engine checks a clock between steps. Pure.
 //
@@ -41,12 +41,37 @@ const ENTITIES = {
   Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß', ccedil: 'ç', ntilde: 'ñ', Eacute: 'É', acirc: 'â', ecirc: 'ê', ocirc: 'ô', aring: 'å', oslash: 'ø', aelig: 'æ'
 }
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+// every name XHTML 1.0 knows (its three entity files, 253 names); a book's own `<!ENTITY …>` is never read
+const LATIN1 = 'nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot ' +
+  'cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml ' +
+  'Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig ' +
+  'agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ' +
+  'ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml' // U+00A0 to U+00FF, in order
+const NAMED = 'OElig:152 oelig:153 Scaron:160 scaron:161 Yuml:178 fnof:192 circ:2c6 tilde:2dc Alpha:391 Beta:392 Gamma:393 Delta:394 ' +
+  'Epsilon:395 Zeta:396 Eta:397 Theta:398 Iota:399 Kappa:39a Lambda:39b Mu:39c Nu:39d Xi:39e Omicron:39f Pi:3a0 Rho:3a1 Sigma:3a3 ' +
+  'Tau:3a4 Upsilon:3a5 Phi:3a6 Chi:3a7 Psi:3a8 Omega:3a9 alpha:3b1 beta:3b2 gamma:3b3 delta:3b4 epsilon:3b5 zeta:3b6 eta:3b7 ' +
+  'theta:3b8 iota:3b9 kappa:3ba lambda:3bb mu:3bc nu:3bd xi:3be omicron:3bf pi:3c0 rho:3c1 sigmaf:3c2 sigma:3c3 tau:3c4 upsilon:3c5 ' +
+  'phi:3c6 chi:3c7 psi:3c8 omega:3c9 thetasym:3d1 upsih:3d2 piv:3d6 ensp:2002 emsp:2003 thinsp:2009 zwnj:200c zwj:200d lrm:200e ' +
+  'rlm:200f ndash:2013 mdash:2014 lsquo:2018 rsquo:2019 sbquo:201a ldquo:201c rdquo:201d bdquo:201e dagger:2020 Dagger:2021 ' +
+  'bull:2022 hellip:2026 permil:2030 prime:2032 Prime:2033 lsaquo:2039 rsaquo:203a oline:203e frasl:2044 euro:20ac image:2111 ' +
+  'weierp:2118 real:211c trade:2122 alefsym:2135 larr:2190 uarr:2191 rarr:2192 darr:2193 harr:2194 crarr:21b5 lArr:21d0 uArr:21d1 ' +
+  'rArr:21d2 dArr:21d3 hArr:21d4 forall:2200 part:2202 exist:2203 empty:2205 nabla:2207 isin:2208 notin:2209 ni:220b prod:220f ' +
+  'sum:2211 minus:2212 lowast:2217 radic:221a prop:221d infin:221e ang:2220 and:2227 or:2228 cap:2229 cup:222a int:222b there4:2234 ' +
+  'sim:223c cong:2245 asymp:2248 ne:2260 equiv:2261 le:2264 ge:2265 sub:2282 sup:2283 nsub:2284 sube:2286 supe:2287 oplus:2295 ' +
+  'otimes:2297 perp:22a5 sdot:22c5 lceil:2308 rceil:2309 lfloor:230a rfloor:230b lang:2329 rang:232a loz:25ca spades:2660 ' +
+  'clubs:2663 hearts:2665 diams:2666'
+const XHTML_ENTITIES = {
+  ...XML_ENTITIES,
+  ...Object.fromEntries(LATIN1.split(' ').map((n, i) => [n, String.fromCharCode(0xa0 + i)])),
+  ...Object.fromEntries(NAMED.split(' ').map(x => x.split(':')).map(([n, hex]) => [n, String.fromCharCode(parseInt(hex, 16))]))
+}
 
-/** Decode character references. */
+/** Decode character references. xml: false (HTML), true (XML's five names) or 'xhtml' (all of XHTML's, and only with their `;`). */
 export function decodeEntities (s, xml = false) {
   if (!s.includes('&')) return s
-  const named = xml ? XML_ENTITIES : ENTITIES
+  const named = xml === 'xhtml' ? XHTML_ENTITIES : xml ? XML_ENTITIES : ENTITIES
   return s.replace(/&(#[xX][0-9a-fA-F]{1,6}|#\d{1,7}|[A-Za-z][A-Za-z0-9]{1,31});?/g, (all, e) => {
+    if (xml === 'xhtml' && !all.endsWith(';')) return all // `?a=1&copy=2` names no entity
     if (e[0] === '#') {
       const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
       return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd'
@@ -57,14 +82,38 @@ export function decodeEntities (s, xml = false) {
 
 const el = (tag, attrs, parent) => ({ tag, attrs, children: [], parent })
 
+// Where a doctype ends. Its inner part (`[ … ]`) holds declarations whose quoted values and comments may hold `>`:
+// all of it is skipped, nothing in it is read.
+function doctypeEnd (text, i) {
+  const gt = text.indexOf('>', i)
+  const open = text.indexOf('[', i)
+  if (open < 0 || gt < open) return gt < 0 ? text.length : gt + 1
+  const re = /<!--|<\?|["'\]]/g
+  re.lastIndex = open + 1
+  for (let m; (m = re.exec(text));) {
+    if (m[0] === ']') { const e = text.indexOf('>', m.index); return e < 0 ? text.length : e + 1 }
+    const end = m[0] === '<!--' ? '-->' : m[0] === '<?' ? '?>' : m[0]
+    const e = text.indexOf(end, m.index + m[0].length)
+    if (e < 0) break
+    re.lastIndex = e + end.length
+  }
+  return gt < 0 ? text.length : gt + 1 // never closed: only up to its first `>`, so that the chapter after it is not lost
+}
+
 /**
- * text -> a document node { tag: '#document', children }. mode: 'html' | 'xml'.
+ * text -> a document node { tag: '#document', children }. mode: 'html' | 'xml' | 'xhtml'.
+ * 'xhtml' is a book's chapter: nested as XML, but HTML's void elements hold nothing (many books write `<br>`), all of
+ * XHTML's named characters, and text in one piece between two elements. An entity the document declares is never known.
+ * The places in a book are counted on this text, so a change to what 'xhtml' gives is a change of stored data.
  * check(): called now and then; throws to stop (the caller's clock).
  */
-export function parseDocument (text, mode = 'html', check = () => {}) {
+export function parseDocument (text, mode = 'html', check = () => {}, limits = DOM_LIMITS) {
   if (typeof text !== 'string') throw new DomError('a document must be text')
-  if (text.length > DOM_LIMITS.input) throw new DomError(`the document is larger than ${DOM_LIMITS.input / 1048576} MiB`)
-  const xml = mode === 'xml'
+  if (text.length > limits.input) throw new DomError(`the document is larger than ${limits.input / 1048576} MiB`)
+  const xhtml = mode === 'xhtml'
+  const xml = xhtml ? 'xhtml' : mode === 'xml'
+  let steps = xhtml ? limits.elements * 4 : Infinity // end tags, comments and stray `<` cost time and memory too
+  let doctype = false
   const doc = el('#document', {}, null)
   const stack = [doc]
   let lower = null
@@ -72,7 +121,13 @@ export function parseDocument (text, mode = 'html', check = () => {}) {
   let i = 0
   const n = text.length
   const top = () => stack[stack.length - 1]
-  const addText = s => { if (s) top().children.push({ text: s }) }
+  const addText = s => {
+    if (!s) return
+    const list = top().children
+    const last = list[list.length - 1]
+    if (xhtml && last?.text != null) last.text += s
+    else list.push({ text: s })
+  }
   const close = tag => {
     for (let k = stack.length - 1; k > 0; k--) {
       if (stack[k].tag === tag) { stack.length = k; return }
@@ -80,12 +135,15 @@ export function parseDocument (text, mode = 'html', check = () => {}) {
   }
   while (i < n) {
     if ((count & 255) === 0) check()
+    if (--steps < 0) throw new DomError(`the document has more than ${limits.elements * 4} marks`)
     const lt = text.indexOf('<', i)
     if (lt < 0) { addText(decodeEntities(text.slice(i), xml)); break }
     if (lt > i) addText(decodeEntities(text.slice(i, lt), xml))
     i = lt
     if (text.startsWith('<!--', i)) { const e = text.indexOf('-->', i + 4); i = e < 0 ? n : e + 3; continue }
     if (text.startsWith('<![CDATA[', i)) { const e = text.indexOf(']]>', i + 9); addText(text.slice(i + 9, e < 0 ? n : e)); i = e < 0 ? n : e + 3; continue }
+    if (xhtml && !doctype && /^<!doctype/i.test(text.slice(i, i + 9))) { doctype = true; i = doctypeEnd(text, i); continue }
+    if (xhtml && text[i + 1] === '?') { const e = text.indexOf('?>', i + 2); i = e < 0 ? n : e + 2; continue }
     if (text[i + 1] === '!' || text[i + 1] === '?') { const e = text.indexOf('>', i); i = e < 0 ? n : e + 1; continue }
     if (text[i + 1] === '/') {
       const m = /^<\/\s*([^\s/>]+)[^>]*>?/.exec(text.slice(i, i + 300))
@@ -138,12 +196,12 @@ export function parseDocument (text, mode = 'html', check = () => {}) {
         if (!closers || open === tag) break
       }
     }
-    if (++count > DOM_LIMITS.elements) throw new DomError(`the document has more than ${DOM_LIMITS.elements} elements`)
-    const parent = stack.length > DOM_LIMITS.depth ? stack[DOM_LIMITS.depth] : top()
+    if (++count > limits.elements) throw new DomError(`the document has more than ${limits.elements} elements`)
+    const parent = stack.length > limits.depth ? stack[limits.depth] : top()
     const node = el(tag, attrs, parent)
     if (xml) node.xml = true
     parent.children.push(node)
-    if (self || (!xml && VOID.has(tag))) continue
+    if (self || (!xml && VOID.has(tag)) || (xhtml && VOID.has(tag.slice(tag.indexOf(':') + 1).toLowerCase()))) continue
     if (!xml && (RAW.has(tag) || RCDATA.has(tag))) {
       // once per document, not once per raw-text element; ASCII only, so every index stays where it was
       // (toLowerCase can change the length: 'İ' becomes two characters)
@@ -156,7 +214,7 @@ export function parseDocument (text, mode = 'html', check = () => {}) {
       i = end < 0 ? n : text.indexOf('>', end) + 1 || n
       continue
     }
-    if (stack.length <= DOM_LIMITS.depth) stack.push(node)
+    if (stack.length <= limits.depth) stack.push(node)
   }
   return doc
 }
