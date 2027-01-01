@@ -229,8 +229,13 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Audiobook in the dock | `Left`, `Right` | back or ahead 30 seconds |
 | Audiobook in the dock | `Shift+Left`, `Shift+Right` | the previous or next chapter |
 | Audiobook in the dock | `F` | the full-screen player, and back |
+| Open [ebook](books.md) | `Right`, `Space` or `Page Down` | the next page |
+| Open ebook | `Left`, `Shift+Space` or `Page Up` | the page before |
+| Open ebook | `Shift+Left`, `Shift+Right` | back or ahead by a chapter |
+| Open ebook | `Up` or `Enter` | show the controls |
+| Open ebook | `Down` or `Esc` | put the controls away; without them, `Esc` closes the book |
 
-On a button or the video's own controls, `Space` and the arrows do what those controls do. The letters for music work on the page's buttons too, but not while a video is open: there the video's own keys count.
+In a book read from right to left, `Left` and `Right` change places. On a button or the video's own controls, `Space` and the arrows do what those controls do. The letters for music work on the page's buttons too, but not while a video is open: there the video's own keys count.
 
 ## Why a file may not play
 

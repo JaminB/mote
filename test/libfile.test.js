@@ -388,3 +388,21 @@ describe('what a file may hold', () => {
     expect(r.plugins[0]).toMatchObject({ settings: { key: 'x' }, source: { kind: 'zip', name: 'p.zip' } })
   })
 })
+
+describe('where books were left', () => {
+  const book = { b: 'b'.repeat(40), i: 2, f: '', ti: 'The Paper Lighthouse', au: 'Ada Vell', pos: [300, 1000, 1700000000] }
+  const payload = () => ({ ...fixture(), books: [book] })
+  it('are progress: counted with it, and left out with it', async () => {
+    expect(countParts(payload()).progress).toBe(countParts(fixture()).progress + 1)
+    expect(select(payload(), { progress: false }).books).toBeUndefined()
+    expect(select(payload(), { edits: false }).books).toEqual([book])
+    expect((await measure(payload())).progress.bytes).toBeGreaterThan((await measure(fixture())).progress.bytes)
+  })
+  it('go into the file and come back checked; a file of them alone is a library', async () => {
+    const back = await unpack(await pack(payload()), opts)
+    expect(back.payload.books).toHaveLength(1); expect(back.payload.books[0]).toMatchObject({ b: book.b, i: 2, pos: book.pos })
+    expect((await unpack(await pack({ items: [], books: [book] }), opts)).payload.books).toHaveLength(1)
+    expect(await code(unpack(await pack({ items: [], books: [{ b: 'no', i: -1 }] }), opts))).toBe('empty')
+    expect((await unpack(await pack(fixture()), opts)).payload).not.toHaveProperty('books')
+  })
+})

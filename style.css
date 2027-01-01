@@ -1880,4 +1880,4 @@ body.remote-open .reader { visibility: hidden; }
   .rcard dl > div { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
 }
 @media (pointer: coarse) { .ric, .rx { width: 44px; height: 44px; } .rbtn { min-height: 44px; } .rlk { min-height: 44px; } }
-@media (min-width: 1800px) { .rhead, .rfoot, .rmeta, .rchap, .reader .small, .rcard p, .rcard dt, .rcard dd small { font-size: 17px; } .rbtn, .rbar .bk b, .rcard dd, .rbox p { font-size: 20px; } .rcard { width: 760px; } .rcard.big { width: 960px; } .reader h2, .rcard h3 { font-size: 30px; } }
+@media (min-width: 1800px) { .rhead, .rfoot, .rmeta, .rbar .bk, .rchap, .reader .small, .rcard p, .rcard dt, .rcard dd small { font-size: 17px; } .rbtn, .rbar .bk b, .rcard dd, .rbox p { font-size: 20px; } .rcard { width: 760px; } .rcard.big { width: 960px; } .reader h2, .rcard h3 { font-size: 30px; } }

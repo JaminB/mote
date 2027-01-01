@@ -107,7 +107,7 @@ export function leftWords (left) {
 export function aboutRows ({ file, size, version, torrent, details, language, left }) {
   const self = [details.title, details.authors.join(', '), language, details.year].filter(Boolean).join(' · ')
   return [
-    { name: 'file', text: [file, fmtBytes(size), 'EPUB ' + version].join(' · '), note: torrent ? `from “${torrent}”` : '' },
+    { name: 'file', text: [file, fmtBytes(size), 'EPUB ' + version].join(' · '), note: torrent ? `from the torrent “${torrent}”` : '' },
     { name: 'says of itself', text: self || 'nothing', note: '' },
     { name: 'what Mote did', text: READ_TEXT.promise, note: left ? leftWords(left).join(' ') : 'Mote is still looking through the book for what it left out.' }
   ]

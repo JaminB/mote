@@ -2,6 +2,7 @@
 // bookframe.test.js and scripts/book-check.mjs.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createHash } from 'node:crypto'
+import { inflateRawSync } from 'node:zlib'
 import { El, doc } from './fakedom.js'
 import { epubOf, page } from './bookkit.js'
 import { createMarkStore } from '../js/markstore.js'
@@ -27,6 +28,10 @@ beforeEach(() => {
   root.createElement = t => new Node3(t)
   root.createTextNode = text => ({ nodeType: 3, text, isText: true })
   vi.stubGlobal('document', root)
+  // unpacked at once, not in another thread: then a number of ticks is enough on a busy machine too
+  vi.stubGlobal('DecompressionStream', class extends TransformStream {
+    constructor () { const all = []; super({ transform: c => { all.push(c) }, flush: c => { c.enqueue(new Uint8Array(inflateRawSync(Buffer.concat(all)))) } }) }
+  })
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -277,7 +282,7 @@ describe('the controls and the cards', () => {
     const r = await open({ over: { again: true } })
     r.$('[data-k=about]').click()
     expect(r.text('.rcard')).toContain('The Paper Lighthouse.epub')
-    expect(r.text('.rcard')).toContain('from “Lantern books”')
+    expect(r.text('.rcard')).toContain('from the torrent “Lantern books”')
     expect([r.at().card, r.reader.controlled()]).toEqual(['about', true])
     await r.press('next'); expect(r.at().page).toBe(0) // a card that waits for an answer: no page turns under it
     await r.tell({ type: 'press', x: 390, width: 400 }); expect([r.at().card, r.at().page]).toEqual([null, 0])

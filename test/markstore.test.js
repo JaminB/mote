@@ -63,6 +63,16 @@ describe('before the store was read', () => {
   })
 })
 
+describe('a database that opens late', () => {
+  it('is taken when the store is read; without one nothing is kept', async () => {
+    const db = database(); const s = createMarkStore({ now: () => NOW })
+    await s.load([], db); place(s, 5)
+    expect(s.durable).toBe(true)
+    await vi.waitFor(() => expect([...db.stores.get(MARKS).values()].some(v => v.pos?.[0] === 5)).toBe(true))
+    const none = createMarkStore({ now: () => NOW }); await none.load([], null); expect(none.durable).toBe(false)
+  })
+})
+
 describe('kept', () => {
   it('a place, and which document is this browser\'s own', async () => {
     const db = database()

@@ -76,7 +76,7 @@ describe('about this file', () => {
   it('names the file, what it says of itself and the promise', () => {
     const rows = R.aboutRows({ file: 'The Paper Lighthouse.epub', size: 1.2 * MB, version: 3, torrent: 'Lantern books', details: { title: 'The Paper Lighthouse', authors: ['Ada Vell'], year: 1951 }, language: 'English', left: null })
     expect(rows.map(r => r.text)).toEqual(['The Paper Lighthouse.epub · 1.2 MB · EPUB 3', 'The Paper Lighthouse · Ada Vell · English · 1951', R.READ_TEXT.promise])
-    expect(rows.map(r => r.note)).toEqual(['from “Lantern books”', '', 'Mote is still looking through the book for what it left out.'])
+    expect(rows.map(r => r.note)).toEqual(['from the torrent “Lantern books”', '', 'Mote is still looking through the book for what it left out.'])
     const bare = R.aboutRows({ file: 'a', size: 1, version: 2, details: { title: '', authors: [] }, language: '', left: noLeft() })
     expect([bare[0].note, bare[1].text, bare[2].note]).toEqual(['', 'nothing', ''])
   })

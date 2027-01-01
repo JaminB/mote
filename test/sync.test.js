@@ -360,6 +360,14 @@ describe('sync: changes', () => {
   })
 })
 
+describe('sync: idle', () => {
+  it('says whether anything of this browser is left to send', async () => {
+    vi.useFakeTimers()
+    expect(sync.idle()).toBe(true)
+    sync.changed(H(1)); expect(sync.idle()).toBe(false)
+  })
+})
+
 describe('sync: playlists', () => {
   const song = (n, i = 0) => ({ h: H(n), i, title: 'Song ' + n, artist: 'Band' })
   // a second browser with its own storage, paired with the same bridge
