@@ -112,14 +112,14 @@ function takePictures (merged, incoming) {
 
 /* ------------------------------------------------------------------ the plan */
 
-const BUCKET = { movie: 'movies', video: 'movies', series: 'shows', episode: 'shows', album: 'music', music: 'music', track: 'music', audiobook: 'audiobooks' }
+const BUCKET = { movie: 'movies', video: 'movies', series: 'shows', episode: 'shows', album: 'music', music: 'music', track: 'music', audiobook: 'audiobooks', ebook: 'audiobooks' }
 /** The catalog's kinds -> the five words of the summary. */
 export function kindCounts (kinds) {
   const out = { movies: 0, shows: 0, music: 0, audiobooks: 0, other: 0 }
   for (const k of kinds) out[BUCKET[k] || 'other']++
   return out
 }
-const KIND_WORDS = { movies: ['movie', 'movies'], shows: ['show', 'shows'], music: ['album', 'albums'], audiobooks: ['audiobook', 'audiobooks'], other: ['other', 'other'] }
+const KIND_WORDS = { movies: ['movie', 'movies'], shows: ['show', 'shows'], music: ['album', 'albums'], audiobooks: ['book', 'books'], other: ['other', 'other'] }
 /** '148 movies · 12 shows · 31 albums': kinds with nothing left out. */
 export const kindsLine = k => Object.keys(KIND_WORDS).filter(x => k[x] > 0).map(x => num(k[x]) + ' ' + KIND_WORDS[x][k[x] === 1 ? 0 : 1]).join(' · ')
 

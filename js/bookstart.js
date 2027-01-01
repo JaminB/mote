@@ -13,6 +13,16 @@ export function readLine (t) {
   return n > 0 ? Math.min(99, Math.floor(100 * c / n)) + ' % read' : t?.place ? 'begun' : ''
 }
 
+/** How far into the book, in whole percent: 100 only at its very end, and no number while the book is not counted. */
+export const percent = (c, n) => n > 0 ? Math.max(0, Math.min(100, Math.floor(100 * c / n))) : null
+
+/** The chapter a place is in, of toc [[depth, title, c], …]: the last entry that begins at it or before, or null. */
+export function chapterAt (toc, c) {
+  let now = null
+  for (const e of toc ?? []) if (e[2] <= c && (!now || e[2] >= now[2])) now = e
+  return now
+}
+
 export const START_TEXT = {
   here: title => `“${title}” is here.`,
   failed: 'The reader could not be loaded. Check your connection and try again.'

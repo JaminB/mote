@@ -1,5 +1,6 @@
-// What an audiobook is about: its summary, author and the year it was first published, looked up by title
-// and author at Open Library, with Apple's audiobook catalogue asked only for a summary Open Library lacks.
+// What a book is about: its summary, author and the year it was first published, looked up by title
+// and author at Open Library, with Apple's catalogue (of audiobooks, or of ebooks for a book there is no
+// recording of) asked only for a summary Open Library lacks.
 // Only a book's title and author are ever sent, without cookies or a referrer, one book at a time, and the
 // user can turn it off. What comes back is a stranger's text: every field is checked and capped here, and
 // the page draws it as text.
@@ -49,7 +50,7 @@ export const missGen = (m, gen = MISS_GEN) => Number.isInteger(m) && m >= gen &&
 export const keepFor = (r, gen = MISS_GEN) => r.part ? RETRY_PART : r.miss ? (r.miss >= gen ? RETRY_MISS : -Infinity) : Infinity
 const PRUNE_AFTER = 7 * 86400e3
 export const INFO_TEXT = {
-  on: 'Summaries, authors, dates and missing covers come from Open Library and Apple Books, which are sent each audiobook\'s title and author.',
+  on: 'Summaries, authors, dates and missing covers come from Open Library and Apple Books, which are sent each book\'s title and author.',
   off: 'Summaries, authors and dates are not looked up.'
 }
 
@@ -158,7 +159,8 @@ export const pickerUrl = ({ title, author }) => OL + '/search.json?' + query({
 })
 /** The search for one work the user picked, by its key alone. */
 export const pickedUrl = pick => validPick('book', pick) ? OL + '/search.json?' + query({ q: 'key:/works/' + pickId(pick), limit: 1, fields: FIELDS }) : null
-export const appleUrl = ({ title, author }) => 'https://itunes.apple.com/search?' + query({ term: [askTitle(title), author].filter(Boolean).join(' ').slice(0, 200), media: 'audiobook', entity: 'audiobook', limit: 10 })
+/** text: the book is only to read, so it is looked for among the ebooks. */
+export const appleUrl = ({ title, author, text: toRead }) => 'https://itunes.apple.com/search?' + query({ term: [askTitle(title), author].filter(Boolean).join(' ').slice(0, 200), media: toRead ? 'ebook' : 'audiobook', entity: toRead ? 'ebook' : 'audiobook', limit: 10 })
 export const coverUrl = id => `https://covers.openlibrary.org/b/id/${id}-M.jpg?default=false`
 
 /**
@@ -258,11 +260,12 @@ export function readWork (json, y) {
   return out
 }
 
-/** The matching audiobook in Apple's answer -> { summary?, author, title } or null. */
+/** The matching book in Apple's answer -> { summary?, author, title } or null. */
 export function pickApple (json, { title, author }) {
   if (!author) return null // a title alone names too many books there
   const by = r => String(r.artistName || '').split(/\s*(?:&|,|\band\b)\s*/).some(a => samePerson(a, author))
-  const all = (Array.isArray(json?.results) ? json.results : []).filter(r => r && typeof r === 'object')
+  // an ebook's title stands under another name than an audiobook's
+  const all = (Array.isArray(json?.results) ? json.results : []).filter(r => r && typeof r === 'object').map(r => r.collectionName == null ? { ...r, collectionName: r.trackName } : r)
   // small words: a fallback only when no answer at all fits the title otherwise, whoever wrote it or whatever it says:
   // the work the title names is there, and another one's summary must not stand in for its missing one
   const loose = namedAuthor(author) && !all.some(r => titleFit(title, r.collectionName))
@@ -363,7 +366,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     } else if (b.pick) return { v: 1, at: rec.at, miss: BOOK_MISS_GEN, pk: b.pick }
     if (!rec.summary) {
       // a picked work's summary is asked for by its own title and author
-      const hit = await apple(b.pick ? { title: rec.title, author: rec.author } : { title: b.title, author: b.author || rec.author })
+      const hit = await apple(b.pick ? { title: rec.title, author: rec.author, text: b.text } : { title: b.title, author: b.author || rec.author, text: b.text })
       if (hit) { rec.summary = hit.summary; rec.author ||= hit.author; rec.title ||= hit.title; rec.from = 'apple' } else if (hit === undefined) { if (!work) throw new Error('no answer'); rec.part = 1 }
     }
     if (rec.cover && b.bare) await withCover(rec)
@@ -434,6 +437,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     const author = b.ownFields ? b.ownFields.author || '' : b.author
     const e = { title: b.title, author: author === unknownAuthor ? '' : author, bare: !b.th || b.th === b.info?.th || b.use === 'looked' }
     if (validPick('book', b.pick)) e.pick = b.pick
+    if (b.forms && !b.forms.listen) e.text = true
     if (force) e.force = true
     return e
   }

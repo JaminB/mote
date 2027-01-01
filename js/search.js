@@ -12,39 +12,45 @@ import { sortByHealth } from './health.js'
 // How much a match in each field counts: the name on the tile first, file names last.
 export const WEIGHT = { title: 4, show: 3, artist: 3, album: 3, author: 3, book: 3, series: 2, name: 1.5, file: 1 }
 const TEXT = Object.keys(WEIGHT)
-const EQ = ['kind', 'res', 'source', 'codec', 'is']
+const EQ = ['kind', 'res', 'source', 'codec', 'is', 'has']
 const NUM = ['year', 'added', 'played', 'size']
-const KIND_OF_TYPE = { movie: 'movie', episode: 'show', track: 'music', chapter: 'audiobook' }
-const KIND_OF_CLS = { movie: 'movie', series: 'show', episode: 'show', album: 'music', music: 'music', track: 'music', audiobook: 'audiobook' }
+const KIND_OF_TYPE = { movie: 'movie', episode: 'show', track: 'music', chapter: 'audiobook', ebook: 'ebook' }
+const KIND_OF_CLS = { movie: 'movie', series: 'show', episode: 'show', album: 'music', music: 'music', track: 'music', audiobook: 'audiobook', ebook: 'ebook' }
+// kind:book is a book in either form; kind:ebook and kind:audiobook ask for one
+const kindsOf = k => k === 'audiobook' || k === 'ebook' ? [k, 'book'] : k
 
 const FILE_KEY = { added: e => e.added || 0, played: e => e.opened || 0 }
 const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample
 
-/** The search documents of one library entry. */
 const TORRENT_FIELDS = new Set(['added', 'size', 'kind', 'health'])
 
+/**
+ * The search documents of one library entry. ctx: { read(h, i): what is kept of reading a file (texts.js readState), forms(h, i): the
+ * forms of the book a file belongs to } are asked when a query runs, not here: both change without the entry.
+ */
 export function docsOf (e) {
   const out = [{
     id: e.h,
     h: e.h,
     i: null,
     text: { name: e.n || '' },
-    kind: KIND_OF_CLS[e.cls?.kind] || 'other',
+    kind: kindsOf(KIND_OF_CLS[e.cls?.kind] || 'other'),
     added: e.added || 0,
     size: e.size || undefined
   }]
   ;(e.files || []).forEach((f, i) => {
     const m = f?.m
-    if (!isMedia(m)) return
+    const text = m?.type === 'ebook'
+    if (!isMedia(m) && !text) return
     const w = e.w?.[i]; const p = e.pos?.[i]
     const played = Math.max(w || 0, p?.[2] || 0)
-    const chapter = m.type === 'chapter' // its album and artist tags are the book's: said once, as a book
+    const chapter = m.type === 'chapter' || text // its album and artist tags are the book's: said once, as a book
     out.push({
       id: e.h + ':' + i,
       h: e.h,
       i,
       text: {
-        title: m.type === 'episode' ? m.epTitle || '' : m.type === 'extra' ? m.extraTitle || m.title || '' : m.title || '',
+        title: text ? m.book || '' : m.type === 'episode' ? m.epTitle || '' : m.type === 'extra' ? m.extraTitle || m.title || '' : m.title || '',
         show: m.type === 'episode' ? m.show || '' : '',
         artist: chapter ? '' : [...new Set([m.artist, m.albumArtist].filter(Boolean))].join(' / '),
         album: chapter ? '' : m.album || '',
@@ -54,7 +60,8 @@ export function docsOf (e) {
         name: e.n || '',
         file: f.p || ''
       },
-      kind: KIND_OF_TYPE[m.type] || 'other',
+      kind: kindsOf(KIND_OF_TYPE[m.type] || 'other'),
+      has: text ? 'read' : m.type === 'chapter' ? 'listen' : undefined,
       year: m.year ?? m.showYear,
       res: m.resolution ? normRes(m.resolution) : undefined,
       source: m.source ? normSource(m.source) : undefined,
@@ -66,8 +73,8 @@ export function docsOf (e) {
     })
   })
   // a torrent whose media are all one kind is that kind (a film and its sample is a film)
-  const kinds = new Set(out.slice(1).map(d => d.kind))
-  if (kinds.size === 1) out[0].kind = [...kinds][0]
+  const kinds = new Set(out.slice(1).map(d => [].concat(d.kind)[0]))
+  if (kinds.size === 1) out[0].kind = kindsOf([...kinds][0])
   out[0].media = out.length > 1
   return out
 }
@@ -137,11 +144,13 @@ export function createIndex () {
 
   /**
    * Run a parsed query. ctx.disk(h, i) -> 'kept' | 'cached' | null, from the bridge's cache state
-   * (not indexed: it changes by the second); ctx.health(h) -> 0..100 | null, the stream-health score. -> [{ id, h, i, score, why: [{ field, text }] }]
+   * (not indexed: it changes by the second); ctx.health(h) -> 0..100 | null, the stream-health score; ctx.read(h, i) ->
+   * 'watched' | 'progress' | 'unwatched' of a book to read, whose place is kept elsewhere than in the library; ctx.forms(h, i)
+   * -> the forms of its book, since one that is read in one torrent may be heard in another. -> [{ id, h, i, score, why: [{ field, text }] }]
    */
   function run (q, ctx = {}) {
     let cand = null
-    for (const f of q.filters) if (!f.neg && f.field !== 'disk' && f.field !== 'health') cand = intersect(cand, filterIds(f))
+    for (const f of q.filters) if (!f.neg && !LIVE.has(f.field)) cand = intersect(cand, filterIds(f))
     for (const t of q.terms) if (!t.neg) cand = intersect(cand, termIds(t))
     const out = []
     // a torrent with media files answers only for what it carries itself: a condition about files
@@ -154,7 +163,7 @@ export function createIndex () {
       if (d.i == null && d.media && fileLevel) continue
       let ok = true
       for (const f of q.filters) {
-        const hit = f.field === 'disk' ? diskMatch(f, ctx.disk?.(d.h, d.i)) : f.field === 'health' ? healthMatch(f, ctx.health?.(d.h)) : filterMatch(d, f)
+        const hit = f.field === 'disk' ? diskMatch(f, ctx.disk?.(d.h, d.i)) : f.field === 'health' ? healthMatch(f, ctx.health?.(d.h)) : filterMatch(liveDoc(d, f.field, ctx), f)
         if (hit === f.neg) { ok = false; break }
       }
       if (!ok) continue
@@ -183,6 +192,15 @@ function intersect (a, b) {
   const out = new Set()
   for (const x of small) if (big.has(x)) out.add(x)
   return out
+}
+
+// Conditions whose answer may not be in the index
+const LIVE = new Set(['disk', 'health', 'is', 'has'])
+// A book's file as it is now: how far it was read, and the forms its book has.
+function liveDoc (d, field, ctx) {
+  if (field === 'is' && d.has === 'read') return { ...d, is: ctx.read?.(d.h, d.i) ?? d.is }
+  if (field === 'has' && d.has && ctx.forms) return { ...d, has: ctx.forms(d.h, d.i) ?? d.has }
+  return d
 }
 
 function filterMatch (d, f) {

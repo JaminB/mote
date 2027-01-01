@@ -27,7 +27,7 @@ const isSvg = (book, name) => book.type(name) === 'image/svg+xml' || (!book.type
  *   read(start, length, signal), marks (markstore.js), texts (createTexts), sign (bookstart.js createSign), digest or undefined
  *   told(), tell(): was the first-time card seen; memory: places are not kept; again: no bridge, so the book is fetched each time
  *   vertical(): said once; onKey(ev): a key pressed in the book, as the page's own keys are heard -> was it used
- *   start(): fetch what is missing (again); close(), browse(), showFile(), saveCopy(), onTitle(text), onPlace()
+ *   start(): fetch what is missing (again); close(), browse(), showFile() (fileWords: what its button says), saveCopy(), onTitle(text), onPlace()
  *   crashed: this book broke the page the last time. view: { width(), height(), still() }, timers, now, frame: a stand-in in tests
  * -> { act(name), at(): what is on the screen, leave(), destroy() }
  */
@@ -161,12 +161,13 @@ export function mountReader (layer, env) {
     const bar = mid.querySelector('.rway i')
     if (bar && w.part != null) bar.style.width = (w.part * 100).toFixed(1) + '%'
   }
+  const toFile = env.fileWords || 'show the file'
   const DOES = { file: () => env.showFile(), save: () => env.saveCopy(), retry: () => { begin() }, rest: () => { agreed.holes = true; begin() }, so: () => { agreed.fixed = true; begin() } }
   function showWhy (reason, facts = {}) {
     drawn = ''
     env.sign.off()
     const c = R.cannotRead(reason, { ext: file.ext, size: file.size, ...facts })
-    screen('why', closeCross(), h('h2', {}, c.title), h('p', {}, c.text), acts(...c.buttons.map((b, i) => button(b.label, DOES[b.id], { go: b.go, link: i > 0, k: b.id }))))
+    screen('why', closeCross(), h('h2', {}, c.title), h('p', {}, c.text), acts(...c.buttons.map((b, i) => button(b.id === 'file' ? toFile : b.label, DOES[b.id], { go: b.go, link: i > 0, k: b.id }))))
     mid.querySelector('.acts button').focus()
   }
 
@@ -515,7 +516,7 @@ export function mountReader (layer, env) {
     showCard('end', true, book.details.title || file.title,
       h('p', {}, done ? 'finished' : 'This is the end of the book.'),
       acts(done ? button('not finished', () => { finish(false); showEnd() }) : button('mark finished', () => { finish(true); showEnd() }, { go: true }),
-        button('show the file', () => env.showFile(), { link: true }), button('back to the page', shutCard, { link: true })))
+        button(toFile, () => env.showFile(), { link: true }), button('back to the page', shutCard, { link: true })))
   }
   async function chapter (by) {
     if (known) {
@@ -562,7 +563,7 @@ export function mountReader (layer, env) {
     const rows = R.aboutRows({ file: file.name, size: file.size, version: book.version, torrent: file.torrent, details: book.details, language: languageName(book.details.language), left: known?.left })
     showCard('about', true, 'about this file', h('dl', {}, ...rows.map(r => h('div', {}, h('dt', {}, r.name), h('dd', {}, r.text, r.note && h('small', {}, r.note))))),
       env.again && h('p', { class: 'small' }, R.READ_TEXT.again),
-      acts(button('show the file', () => env.showFile()), button('save a copy', () => env.saveCopy()), button('close', shutCard, { link: true })))
+      acts(button(toFile, () => env.showFile()), button('save a copy', () => env.saveCopy()), button('close', shutCard, { link: true })))
   }
 
   /* ------------------------------------------------------------- what is pressed */
@@ -645,7 +646,7 @@ export function mountReader (layer, env) {
 
   // the last page's sign was found: nothing of the book is read until somebody asks for it
   if (env.crashed) {
-    screen('crashed', closeCross(), h('h2', {}, file.title), h('p', {}, R.READ_TEXT.crashed), acts(button('try again', () => begin(), { k: 'retry' }), button('show the file', () => env.showFile(), { link: true, k: 'file' })))
+    screen('crashed', closeCross(), h('h2', {}, file.title), h('p', {}, R.READ_TEXT.crashed), acts(button('try again', () => begin(), { k: 'retry' }), button(toFile, () => env.showFile(), { link: true, k: 'file' })))
     mid.querySelector('.acts button').focus()
   } else begin()
 

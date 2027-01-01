@@ -7,6 +7,7 @@ import { slug, sortTitle, subtitlesFor, applyOverride, discNo } from './naming.j
 import { clean, RX, extOf, encodingOrder } from './infer.js'
 import { chapterOrder, chapterTitle, realChapters, bookMarks, fillLengths, bookProgress, UNKNOWN_AUTHOR } from './books.js'
 import { validPick } from './matchpick.js'
+import { APART, readState, spokenLang, textOrder, UNREAD } from './texts.js'
 
 export { applyOverride }
 export const UNKNOWN_SHOW = 'Unknown show'
@@ -31,11 +32,12 @@ const unsureOf = list => list.some(x => x.m.override) ? [] : [...new Set(list.fl
 // opts.prefer(ref): true for a file the library holds (sources.js canAct): with other bridges' lists merged in,
 // the version of a movie, episode or book that is here comes first, so play, share, its picture and length are this one's.
 // opts.cover(h, i): true when that file's picture is its own cover, not a frame (library.js isCover).
+// opts.read(h, i): what is kept of reading that file (markstore.js read), or null.
 export function build (entries, opts = {}) {
   const prefer = opts.prefer || null
   const cover = opts.cover || null
   const cat = { movies: [], shows: [], artists: [], albums: [], books: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
-  const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []; const chapters = []
+  const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []; const chapters = []; const texts = []
   for (const e of entries || []) {
     if (!e?.files) continue
     cat.entries.set(e.h, e)
@@ -50,6 +52,7 @@ export function build (entries, opts = {}) {
         else other(cat, x)
       } else if (m.kind === 'audio' && m.type === 'track') tracks.push(x)
       else if (m.kind === 'audio' && m.type === 'chapter') chapters.push(x)
+      else if (m.type === 'ebook') texts.push(x)
     })
   }
   mergeUndated(movieGroups, list => slug(list[0].m.title))
@@ -58,13 +61,15 @@ export function build (entries, opts = {}) {
   for (const [id, list] of showGroups) add(cat, 'show', show(id, list, prefer, cover))
   for (const x of extras) attachExtra(cat, x)
   music(cat, tracks, prefer, cover)
-  books(cat, chapters, opts.info, prefer)
+  books(cat, chapters, texts, opts, prefer)
   collections(cat, movieGroups)
   art(cat)
   // a looked-up cover only where neither the files nor the torrent have a picture, unless the user chose it
   for (const b of cat.books) {
     const own = b.th
     b.th = pictureOf('book', own, b.info, b)
+    // a cover of a book to read, and one that was looked up, is upright; the square one is the recording's own
+    if (b.forms.read) b.up = !b.forms.listen || !b.th || b.th !== b.heardTh
     if (b.info) b.pic = { own, looked: lookedPicture(b.info) }
   }
   if (opts.media) lookedUp(cat, opts.media)
@@ -113,12 +118,12 @@ export function deckPicture ({ file, item, show }) {
 }
 
 /**
- * The picture the audio dock and the full-screen player show. A book: its cover (the book's page picks it), else the
- * file's. A track: its own cover, else its album's as the album page shows it (pictureOf: the album's own, else the
+ * The picture the audio dock and the full-screen player show. A book: its cover (the book's page picks it; the
+ * recording's own, which is square, when the page shows the one of the book to read), else the file's. A track: its own cover, else its album's as the album page shows it (pictureOf: the album's own, else the
  * looked-up one, for every track of it), else the torrent's. hit: the catalog's byRef entry for the file.
  */
 export function dockPicture ({ book, file, hit, entry }) {
-  if (book) return book.th || file?.th || undefined
+  if (book) return book.heardTh || book.th || file?.th || undefined
   return file?.th || (hit?.kind === 'album' ? hit.item.th : undefined) || entry?.th || undefined
 }
 
@@ -580,10 +585,15 @@ function mostCommon (xs) {
 // Chapters of one title by one author are one book, whatever torrent they came from. Each recording
 // (a torrent's folder, or one format in it) is a version: the book shows and resumes the one last
 // listened to, else the best. Chapters of two recordings are never mixed.
-function books (cat, chapters, lookup, prefer) {
+//
+// A book to read of the same title and author is the same book (texts.js): the recordings are what they are without it,
+// and it stands beside them as `texts`. forms says which there are; `refs` are the files that are heard, and those that
+// are read when there are only such (bookRefs has all).
+function books (cat, chapters, written, { info: lookup, cover, read }, prefer) {
   const groups = new Map()
   for (const x of chapters) push(groups, x.m.bookId || refKey(x.e.h, x.i), x)
   const same = sameBooks(groups)
+  const texts = beside(same, written)
   for (const [id, list] of same.out) {
     const units = new Map()
     for (const x of list) push(units, x.e.h + '|' + x.m.unit, x)
@@ -602,14 +612,17 @@ function books (cat, chapters, lookup, prefer) {
     // use: what was looked up first ('looked'), or the files' own year too ('own')
     // why it may be filed wrongly (books.js UNSURE); a lookup that found its author settles that one
     const unsure = list.some(x => x.m.override) ? [] : (shown.unsure || []).filter(k => k !== 'no-author' || !info?.author)
+    const t = textsOf(texts.to.get(id), { prefer, cover, read })
+    const more = k => first(k) ?? t.say[k]
+    const th = list.map(x => x.f.th).find(Boolean)
     add(cat, 'book', {
       kind: 'book',
       id,
       title: first('book'),
       sortTitle: sortTitle(first('book')),
-      author: (use === 'looked' && !said && info?.author) || first('author') || (!said && info?.author) || UNKNOWN_AUTHOR,
-      series: first('series'),
-      seriesIndex: first('seriesIndex'),
+      author: (use === 'looked' && !said && info?.author) || first('author') || (!said && info?.author) || t.say.author || UNKNOWN_AUTHOR,
+      series: more('series'),
+      seriesIndex: first('series') ? first('seriesIndex') : more('seriesIndex'),
       narrator: shown.narrator, // this recording's reader, never another's
       year: said ? first('year') : use === 'own' ? first('year') ?? info?.year : info?.year ?? first('year'),
       // what the files themselves say, for the choice between them and a lookup (infosource.js sourceChoice)
@@ -624,16 +637,133 @@ function books (cat, chapters, lookup, prefer) {
       marks: v.marks, // its chapters as the listener knows them (books.js bookMarks)
       dur: v.dur,
       refs: list.map(x => ({ h: x.e.h, i: x.i })),
-      th: list.map(x => x.f.th).find(Boolean),
+      th: t.th || th,
+      heardTh: th,
       added: minOf(list.map(x => x.e.added || 0)),
       progress,
-      watched: progress.finished,
-      lastPlayed: v.lastPlayed,
-      unsure
+      watched: progress.finished || t.reading.finished,
+      lastPlayed: Math.max(v.lastPlayed, t.reading.at),
+      unsure,
+      forms: { listen: true, read: t.texts.length > 0 },
+      lang: langHeard(list),
+      ...t.part,
+      last: t.reading.at > v.lastPlayed ? 'read' : v.lastPlayed ? 'listen' : null
     })
+    index(cat, id, t)
     // a page open on a book that was joined to this one still finds it
-    for (const w of same.was.get(id)) if (!cat.byId.has('book:' + w)) cat.byId.set('book:' + w, cat.byId.get('book:' + id))
+    for (const w of [...same.was.get(id), ...texts.was.get(id) || []]) if (!cat.byId.has('book:' + w)) cat.byId.set('book:' + w, cat.byId.get('book:' + id))
   }
+  // books there is nothing to hear of
+  for (const [id, list] of texts.out) {
+    const t = textsOf(list, { prefer, cover, read })
+    const said = list.some(x => x.m.override && !x.m.asIs)
+    const { use, pick } = chosen('book', list)
+    const info = lookup?.(id, pick) || null
+    add(cat, 'book', {
+      kind: 'book',
+      id,
+      title: t.say.book,
+      sortTitle: sortTitle(t.say.book),
+      author: (use === 'looked' && !said && info?.author) || t.say.author || (!said && info?.author) || UNKNOWN_AUTHOR,
+      series: t.say.series,
+      seriesIndex: t.say.seriesIndex,
+      year: said ? t.say.year : use === 'own' ? t.say.year ?? info?.year : info?.year ?? t.say.year,
+      ownFields: { author: t.say.author, year: t.say.year },
+      use,
+      pick,
+      about: null,
+      info,
+      versions: [],
+      chapters: [],
+      listed: false,
+      marks: [],
+      refs: t.part.textRefs,
+      th: t.th,
+      added: minOf(list.map(x => x.e.added || 0)),
+      progress: bookProgress([]),
+      watched: t.reading.finished,
+      lastPlayed: t.reading.at,
+      unsure: list.some(x => x.m.override) ? [] : [...new Set(list.flatMap(x => x.m.unsure || []))].filter(k => k !== 'no-author' || !(info?.author || t.say.author)),
+      forms: { listen: false, read: true },
+      lang: t.texts.map(x => x.lang).find(Boolean) || '',
+      apart: list.some(x => x.e.ov?.[x.i]?.apart),
+      ...t.part,
+      last: t.reading.at ? 'read' : null
+    })
+    index(cat, id, t)
+    for (const w of texts.was.get(id) || []) if (!cat.byId.has('book:' + w)) cat.byId.set('book:' + w, cat.byId.get('book:' + id))
+  }
+}
+function index (cat, id, t) {
+  const item = cat.byId.get('book:' + id)
+  for (const r of t.part.textRefs ?? []) cat.byRef.set(refKey(r.h, r.i), { kind: 'book', item })
+}
+const langHeard = list => { for (const x of list.slice(0, 3)) { const l = spokenLang({ p: x.f.p, m: x.m }); if (l) return l } return '' }
+
+// The files of a book to read, as its page lists them (texts.js textOrder), how far it is read, and what they say of it.
+function textsOf (list = [], { prefer, cover, read }) {
+  const at = new Map(list.map(x => [refKey(x.e.h, x.i), x]))
+  const texts = textOrder(list.map(({ e, f, i, m }) => {
+    const ref = { h: e.h, i }
+    const reading = read ? readState(read(e.h, i)) : UNREAD
+    return {
+      ref,
+      ext: extOf(f.p).toLowerCase(),
+      size: f.l || 0,
+      title: m.book,
+      unit: e.h + '|' + m.unit,
+      lang: m.lang || '',
+      th: f.th,
+      cover: !!f.th && !!cover?.(e.h, i),
+      here: !!prefer?.(ref),
+      lock: !!f.x?.lk,
+      fixed: !!f.x?.fl,
+      how: m.how,
+      reading,
+      at: reading.at
+    }
+  }))
+  const shown = texts.map(t => at.get(refKey(t.ref.h, t.ref.i)))
+  const first = k => shown.map(x => x.m[k]).find(v => v != null && v !== '')
+  const reading = texts[0]?.reading ?? UNREAD
+  return {
+    texts,
+    reading,
+    th: (texts.find(t => t.cover) || texts.find(t => t.th))?.th,
+    say: { book: first('book'), author: first('author') || shown.map(x => x.m.override ? '' : x.f.x?.artist).find(Boolean), series: first('series'), seriesIndex: first('seriesIndex'), year: first('year') },
+    part: texts.length ? { texts, reading, textRefs: texts.map(t => t.ref) } : {}
+  }
+}
+
+/**
+ * Which books to read stand beside which recordings. same: sameBooks()'s answer; written: the files that are read.
+ * One book: joined in its torrent or by hand (texts.js), or the same title and author, or the same work picked by hand;
+ * never by the last two when both say their language and it differs. -> { to: Map(recording's id -> files), out: the
+ * others' groups, was: Map(id -> ids it also had) }. Each file's m.how says why (texts.js JOINED).
+ */
+function beside (same, written) {
+  const to = new Map(); const was = new Map(); const rest = new Map()
+  const alias = new Map([...same.was].flatMap(([id, ids]) => ids.map(w => [w, id])))
+  const authorOf = list => slug(list.map(x => x.m.author).find(Boolean) || '')
+  const picks = new Map()
+  for (const [id, list] of same.out) { const p = written.length && pickOf('book', list); if (p && !picks.has(authorOf(list) + '|' + p)) picks.set(authorOf(list) + '|' + p, id) }
+  const langs = new Map()
+  const langOf = id => { if (!langs.has(id)) langs.set(id, langHeard(same.out.get(id))); return langs.get(id) }
+  const other = (id, x) => { const a = langOf(id); return !!a && !!x.m.lang && a !== x.m.lang }
+  for (const x of written) {
+    const id = x.m.bookId
+    const own = same.out.has(id) ? id : alias.get(id)
+    const pick = validPick('book', x.m.pick) ? x.m.pick : null
+    const work = !id.endsWith(APART) && !own && pick ? picks.get(slug(x.m.author) + '|' + pick) : null
+    const at = own ?? work
+    if (at && (x.m.how || !other(at, x))) {
+      push(to, at, { ...x, m: x.m.how ? x.m : { ...x.m, how: own ? 'same-title-author' : 'same-work' } })
+      if (at !== id) push(was, at, id)
+    } else push(rest, at ? id + '~' + x.m.lang : id, x)
+  }
+  const texts = sameBooks(rest)
+  for (const [id, ids] of texts.was) if (ids.length) was.set(id, ids)
+  return { to, out: texts.out, was }
 }
 
 // Books told apart by their names that are one: two recordings the user matched with the same work (by the same

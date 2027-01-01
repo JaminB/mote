@@ -12,7 +12,9 @@
 //   mf   the media files the catalog places: [[idx, path, length, x?], ...]; samples and every
 //        other file (subtitles, artwork, nfo...) live only in the detail tier
 //   tf   the ebooks among the files: [[idx, path, length, x?], ...]. Not in mf, where an older page would take them for
-//        media; counted in nm all the same. Absent in what a page from before 0.12.0 wrote, whatever files there are
+//        media; counted in nm all the same. Absent in what a page from before 0.12.0 wrote, whatever files there are:
+//        such a torrent is looked through once (lookThrough). A PDF, or a text file the user called a book, stands
+//        here too. A pack of thousands is cut (TEXTS_FULL, TEXTS_MAX): what is not listed is read from the detail
 //   nm   counts of the files left out of mf, by kind, so the torrent is still described right
 //   t    [torrent has a picture (0/1), ...file indexes with a picture]: local to this browser
 //   tc   [...file indexes whose picture is the file's own cover (embedded, attached, a poster.jpg beside it)],
@@ -23,10 +25,12 @@
 //   pos[idx] = [t, d, at]  resume point   w[idx] = at  watched   ov[idx] = manual identify
 //   ov[idx].use  'own' | 'looked': which side's picture and words go first (a choice, not an identify:
 //        { use } alone sets no type and settles no doubt)
+//   ov[idx].apart  1: this book to read is not the recording of the same name (type 'ebook' only)
 //   ov[idx].pick  the work the user picked by hand at a lookup site, by that site's id ("movie:tt0012345",
 //        matchpick.js); like use, no identify: { pick } and { use, pick } set no type and settle no doubt
 //   x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1: read by the old tag
-//        reader; 2: read by peek.js, complete, whatever it found)
+//        reader; 2: read by peek.js, complete, whatever it found). Of an ebook (peekbook.js) also series, si (its
+//        number in it), lang, fl (1: fixed pages), lk (1: locked by its seller), rtl (1)
 // `added`/`opened`/`u` are milliseconds, `at` unix seconds. Collections are the document `_cols`, the
 // playlists have keys of their own beside the index (playlist-store.js), written after it.
 //
@@ -48,6 +52,7 @@ import { identifyAll, resolve } from './naming.js'
 import { parseFile, classifyTorrent } from './infer.js'
 import { applySupplied, suppliedOf } from './source-fields.js'
 import { markBooks } from './books.js'
+import { markTexts, mayBeText } from './texts.js'
 import { PICK_ANY } from './matchpick.js'
 import { networkOf } from './netitem.js'
 import { PlaylistStore, LIST_PREFIX, listDoc } from './playlist-store.js'
@@ -62,12 +67,16 @@ export const LIMIT = 5 * 1024 * 1024 // approximate: browsers budget localStorag
 export const WATCHED_RATIO = 0.9 // played this far, it counts as watched
 const TAIL = 15 // or within this many seconds of the end
 const CHAPTER_TAIL = 60 // an audiobook chapter: this close to the end, whatever its length
-const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg', 'ch']
+const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg', 'ch', 'series', 'si', 'lang', 'fl', 'lk', 'rtl']
 const MARKS_MAX = 128 * 1024 // bytes of chapter marks kept per torrent: the bridge refuses an item over 256 KiB (sync.js)
+// Characters the ebooks of one torrent may take in its document, which has to stay under those 256 KiB with all the rest:
+// up to the first with what was read from them, up to the second as names only, none after it.
+const TEXTS_FULL = 64 * 1024
+const TEXTS_MAX = 112 * 1024
 const V1_TAGGED = ['title', 'artist', 'album', 'albumArtist', 'track', 'year', 'genre']
 const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition', 'author', 'series', 'seriesIndex', 'narrator', 'artist', 'album']
 const BOOK_OPTIONAL = ['author', 'series', 'seriesIndex', 'narrator', 'year']
-const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'chapter', 'other'])
+const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'chapter', 'ebook', 'other'])
 const USES = new Set(['own', 'looked'])
 // what an override keeps whatever the identify says: the source chosen and the work picked (no identify of their own)
 const KEPT = ['use', 'pick']
@@ -268,7 +277,8 @@ export function derive (e) {
     list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])
   })
   books(e, list, k => idx[k], md)
-  e.cls = classifyTorrent(list.filter(f => f.m?.kind !== 'ebook'), e.nm) // nm counts those already
+  const texts = list.filter(f => f.m?.type === 'ebook')
+  e.cls = classifyTorrent(list.filter(f => f.m?.kind !== 'ebook' && f.m?.type !== 'ebook'), e.nm, texts) // nm counts those already
 }
 // What the names say. Files the user made something else (an extra) are no format of the film any more; formats whose
 // edits differ, or of which only some were edited, are read each for itself.
@@ -305,9 +315,12 @@ function sharedEdit (e, i, leaving) {
   const said = edits.map(o => { const x = o?.type ? { ...o } : {}; for (const k of KEPT) delete x[k]; return x })
   return said.length && said[0].type && said.every(o => D.canon(o) === D.canon(said[0])) ? said[0] : null
 }
-// Audio that is a book, not music (books.js): decided over a torrent's files together, once each is read.
+// Audio that is a book, not music (books.js), then the books to read beside it (texts.js): decided over a torrent's
+// files together, once each is read.
 function books (e, list, indexOf, md) {
-  markBooks(list.map((f, k) => ({ p: f.p, l: f.l, x: f.x, m: f.m, ov: e.ov?.[indexOf(k)] })), { name: e.n || '', md, hash: e.h })
+  const files = list.map((f, k) => ({ p: f.p, l: f.l, x: f.x, m: f.m, ov: e.ov?.[indexOf(k)] }))
+  markBooks(files, { name: e.n || '', md, hash: e.h })
+  markTexts(files, { name: e.n || '', hash: e.h })
 }
 
 function hydrate (doc, full = null) {
@@ -350,14 +363,28 @@ function nonMedia (files) {
 const DERIVED = ['files', 'partial', 'cls', 'th', 'nm', 'tx', 'tc', 'net']
 const omit = (o, keys) => { const r = { ...o }; for (const k of keys) delete r[k]; return r }
 
+const row = (f, i) => f.x && Object.keys(f.x).length ? [i, f.p, f.l, f.x] : [i, f.p, f.l]
+// The ebooks as they are stored, no more of them than there is room for.
+function textRows (files) {
+  const out = []; let size = 0
+  files.forEach((f, i) => {
+    if (size > TEXTS_MAX || (f.m?.kind !== 'ebook' && f.m?.type !== 'ebook')) return
+    let r = row(f, i)
+    if (size + JSON.stringify(r).length > TEXTS_FULL) r = f.x?.tg ? [i, f.p, f.l, { tg: f.x.tg }] : [i, f.p, f.l]
+    size += te.encode(JSON.stringify(r)).length + 1
+    if (size <= TEXTS_MAX) out.push(r)
+  })
+  return out
+}
+
 function dehydrate (e) {
   const { files, partial, th, nm, tx, tc } = e
   const d = structuredClone(omit(e, DERIVED)) // see hydrate: never share maps with memory
   if (files) {
     d.fc = files.length
     const mf = []
-    const tf = []
-    files.forEach((f, i) => { const to = isMedia(f.m) ? mf : f.m?.kind === 'ebook' ? tf : null; to?.push(f.x && Object.keys(f.x).length ? [i, f.p, f.l, f.x] : [i, f.p, f.l]) })
+    const tf = textRows(files)
+    files.forEach((f, i) => { if (isMedia(f.m)) mf.push(row(f, i)) })
     if (mf.length) d.mf = mf
     if (tf.length) d.tf = tf
     const n = partial ? nm : nonMedia(files)
@@ -405,12 +432,16 @@ function settle (id) {
   if (!next) { if (prev && !bad.has(id)) store.del(id); return }
   const kind = D.changeKind(prev, next)
   if (kind) {
-    next.u = D.stamp(prev?.u, Date.now())
+    // The ebooks an older page did not list are no change made here: stamped as little as a change can be, so a copy
+    // with anything newer in it, a place heard elsewhere, still wins over this one.
+    next.u = onlyTexts(prev, next) ? D.stamp(prev.u, 0) : D.stamp(prev?.u, Date.now())
     setU(id, next.u)
   } else if (prev) { next.u = prev.u; setU(id, prev.u) }
   if (!prev || D.canon(prev) !== D.canon(next)) store.put(id, next)
   if (kind) stampListeners.forEach(fn => fn(id, kind))
 }
+// (that page may also have counted them as other files, so nm counts for nothing here)
+const onlyTexts = (prev, next) => !!prev && !prev.tf && !!next.tf && !D.changeKind(omit(prev, ['nm']), omit(next, ['tf', 'nm']))
 function settleAll () { for (const id of dirty) settle(id); dirty.clear() }
 
 // The item goes, its id stays known as no torrent's.
@@ -943,6 +974,42 @@ export async function reindexOthers () {
   return out
 }
 
+/**
+ * The torrents whose ebooks are not all listed: what a page from before 0.12.0 wrote (no `tf`), and packs too big to
+ * list (more counted than listed). Only such with files of a kind that may be a book.
+ */
+export const unlookedTexts = () => [...items.values()].filter(e => e.partial && ((e.nm?.ebook || 0) > listedTexts(e) || ((e.nm?.other > 0) && !listedTexts(e)))).map(e => e.h)
+const listedTexts = e => e.files.reduce((n, f) => n + (f?.m?.type === 'ebook' || f?.m?.kind === 'ebook' ? 1 : 0), 0)
+/**
+ * Look them through, but for those in `looked` (a Set of hashes in which this browser found nothing before: what a
+ * torrent holds never changes). -> { found: [h], none: [h] }; those without a file list here are in neither.
+ */
+export async function lookForTexts (looked = new Set()) {
+  const out = { found: [], none: [] }
+  for (const h of unlookedTexts()) {
+    if (looked.has(h)) continue
+    const books = await lookThrough(h).catch(() => null)
+    if (books != null) out[books ? 'found' : 'none'].push(h)
+  }
+  if (out.found.length) emit() // told once: a library's first time may find hundreds
+  return out
+}
+// One of them: its file list is read, and only when a book is in it does the torrent take it up (and its document get
+// `tf`). -> found? null: this browser has no file list of it (yet)
+async function lookThrough (h) {
+  const e = items.get(h)
+  if (!e?.partial) return null
+  const full = await detail.files(h)
+  if (!Array.isArray(full) || full.length !== e.files.length) return null
+  const probe = full.map(([p, l], i) => ({ p, l, x: e.files[i]?.x, m: e.files[i]?.m || parseFile(p, l), ov: e.ov?.[i] }))
+  // on copies: what the torrent's files are is not to change by looking
+  const copies = probe.map(f => ({ ...f, m: { ...f.m } }))
+  markTexts(copies, { name: e.n || '', hash: h })
+  if (!copies.some(f => f.m.type === 'ebook')) return false
+  await loadDetail(h)
+  return true
+}
+
 export const thumb = key => detail.thumb(key)
 export const cachedThumb = key => detail.cachedThumb(key)
 
@@ -1100,6 +1167,9 @@ export function setOverrides (refs, ov) {
     const e = items.get(h); if (!e?.files?.[i]) continue
     // naming a film or taking its name back goes for every format of it; made something else, a file leaves them
     const same = !clean?.type || WORKS.has(clean.type) ? formatsOf(e, i) : [i]
+    const text = clean?.type && textEdit(e.files[i], clean, e.ov?.[i])
+    if (text === null) continue
+    if (text) { put(e, i, text); touched.add(e); continue }
     const edit = clean || (same.length === 1 && e.files[i].m?.kind === 'video' ? sharedEdit(e, i, new Set(refs.flatMap(r => r.h === h ? [r.i] : []))) : null)
     for (const j of same) put(e, j, edit)
     touched.add(e)
@@ -1148,7 +1218,9 @@ export function mergeOverrides (refs, patch) {
   const touched = new Set()
   for (const { h, i } of refs) {
     const e = items.get(h); if (!e?.files?.[i]) continue
-    const clean = cleanOverride({ ...(e.ov?.[i] || {}), ...patch })
+    const both = cleanOverride({ ...(e.ov?.[i] || {}), ...patch })
+    const text = both?.type && textEdit(e.files[i], both, e.ov?.[i])
+    const clean = text === undefined ? both : text
     if (!clean) continue
     e.ov = e.ov || {}
     e.ov[i] = { ...clean }
@@ -1156,6 +1228,21 @@ export function mergeOverrides (refs, patch) {
   }
   for (const e of touched) { derive(e); changed(e.h) }
   return touched.size
+}
+// A book's edit goes to all its files: the ones that are read take it as what they are (-> the edit for this one).
+// undefined: as it is, nothing to read here; null: no edit for this file ("it is music" of a book with both, a book
+// to read of a recording).
+function textEdit (f, clean, was) {
+  const text = f.m?.kind === 'ebook' || f.m?.type === 'ebook'
+  const book = clean.type === 'chapter' || clean.type === 'ebook'
+  if (!text && !(book && mayBeText(f.p))) return clean.type === 'ebook' ? null : undefined
+  if (clean.type === 'other') return clean
+  if (!book) return null
+  const out = { ...clean, type: 'ebook' }
+  delete out.narrator
+  if (was?.apart && clean.apart == null) out.apart = 1
+  if (!out.apart) delete out.apart
+  return out
 }
 /**
  * One file's manual identify, reduced to the keys and types the page knows; null when it is none. A source
@@ -1170,7 +1257,9 @@ export function cleanOverride (ov) {
   if (!OV_TYPES.has(ov.type)) return Object.keys(clean).length ? clean : null
   for (const k of OV_KEYS) if (ov[k] != null && ov[k] !== '' && (typeof ov[k] === 'string' || finite(ov[k]))) clean[k] = ov[k]
   // of a book, an emptied field is an answer too ("in no series"): kept as ''
-  if (ov.type === 'chapter') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''
+  if (ov.type === 'chapter' || ov.type === 'ebook') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''
+  // kept apart, or (0) no longer: the callers take a 0 as the answer it is and store none
+  if (ov.type === 'ebook' && (ov.apart === 1 || ov.apart === 0)) clean.apart = ov.apart
   return clean
 }
 

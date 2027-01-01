@@ -17,7 +17,7 @@ export const PIVOTS = [
   ['movies', 'movies', '#/movies'],
   ['shows', 'shows', '#/shows'],
   ['music', 'music', '#/music'],
-  ['audiobooks', 'audiobooks', '#/audiobooks'],
+  ['audiobooks', 'books', '#/audiobooks'], // the address is older than the books one reads
   ['files', 'files', '#/files']
 ]
 

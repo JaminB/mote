@@ -23,7 +23,7 @@ const fetches = s => s === 'warming' || s === 'keeping'
 export const holdOf = fs => fs?.mode === 'keep' ? 2 : fs?.ready || fs?.mode === 'warm' ? 1 : 0
 
 /**
- * The files an item's press covers: the version **play** would play. item: a catalog film, show, album or book,
+ * The files an item's press covers: the version **play** would play, and the file **read** opens. item: a catalog film, show, album or book,
  * or a library entry (kind 'torrent'); season: only that season's episodes; length(h, i): a file's size;
  * held(h, i): how much of a hold the bridge has on that file (2 kept, 1 warm or whole, 0 nothing). Where a film comes in
  * several formats, the one it holds most of counts: a film kept in one format is kept.
@@ -52,7 +52,10 @@ export function targetsOf (item, kind, { season = null, length = () => 0, held =
   if (kind === 'show') {
     item.seasons.filter(s => season == null || s.n === season).flatMap(s => s.episodes).forEach((ep, u) => version(ep.versions).forEach(r => add(r, u)))
   } else if (kind === 'album') item.tracks.forEach((t, u) => add(t.ref, u))
-  else version(item.versions).forEach(r => add(r, 0))
+  else {
+    version(item.versions).forEach(r => add(r, 0))
+    if (kind === 'book') item.texts?.slice(0, 1).forEach(t => add(t.ref, 0)) // the file **read** opens goes with the recording
+  }
   return out
 }
 
@@ -513,10 +516,12 @@ function progressWords (st, live, noun) {
  * The line on an item's page. live: { peers, mote } of its torrent (stages.js words) or null; version: "1080p" when the item has
  * several; noun: 'episode' or 'track' when the set is counted; origin: the Mote that has it when this library does not; elsewhere: how many of the set
  * only another Mote has, which a press would add here.
+ * parts: the sizes of what it is made of, in words; without: what it does without peers (a book that is read opens).
  * -> { label, cls, words, warn, fraction (null: no bar), links: [{ id, mode, label }] }
  * A link that cannot work is left out and the words say why; nothing is ever drawn disabled.
  */
-export function lineWords (st, fit = ANY, live = null, { version = '', noun = '', origin = '', elsewhere = 0 } = {}) {
+export function lineWords (st, fit = ANY, live = null, { version = '', noun = '', origin = '', elsewhere = 0, parts = '', without = '' } = {}) {
+  const free = without || 'plays without peers'
   const count = noun && plural(st.units, noun)
   const adds = noun && elsewhere > 0 && `${elsewhere} not in this library`
   const k = keepFit(st, fit)
@@ -537,11 +542,11 @@ export function lineWords (st, fit = ANY, live = null, { version = '', noun = ''
     return line(label, cls, join([how, progressWords(st, live, noun)]), { warn: AMBER.has(st.status), fraction: st.fraction })
   }
   if (st.state === 'kept') {
-    const words = join([count, fmtBytes(st.size), st.place || 'plays without peers'])
+    const words = join([count, parts || fmtBytes(st.size), parts ? free : st.place || free])
     return line('kept', 'kept', words, { links: [{ id: 'files', mode: null, label: 'files' }] })
   }
   if (st.state === 'cached') {
-    return line('cached', 'cached', join([count, 'plays without peers', k.ok ? 'cleared when room is needed' : k.disk]), { links: k.ok ? actsOf(st) : [] })
+    return line('cached', 'cached', join([count, parts, free, k.ok ? 'cleared when room is needed' : k.disk]), { links: k.ok ? actsOf(st) : [] })
   }
   const links = actsOf(st).filter(a => fit[a.id].ok)
   // both missing for the cache disk's sake: said once
