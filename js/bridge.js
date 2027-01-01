@@ -715,7 +715,14 @@ export const nearby = {
   get: () => pcall('/nearby'),
   set: change => pcall('/nearby', jbody('PUT', change)),
   search: () => pcall('/nearby/search', { method: 'POST' }),
-  ask: bid => pcall('/nearby/ask', jbody('POST', { bid })),
+  // both: one round for both directions, only where GET /nearby said `bothWays`
+  ask: (bid, both = false) => pcall('/nearby/ask', jbody('POST', { bid, ...(both && { both: true }) })),
+  // body: confirmBody in js/nearby.js
+  confirm: body => pcall('/nearby/confirm', jbody('POST', body)),
+  // 0.12: whose a linked device is. Sent only for a press on this page.
+  own: (id, whose) => pcall('/nearby/own/' + encodeURIComponent(id), jbody('PUT', { own: whose })),
+  // does this bridge know that question? A body that answers nothing: 400 or 403 where it does, 404 before
+  knowsOwn: () => pcall('/nearby/own/0', jbody('PUT', {})).then(() => true, e => e.status === 400 || e.status === 403),
   cancel: id => call('/nearby/ask/' + encodeURIComponent(id), { method: 'DELETE' }),
   // body: answerBody in js/nearby.js
   answer: body => pcall('/nearby/answer', jbody('POST', body)),

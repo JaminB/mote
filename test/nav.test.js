@@ -76,15 +76,10 @@ describe('subnavFor', () => {
     expect(subnavFor(parseRoute('#/apps'), { tabs: [] })).toBeNull()
     expect(subnavFor(parseRoute('#/x/org.a.b/t'))).toBeNull()
   })
-  it('devices: libraries, nearby (when the bridge knows it), sharing, remotes', () => {
-    const s = subnavFor(parseRoute('#/devices/sharing'), { bridge: true, nearbyKnown: true })
-    expect(s.links.map(l => [l.label, l.href, l.on])).toEqual([['libraries', '#/devices', false], ['nearby', '#/devices/nearby', false], ['sharing', '#/devices/sharing', true], ['remotes', '#/devices/remotes', false]])
-    expect(subnavFor(parseRoute('#/devices'), { bridge: true }).links.map(l => [l.label, l.on])).toEqual([['libraries', true], ['sharing', false], ['remotes', false]])
-    // one library's page belongs to libraries
-    expect(subnavFor(parseRoute('#/devices/a1b2c3d4'), { bridge: true }).links[0].on).toBe(true)
-  })
-  it('devices without a bridge: this library and remotes (a remote needs no bridge)', () => {
-    expect(subnavFor(parseRoute('#/devices/remotes'), { bridge: false, nearbyKnown: true }).links.map(l => [l.label, l.on])).toEqual([['libraries', false], ['remotes', true]])
+  it('devices is one page: no sub-pivots, with or without a bridge', () => {
+    for (const h of ['#/devices', '#/devices/sharing', '#/devices/a1b2c3d4']) {
+      for (const bridge of [true, false]) expect(subnavFor(parseRoute(h), { bridge })).toBeNull()
+    }
   })
   it('settings: this mote, plugins, playback, bridge, network, backup, with or without a bridge', () => {
     expect(subnavFor(parseRoute('#/settings')).links.map(l => [l.label, l.href, l.on])).toEqual([['this mote', '#/settings/mote', false], ['plugins', '#/settings/plugins', true], ['playback', '#/settings/playback', false], ['bridge', '#/settings/bridge', false], ['network', '#/settings/network', false], ['backup', '#/settings/backup', false]])
@@ -116,7 +111,7 @@ describe('scopeModel over the library filter (sources.js sourceList)', () => {
   it('a library whose list has not come yet counts nothing, and is not choosable while it cannot answer', () => {
     const t = sourcesOf(REMOTES, new Map([['a1b2c3d4', 'online'], ['b2c3d4e5', 'offline']]), { listings: new Map([['a1b2c3d4', listing(2)]]), localCount: 1 })
     expect(t.map(x => [x.id, x.state, x.count])).toEqual([[ALL, 'online', 3], [HERE, 'online', 1], ['a1b2c3d4', 'online', 2], ['b2c3d4e5', 'offline', 0], ['c3d4e5f6', 'asking', 0]])
-    expect(scopeModel(t).options[3]).toMatchObject({ disabled: true, stateText: 'not answering' })
+    expect(scopeModel(t).options[3]).toMatchObject({ disabled: true, stateText: 'not here now' })
   })
 })
 
@@ -151,7 +146,7 @@ describe('scopeModel: the switch beside the wordmark', () => {
   })
   it('a library that stopped answering but still has a list stays choosable', () => {
     const s = [{ id: ALL, count: 3 }, { id: HERE, count: 0 }, { id: 'a1b2c3d4', name: 'x', state: 'offline', count: 3 }]
-    expect(scopeModel(s).options[2]).toMatchObject({ disabled: false, stateText: 'not answering', dot: '' })
+    expect(scopeModel(s).options[2]).toMatchObject({ disabled: false, stateText: 'not here now', dot: '' })
     // and one already chosen can always be left by choosing it again
     const t = [{ id: ALL, count: 0 }, { id: HERE, count: 0 }, { id: 'a1b2c3d4', name: 'x', state: 'gone', count: 0, active: true }]
     expect(scopeModel(t).options[2].disabled).toBe(false)
@@ -200,7 +195,7 @@ describe('placeRows: the device tiles', () => {
     const rows = placeRows({ sources: src(), remotes: REMOTES, listings })
     expect(rows[1]).toMatchObject({ name: 'living room', dot: 'live', stateText: 'online', href: '#/devices/a1b2c3d4', off: false, filtered: false })
     expect(rows[1].line).toMatch(/^3 torrents · 6(\.0)? GB · 192\.168\.1\.20$/)
-    expect(rows[2]).toMatchObject({ dot: '', stateText: 'not answering', line: '100.101.102.103', off: true })
+    expect(rows[2]).toMatchObject({ dot: '', stateText: 'not here now', line: '100.101.102.103', off: true })
     expect(rows[3]).toMatchObject({ dot: 'wait', stateText: 'asking…', line: '192.168.1.30', off: false })
   })
   it('a library that answers names the address it answered on, with its kind (Tailscale first, bridge 0.7.2)', () => {
@@ -242,7 +237,6 @@ describe('placeRows: the device tiles', () => {
 describe('a plugin cannot pass for the navigation', () => {
   const words = [
     ...pivotRow({ tabs: TABS }).map(p => p.label),
-    ...subnavFor(parseRoute('#/devices'), { bridge: true, nearbyKnown: true }).links.map(l => l.label),
     ...subnavFor(parseRoute('#/settings')).links.map(l => l.label),
     NAV_TEXT.apps, NAV_TEXT.devices, NAV_TEXT.settings, NAV_TEXT.everywhere, NAV_TEXT.here
   ]

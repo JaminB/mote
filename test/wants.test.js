@@ -153,7 +153,7 @@ describe('what a device may', () => {
     expect(m.more.room.choices[0]).toEqual({ value: '', label: 'no limit' })
   })
   it('says once, before any press, what it means', () => {
-    expect(introOf(on)).toBe('What a device with “can download on this Mote” picks starts here at once, under this computer’s address, unless you tick “ask me each time” for it. Only things you have watched to the end may go to make room.')
+    expect(introOf(on)).toBe('What a device with “Download on each other” picks starts here at once, under this computer’s address, unless you tick “ask me each time” for it. Only things you have watched to the end may go to make room.')
     expect(introOf()).toBe(`${introOf(on)} ${TEXT.elsewhere}`)
   })
   it('has one line under a tick, and none without', () => {
@@ -231,7 +231,7 @@ describe('rows that moved', () => {
 
 describe('the words for a device that has gone', () => {
   it('are not those of a request', () => {
-    expect(mayError(404)).toBe('That device is no longer connected.')
+    expect(mayError(404)).toBe('That device is no longer linked.')
     expect(changeError(404)).toBe(TEXT.over)
     expect(mayError(403)).toBe(TEXT.elsewhere)
     expect(mayError(500, 'disk full')).toBe('disk full')

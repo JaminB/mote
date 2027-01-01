@@ -79,9 +79,9 @@ pub struct Settings {
     /// The maintained public tracker list, fetched once a day (`tracklist.rs`, 0.8.0).
     pub tracker_list: bool,
     /// Play pieces a paired bridge lends this one (Mote-to-Mote streaming, `relay_pull.rs`, 0.9):
-    /// only from a bridge that allowed this one and lets it stream. Off by default (until it has
-    /// been run between two real bridges), applied at once.
-    pub from_motes: bool,
+    /// only from a bridge that allowed this one and lets it stream. Applied at once. `None`: nobody chose yet, and the
+    /// start does (`settle_links` in `lib.rs`): on, but off where bridges were linked already.
+    pub from_motes: Option<bool>,
     /// Accept BitTorrent connections from peers on `peer_port` (0.8.0, `lib.rs` `listen_opts`).
     /// Off by default; never from a start flag or a link.
     pub incoming: bool,
@@ -92,8 +92,8 @@ pub struct Settings {
     /// The meeting point (`meet.rs`): tell a device on this machine's own networks which address it
     /// has there. Off by default, applied at once.
     pub meet: bool,
-    /// The list for a bridge the owner allowed also says which plugins are installed: id, version and
-    /// sha256 (`share::pair_listing`). Off by default, applied at once; never in a link's list.
+    /// Until 0.11 the one switch for all allowed bridges, now `Pair::plugins`: one stored as on becomes that at the
+    /// next start and is not written again. To a page it says whether any pair is told, and a change is one of every pair.
     pub share_plugins: bool,
 }
 
@@ -112,7 +112,7 @@ impl Default for Settings {
             peer_limit: None,
             autostart: true,
             tracker_list: true,
-            from_motes: false,
+            from_motes: None,
             incoming: false,
             peer_port: None,
             health: true,
@@ -168,13 +168,17 @@ impl Settings {
             "peerLimit": opt(self.peer_limit),
             "autostart": self.autostart,
             "trackerList": self.tracker_list,
-            "fromMotes": self.from_motes,
+            "fromMotes": self.plays_from_motes(),
             "incoming": self.incoming,
             "peerPort": opt(self.peer_port),
             "health": self.health,
             "meet": self.meet,
             "sharePlugins": self.share_plugins,
         })
+    }
+
+    pub fn plays_from_motes(&self) -> bool {
+        self.from_motes.unwrap_or(true)
     }
 
     /// The port incoming peers are taken on, whether or not `incoming` is on.
@@ -224,7 +228,7 @@ impl Settings {
                 "upload" => s.upload = boolean(k, v)?,
                 "autostart" => s.autostart = boolean(k, v)?,
                 "trackerList" => s.tracker_list = boolean(k, v)?,
-                "fromMotes" => s.from_motes = boolean(k, v)?,
+                "fromMotes" => s.from_motes = Some(boolean(k, v)?),
                 "incoming" => s.incoming = boolean(k, v)?,
                 "peerPort" => s.peer_port = size(k, v, MIN_PEER_PORT, MAX_PEER_PORT)?,
                 "health" => s.health = boolean(k, v)?,
@@ -262,10 +266,8 @@ impl Settings {
         if self.tracker_list {
             m.remove("trackerList");
         }
-        // and for streaming from other Motes (off): a 0.8 bridge sets aside a file that says
-        // `fromMotes`, so only a file where the owner turned it on does (that bridge then starts
-        // with defaults)
-        if !self.from_motes {
+        // streaming from other Motes only once it was chosen: a file without it has no answer yet
+        if self.from_motes.is_none() {
             m.remove("fromMotes");
         }
         // the same for incoming connections (off) and their port (the default)
@@ -279,7 +281,7 @@ impl Settings {
         if self.health {
             m.remove("health");
         }
-        // the meeting point (off) as fromMotes: written only when on
+        // the meeting point (off): written only when on, since a bridge before 0.10 sets aside a file that says it
         if !self.meet {
             m.remove("meet");
         }
@@ -539,25 +541,24 @@ mod tests {
         assert!(off.pending(&d).is_empty(), "nothing waits for a restart");
     }
 
-    /// 0.9: streaming from other Motes, on by default, applied at once, a boolean and nothing else.
+    /// 0.9: streaming from other Motes, applied at once, a boolean and nothing else.
     #[test]
-    fn from_motes_is_a_switch_off_by_default() {
+    fn from_motes_is_a_switch_on_unless_something_was_chosen() {
         let d = Settings::default();
-        assert!(!d.from_motes, "off by default");
+        assert!(d.plays_from_motes(), "on by default");
         let on = patch(r#"{"fromMotes":true}"#).unwrap();
         assert_eq!(
             on,
             Settings {
-                from_motes: true,
+                from_motes: Some(true),
                 ..d.clone()
             },
             "nothing else"
         );
-        assert!(
-            !on.patch(br#"{"fromMotes":false}"#, Locks::default())
-                .unwrap()
-                .from_motes
-        );
+        assert!(!on
+            .patch(br#"{"fromMotes":false}"#, Locks::default())
+            .unwrap()
+            .plays_from_motes());
         for bad in [
             r#"{"fromMotes":"yes"}"#,
             r#"{"fromMotes":null}"#,
@@ -570,18 +571,15 @@ mod tests {
         }
         assert!(LIVE.contains(&"fromMotes") && !AT_START.contains(&"fromMotes"));
         assert_eq!(Settings::parse_file(&on.file_bytes()).unwrap(), on);
-        assert!(
-            !Settings::parse_file(br#"{"v":1,"dht":false}"#)
-                .unwrap()
-                .from_motes,
-            "a file from before 0.9 reads as off"
-        );
+        let old = Settings::parse_file(br#"{"v":1,"dht":false}"#).unwrap();
+        assert_eq!(old.from_motes, None, "nothing chosen");
         assert!(Settings::parse_file(br#"{"v":1,"fromMotes":"off"}"#).is_err());
-        let off = String::from_utf8(d.file_bytes()).unwrap();
-        assert!(!off.contains("fromMotes"), "written only when on: {off}");
-        let written = String::from_utf8(on.file_bytes()).unwrap();
-        assert!(written.contains("\"fromMotes\": true"), "{written}");
-        assert_eq!(d.to_json()["fromMotes"], false, "/bridge says it");
+        let none = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(!none.contains("fromMotes"), "only once chosen: {none}");
+        for s in [on, patch(r#"{"fromMotes":false}"#).unwrap()] {
+            assert_eq!(Settings::parse_file(&s.file_bytes()).unwrap(), s);
+        }
+        assert_eq!(d.to_json()["fromMotes"], true, "/bridge says it");
     }
 
     /// Stream health, on by default, applied at once; a boolean and nothing else (no tracker,
@@ -724,7 +722,7 @@ mod tests {
     }
 
     /// Stream health and streaming from other Motes together: each written only when it differs
-    /// from its default (health off, fromMotes on), a file with both reads back, one with neither
+    /// from its default (health off, fromMotes chosen), a file with both reads back, one with neither
     /// holds neither, and the settings JSON names both.
     #[test]
     fn health_and_from_motes_live_side_by_side() {
@@ -746,7 +744,7 @@ mod tests {
                 d.to_json()["health"].clone(),
                 d.to_json()["fromMotes"].clone()
             ),
-            (json!(true), json!(false))
+            (json!(true), json!(true))
         );
         assert!(LIVE.contains(&"health") && LIVE.contains(&"fromMotes"));
     }

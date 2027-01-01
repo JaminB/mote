@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { NAME_MAX, onStep, shortDevice, stepText, stepWho, stepWords, thisMote } from '../js/otherstep.js'
-import { TEXT as NEARBY, outWords } from '../js/nearby.js'
+import { outWords } from '../js/nearby.js'
 import { TEXT as CONNECT, answer } from '../js/connect.js'
 import { TEXT as PLAY, codeSteps, howSteps } from '../js/playlink.js'
 import { TEXT as REMOTES, joinError, stateWords } from '../js/remotes.js'
@@ -34,16 +34,13 @@ describe('a step on another device', () => {
 describe('what is asked for on another device', () => {
   const study = { name: 'study', mine: 'desk' }
   const ends = [
-    ['bridges nearby: none found', NEARBY.nothingStep],
     ['asked, a code to type', ...outWords({ state: 'wait', name: 'study', code: '1234' }).steps],
     ['asked, beside an old bridge', ...outWords({ state: 'wait', name: 'study', code: '1234' }, false).steps],
     ['not taking requests', ...outWords({ state: 'off', name: 'study' }).steps],
     ['no answer', ...outWords({ state: 'timeout', name: 'study' }).steps],
-    ['scan', CONNECT.scan],
-    ['the other computer, same Wi-Fi', CONNECT.findsStep],
+    ['the other computer, same Wi-Fi', CONNECT.checkOpen],
     ['this very link', CONNECT.selfStep],
     ['the digits', CONNECT.typeThis('study')],
-    ['the digits, an old bridge', CONNECT.typeOldStep('study')],
     ['a play code on screen', PLAY.qrStep],
     ...['used', 'expired', 'void', 'full', 'no', 'refused', 'unreachable', 'bad', 'lost'].map(why => [why, ...codeSteps(409, why, '', study)]),
     ['allow playing, paired', ...howSteps('study', { paired: true, mine: 'desk' })],
@@ -63,7 +60,7 @@ describe('what is asked for on another device', () => {
     expect(steps.length).toBeLessThanOrEqual(2)
     for (const s of steps) {
       expect(stepWho(s)).toBeTruthy()
-      expect(stepText(s)).toMatch(/^On .+: .*(press|tick|open|type|scan|check|remove|install|allow|turn|join|let)/)
+      expect(stepText(s)).toMatch(/^On .+: .*(press|tick|open|type|scan|check|remove|unlink|link|install|allow|turn|join|let)/)
       expect(stepText(s).length).toBeLessThanOrEqual(105)
     }
   })

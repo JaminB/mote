@@ -147,7 +147,7 @@ describe('a link is a torrent', () => {
     expect(app.match(/makeShareUrl\(/g)).toHaveLength(1); expect(open).toContain('makeShareUrl(')
     expect(app.match(/sourceOf\(\{/g)).toHaveLength(2); expect(open).toContain('sourceOf({')
     expect(app).not.toMatch(/encodeLink|encodeShare|buildMagnet/)
-    expect(app.match(/encodeQr\([a-z]+\)/g)).toEqual(['encodeQr(l)', 'encodeQr(url)', 'encodeQr(link)', 'encodeQr(link)']) // does it fit, connect, join, pair
+    expect(app.match(/encodeQr\([a-z]+\)/g)).toEqual(['encodeQr(url)', 'encodeQr(l)', 'encodeQr(link)', 'encodeQr(link)']) // does it fit, connect, join, pair
     // outside app.js only these make a link: the codec, a link that came in, sourceOf() and a plugin's own magnet reduced
     const makers = readdirSync(new URL('../js/', import.meta.url)).filter(f => f.endsWith('.js') && /\b(encodeLink|encodeShare|makeShareUrl|buildMagnet)\(/.test(readFileSync(new URL('../js/' + f, import.meta.url), 'utf8')))
     expect(makers.sort()).toEqual(['app.js', 'codec.js', 'handed.js', 'netitem.js', 'plugin-page.js'])

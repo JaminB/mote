@@ -45,7 +45,7 @@ const PAGE = `
     <div class="row trk" data-q="q1"><span class="qact"><button class="ib" data-want="target">up</button><button class="ib" data-want="target">remove</button></span></div></div></div>
   <div class="actions" data-pad="skip"><button class="btn sec" data-want="skip">remove</button></div>
   <div class="actions"><button class="btn" data-pad-start data-want="target">play</button><button class="btn sec" data-pad="skip" data-want="skip">save all</button></div>
-  <ul class="places"><li class="place"><a class="pmain" href="#/devices/1" data-want="target">this device</a></li></ul>
+  <div class="drows"><div class="drow"><div class="dacts"><a class="btn" href="#/devices/1" data-want="target">open library</a></div></div></div>
   <ul class="apptabs"><li><a href="#/x/a.b/c" data-want="target">tab</a></li></ul>
   <div data-pv=""><nav class="subpivots ptabs"><a class="ptab" href="#/x/a.b/d" data-want="target">one</a></nav>
     <div class="prow"><button class="btn" data-want="target">go</button><button class="link" data-want="skip">more</button></div>
