@@ -662,7 +662,7 @@ js/playlink.js  play links: a code's row and time, the notice of a new device, t
 js/uses.js      what this Mote is for: the use cases, how each stands (worked out from the bridge's answers, never stored), what turning
                 one on or off sends and says; only the ticks are stored, the pref `uses`; also the tab `#/settings/mote`,
                 who gets the first run or the line on home, and every word of them; app.js draws it (`UC`, `showMote`, `greetHome`) (tested)
-js/connect.js   connect a device: the link `#c=` that holds a play code and a remote's pairing, what the screen turns on and takes back,
+js/connect.js   link a device: the four sentences and what each screen of the dialog shows (`pathScreen`, `afterScreen`), whose a linked device is (`ownIds`), the link `#c=` that holds a play code and a remote's pairing, what the screen turns on and takes back,
                 which half a device takes, what each press gives (its words), the other way round after four digits (also what is
                 said when the other Mote is not found, and that a yes whose bridge was removed does not count), the answer; app.js draws
                 it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
