@@ -86,7 +86,7 @@ import {
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyRows, emptyLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeHeard, typeDigits, outWords, TRIES, TEXT as NTEXT
+  checkNearby, checkFound, checkOut, nearbyRows, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeHeard, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { checkSync, cannot as cannotStep, switchError, checkSeen, removalNews, linked, SEEN_KEY, TEXT as STEP_TEXT } from './instep.js'
@@ -11824,7 +11824,7 @@ function leaveForPage (r) {
 // #/devices: the one devices page (js/devicespage.js decides what is on it). This Mote, what was found on the home network,
 // one row for each linked device with its switches, then Advanced. Every switch changes here, by the bridge's answer.
 // open: the rows that show their switches; adv: the parts of Advanced that are open; sig: what is on the screen
-const DP = { open: new Set(), adv: new Set(), sig: '' }
+const DP = { open: new Set(), adv: new Set(), more: new Set(), sig: '' }
 const onDevices = () => pageRoute().view === 'bridges'
 
 function devicesNow () {
@@ -11871,7 +11871,7 @@ function showBridges ({ quiet = false } = {}) {
   // a link being typed or pasted is not taken from under the keyboard
   const typing = view.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox])')
   const m = devicesNow()
-  const sig = JSON.stringify([m, [...DP.open], [...DP.adv], foundLines(), shareSig(), N.data?.blocked, R.vpnAt, R.share && vpnNote(R.share), meetShown(), BR.meet && meetNote(BR.meet), askedShown(), librarySources().map(s => [s.id, s.active, s.count]), engine.mode, remotesKnown()])
+  const sig = JSON.stringify([m, [...DP.open], [...DP.adv], [...DP.more], foundLines(), shareSig(), N.data?.blocked, R.vpnAt, R.share && vpnNote(R.share), meetShown(), BR.meet && meetNote(BR.meet), askedShown(), librarySources().map(s => [s.id, s.active, s.count]), engine.mode, remotesKnown()])
   if (quiet && (typing || sig === DP.sig)) return
   DP.sig = sig
   const fk = focusKeyOf(document.activeElement); const y = scrollY
@@ -11896,13 +11896,14 @@ function readDevices () {
 }
 
 const localBytes = () => lib.all().reduce((n, e) => n + (e.size || 0), 0)
-const foundLines = () => [N.off, emptyLine(N.found.length, N.searches)]
-const askedShown = () => W.can && !!(W.data?.rows.length || W.data?.left.length || N.data?.pairs.some(p => p.fetch))
+const foundLines = () => [N.off, !!N.last]
+const askedShown = () => W.can && !!(W.data?.rows.length || W.data?.left.length)
 
 function devicesParts (m) {
   const bridge = engine.mode === 'bridge'
   const known = bridge && remotesKnown()
   return [
+    m.notice && h('p', { class: 'notice' }, m.notice),
     h('section', { class: 'dsec' }, h('h2', {}, DEVICES.self), deviceRow(m.self, selfActs(m.self), () => selfBody(m.self))),
     !bridge && noBridge(BTEXT.needsBridge),
     bridge && !known && h('p', { class: 'notice' }, BTEXT.tooOld, ' ', setupLink()),
@@ -11923,12 +11924,16 @@ const changeButton = x => {
   return h('button', { class: 'btn sm sec', type: 'button', data: { k: 'ch:' + x.key }, 'aria-expanded': String(open), 'aria-label': `${open ? DEVICES.less : DEVICES.change}: ${x.name}`, onclick: () => toggleOpen(x.key) }, open ? DEVICES.less : DEVICES.change)
 }
 
+// what the device is, as the prototype draws it: a computer, a phone, a remote
+const SIGNS = { computer: '▭', phone: '▯', remote: '◉' }
+const deviceSign = kind => h('span', { class: 'dsign ' + kind, 'aria-hidden': 'true' }, SIGNS[kind])
+
 // One row: who and where, what works, the buttons; and under them, once opened, its switches
 function deviceRow (x, acts, body) {
   const open = DP.open.has(x.key)
   return h('div', { class: 'drow' + (open ? ' open' : ''), data: { row: x.kind } },
-    h('div', { class: 'ficon' }, icon(x.kind === 'pad' || x.kind === 'control' ? 'link' : 'device')),
-    h('div', { class: 'dwho' }, h('b', { dir: 'auto' }, x.name), h('span', { role: 'status' }, h('span', { class: 'dot ' + x.dot, 'aria-hidden': 'true' }), ' ', x.status)),
+    deviceSign(x.kind === 'pad' ? 'remote' : x.kind === 'self' && HOST ? 'phone' : 'computer'),
+    h('div', { class: 'dwho' }, h('b', { dir: 'auto' }, x.name), h('span', { role: 'status' }, h('span', { class: 'dot ' + x.dot, 'aria-hidden': 'true' }), x.status)),
     h('div', { class: 'dfacts' }, (x.facts || []).map(f => h('span', { class: f.on ? 'on' : 'no' }, h('i', { 'aria-hidden': 'true' }, f.on ? '✓ ' : '– '), f.text))),
     h('div', { class: 'dacts' }, acts),
     open && h('div', { class: 'dbody', data: { pad: 'no' } }, body()))
@@ -11989,16 +11994,15 @@ function foundPart (m) {
   if (!nearbyOn()) return null
   return h('section', { class: 'dsec' }, h('h2', {}, DEVICES.found),
     N.off && h('p', { class: 'quietline' }, NTEXT.off, ' ', h('button', { class: 'link', type: 'button', data: { k: 'dv-discover', pad: 'no' }, onclick: findOthers }, DEVICES.turnOn)),
-    !N.off && !m.found.length && h('p', { class: 'quietline', role: 'status' }, emptyLine(0, N.searches) || NTEXT.nothing, N.searches >= 2 && stepLine(NTEXT.nothingStep)),
+    !N.off && !m.found.length && h('p', { class: 'quietline', role: 'status' }, N.last ? NTEXT.nothing : NTEXT.looking),
     m.found.length > 0 && h('div', { class: 'drows' }, m.found.map(x => h('div', { class: 'drow', data: { row: 'found', near: x.state } },
-      h('div', { class: 'ficon' }, icon('device')),
+      deviceSign('computer'),
       h('div', { class: 'dwho' }, h('b', { dir: 'auto' }, x.name),
-        h('span', { role: 'status' }, h('span', { class: 'dot ' + (x.state === 'wait' ? 'wait' : ''), 'aria-hidden': 'true' }), ' ', x.status),
+        h('span', { role: 'status' }, h('span', { class: 'dot ' + (x.state === 'wait' ? 'wait' : ''), 'aria-hidden': 'true' }), x.status),
         x.note && h('span', {}, x.note), x.steps?.map(stepLine)),
       h('div', { class: 'dacts' },
         x.act === 'ask' && dbutton(x.state === 'found' ? DEVICES.askLink : 'try again', 'nb:' + x.bid, () => askNearby(x.bid, x.name), { primary: x.state === 'found', aria: `Link ${x.name}` }),
-        x.act === 'cancel' && dbutton('cancel', 'nb:' + x.bid, () => cancelAsk(x.id), { aria: `Stop asking ${x.name}` }))))),
-    m.found.length === 0 && N.searches >= 2 && h('p', { class: 'small' }, NTEXT.onlyBridges))
+        x.act === 'cancel' && dbutton('cancel', 'nb:' + x.bid, () => cancelAsk(x.id), { aria: `Stop asking ${x.name}` }))))))
 }
 async function findOthers () {
   try { BR.info = await engine.saveBridgeSettings({ discover: true }) } catch (e) { return toast(e.message || 'not saved', 'bad') }
@@ -12027,6 +12031,8 @@ function switchRow (s, press, extra) {
       h('span', {}, s.label)),
     h('span', { class: 'dside', role: 'status' }, s.side),
     s.notes.map(t => h('p', { class: 'small' }, t)),
+    s.detail && h('button', { class: 'link small', type: 'button', data: { k: `more:${s.id}:${s.key}` }, 'aria-expanded': String(DP.more.has(s.key)), 'aria-label': `${DEVICES.more}: ${s.label}`, onclick: () => { if (!DP.more.delete(s.key)) DP.more.add(s.key); showBridges({ quiet: true }) } }, DEVICES.more),
+    s.detail && DP.more.has(s.key) && h('p', { class: 'small' }, s.detail),
     extra)
 }
 
@@ -12687,7 +12693,7 @@ async function setMay (p, change) {
 function askedPart () {
   if (!W.can) return null
   if (!W.data && Date.now() - W.at >= 3000) loadWants()
-  if (!W.data?.rows.length && !W.data?.left.length && !N.data?.pairs.some(p => p.fetch)) return null
+  if (!W.data?.rows.length && !W.data?.left.length) return null
   requestAnimationFrame(() => {
     lookedAt()
     const at = W.goTo && document.getElementById('asked')

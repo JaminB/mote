@@ -50,6 +50,9 @@ export function checkNearby (json) {
     here: typeof own(net, 'here') === 'string',
     allowed: own(net, 'allowed') === true,
     elsewhere: own(net, 'elsewhere') === true, // 0.10.1: visible on another network this computer is on
+    // 0.12: found on this network without an end, and its router is known, so `here` keeps it; left out by an older bridge
+    ...(typeof own(net, 'kept') === 'boolean' && { kept: own(net, 'kept') }),
+    ...(typeof own(net, 'router') === 'boolean' && { router: own(net, 'router') }),
     port: own(json, 'port') === true,
     held: num(own(json, 'held')),
     // 0.9: an allowed bridge may stream from this one (`stream` per pair; off until the owner ticks it)
@@ -115,8 +118,6 @@ export const TEXT = {
   withLink: 'with a link',
   looking: 'Looking on this network…',
   nothing: 'No Mote found on this network.',
-  nothingStep: onStep('', 'devices', 'press “share” on this Mote’s row'),
-  onlyBridges: 'Only Motes on this network appear here; it does not look over Tailscale. A phone without the Mote app is linked as a remote.',
   off: 'Looking for bridges is turned off in this bridge’s settings.',
   tooOld: 'Finding bridges nearby needs bridge 0.7.0.',
   held: 'More requests are waiting.',
@@ -250,8 +251,6 @@ export function nearbyRows ({ found: heard = [], off = false, out = [], remotes 
   return [...seen.map(row), ...linked]
 }
 
-/** The line where rows would be, or '' when there are some. searches: how many came back. */
-export const emptyLine = (rows, searches) => rows ? '' : searches < 2 ? TEXT.looking : TEXT.nothing
 
 export const SEARCH = { soon: 5000, later: 15000, eager: 60000 }
 /** Is a search due? Only while the bridges view is on screen: every 5 s for a minute, then every 15 s. */

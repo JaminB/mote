@@ -33,6 +33,13 @@ export const TEXT = {
   plugins: 'Show each other’s plugins',
   find: 'Your home network can find this Mote',
   pluginsNote: 'Only their names and versions. Never their settings or keys.',
+  fetchNote: 'Pick a film on one, and the other downloads it. It starts at once.',
+  fetchAsks: 'Pick a film on one, and the other downloads it. It asks you here first.',
+  fetchOtherNote: 'What it picks downloads here, from this computer’s address.',
+  fetchOtherAsks: 'What it picks asks you here first, then downloads from this computer’s address.',
+  more: 'more',
+  atHome: 'It stays on at home, until you turn it off.',
+  forGood: 'Turned on, it stays on at home.',
   open: 'open library',
   change: 'change',
   less: 'less',
@@ -149,16 +156,15 @@ function switchesOf (f, { pair, remote, listing, step, name }) {
   const may = f.wants && pair ? pairFetchRow(pair, { own: f.own }) : null
   if (may) {
     const other = whoseOf(pair, remote) === 'other'
-    const notes = [introOf({ own: f.own, way: f.way, who: name })]
-    if (may.line) notes.push(`What ${name} picks ${may.line}.`)
-    if (live?.fetch === false) notes.push(`You cannot pick to download on ${name}: it is off there.`)
+    const asks = may.box.on && pair.fetchAsk
     out.push({
       id: 'fetch',
       label: other ? TEXT.fetchOther : TEXT.fetch,
       on: may.box.on,
       disabled: may.locked,
-      side: offThere(live, may.box.on, live?.fetch, name) || (may.box.on ? 'on' : 'off'),
-      notes,
+      side: live?.fetch === false ? `off on ${name}` : may.box.on ? 'on' : 'off',
+      notes: [other ? (asks ? TEXT.fetchOtherAsks : TEXT.fetchOtherNote) : (asks ? TEXT.fetchAsks : TEXT.fetchNote)],
+      detail: introOf({ own: true, way: f.way, who: name }),
       more: may.more
     })
   }
@@ -239,13 +245,16 @@ export function findSwitch ({ nearby: n, share, lan = false, back = '' }) {
   if (!n) return null
   const notes = []
   const off = share?.available === true && shareState(share) === 'off'
-  const on = !off && n.visible && (n.allowed || n.elsewhere)
+  const on = !off && (n.kept === true || (n.visible && (n.allowed || n.elsewhere)))
   let more = null
   if (off) notes.push('Sharing is off, so nothing finds it. Turning this on turns sharing on too.', ...(back ? [back] : []))
   else if (!n.port) notes.push(shareState(share) === 'waiting' ? 'Others cannot find this Mote yet: sharing has not started.' : 'Another program uses the discovery port, so others cannot find this Mote. Links still work.')
   else if (!n.asks) {
     notes.push('It takes no requests.')
     more = { label: TEXT.takeAsks, change: { asks: true } }
+  } else if (on && n.kept) {
+    notes.push(TEXT.atHome)
+    if (n.elsewhere) notes.push('Also visible on another network, which may be a VPN’s.')
   } else if (on && !n.allowed) {
     notes.push('Visible on another network this computer is on, which may be a VPN’s.')
     if (n.here) more = { label: TEXT.here, change: { here: true } }
@@ -255,13 +264,14 @@ export function findSwitch ({ nearby: n, share, lan = false, back = '' }) {
       more = { label: TEXT.keepOn, change: { here: true } }
     } else notes.push('Until you turn it off. A device there can ask; you allow or deny.')
     if (n.elsewhere) notes.push('Also visible on another network, which may be a VPN’s.')
-  } else if (n.timed) notes.push('Turned on, it lasts 10 minutes.')
+  } else if (n.router) notes.push(TEXT.forGood)
+  else if (n.timed) notes.push('Turned on, it lasts 10 minutes.')
   if (!n.here) notes.push('This computer is on no home network now.')
-  if (lan) notes.push(TEXT.notHere)
   return {
     on,
     disabled: lan || (!on && !n.here),
-    change: on ? { visible: false } : { here: true, ...(n.timed && { for: 600 }) },
+    // where the router is known (0.12) the bridge keeps this network; else it is for 10 minutes
+    change: on ? { visible: false } : { here: true, ...(n.timed && !n.router && { for: 600 }) },
     notes,
     more: lan ? null : more,
     share: off
@@ -304,7 +314,10 @@ function selfRow (f) {
  */
 export function devicesModel (f) {
   const motes = f.bridge ? joinDevices(f.nearby?.pairs, f.remotes).map(x => moteRow(f, x)) : []
+  // said once, at the top, where a switch on this page is one that only the bridge's own computer turns
+  const elsewhere = f.bridge && (f.lan || (!f.own && (f.wants || list(f.sync).length > 0)))
   return {
+    notice: elsewhere ? TEXT.notHere : '',
     self: selfRow(f),
     found: f.bridge ? foundRows(f.found, f.nearby?.pairs) : [],
     linked: [...motes, ...list(f.pads).map(padRow), ...list(f.controls).map(controlRow)]

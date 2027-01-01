@@ -130,6 +130,23 @@ describe('the switches of a row', () => {
   })
 })
 
+describe('a page that may not change the switches', () => {
+  it('says so once, at the top, and only where there is such a switch', () => {
+    expect(devicesModel(facts({ own: false })).notice).toBe(TEXT.notHere)
+    expect(devicesModel(facts({ lan: true })).notice).toBe(TEXT.notHere)
+    expect(devicesModel(facts()).notice).toBe('')
+    expect(devicesModel(facts({ own: false, wants: false })).notice).toBe('')
+    expect(devicesModel(facts({ bridge: false, own: false })).notice).toBe('')
+  })
+  it('download: one line, the rest behind more', () => {
+    expect(sw(first(both()), 'fetch').notes).toEqual([TEXT.fetchNote])
+    expect(sw(first(both()), 'fetch').detail).toMatch(/picks starts here at once/)
+    expect(sw(first(both({}, { fetch: true, fetchAsk: true })), 'fetch').notes).toEqual([TEXT.fetchAsks])
+    expect(sw(first(both({}, { own: 'other' })), 'fetch').notes).toEqual([TEXT.fetchOtherNote])
+    expect(sw(first(both()), 'fetch').side).toBe('off on Laptop')
+  })
+})
+
 describe('phones and the Motes this device controls', () => {
   it('each has a row, also without a bridge', () => {
     const m = devicesModel(facts({
@@ -204,6 +221,14 @@ describe('your home network can find this Mote', () => {
   it('refuses: no home network, a page on another computer', () => {
     expect(find({ here: false }).disabled).toBe(true)
     expect(find({}, { lan: true })).toMatchObject({ disabled: true, more: null })
+  })
+  it('where the router is known it stays on for good, else 10 minutes', () => {
+    expect(find({ router: true }).change).toEqual({ here: true })
+    expect(find({ router: true }).notes).toContain(TEXT.forGood)
+    expect(find({ router: false }).change).toEqual({ here: true, for: 600 })
+    expect(find({ kept: true, router: true })).toMatchObject({ on: true, change: { visible: false }, more: null })
+    expect(find({ kept: true, elsewhere: true }).notes.join(' ')).toMatch(/VPN/)
+    expect(find({ kept: false }).on).toBe(false)
   })
   it('says when requests are off, or the port is taken', () => {
     expect(find({ asks: false }).more.change).toEqual({ asks: true })

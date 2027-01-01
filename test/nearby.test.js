@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyRows, outWords, emptyLine, blockedLine, promptOf,
+  checkNearby, checkFound, checkOut, nearbyRows, outWords, blockedLine, promptOf,
   pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound, mergeHeard
 } from '../js/nearby.js'
 
@@ -137,6 +137,13 @@ describe('the time left', () => {
   })
 })
 
+describe('found at home for good (0.12)', () => {
+  it('reads what an older bridge does not send as not there', () => {
+    expect(model({ net: { here: 'x', kept: true, router: false } })).toMatchObject({ kept: true, router: false })
+    expect('kept' in model({ net: { here: 'x', kept: 1 } })).toBe(false)
+  })
+})
+
 describe('nearbyRows', () => {
   it('keeps the linked ones when the search is off, whatever it found before', () => {
     const remotes = [{ id: 'a1b2c3d4', name: 'Den', addr: '192.168.1.40:6683' }]
@@ -186,12 +193,7 @@ describe('nearbyRows', () => {
       expect(row({ remotes, out: out(st), revoked: new Set(['a1b2c3d4']) })[0].state).toBe(st)
     }
   })
-  it('says it looks, and what to do when two searches found nothing', () => {
-    expect(emptyLine(0, 0)).toBe(TEXT.looking)
-    expect(emptyLine(0, 1)).toBe(TEXT.looking)
-    expect(emptyLine(0, 2)).toBe(TEXT.nothing)
-    expect(emptyLine(1, 2)).toBe('')
-    expect(TEXT.onlyBridges).toBe('Only Motes on this network appear here; it does not look over Tailscale. A phone without the Mote app is linked as a remote.')
+  it('says where a phone without the app goes', () => {
     expect(TEXT.qr).toContain('A phone without the bridge cannot use this code: pair it here, under devices, Advanced.')
   })
 })
