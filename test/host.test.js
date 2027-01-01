@@ -203,7 +203,7 @@ describe('what another app handed over', () => {
     } }
     return c
   }
-  const ears = () => ({ text: vi.fn(), file: vi.fn(), failed: vi.fn() })
+  const ears = () => ({ text: vi.fn(), code: vi.fn(), file: vi.fn(), failed: vi.fn() })
   it('nothing waits: nothing happens', async () => {
     const on = ears(); await createTaker(app([]), on)
     for (const f of Object.values(on)) expect(f).not.toHaveBeenCalled()
@@ -212,6 +212,10 @@ describe('what another app handed over', () => {
     const items = [{ text: 'magnet:?a' }]; const c = app(items); const on = ears()
     await createTaker(c, on); items.push({ text: 'b' }); await c.say()
     expect(on.text.mock.calls).toEqual([['magnet:?a'], ['b']])
+  })
+  it('a connect code comes by its own name, never as text', async () => {
+    const on = ears(); await createTaker(app([{ code: 'mote:#c=x' }]), on)
+    expect(on.code.mock.calls).toEqual([['mote:#c=x']]); expect(on.text).not.toHaveBeenCalled(); expect(on.file).not.toHaveBeenCalled()
   })
   it('one that comes while another is read is not forgotten', async () => {
     const items = [{ text: 'a' }]; const c = app(items); const on = ears()

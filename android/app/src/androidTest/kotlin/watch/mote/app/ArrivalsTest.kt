@@ -130,6 +130,20 @@ class ArrivalsTest : OnScreen() {
     opened(hash)
   }
 
+  /** A code from the browser's page: the system finds Mote by its filter, and nothing is used before the press. */
+  @Test fun aConnectCodeIsAskedAbout() {
+    home()
+    val key = System.nanoTime().toString(16).padStart(32, '0')
+    shell("am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d mote:#c=192.168.1.5.6683.p$key~~~RGVzaw -p ${device.targetContext.packageName}")
+    until("no question for the code, but ${now(question)}") { now(question) == "\"connect to Desk?\"" }
+    assertTrue(now("document.querySelector('#modal').textContent").contains("Another app sent this code"))
+    assertEquals("the code is in the page's address", "\"${Page.HOME}#/\"", now("location.href"))
+    assertFalse("the code is in the device's log", shell("logcat -d").contains(key))
+    now("[...document.querySelectorAll('#modal button')].find(b => b.textContent === 'cancel').click(); 0")
+    Thread.sleep(1000)
+    assertEquals("\"\"", now(question))
+  }
+
   /** Links that carry a key open no dialog, a web page none, a file by its path nothing. */
   @Test fun nothingElseGetsIn() {
     home()
@@ -137,7 +151,7 @@ class ArrivalsTest : OnScreen() {
     val key = "0".repeat(32)
     val texts = listOf("https://mote.watch/#b=43117.$key", "https://mote.watch/#j=192.168.1.5.43117.$key", "https://mote.watch/#p=$key", "hello", "", "a".repeat(20000))
     for (t in texts) give(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t))
-    for (a in listOf("https://example.org/", "file:///data/data/${device.targetContext.packageName}/files/place", "javascript:window.__ran = 1", "http://127.0.0.1:1/", "content://no.such.app/a")) {
+    for (a in listOf("https://example.org/", "file:///data/data/${device.targetContext.packageName}/files/place", "javascript:window.__ran = 1", "mote:#c=nonsense", "mote:#b=43117.$key", "http://127.0.0.1:1/", "content://no.such.app/a")) {
       give(Intent(Intent.ACTION_VIEW, Uri.parse(a)))
     }
     give(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, 3))

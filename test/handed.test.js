@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { createHash } from 'node:crypto'
-import { handedText, handedTorrent } from '../js/handed.js'
+import { handedCode, handedText, handedTorrent } from '../js/handed.js'
+import { appLink, parseConnect } from '../js/connect.js'
+import { newRoom, newPad } from '../js/pad-pair.js'
 import { encodeLink, encodeShare, decodeLink, decodeShare } from '../js/codec.js'
 
 const hash = 'ab'.repeat(20)
@@ -33,5 +35,20 @@ describe('what another app handed over, read for the question', () => {
     const info = 'd6:lengthi1e4:name7:Made-up12:piece lengthi1e6:pieces20:' + 'x'.repeat(20) + 'e'
     expect(await handedTorrent(te.encode('d4:info' + info + 'e'))).toEqual({ hash: createHash('sha1').update(info).digest('hex'), name: 'Made-up' })
     for (const t of ['', 'd8:', 'hello']) expect(await handedTorrent(te.encode(t))).toBeNull()
+  })
+})
+
+describe('a connect code another app sent', () => {
+  const link = { join: { ip: '192.168.1.20', port: 6683, key: 'p' + '0123456789abcdef'.repeat(2) }, pin: 'f'.repeat(32), pair: { room: newRoom(), ...newPad() }, name: 'Desk' }
+  const code = appLink(link)
+
+  it('is read whole: both halves', () => expect(handedCode(code)).toEqual(link))
+
+  it('and nothing else is: not overlong, not in other words, not a web link, not damaged', () => {
+    const web = code.replace('mote:', 'https://mote.watch/')
+    expect(parseConnect(web)).toEqual(link) // the same code, but not how an app hands it over
+    const bad = [null, '', 'mote:', 'mote:#c=', web, 'look: ' + code, code + ' ', code + '\n', code + '%20', code.replace('mote:', 'MOTE:'), code.replace('#c=', '#j='),
+      code.replace('192.168.1.20', '8.8.8.8'), code.slice(0, 30), code + 'a'.repeat(1025 - code.length)]
+    for (const t of bad) expect(handedCode(t), String(t)).toBeNull()
   })
 })

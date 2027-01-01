@@ -54,7 +54,7 @@ describe('scripts/android-manifest.mjs', () => {
     const filter = (action, categories, ...data) => ['            E: intent-filter (line=39)', one('action', 'name', 'android.intent.action.' + action), ...categories.map(c => one('category', 'name', 'android.intent.category.' + c)), ...data.map(([k, v]) => one('data', k, v))].join('\n')
     const of = (...fs) => problems(tree({ app: fs.join('\n') }), 'debug')
     const files = [['scheme', 'content'], ['mimeType', 'application/x-bittorrent'], ['mimeType', 'application/x-mote-library']]
-    expect(of(filter('MAIN', ['LAUNCHER']), filter('VIEW', ['DEFAULT', 'BROWSABLE'], ['scheme', 'magnet']), filter('VIEW', ['DEFAULT'], ...files), filter('SEND', ['DEFAULT'], ['mimeType', 'text/plain']))).toEqual([])
+    expect(of(filter('MAIN', ['LAUNCHER']), filter('VIEW', ['DEFAULT', 'BROWSABLE'], ['scheme', 'magnet']), filter('VIEW', ['DEFAULT', 'BROWSABLE'], ['scheme', 'mote']), filter('VIEW', ['DEFAULT'], ...files), filter('SEND', ['DEFAULT'], ['mimeType', 'text/plain']))).toEqual([])
     // each part is known, but not together: a web page could send files, and an app shared ones
     for (const f of [filter('VIEW', ['DEFAULT', 'BROWSABLE'], ...files), filter('SEND', ['DEFAULT'], ...files), filter('VIEW', ['DEFAULT']), filter('VIEW', ['DEFAULT'], ['scheme', 'content']), filter('SEND_MULTIPLE', ['DEFAULT'], ['mimeType', 'text/plain'])]) expect(of(f)).toHaveLength(1)
     expect(of(filter('VIEW', ['DEFAULT'], ['scheme', 'file'], ['mimeType', '*/*']))).toEqual(['takes from other apps: action VIEW, category DEFAULT, mimeType */*, scheme file'])

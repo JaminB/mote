@@ -22,6 +22,7 @@ export const TEST_KEY = 'a425ae5a0d184400ff718069687ffffd319fc5b74c737c5836d0733
 export const FILTERS = [
   'action MAIN, category LAUNCHER',
   'action VIEW, category BROWSABLE, category DEFAULT, scheme magnet', // Arrivals
+  'action VIEW, category BROWSABLE, category DEFAULT, scheme mote', // a connect code, asked about before it is used
   'action VIEW, category DEFAULT, mimeType application/x-bittorrent, mimeType application/x-mote-library, scheme content',
   'action SEND, category DEFAULT, mimeType text/plain'
 ]

@@ -32,6 +32,9 @@ export function connectLink (base, { share, key, pair = null, name = '' }, fits 
 export const linkOf = (base, { join, pin, pair, name = '' }) => `${String(base).replace(/#.*$/, '')}#c=${[
   joinLink('', join).slice(3), pin, pair ? pairLink('', pair).slice(3) : '', b64uEncode(new TextEncoder().encode(cleanName(name)))].join('~')}`
 
+/** The address that opens a link in the Android app. All of the code is its fragment, which Android keeps out of its log. */
+export const appLink = link => 'mote:' + linkOf('', link)
+
 /** A connect link in a text -> { join, pin ('' for none), pair (or null), name }, or null. Nothing of it is guessed: a half that does not hold makes it none. */
 export function parseConnect (text) {
   const m = LINK.exec(String(text ?? '').slice(0, 65536))
@@ -119,6 +122,12 @@ export const TEXT = {
   box: 'Share files with it',
   boxOn: 'It can play what this computer has downloaded, and this one can play from it. Never private torrents.',
   boxOff: 'Both see each other’s lists, but it cannot play from this computer.',
+  sent: 'Another app sent this code. Go on only if it came from your own screen just now.',
+  remoteToo: name => `This phone also becomes a remote for ${name || 'that Mote'}.`,
+  remoteIs: name => `This phone is a remote for ${name || 'that Mote'} too.`,
+  remoteMissed: 'This phone did not become its remote. For that, show a new code and scan it.',
+  openApp: 'open in the Mote app',
+  getApp: 'get the app',
   copied: 'Link copied. For a phone as the remote, keep this open until it is connected. Sharing stays on until you turn it off.',
   over: 'This code is over.',
   again: 'new code',
@@ -196,17 +205,20 @@ export function comesBack (share, nearby) {
  * The one question of a device with a bridge -> { title, lines, box, boxNote, small }. at: the link's address; both: canBoth;
  * tick: the box as it stands; plays: play from your other Motes, { available, on, locked }; sharing: is it on here; back: comesBack();
  * unread: this device's own lists could not be read, so nothing is turned on for the other direction.
+ * sent: another app handed the code over; remote: this press also makes the phone its remote.
  */
-export function moteAsk ({ name, at = '', both, tick, plays, sharing, back = '', unread = false }) {
+export function moteAsk ({ name, at = '', both, tick, plays, sharing, back = '', unread = false, sent = false, remote = false }) {
   const who = name || 'that Mote'
   const two = both && tick
   return {
     title: `connect to ${who}?`,
     lines: [
+      ...(sent ? [TEXT.sent] : []),
       two
         ? `${name || 'The Mote'}${at ? ` at ${at}` : ''} can then see this Mote’s whole list and play what is downloaded here, and this one can do the same there.`
         : `This Mote will show the list of ${who}${at ? ` at ${at}` : ''}. That one can see what this Mote fetches from it, and nothing else of this device.`,
-      two ? 'Only for a device of your own: a code from somebody else gives them the same.' : 'Only for a device of your own.'
+      two ? 'Only for a device of your own: a code from somebody else gives them the same.' : 'Only for a device of your own.',
+      ...(remote ? [TEXT.remoteToo(name)] : [])
     ],
     box: both ? TEXT.box : '',
     boxNote: tick ? 'Both ways. Never private torrents.' : `${name || 'That Mote'} gets nothing from this device.`,
@@ -222,15 +234,19 @@ export function moteAsk ({ name, at = '', both, tick, plays, sharing, back = '',
 /** Does connecting turn on "play from your other Motes" here? */
 export const turnsOn = ({ tick, plays }) => !!tick && plays?.available === true && plays.on === false && !plays.locked
 
-/** A device without a bridge -> { title, lines, more }. phone: it is one; android: it could run the app. */
+/**
+ * A device without a bridge -> { title, lines, more, app }. phone: it is one; android: it could run the app. app: offer to
+ * open the code there (appLink); a browser says nothing when no app takes the address, so `more` says what to do then.
+ */
 export function remoteAsk ({ name, phone, android }) {
   const who = name || 'that Mote'
   return {
     title: `use this ${phone ? 'phone' : 'device'} as the remote for ${who}?`,
     lines: [`It moves around and plays things on ${who}. It does not show ${name ? name + '’s' : 'its'} library here.`],
     more: phone
-      ? android ? `To play ${who}’s films on this phone, get the Mote app for Android, copy the link and open it in the app.` : 'An iPhone or iPad can only be a remote.'
-      : `To play ${who}’s films here, this computer needs the bridge. With it running, open this link again.`
+      ? android ? `To play ${name ? name + '’s' : 'its'} library on this phone too, open this code in the Mote app. Nothing happens? The app is not on this phone: get it, then scan a new code.` : 'An iPhone or iPad can only be a remote.'
+      : `To play ${who}’s films here, this computer needs the bridge. With it running, open this link again.`,
+    app: !!phone && !!android
   }
 }
 
@@ -260,6 +276,8 @@ export function seekOther (found, p, remotes = [], revoked = new Set()) {
   return { missed: { text: TEXT.oneWay(p.name), steps: [TEXT.oneWayStep(p.name)] } }
 }
 
+/** How long the remote's half stays after the library half was taken: the app takes both, one after the other. */
+export const PAD_LINGER_MS = 2 * 60e3
 export const RETURN_MS = 10 * 60e3
 /**
  * Is this request the other direction of a Mote that let this one in a moment ago? asked: [{ name, ip, at, tick, rid }], every ask
