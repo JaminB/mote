@@ -377,16 +377,17 @@ impl Steps {
 }
 
 /// The ledger and the library, for as long as it is on with `key` and no longer.
-fn with<R>(app: &App, key: &str, f: impl FnOnce(&mut Ledger, &mut Lib) -> R) -> Option<R> {
+fn with<R>(app: &App, key: &str, f: impl FnOnce(&mut Ledger, &mut Lib, &Back) -> R) -> Option<R> {
     let (s, lib) = (app.instep.as_ref()?, app.library.as_ref()?);
     let n = app.nearby.as_ref()?.lock().unwrap();
     if !link_with(&n.data, key) {
         return None;
     }
     let mut k = s.kept.lock().unwrap();
-    let l = k.ledger.as_mut().filter(|l| l.is_on(key))?;
+    let Kept { ledger, back, .. } = &mut *k;
+    let l = ledger.as_mut().filter(|l| l.is_on(key))?;
     let (before, rev) = (l.outline(), l.rev());
-    let out = lib.with(|lib| f(l, lib));
+    let out = lib.with(|lib| f(l, lib, back));
     let gone = l.removed();
     let (changed, new) = (l.outline() != before, l.rev() != rev);
     k.save_in(if changed { SAVE } else { SAVE_LAST });
@@ -431,15 +432,15 @@ fn tellable(app: &App, key: &str, ids: BTreeSet<String>) -> BTreeSet<String> {
 /// Takes `m`, if there is one, and makes the next message. -> what came of `m`, the message, and whether there is more
 /// after it. `None`: it is off.
 fn turn(app: &App, key: &str, m: Option<&Message>, ends: bool) -> Option<(Taken, Value, bool)> {
-    let ids = with(app, key, |l, lib| {
+    let ids = with(app, key, |l, lib, _| {
         l.note(lib, None, now_ms());
         l.asks(lib, key, m)
     })?;
     let may = tellable(app, key, ids);
-    with(app, key, |l, lib| {
+    with(app, key, |l, lib, back| {
         let (now, tell) = (now_ms(), |h: &str| may.contains(h));
         let taken = match m {
-            Some(m) => l.take(lib, key, m, &tell, now),
+            Some(m) => l.take(lib, back, key, m, &tell, now),
             None => Taken::Yes,
         };
         // to one whose clock is wrong nothing is told, and nothing to one that has not said that it is on there too
@@ -863,6 +864,9 @@ mod tests {
         }
         assert_eq!(next(s.admit(&r(s.epoch, 999), 59_999)), None);
         assert!(s.admit(&r(s.epoch, 1000), 60_000).is_ok());
+        // held back on the way and brought later: never used, and too late all the same
+        let late = next(s.admit(&r(s.epoch, 998), 60_001));
+        assert_eq!(late, Some(json!(1001)));
     }
 }
 
@@ -1110,6 +1114,45 @@ mod with_two {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn what_was_removed_there_comes_back_as_it_was() {
+        let [(da, a), (db, b)] = two("again").await;
+        let mut own = item(1);
+        own["ov"] = json!({ "t": "My name" });
+        page(&b, &[own]);
+        set(&a, PID, true);
+        set(&b, "h1", true);
+        assert_eq!(asks(&b).await, "ok");
+        let x = || json!({ "h": id(1), "u": now_ms() + 1000, "x": 1 });
+        let back = db.join("index").join(instep_back::FILE);
+        let named = |app: &App| {
+            let d = app.library.as_ref().unwrap().one(&id(1)).unwrap();
+            serde_json::from_str::<Value>(&d).unwrap()["ov"]["t"] == "My name"
+        };
+        page(&a, &[x()]);
+        assert_eq!(asks(&b).await, "ok");
+        assert!(live(&b) == 0 && back.exists());
+        // added again there
+        std::thread::sleep(Duration::from_millis(5));
+        page(&a, &[item(1)]);
+        assert_eq!(asks(&b).await, "ok");
+        assert!(live(&b) == 1 && named(&b) && !back.exists());
+        // removed again, and put back while it is off: that counts once it is on again
+        page(&a, &[x()]);
+        assert_eq!(asks(&b).await, "ok");
+        assert_eq!((live(&a), live(&b)), (0, 0));
+        set(&b, "h1", false);
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(put_back(&b, "h1"), Some(true));
+        set(&b, "h1", true);
+        assert_eq!(asks(&b).await, "ok");
+        assert_eq!((live(&a), live(&b)), (1, 1));
+        assert!(named(&b));
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn one_that_never_answers_is_left_when_it_is_turned_off() {
         let [(da, _), (db, b)] = two("silent").await;
         // it takes the connection and says nothing
@@ -1181,7 +1224,12 @@ mod with_two {
         assert_eq!(code, StatusCode::OK);
         let got = r.open_answer(&SECRET, 200, &got).unwrap();
         assert!(instep::read(&got).unwrap().says());
-        assert_eq!(post(&a, &uri, b).await.0, StatusCode::CONFLICT, "once");
+        let again = post(&a, &uri, b.clone()).await.0;
+        assert_eq!(again, StatusCode::CONFLICT, "once");
+        // also after it was turned off and on again
+        set(&a, PID, false);
+        set(&a, PID, true);
+        assert_eq!(post(&a, &uri, b).await.0, StatusCode::CONFLICT);
         for (c, bad) in [(2, &b"nonsense"[..]), (3, b"{}")] {
             let (r, b, uri) = made(SECRET, e, c, bad);
             let (code, got) = post(&a, &uri, b).await;

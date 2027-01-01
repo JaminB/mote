@@ -15,6 +15,7 @@
 
 use crate::{
     cache::is_hex_hash,
+    instep_back::Back,
     library::{bury, main_doc, write, Lib, TOMBSTONE_TTL_MS},
     nearby::{hex, random},
     share::clean_text,
@@ -971,6 +972,7 @@ impl Ledger {
     pub fn take(
         &mut self,
         lib: &mut Lib,
+        _back: &Back,
         key: &str,
         m: &Message,
         tell: &dyn Fn(&str) -> bool,
@@ -1328,6 +1330,7 @@ mod tests {
     struct Mote {
         l: Ledger,
         lib: Lib,
+        back: Back,
         with: &'static str,
     }
 
@@ -1335,6 +1338,7 @@ mod tests {
         let mut m = Mote {
             l: Ledger::new().unwrap(),
             lib: Lib::default(),
+            back: Back::default(),
             with,
         };
         m.page(docs, None, T);
@@ -1375,7 +1379,22 @@ mod tests {
         }
         fn hears(&mut self, m: &Message, tell: Tell, now: u64) {
             let (with, l) = (self.with, &mut self.l);
-            assert_eq!(l.take(&mut self.lib, with, m, tell, now), Taken::Yes);
+            let taken = l.take(&mut self.lib, &self.back, with, m, tell, now);
+            assert_eq!(taken, Taken::Yes);
+            self.back.keep(with, l.removed(), now);
+            self.back.prune(&self.lib, now);
+        }
+        /// Whatever a Mote may say: these records, as the next ones of `from`.
+        fn told(&mut self, from: &mut Mote, recs: Vec<Rec>, now: u64) {
+            let mut m = from.says(false, ANY, now);
+            m.recs = recs;
+            self.hears(&m, ANY, now);
+        }
+        fn puts_back(&mut self, now: u64) {
+            let all = self.back.put(&mut self.lib, self.with, now);
+            assert!(all);
+            let read = self.lib.rev;
+            self.l.note(&mut self.lib, Some(read), now);
         }
     }
 
@@ -1553,7 +1572,7 @@ mod tests {
         a.lib = Lib::default();
         a.l.note(&mut a.lib, None, T + 5 * MIN);
         talk(&mut a, &mut b, T + 5 * MIN);
-        assert_eq!(b.live(), 5);
+        assert_eq!((a.live(), b.live()), (5, 5), "and it comes back");
     }
 
     #[test]
@@ -1611,7 +1630,10 @@ mod tests {
         assert_eq!(b.doc(&id(1))["pos"]["0"][0], 60);
         // more than a day: nothing at all
         let m = b.says(false, ANY, now + 25 * hour);
-        assert_eq!(a.l.take(&mut a.lib, "b", &m, ANY, now), Taken::Clock);
+        assert_eq!(
+            a.l.take(&mut a.lib, &a.back, "b", &m, ANY, now),
+            Taken::Clock
+        );
         let mut far = b.says(false, ANY, now);
         far.recs = vec![Rec {
             id: id(1),
@@ -1690,14 +1712,9 @@ mod tests {
         a.fresh(&none, T + MIN);
         talk(&mut a, &mut b, T + MIN);
         assert_eq!((a.live(), b.live()), (0, 0), "also the last one");
-        let was = b.l.removed();
-        assert!(was.len() == 61 && b.l.removed().is_empty());
-        let mut back = crate::instep_back::Back::default();
-        back.keep("a", was, T + MIN);
+        assert!(b.back.count("a") == 61 && b.l.removed().is_empty());
         let now = T + 2 * MIN;
-        assert!(back.put(&mut b.lib, "a", now));
-        let read = b.lib.rev;
-        b.l.note(&mut b.lib, Some(read), now);
+        b.puts_back(now);
         talk(&mut a, &mut b, now);
         assert_eq!((a.live(), b.live()), (61, 61), "there too");
         for m in [&a, &b] {
@@ -1732,7 +1749,7 @@ mod tests {
         }
         assert_eq!(b.doc(&id(2))["pos"]["1"][0], 7);
         assert_eq!(b.doc(L)["e"].as_array().unwrap().len(), 3);
-        assert!(b.l.removed().is_empty());
+        assert_eq!(b.back.count("a"), 0);
     }
 
     #[test]
@@ -1742,12 +1759,15 @@ mod tests {
         let none: [Value; 0] = [];
         let bare = [item(1, T), item(2, T), list(T, &[1])];
         let old = [gone(1, T - MIN), gone(2, T + MIN), gone(3, T + MIN)];
-        for (docs, anew) in [
-            (&none[..], false),
-            (&bare[..], false),
-            (&old[..], false),
-            (&bare[..], true),
-            (&old[..], true),
+        for (docs, anew, first) in [
+            (&none[..], false, false),
+            (&none[..], true, false),
+            (&bare[..], false, false),
+            (&old[..], false, false),
+            (&bare[..], false, true),
+            (&old[..], false, true),
+            (&bare[..], true, true),
+            (&old[..], true, true),
         ] {
             let (mut a, mut b) = same();
             a.lib = Lib::default();
@@ -1759,7 +1779,11 @@ mod tests {
                 a.l.started();
             }
             a.l.note(&mut a.lib, None, now);
-            lost_nothing(&mut a, &mut b, now);
+            if !first {
+                // all of it comes back, whichever of the two had it first
+                lost_nothing(&mut a, &mut b, now);
+                lost_nothing(&mut b, &mut a, now);
+            }
             a.page(docs, None, now);
             lost_nothing(&mut a, &mut b, now + 2 * MIN);
         }
@@ -1776,6 +1800,10 @@ mod tests {
         let now = T + 20 * MIN;
         a.l.note(&mut a.lib, None, now);
         lost_nothing(&mut a, &mut b, now);
+        // what the backup did not have yet is here again
+        assert_eq!(a.doc(&id(1))["w"]["0"], T / 1000);
+        assert!(!a.doc(&id(3)).is_null());
+        assert_eq!(a.doc(L)["e"].as_array().unwrap().len(), 3);
         // and what the owner removes from then on goes there
         a.fresh(&[gone(1, now + 3 * MIN)], now + 3 * MIN);
         talk(&mut a, &mut b, now + 3 * MIN);
@@ -1972,6 +2000,208 @@ mod tests {
         assert!(!r.grow(5, 6, true) && r.grow(6, 5, true));
     }
 
+    /// As the page keeps it, with what never travels.
+    fn own_things(u: u64) -> Value {
+        let mut d = with(item(1, u), "tr", json!(["http://t.example/mine"]));
+        d["ov"] = json!({ "t": "My name" });
+        d["pa"] = json!({ "plugin": 1 });
+        d["w"] = json!({ "0": T / 1000 });
+        d["pos"] = json!({ "1": [20, 90, T / 1000] });
+        d
+    }
+
+    fn has_own_things(m: &Mote) {
+        let (d, was) = (m.doc(&id(1)), own_things(T));
+        for k in ["n", "tr", "ov", "pa", "w", "pos"] {
+            assert_eq!(d[k], was[k], "{k}");
+        }
+    }
+
+    #[test]
+    fn removed_and_added_again_there_it_is_here_as_it_was() {
+        let (mut a, mut b) = two(&[], &[own_things(T)]);
+        talk(&mut a, &mut b, T);
+        for n in [1, 4] {
+            a.fresh(&[gone(1, T + n * MIN)], T + n * MIN);
+            talk(&mut a, &mut b, T + n * MIN);
+            assert_eq!((b.live(), b.back.count("a")), (0, 1));
+            let now = T + (n + 1) * MIN;
+            a.fresh(&[item(1, now)], now);
+            talk(&mut a, &mut b, now);
+            has_own_things(&b);
+            assert_eq!(a.doc(&id(1))["w"], json!({ "0": T / 1000 }));
+            assert_eq!((b.back.count("a"), b.l.shown("a").waits), (0, 0));
+        }
+        // the copy that is kept at the next removal is the whole one
+        a.fresh(&[gone(1, T + 7 * MIN)], T + 7 * MIN);
+        talk(&mut a, &mut b, T + 7 * MIN);
+        b.puts_back(T + 8 * MIN);
+        has_own_things(&b);
+        talk(&mut a, &mut b, T + 8 * MIN);
+        // after a month there is nothing left of it
+        a.fresh(&[gone(1, T + 9 * MIN)], T + 9 * MIN);
+        talk(&mut a, &mut b, T + 9 * MIN);
+        let late = T + 40 * DAY_MS;
+        a.fresh(&[item(1, late)], late);
+        talk(&mut a, &mut b, late);
+        assert!(b.doc(&id(1))["ov"].is_null() && b.live() == 1);
+    }
+
+    #[test]
+    fn added_again_at_a_third_it_is_as_it_was_too() {
+        let (mut a, mut b) = two(&[], &[own_things(T)]);
+        let mut c = mote("b", &[]);
+        let both = ["a".to_string(), "c".to_string()];
+        b.l.only(&both.into(), T);
+        let mut all = |a: &mut Mote, c: &mut Mote, now: u64| {
+            b.with = "a";
+            talk(a, &mut b, now);
+            b.with = "c";
+            talk(c, &mut b, now);
+            b.with = "a";
+            talk(a, &mut b, now);
+            b.live()
+        };
+        all(&mut a, &mut c, T);
+        a.fresh(&[gone(1, T + MIN)], T + MIN);
+        assert_eq!(all(&mut a, &mut c, T + MIN), 0);
+        assert_eq!(c.live(), 0);
+        c.fresh(&[item(1, T + 2 * MIN)], T + 2 * MIN);
+        assert_eq!(all(&mut a, &mut c, T + 2 * MIN), 1);
+        assert_eq!(a.live(), 1);
+        has_own_things(&b);
+    }
+
+    #[test]
+    fn a_list_that_returns_has_its_untold_songs_again() {
+        let (mut a, mut b) = two(&[], &[item(1, T), item(2, T), list(T, &[1, 2])]);
+        let private = id(2);
+        let tell = |h: &str| h != private;
+        talk_with(&mut b, &mut a, &tell, (T, T));
+        assert_eq!(a.doc(L)["r"], json!([id(1)]));
+        let x = json!({ "h": L, "u": T + MIN, "x": 1 });
+        a.fresh(&[x], T + MIN);
+        talk_with(&mut b, &mut a, &tell, (T + MIN, T + MIN));
+        assert!(b.doc(L).is_null());
+        a.fresh(&[list(T + 2 * MIN, &[1])], T + 2 * MIN);
+        talk_with(&mut b, &mut a, &tell, (T + 2 * MIN, T + 2 * MIN));
+        assert_eq!(b.doc(L)["r"], json!([id(1), id(2)]));
+    }
+
+    #[test]
+    fn what_changed_again_while_it_was_told_is_told_whole() {
+        // more than one message, and the first thing has the last change of all
+        let all: Vec<Value> = (1..=1500).map(|n| item(n, T)).collect();
+        let (mut a, mut b) = two(&all, &[]);
+        let w = json!({ "0": T / 1000 });
+        a.fresh(&[with(item(1, T + MIN), "w", w.clone())], T + MIN);
+        talk(&mut a, &mut b, T + MIN);
+        assert_eq!(b.live(), 1500);
+        assert_eq!(b.doc(&id(1))["w"], w);
+    }
+
+    #[test]
+    fn cleared_marks_of_another_mote_are_bounded_too() {
+        let (mut a, mut b) = two(&[], &[]);
+        talk(&mut a, &mut b, T);
+        for n in 1..=60 {
+            for (at, v) in [(T + MIN, (5, 9)), (T + 2 * MIN, NONE)] {
+                let marks = (0..MARKS as u32).map(|i| (i * 2 + 1, at, v)).collect();
+                let info = Info {
+                    name: "Film".into(),
+                    size: 5,
+                    files: None,
+                };
+                let there = Some((T, info));
+                let what = What::Item { there, marks };
+                b.told(&mut a, vec![Rec { id: id(n), what }], T + 3 * MIN);
+            }
+        }
+        let marks: usize = b.l.things.values().map(|t| t.marks.len()).sum();
+        assert!(marks <= 200_000, "{marks}");
+        // the owner's own are noted all the same
+        let w = with(item(99, T + 4 * MIN), "w", json!({ "0": T / 1000 }));
+        b.fresh(&[w], T + 4 * MIN);
+        assert_eq!(b.l.things[&id(99)].marks.len(), 1);
+    }
+
+    fn film(n: usize, at: u64) -> Rec {
+        let info = Info {
+            name: format!("Film {n}"),
+            size: 5,
+            files: None,
+        };
+        let what = What::Item {
+            there: Some((at, info)),
+            marks: vec![],
+        };
+        Rec { id: id(n), what }
+    }
+
+    #[test]
+    fn what_was_removed_takes_room_too_but_the_owner_has_his() {
+        let (mut a, mut b) = two(&[], &[]);
+        talk(&mut a, &mut b, T);
+        let old: Vec<Value> = (1..=25_000).map(|n| gone(n, T)).collect();
+        b.fresh(&old, T);
+        b.told(&mut a, vec![film(30_000, T)], T + MIN);
+        assert_eq!((b.live(), b.l.shown("a").full), (0, 1));
+        // one that is known already takes no new place
+        b.told(&mut a, vec![film(1, T + 2 * MIN)], T + 2 * MIN);
+        assert_eq!(b.live(), 1);
+        b.fresh(&[item(30_001, T + 3 * MIN)], T + 3 * MIN);
+        assert_eq!(b.live(), 2);
+    }
+
+    #[test]
+    fn rounds_of_its_own_things_do_not_push_out_what_is_kept() {
+        let own: Vec<Value> = (1..=10).map(|n| item(n, T)).collect();
+        let (mut a, mut b) = two(&[], &own);
+        talk(&mut a, &mut b, T);
+        let none = |n: std::ops::Range<usize>, t: u64| -> Vec<Rec> {
+            let what = What::Gone(t);
+            n.map(|n| Rec {
+                id: id(n),
+                what: what.clone(),
+            })
+            .collect()
+        };
+        b.told(&mut a, none(1..11, T + MIN), T + MIN);
+        for round in 1..=2 {
+            let (n, at) = (round * 10_000, T + 3 * round as u64 * MIN);
+            let add = (n..n + 4000).map(|n| film(n, at)).collect();
+            b.told(&mut a, add, at);
+            b.told(&mut a, none(n..n + 4000, at + MIN), at + MIN);
+            assert_eq!(b.live(), 0);
+        }
+        b.puts_back(T + 10 * MIN);
+        for n in 1..=10 {
+            assert!(!b.doc(&id(n)).is_null(), "{n}");
+        }
+    }
+
+    #[test]
+    fn put_back_at_once_it_counts_there() {
+        let (mut a, mut b) = two(&[], &[item(1, T)]);
+        talk(&mut a, &mut b, T);
+        let now = T + MIN;
+        a.fresh(&[gone(1, now)], now);
+        talk(&mut a, &mut b, now);
+        b.puts_back(now);
+        talk(&mut a, &mut b, now);
+        assert_eq!((a.live(), b.live()), (1, 1));
+    }
+
+    #[test]
+    fn turned_on_by_a_wrong_clock_removals_count_once_it_is_right() {
+        let (mut a, mut b) = two(&[item(1, T)], &[]);
+        b.l.peers.get_mut("a").unwrap().since = T + 20 * DAY_MS;
+        talk(&mut a, &mut b, T);
+        a.fresh(&[gone(1, T + 5 * MIN)], T + 5 * MIN);
+        talk(&mut a, &mut b, T + 5 * MIN);
+        assert_eq!(b.live(), 0);
+    }
+
     #[test]
     fn off_nothing_is_told_or_taken_and_both_libraries_stay() {
         let (mut a, mut b) = two(&[item(1, T)], &[item(2, T)]);
@@ -1979,7 +2209,7 @@ mod tests {
         let m = a.says(false, ANY, T);
         b.l.only(&BTreeSet::new(), T);
         assert!(!b.l.on());
-        assert_eq!(b.l.take(&mut b.lib, "a", &m, ANY, T), Taken::Off);
+        assert_eq!(b.l.take(&mut b.lib, &b.back, "a", &m, ANY, T), Taken::Off);
         assert!(b.l.message(&b.lib, "a", ANY, false, T).is_none());
         assert_eq!(b.l.shown("a"), Shown::default());
         assert!(b.l.asks(&b.lib, "a", None).is_empty());
@@ -1991,7 +2221,7 @@ mod tests {
         assert_eq!(a.live(), 2);
         // its own ledger, copied with its directory: that is this very Mote
         let own = b.says(false, ANY, T);
-        assert_eq!(b.l.take(&mut b.lib, "a", &own, ANY, T), Taken::Off);
+        assert_eq!(b.l.take(&mut b.lib, &b.back, "a", &own, ANY, T), Taken::Off);
     }
 
     #[test]
