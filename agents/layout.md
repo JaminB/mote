@@ -23,6 +23,17 @@ js/books.js     audiobooks: which audio is a book, author/series from names, one
 js/review.js    films, shows, albums: what needs a look, its words, fine as is, "it's a book" (tested)
 js/watching.js  films and shows: up next (part, episode, collection), the countdown, resuming a little earlier (tested)
 js/listening.js audiobooks: resuming a little earlier, sleep timer, way back after a jump, another device's newer place (tested)
+js/bookzip.js   a book's zip read by ranges: directory first, one entry at a time under its cap (tested)
+js/epub.js      the inside of an EPUB: details, chapters, contents, cover, locks (told, never opened) (tested)
+js/bookclean.js a book's chapter to a clean tree: the allow-list, SVG files as elements, pieces, what a book's bytes are (tested)
+js/bookframe.js the frame a book is shown in: sandbox, policy, building the clean tree, pictures near the window, its pages
+                (tested over a stand-in; the real one: scripts/book-check.mjs)
+js/bookplace.js ebooks: how a book's characters are counted, its fingerprint, chapters (tested). The count can never change: places are stored by it
+js/bookmarks.js the stored document of a book: place, finished, marks; what several browsers' documents say together (tested)
+js/markstore.js where those documents are kept (IndexedDB), between tabs, with the bridge; what was worked out of a book (tested)
+js/reading.js   the reader, pure: words of every card, what a press, swipe, wheel and key do, the page's measures (tested)
+js/reader.js    the reader's layer over the page: opening, turning, controls, cards, the place (tested over a stand-in frame)
+js/bookstart.js the little of ebooks that loads with the page: formats, the row's line, the sign of a book that broke the page (tested)
 js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
 js/mediainfo.js film, show and album lookups (Cinemeta, TVmaze, Apple): matching (title + year, artist), pictures, per-host queue, stored records (tested)
 js/infosource.js where an item's lookup stands, "no details", look up again, its own details or the looked-up ones (tested)
@@ -234,6 +245,7 @@ scripts/no-updater.mjs   the desktop bridge's updater is not in the app's librar
 scripts/app-whole.mjs    the built app has its own updater and, in the bridge's library, the networks' drivers (tested; CI)
 scripts/android-log.mjs  did Mote itself crash or hang in an emulator's log? Other apps, and what falls with the system, do not count (tested; CI)
 scripts/android-manifest.mjs  holds a built APK to its name, its key, its permissions, its one exported screen and no backup (tested; CI)
+scripts/book-check.mjs  the hostile-book check of the reader's frame in headless Chrome or Edge (by hand, see `page.md`)
 scripts/plugin-check.mjs  the hostile-plugin check of the sandbox in headless Chrome or Edge (by hand, see Testing)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
