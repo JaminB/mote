@@ -2674,6 +2674,7 @@ mod tests {
             pair: None,
             sync: false,
             own: None,
+            look: false,
         }
     }
 

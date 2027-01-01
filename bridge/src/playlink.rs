@@ -638,6 +638,7 @@ impl Claimed {
             pair: None,
             sync: false,
             own: None,
+            look: false,
         }
     }
 }

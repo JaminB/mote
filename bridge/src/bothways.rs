@@ -15,6 +15,10 @@
 //! 10,000) until both screens show the same four.
 //!
 //! Both are in memory only: a restart leaves one direction, never an open one.
+//!
+//! The bridge that said yes is in doubt for the same reason, and also when it took up no offer (an older one, or a stranger who
+//! acts like one). So `Host::look` stays on it until that press, in `nearby.json`: neither the end of a hold nor a restart makes it
+//! somebody the owner knows. Until then it is asked for its list and its pieces, and is sent nothing of this library (`waits`).
 
 use crate::{
     nearby::{
@@ -71,13 +75,20 @@ impl Until {
 /// The asking side's pair before its owner's press. No `Debug`: it holds a secret.
 pub struct Hold {
     pid: String,
-    /// The bridge that let this one in by the same knock, and its secret: gone or linked anew, the hold is over.
+    /// The question it belongs to (`Look::host`): over, the hold is over.
+    host: String,
+    until: Until,
+}
+
+/// The question whether the other screen shows the digits, open from the yes to the owner's word or the end of this run. No
+/// `Debug`: it holds a secret.
+pub struct Look {
+    /// The bridge that let this one in (`Host::look`), and its secret: gone or linked anew, the question is over.
     host: String,
     link: [u8; 32],
     /// The four digits of that knock. Two may be under way, one of them to a stranger with the same name: only these tell
     /// which of them the other screen speaks of.
     code: String,
-    until: Until,
 }
 
 /// The other side: the bridge that offered to let this one in, not stored yet. No `Debug` either.
@@ -133,6 +144,7 @@ impl Return {
                 pair: Some(pid.to_string()),
                 sync: false,
                 own: None,
+                look: false,
             },
             code: code.to_string(),
             full: false,
@@ -141,16 +153,17 @@ impl Return {
     }
 }
 
-/// The asking side's owner, about one hold.
+/// The asking side's owner, about one question.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Confirm {
-    pub pid: String,
+    /// The held pair (`p` and 7 hex), or where none is held the bridge that said yes (8 hex).
+    pub who: String,
     /// The other screen says "linked". `false`: it does not, so whatever let this one in goes too.
     pub yes: bool,
     pub stream: bool,
 }
 
-/// Exactly `{"pid", "yes": bool}`, and with a yes optionally `"stream": bool`.
+/// Exactly `{"pid", "yes": bool}`, and with a yes optionally `"stream": bool`; or `{"remote", "yes": bool}`.
 pub fn parse_confirm(b: &[u8]) -> Option<Confirm> {
     use crate::nearby::{object, pid_ok, text};
     let m = object(b)?;
@@ -160,9 +173,13 @@ pub fn parse_confirm(b: &[u8]) -> Option<Confirm> {
     };
     let yes = m.get("yes")?.as_bool()?;
     let fields = 2 + usize::from(m.contains_key("stream"));
+    let who = match text(&m, "remote") {
+        Some(r) => Some(r).filter(|r| crate::remotes::id_ok(r) && !m.contains_key("stream")),
+        None => text(&m, "pid").filter(|p| pid_ok(p)),
+    };
     (m.len() == fields && (yes || !m.contains_key("stream"))).then_some(())?;
     Some(Confirm {
-        pid: text(&m, "pid").filter(|p| pid_ok(p))?.to_string(),
+        who: who?.to_string(),
         yes,
         stream,
     })
@@ -172,50 +189,64 @@ impl Nearby {
     /// Drops what is over, or has lost what it was made with. Before every look at either list.
     pub(crate) fn settle_both(&mut self, now: Now) {
         let d = &self.data;
-        self.holds.retain(|h| {
-            let its = |x: &&Host| x.id == h.host && x.secret == h.link;
-            !h.until.over(now)
-                && d.hosts
-                    .iter()
-                    .find(its)
-                    .is_some_and(|x| !d.blocked.iter().any(|b| b.bid == x.bid))
+        self.looks.retain(|l| {
+            let its = |x: &&Host| x.look && x.id == l.host && x.secret == l.link;
+            d.hosts
+                .iter()
+                .find(its)
+                .is_some_and(|x| !d.blocked.iter().any(|b| b.bid == x.bid))
         });
+        let looks = &self.looks;
+        self.holds
+            .retain(|h| !h.until.over(now) && looks.iter().any(|l| l.host == h.host));
         self.returns.retain(|r| {
             !r.until.over(now) && d.pairs.iter().any(|p| p.pid == r.pid && p.secret == r.link)
         });
     }
 
-    /// The bridge stored as `host` took up the offer `back`: this one's pair for it waits for the owner. `code`: the four
-    /// digits of that knock.
-    pub fn hold(&mut self, back: Back, (host, code): (&str, &str), now: Now) {
-        self.settle_both(now);
+    /// The bridge stored as `host` said yes, and `code` are the four digits of that knock: its owner is asked about them. `back`:
+    /// it took up that offer, so this one's pair for it waits for the same word.
+    pub fn ask_look(&mut self, (host, code): (&str, &str), back: Option<Back>, now: Now) {
+        self.looks.retain(|l| l.host != host);
+        self.holds.retain(|h| h.host != host);
         let Some(h) = self.data.hosts.iter().find(|h| h.id == host) else {
             return;
         };
-        let hold = Hold {
-            pid: back.pid,
+        self.looks.push(Look {
             host: h.id.clone(),
             link: h.secret,
             code: code.to_string(),
+        });
+        self.holds.extend(back.map(|b| Hold {
+            pid: b.pid,
+            host: h.id.clone(),
             until: Until::after(now, HOLD_S),
-        };
-        self.holds.retain(|x| x.host != hold.host);
-        self.holds.push(hold);
+        }));
+        self.settle_both(now);
     }
 
-    /// Does the device `who` (named as for `set_own`) wait for that press? Until then nobody knows that it is the one the owner
-    /// thinks of, so it is neither "mine" nor kept in step: this bridge sends nothing to it on its own.
+    /// Does the bridge `who` (`Host::id`) wait for that word? Until then nobody knows that it is the one the owner thinks of, so
+    /// it is neither "mine" nor "someone else's" nor kept in step: this bridge sends nothing to it on its own.
     pub(crate) fn waits(&self, who: &str) -> bool {
-        self.holds.iter().any(|h| h.host == who || h.pid == who)
+        self.data.hosts.iter().any(|h| h.look && h.id == who)
     }
 
-    /// How many wait for the owner's press here.
-    pub fn held_pairs(&self, mono: u64) -> usize {
-        self.holds.iter().filter(|h| h.until.left(mono) > 0).count()
+    /// How many questions wait for the owner here. After `settle`.
+    pub fn questions(&self) -> usize {
+        self.looks.len()
     }
 
-    /// "Yes, its screen says that we are linked": only now there is a pair, and it may play from here if `stream`. The
-    /// route that calls it takes it only from this bridge's own computer. -> false: no such hold (any more)
+    /// The question that `who` names (`Confirm::who`): the bridge, and the pair held with it.
+    fn question(&self, who: &str) -> Option<(&Look, Option<&Hold>)> {
+        let hold = self.holds.iter().find(|h| h.pid == who);
+        let host = hold.map_or(who, |h| &h.host);
+        let look = self.looks.iter().find(|l| l.host == host)?;
+        Some((look, self.holds.iter().find(|h| h.host == host)))
+    }
+
+    /// "Yes, its screen says that we are linked": only now there is a pair, and it may play from here if `stream`. Where none is
+    /// held, the bridge is not in doubt any more, and nothing else. The route that calls it takes it only from this bridge's own
+    /// computer. -> false: no such question (any more)
     pub fn confirm<E>(
         &mut self,
         now: Now,
@@ -223,15 +254,29 @@ impl Nearby {
         save: impl FnOnce(&crate::nearby::Data) -> Result<(), E>,
     ) -> Result<bool, AnswerErr<E>> {
         self.settle_both(now);
-        let Some(h) = self.holds.iter().find(|h| h.pid == c.pid) else {
+        let Some((l, hold)) = self.question(&c.who) else {
             return Ok(false);
         };
-        let Some(x) = self.data.hosts.iter().find(|x| x.id == h.host) else {
+        let Some(x) = self.data.hosts.iter().find(|x| x.id == l.host) else {
             return Ok(false);
         };
+        let host = l.host.clone();
+        let Some(h) = hold else {
+            let known = |d: &mut crate::nearby::Data| {
+                let its = d.hosts.iter_mut().filter(|x| x.id == host);
+                its.for_each(|x| x.look = false);
+                Ok(())
+            };
+            crate::share::commit(&mut self.data, known, |d| save(d).map_err(AnswerErr::Save))?;
+            self.settle_both(now);
+            return Ok(true);
+        };
+        if h.pid != c.who {
+            return Ok(false); // a yes that did not name the pair does not open it
+        }
         let pair = Pair {
             pid: h.pid.clone(),
-            secret: back_secret(&h.link),
+            secret: back_secret(&l.link),
             name: x.name.clone(),
             bid: x.bid.clone(),
             ip: x.ip,
@@ -247,7 +292,6 @@ impl Nearby {
             own: None,
             back: None,
         };
-        let host = h.host.clone();
         let add = |d: &mut crate::nearby::Data| {
             // the same bridge again takes its own place; a `bid` from another address is only a claim, and takes none
             d.pairs.retain(|p| p.bid != pair.bid || p.ip != pair.ip);
@@ -260,6 +304,7 @@ impl Nearby {
             // whose it is, is asked of the two as of one new device
             for x in d.hosts.iter_mut().filter(|x| x.id == host) {
                 (x.pair, x.own, x.sync) = (Some(pair.pid.clone()), None, false);
+                x.look = false;
             }
             let pid = pair.pid.clone();
             d.pairs.push(pair);
@@ -267,29 +312,29 @@ impl Nearby {
             Ok(())
         };
         crate::share::commit(&mut self.data, add, |d| save(d).map_err(AnswerErr::Save))?;
-        self.holds.retain(|h| h.pid != c.pid);
+        self.settle_both(now);
         Ok(true)
     }
 
-    /// "Its screen does not say so": whoever said yes was not that bridge. The hold goes, and the entry that came with it.
-    /// -> that entry's id, `None`: no such hold
+    /// "Its screen does not say so": whoever said yes was not that bridge. Its entry goes, and what is held with it.
+    /// -> that entry's id, `None`: no such question
     pub fn refuse<E>(
         &mut self,
         now: Now,
-        pid: &str,
+        who: &str,
         save: impl FnOnce(&crate::nearby::Data) -> Result<(), E>,
     ) -> Result<Option<String>, E> {
         self.settle_both(now);
-        let Some(host) = self.holds.iter().find(|h| h.pid == pid) else {
+        let Some((l, _)) = self.question(who) else {
             return Ok(None);
         };
-        let host = host.host.clone();
+        let host = l.host.clone();
         let without = |d: &mut crate::nearby::Data| {
             d.hosts.retain(|h| h.id != host);
             Ok(())
         };
         crate::share::commit(&mut self.data, without, save)?;
-        self.holds.retain(|h| h.pid != pid);
+        self.settle_both(now);
         self.out.retain(|o| o.remote.as_ref() != Some(&host));
         Ok(Some(host))
     }
@@ -350,19 +395,21 @@ impl Nearby {
         Ok(Returned::Stored)
     }
 
-    /// For the page that has to ask its owner: what is held, never a secret.
+    /// For the page that has to ask its owner: the open questions, never a secret. `pid` and `left` only where a pair is held.
     /// `own`: to a page on this bridge's own computer, which alone can press: with the digits.
     pub(crate) fn confirm_json(&self, mono: u64, own: bool) -> Value {
-        let of = |h: &Hold| {
-            let x = self.data.hosts.iter().find(|x| x.id == h.host)?;
-            let left = h.until.left(mono);
-            let mut v = json!({ "pid": h.pid, "name": x.name, "ip": x.ip.to_string(), "remote": x.id, "left": left });
+        let of = |l: &Look| {
+            let x = self.data.hosts.iter().find(|x| x.id == l.host)?;
+            let left = |h: &&Hold| h.until.left(mono) > 0;
+            let hold = self.holds.iter().filter(left).find(|h| h.host == l.host);
+            let mut v = json!({ "pid": hold.map(|h| &h.pid), "name": x.name, "ip": x.ip.to_string(), "remote": x.id,
+                                "left": hold.map(|h| h.until.left(mono)) });
             if own {
-                v["code"] = h.code.as_str().into();
+                v["code"] = l.code.as_str().into();
             }
-            (left > 0).then_some(v)
+            Some(v)
         };
-        self.holds.iter().filter_map(of).collect()
+        self.looks.iter().filter_map(of).collect()
     }
 
     /// The pairs whose own bridge is tried, until its owner's press there.
@@ -496,11 +543,10 @@ mod tests {
             pair: None,
             sync: false,
             own: None,
+            look: true,
         };
         let id = n.data.put_host(h).id;
-        if let Some(b) = a.noted() {
-            n.hold(b, (&id, &a.code().unwrap()), at(now));
-        }
+        n.ask_look((&id, &a.code().unwrap()), a.noted(), at(now));
     }
 
     /// The knock, the digits and the yes: Laptop holds its pair for Desk, Desk tries Laptop.
@@ -598,7 +644,7 @@ mod tests {
 
     fn yes(stream: bool) -> Confirm {
         Confirm {
-            pid: OFFER.into(),
+            who: OFFER.into(),
             yes: true,
             stream,
         }
@@ -624,13 +670,13 @@ mod tests {
         assert_eq!(
             v["confirm"],
             json!([{ "pid": OFFER, "name": "desk", "ip": "192.168.1.20", "remote": "0000000a", "left": 597,
-                     "code": laptop.holds[0].code }])
+                     "code": laptop.looks[0].code }])
         );
         for n in [&mut laptop, &mut desk] {
             let v = n.view(5000, &facts()).to_string();
             assert!(!v.contains(&hex(&secret)));
         }
-        assert_eq!(laptop.held_pairs(5000), 1);
+        assert_eq!(laptop.questions(), 1);
         // not saved: nothing opens, and it can be pressed again
         let no = laptop.confirm(at(6000), &yes(true), |_| Err(7));
         assert_eq!(no, Err(AnswerErr::Save(7)));
@@ -687,7 +733,7 @@ mod tests {
             assert_eq!(said(&mut laptop, OFFER, own), Ok(false));
         }
         // whoever said yes would be sent this library
-        assert_eq!(laptop.set_sync("0000000a", true, saved), Ok(FetchSet::New));
+        assert_eq!(laptop.set_sync("0000000a", true, saved), Ok(FetchSet::Held));
         assert_eq!(
             laptop.set_sync("0000000a", false, saved),
             Ok(FetchSet::Done)
@@ -712,10 +758,166 @@ mod tests {
         // it holds by either direction
         laptop.data.hosts.clear();
         assert!(laptop.at_home("192.168.1.0/24"));
-        // over without a press: one direction, as from a bridge that offers nothing
+    }
+
+    /// "Mine", "someone else's" and keeping in step are refused, and nothing changed by it.
+    fn in_doubt(n: &mut Nearby) {
+        let was = n.data.clone();
+        for own in [Whose::Mine, Whose::Other] {
+            assert_eq!(said(n, "0000000a", own), Err(AnswerErr::Held));
+        }
+        assert_eq!(n.set_sync("0000000a", true, saved), Ok(FetchSet::Held));
+        assert!(n.data == was && was.hosts[0].look && !was.hosts[0].sync);
+        assert_eq!(was.hosts[0].to_json(None)["look"], true);
+    }
+
+    fn word(who: &str, yes: bool) -> Confirm {
+        Confirm {
+            who: who.into(),
+            yes,
+            stream: false,
+        }
+    }
+
+    /// Desk says yes to one that did not offer the other direction, or does not take the offer up, as an older one does.
+    fn linked_one_way() -> Nearby {
+        let (mut desk, mut laptop) = (mote(DESK), mote(LAPTOP));
+        let mut a = laptop_asks(&desk, None);
+        turn(&mut desk, &mut a, 0);
+        turn(&mut desk, &mut a, 1);
+        typed(&mut desk, 2, false);
+        let Step::Yes(pid) = turn(&mut desk, &mut a, 2000) else {
+            panic!("allowed")
+        };
+        kept(&mut laptop, &a, pid, 2000);
+        laptop
+    }
+
+    /// `late`: long after the time of any hold.
+    fn lifted(laptop: &mut Nearby, late: u64) {
+        assert_eq!(laptop.questions(), 1);
+        let v = laptop.view(late, &facts());
+        let (q, code) = (&v["confirm"][0], laptop.looks[0].code.clone());
+        assert!(q["pid"].is_null() && q["left"].is_null() && q["code"] == code.as_str());
+        assert_eq!(q["remote"], "0000000a");
+        // not saved: the doubt stays, and it can be pressed again
+        let no = laptop.confirm(at(late), &word("0000000a", true), |_| Err(7));
+        assert_eq!(no, Err(AnswerErr::Save(7)));
+        in_doubt(laptop);
+        let done = laptop.confirm(at(late), &word("0000000a", true), saved);
+        assert_eq!(done, Ok(true));
+        // the press gives nothing back, it only says who it is
+        assert!(laptop.data.pairs.is_empty() && !laptop.data.hosts[0].look);
+        assert!(laptop.data.hosts[0].own.is_none() && !laptop.data.hosts[0].sync);
+        assert_eq!(laptop.view(late, &facts())["confirm"], json!([]));
+        let again = laptop.confirm(at(late), &word("0000000a", true), saved);
+        assert_eq!(again, Ok(false));
+        assert_eq!(said(laptop, "0000000a", Whose::Mine), Ok(true));
+        assert!(laptop.data.hosts[0].sync);
+    }
+
+    #[test]
+    fn a_hold_that_ran_out_leaves_the_bridge_in_doubt() {
+        let (desk, mut laptop) = linked();
+        let secret = desk.returns[0].host.secret;
+        // while the pair is held, a yes that does not name it opens nothing
+        let other = laptop.confirm(at(3000), &word("0000000a", true), saved);
+        assert!(other == Ok(false) && laptop.data.hosts[0].look);
+        let late = 2000 + HOLD_S * 1000 * 50;
+        laptop.settle(at(late));
+        assert!(laptop.holds.is_empty());
+        in_doubt(&mut laptop);
+        let old = laptop.confirm(at(late), &yes(true), saved);
+        assert_eq!(old, Ok(false), "the pair is gone for good");
+        lifted(&mut laptop, late);
+        assert!(let_in(&mut laptop, late + 1, OFFER, &secret).is_empty());
+    }
+
+    #[test]
+    fn a_bridge_that_offered_nothing_back_is_in_doubt_too() {
+        let mut laptop = linked_one_way();
+        assert!(laptop.holds.is_empty() && laptop.questions() == 1);
+        in_doubt(&mut laptop);
+        lifted(&mut laptop, 3000);
+        // "it does not say so" takes it away
+        let mut laptop = linked_one_way();
+        let gone = laptop.refuse(at(3000), "0000000a", saved);
+        assert_eq!(gone, Ok(Some("0000000a".into())));
+        assert!(laptop.data.hosts.is_empty() && laptop.questions() == 0);
+    }
+
+    #[test]
+    fn a_restart_keeps_the_doubt_and_only_linking_again_lifts_it() {
+        for laptop in [linked().1, linked_one_way()] {
+            let d = Data::parse_file(&laptop.data.file_bytes()).unwrap();
+            assert!(d == laptop.data);
+            let mut n = Nearby::new(d).unwrap().0;
+            in_doubt(&mut n);
+            // the digits are gone: there is nothing to compare, so there is no question
+            assert!(n.questions() == 0 && n.view(3000, &facts())["confirm"] == json!([]));
+            for who in ["0000000a", OFFER] {
+                assert_eq!(n.confirm(at(3000), &word(who, true), saved), Ok(false));
+                assert_eq!(n.refuse(at(3000), who, saved), Ok(None));
+            }
+            in_doubt(&mut n);
+            // linked again by four digits: the question anew, with the new digits
+            let (mut desk, before) = (mote(DESK), n.data.hosts[0].secret);
+            let mut a = laptop_asks(&desk, None);
+            turn(&mut desk, &mut a, 0);
+            turn(&mut desk, &mut a, 1);
+            typed(&mut desk, 2, false);
+            let Step::Yes(pid) = turn(&mut desk, &mut a, 4000) else {
+                panic!("allowed")
+            };
+            kept(&mut n, &a, pid, 4000);
+            assert!(n.data.hosts.len() == 1 && n.data.hosts[0].secret != before);
+            in_doubt(&mut n);
+            lifted(&mut n, 5000);
+        }
+    }
+
+    /// What `api.rs` does when sharing stops.
+    #[test]
+    fn sharing_stopped_in_between_ends_the_hold_and_not_the_doubt() {
         let (_, mut laptop) = linked();
-        laptop.settle(at(2000 + HOLD_S * 1000));
-        assert_eq!(said(&mut laptop, "0000000a", Whose::Mine), Ok(true));
+        laptop.holds.clear();
+        in_doubt(&mut laptop);
+        let old = laptop.confirm(at(3000), &yes(true), saved);
+        assert_eq!(old, Ok(false));
+        lifted(&mut laptop, 3000);
+    }
+
+    /// One in doubt takes nothing over from a pair, though its list shows that they are one device.
+    #[test]
+    fn a_bridge_in_doubt_is_not_joined_to_a_pair() {
+        let mut laptop = linked_one_way();
+        let mut pair = linked().0.data.pairs.remove(0);
+        (pair.bid, pair.own, pair.sync) = (DESK.into(), Some(Whose::Mine), true);
+        laptop.data.pairs.push(pair.clone());
+        // what Desk says in its list for Laptop
+        let mut desk = mote(DESK);
+        let h = laptop.data.hosts[0].clone();
+        desk.data.hosts.push(Host {
+            secret: pair.secret,
+            bid: LAPTOP.into(),
+            ..h.clone()
+        });
+        desk.data.pairs.push(Pair {
+            pid: h.pid.clone(),
+            secret: h.secret,
+            bid: LAPTOP.into(),
+            ..pair
+        });
+        let mut list = json!({});
+        desk.mark_ties(&h.pid, &mut list);
+        let list = list.to_string();
+        assert_eq!(laptop.join(&h, list.as_bytes(), true, saved), Ok(false));
+        in_doubt(&mut laptop);
+        let done = laptop.confirm(at(3000), &word("0000000a", true), saved);
+        assert_eq!(done, Ok(true));
+        let h = laptop.data.hosts[0].clone();
+        assert_eq!(laptop.join(&h, list.as_bytes(), true, saved), Ok(true));
+        assert!(laptop.data.hosts[0].own == Some(Whose::Mine) && laptop.data.hosts[0].sync);
     }
 
     /// The owner of the side that typed may say whose it is before the other one pressed.
@@ -783,9 +985,9 @@ mod tests {
             assert!(laptop.data.pairs.is_empty() && laptop.holds.is_empty());
         }
         let (mut desk, mut laptop) = linked();
-        assert_eq!(laptop.held_pairs(1999 + end), 1);
-        assert_eq!(laptop.held_pairs(2000 + end), 0);
-        assert_eq!(laptop.view(2000 + end, &facts())["confirm"], json!([]));
+        let pid = |n: &mut Nearby, t| n.view(t, &facts())["confirm"][0]["pid"].clone();
+        assert_eq!(pid(&mut laptop, 1999 + end), OFFER);
+        assert!(pid(&mut laptop, 2000 + end).is_null());
         // Desk tries until after that and then no more; it has kept nothing of it
         let pid = desk.data.pairs[0].pid.clone();
         assert!(tried(&mut desk, &pid, 2000 + end).is_some());
@@ -893,7 +1095,7 @@ mod tests {
             (h.id, h.pid, h.secret) = (id.into(), pid, a.secret());
             h.bid = n.data.bid.clone();
             laptop.data.hosts.push(h);
-            laptop.hold(a.noted().unwrap(), (id, &a.code().unwrap()), at(2000));
+            laptop.ask_look((id, &a.code().unwrap()), a.noted(), at(2000));
         }
         let v = laptop.view(3000, &facts());
         let digits = |i: usize| v["confirm"][i]["code"].as_str().unwrap().to_string();
@@ -914,9 +1116,17 @@ mod tests {
         assert_eq!(laptop.confirm(at(4000), &yes(true), saved), Ok(true));
         let theirs = mallory.returns[0].host.secret;
         assert!(let_in(&mut laptop, 5000, "p0000abd", &theirs).is_empty());
-        assert!(laptop.data.pairs.len() == 1 && laptop.held_pairs(5000) == 1);
+        let doubt = |n: &Nearby| n.data.hosts.iter().map(|h| h.look).collect::<Vec<_>>();
+        assert_eq!(doubt(&laptop), [true, false], "the yes was for one of them");
+        assert_eq!(said(&mut laptop, "0000000a", Whose::Mine), Ok(true));
+        let other = said(&mut laptop, "0000000d", Whose::Mine);
+        assert_eq!(other, Err(AnswerErr::Held));
+        // its time is over: still the one question, with its own digits
+        let late = laptop.view(2000 + HOLD_S * 1000, &facts());
+        assert!(late["confirm"][0]["pid"].is_null() && late["confirm"][0]["code"] == digits(0));
+        assert!(laptop.data.pairs.len() == 1 && laptop.questions() == 1);
         assert!(laptop
-            .refuse(at(6000), "p0000abd", saved)
+            .refuse(at(2001 + HOLD_S * 1000), "0000000d", saved)
             .unwrap()
             .is_some());
         assert!(laptop.data.hosts.len() == 1 && laptop.data.hosts[0].bid == DESK);
@@ -1033,6 +1243,7 @@ mod tests {
         };
         kept(&mut laptop, &a, pid, 2000);
         assert!(laptop.holds.is_empty() && laptop.data.hosts.len() == 1);
+        in_doubt(&mut laptop);
     }
 
     // ---- a Mote that lies ----
@@ -1053,6 +1264,7 @@ mod tests {
                 pair: None,
                 sync: true,
                 own: None,
+                look: false,
             })
         };
         let (mut desk, _) = linked();
@@ -1266,7 +1478,16 @@ mod tests {
         assert_eq!(ok(r#"{"pid":"p0000abc","yes":true}"#), Some(yes(false)));
         let no = ok(r#"{"pid":"p0000abc","yes":false}"#).unwrap();
         assert!(!no.yes && !no.stream);
+        let other = ok(r#"{"remote":"0000000a","yes":true}"#).unwrap();
+        assert!(other.who == "0000000a" && other.yes && !other.stream);
         for bad in [
+            r#"{"remote":"0000000a","yes":true,"stream":true}"#,
+            r#"{"remote":"0000000a","yes":true,"stream":false}"#,
+            r#"{"remote":"0000000a","pid":"p0000abc","yes":true}"#,
+            r#"{"remote":"p0000abc","yes":true}"#,
+            r#"{"remote":1,"yes":true}"#,
+            r#"{"remote":1,"pid":"p0000abc","yes":true}"#,
+            r#"{"pid":"0000000a","yes":true}"#,
             r#"{"pid":"p0000abc"}"#,
             r#"{"yes":true}"#,
             r#"{"pid":"p0000abc","yes":1}"#,

@@ -3528,11 +3528,11 @@ async fn lend(
     crate::relay_host::answer(app.lender.clone(), cell, holder, open, at, asked).await
 }
 
-/// What waits for the owner: requests, and pairs held until the press (`bothways.rs`). `None` without a data directory.
+/// What waits for the owner: requests, and the questions about another screen (`bothways.rs`). `None` without a data directory.
 pub fn asking(app: &App) -> Option<usize> {
     let mut n = app.nearby.as_ref()?.lock().unwrap();
     n.settle(play_now(app));
-    Some(n.asking(mono(app)) + n.held_pairs(mono(app)))
+    Some(n.asking(mono(app)) + n.questions())
 }
 
 fn nearby(app: &App) -> Result<&std::sync::Mutex<crate::nearby::Nearby>, Response> {
@@ -4113,6 +4113,7 @@ async fn keep_host(
         pair: None,
         sync: false,
         own: None,
+        look: true,
     };
     let _g = app.remote_op.lock().await;
     let links = links_kept(app);
@@ -4127,10 +4128,10 @@ async fn keep_host(
     n.keep(id, h, links, |d| save_nearby(app, d));
     let kept = n.out.iter().find(|o| o.id == id);
     let kept = kept.and_then(|o| o.remote.clone());
-    // stopped meanwhile: nothing that would wait for sharing to start again
-    if let (Some(b), Some((host, code)), Some(_)) = (back, kept.clone().zip(code), share_port(app))
-    {
-        n.hold(b, (&host, &code), play_now(app));
+    // stopped meanwhile: no pair that would wait for sharing to start again
+    let back = back.filter(|_| share_port(app).is_some());
+    if let Some((host, code)) = kept.clone().zip(code) {
+        n.ask_look((&host, &code), back, play_now(app));
     }
     drop(n);
     if let Some(host) = kept {
@@ -4289,7 +4290,7 @@ async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
     let Some(c) = crate::bothways::parse_confirm(&body) else {
         return jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"pid": "<p and 7 hex>", "yes": bool}, with a yes optionally "stream": bool"#,
+            r#"body must be {"pid": "<p and 7 hex>", "yes": bool}, with a yes optionally "stream": bool, or {"remote": "<8 hex>", "yes": bool}"#,
         );
     };
     crate::nudge::remember(&app);
@@ -4297,7 +4298,7 @@ async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
     let save = |d: &crate::nearby::Data| save_nearby(&app, d);
     const OVER: &str = "that is over; ask again";
     if !c.yes {
-        let gone = cell.lock().unwrap().refuse(at, &c.pid, save);
+        let gone = cell.lock().unwrap().refuse(at, &c.who, save);
         return match gone {
             Ok(Some(id)) => {
                 crate::want_host::pairs_changed(&app);
@@ -4313,12 +4314,12 @@ async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
     let (done, ip) = {
         let mut n = cell.lock().unwrap();
         let done = n.confirm(at, &c, save);
-        let pair = n.data.pairs.iter().find(|p| p.pid == c.pid);
+        let pair = n.data.pairs.iter().find(|p| p.pid == c.who);
         let ip = pair.map(|p| p.ip).filter(|_| matches!(done, Ok(true)));
         (done, ip)
     };
     // noted with the bridge itself already, unless the network's router was not known then
-    linked_at(&app, &c.pid, ip.and_then(home_of));
+    linked_at(&app, &c.who, ip.and_then(home_of));
     // the same bridge linked anew may have taken a pair away
     let live = cell.lock().unwrap().streaming();
     app.lender.only(&live);
@@ -4465,6 +4466,7 @@ async fn nearby_pair_put(
     }
 }
 
+const LOOK_FIRST: &str = "say first whether its screen says that you are linked";
 const NOT_THIS: &str = "not-this-computer";
 
 /// The owner says whose a linked device is (`Nearby::set_own`): from this computer only.
@@ -4503,10 +4505,7 @@ async fn nearby_own(
     match done {
         Ok(true) => nearby_json(&app, own),
         Ok(false) | Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, "no such device"),
-        Err(AnswerErr::Held) => jerr(
-            StatusCode::CONFLICT,
-            "say first whether its screen says that you are linked",
-        ),
+        Err(AnswerErr::Held) => jerr(StatusCode::CONFLICT, LOOK_FIRST),
         Err(AnswerErr::Full) => too_many_bridges(),
         Err(AnswerErr::Save(r)) => r,
     }
@@ -4533,7 +4532,7 @@ fn pair_fetch(
     match done {
         Ok(FetchSet::Done) => nearby_json(app, own),
         Ok(FetchSet::New) => jerr(StatusCode::CONFLICT, "say first that this device is yours"),
-        Ok(FetchSet::Missing | FetchSet::Other) => {
+        Ok(FetchSet::Missing | FetchSet::Held | FetchSet::Other) => {
             jerr(StatusCode::NOT_FOUND, "that bridge is not allowed")
         }
         Err(r) => r,
@@ -4582,6 +4581,7 @@ async fn sync_put(
     crate::nudge::changed(&app);
     match done {
         Ok(FetchSet::Done) => sync_json(&app),
+        Ok(FetchSet::Held) => jerr(StatusCode::CONFLICT, LOOK_FIRST),
         Ok(FetchSet::New) => jerr(StatusCode::CONFLICT, "say first that this device is yours"),
         Ok(_) => jerr(StatusCode::NOT_FOUND, "no such device"),
         Err(r) => r,
@@ -5627,7 +5627,9 @@ mod tests {
             "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(true)=>nearby_json(&app,own),",
             // a pair held until the owner's press is no wish that outlives sharing, and is made only while that is on
             "n.drop_requests();n.holds.clear();",
-            "iflet(Some(b),Some((host,code)),Some(_))=(back,kept.clone().zip(code),share_port(app)){n.hold(b,(&host,&code),play_now(app));}",
+            "letback=back.filter(|_|share_port(app).is_some());ifletSome((host,code))=kept.clone().zip(code){n.ask_look((&host,&code),back,play_now(app));}",
+            // whoever says yes to four digits is in doubt from the first write on
+            "sync:false,own:None,look:true,};let_g=app.remote_op.lock().await;",
             // the other direction is looked for the usual way only, at the address that is not stored yet
             "letOk((list,at))=fetch_usual(Scope::Lan,&h,RETURN_WITHIN).awaitelse{continue;};",
             "drop((s,pairs));crate::want_host::pairs_changed(app);",
@@ -7192,7 +7194,7 @@ mod tests {
             "ifletSome((pid,ip))=made{linked_at(&app,&pid,home_of(ip));}",
             "ifletSome(pid)=made{linked_at(app,&pid,home_of(src));}",
             "ifletSome(host)=kept{linked_at(app,&host,home_of(ip));}",
-            "linked_at(&app,&c.pid,ip.and_then(home_of));",
+            "linked_at(&app,&c.who,ip.and_then(home_of));",
             "insert(h.id.clone(),at);linked_at(&app,&h.id,home_of(at));",
             "linked_at(&app,pid,home_of(at));",
         ] {
@@ -7645,6 +7647,7 @@ mod tests {
             pair: None,
             sync: false,
             own: None,
+            look: true,
         };
         let back = |pid: &str| crate::playlink::Back {
             pid: pid.into(),
@@ -7657,7 +7660,7 @@ mod tests {
                 ("0000000b", [8; 32], "p0000abd"),
             ] {
                 n.data.hosts.push(host(id, secret));
-                n.hold(back(pid), (id, "4827"), play_now(&app));
+                n.ask_look((id, "4827"), Some(back(pid)), play_now(&app));
             }
         }
         let post = |own, body: &'static str| {
@@ -7706,6 +7709,28 @@ mod tests {
         assert_eq!(pids(), now);
         assert_eq!(post(true, yes).await.status(), StatusCode::NOT_FOUND);
         assert_eq!(asking(&app), Some(0));
+        // one that offered nothing back: no step and no word about whose it is before the press either
+        {
+            let mut n = app.nearby.as_ref().unwrap().lock().unwrap();
+            let other = crate::nearby::Host {
+                bid: "3333333333333333".into(),
+                ..host("0000000c", [9; 32])
+            };
+            n.data.hosts.push(other);
+            n.ask_look(("0000000c", "0815"), None, play_now(&app));
+        }
+        let say = || {
+            let at = Path((String::new(), "0000000c".to_string()));
+            let other = Bytes::from_static(br#"{"own":"other"}"#);
+            nearby_own(State(app.clone()), Own(true), at, other)
+        };
+        assert_eq!(asking(&app), Some(1));
+        assert_eq!(say().await.status(), StatusCode::CONFLICT);
+        let press = r#"{"remote":"0000000c","yes":true}"#;
+        assert_eq!(post(false, press).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(post(true, press).await.status(), StatusCode::OK);
+        assert_eq!((asking(&app), pids()), (Some(0), (now.0, 2)));
+        assert_eq!(say().await.status(), StatusCode::OK);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -7744,6 +7769,7 @@ mod tests {
                 pair: None,
                 sync: true,
                 own: None,
+                look: false,
             };
             n.data.hosts = vec![old.clone()];
             old

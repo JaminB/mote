@@ -1711,6 +1711,7 @@ mod tests {
             pair: None,
             sync: false,
             own: None,
+            look: false,
         };
         let t = std::time::Instant::now();
         let got = fetch_sealed(Scope::TestLoopback, &h, None, None, ms(300)).await;
