@@ -13310,6 +13310,7 @@ function showAnswer (a) {
   }
   const tick = () => {
     if (!box.isConnected) { clearInterval(t); CN.shown = null; drawAsk(); return }
+    if (a.otherwise === 'confirm' && !R.list.some(e => e.id === a.rid)) return close() // its owner said that the other screen does not say so
     const m = draw(); const now = Date.now()
     if (document.hidden || now - read < (m.state === 'asking' ? 2000 : 4000)) return
     read = now
