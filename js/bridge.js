@@ -717,7 +717,8 @@ export const nearby = {
   search: () => pcall('/nearby/search', { method: 'POST' }),
   // both: one round for both directions, only where GET /nearby said `bothWays`
   ask: (bid, both = false) => pcall('/nearby/ask', jbody('POST', { bid, ...(both && { both: true }) })),
-  confirm: (pid, yes, stream) => pcall('/nearby/confirm', jbody('POST', { pid, yes, ...(yes && stream && { stream: true }) })),
+  // body: confirmBody in js/nearby.js
+  confirm: body => pcall('/nearby/confirm', jbody('POST', body)),
   // 0.12: whose a linked device is. Sent only for a press on this page.
   own: (id, whose) => pcall('/nearby/own/' + encodeURIComponent(id), jbody('PUT', { own: whose })),
   // does this bridge know that question? A body that answers nothing: 400 or 403 where it does, 404 before

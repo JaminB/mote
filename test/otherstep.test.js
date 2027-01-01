@@ -42,7 +42,6 @@ describe('what is asked for on another device', () => {
     ['the other computer, same Wi-Fi', CONNECT.checkOpen],
     ['this very link', CONNECT.selfStep],
     ['the digits', CONNECT.typeThis('study')],
-    ['the digits, an old bridge', CONNECT.typeOldStep('study')],
     ['a play code on screen', PLAY.qrStep],
     ...['used', 'expired', 'void', 'full', 'no', 'refused', 'unreachable', 'bad', 'lost'].map(why => [why, ...codeSteps(409, why, '', study)]),
     ['allow playing, paired', ...howSteps('study', { paired: true, mine: 'desk' })],

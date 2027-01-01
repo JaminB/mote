@@ -83,7 +83,7 @@ export function openPlan ({ motes, share, nearby, info, remote }) {
 export function undo ({ turned, copied, over = false, nearby, was = [], mine = [] }) {
   if (copied && !over) return { code: false, share: false, later: false }
   const came = !!nearby && nearby.pairs.some(p => !was.includes(p.pid))
-  const waits = !nearby || nearby.asking.length > 0 || nearby.out.some(o => mine.includes(o.id) && ['wait', 'yes'].includes(o.state))
+  const waits = !nearby || nearby.asking.length > 0 || nearby.confirm?.length > 0 || nearby.out.some(o => mine.includes(o.id) && ['wait', 'yes'].includes(o.state))
   return { code: true, share: turned && !came && !waits, later: turned && !came && waits }
 }
 
@@ -112,8 +112,9 @@ export const TEXT = {
   computerDot: 'Link another computer of mine',
   otherDot: 'Link with someone else’s Mote',
   // what each answer turns on, in one short line
-  mineLine: 'Mine: both play from each other, keep in sync, download on each other and show plugin names.',
-  otherLine: 'Someone else’s: both see and play each other’s library. Nothing is mixed, removed or downloaded.',
+  // the word in bold, then what it turns on
+  mineLine: ['Mine', 'play both ways, keep in sync, download on each other, show plugins.'],
+  otherLine: ['Someone else’s', 'see and play only. Nothing is mixed or downloaded.'],
   mine: 'It is mine',
   other: 'Someone else’s',
   mineSub: 'share everything',
@@ -133,7 +134,8 @@ export const TEXT = {
   putOff: 'Somebody is asking right now. Sharing goes off once that is over, while this page stays open.',
   notEnded: 'The code before could not be ended. It works until its 10 minutes are over.',
   opens: name => `A link asks to link ${name || 'another Mote'}.`,
-  once: 'The code works once, for 10 minutes.',
+  once: 'The code works once.',
+  noApp: ['No app yet? ', 'Get Mote for Android', ' first.'],
   copy: 'copy a link',
   noCamera: 'no camera: copy a link',
   copied: 'Link copied. Keep this open until the other device is linked. Sharing stays on until you turn it off.',
@@ -158,7 +160,7 @@ export const TEXT = {
   box: 'Play from each other',
   boxOn: 'It can play what this computer has downloaded, and this one can play from it. Never private torrents.',
   boxOff: 'Both see each other’s library, but it cannot play from this computer.',
-  askTurnsOn: 'Linking also turns on “play from your other Motes” here. Those Motes can then see what this one fetches from them.',
+  askTurnsOn: 'Linking turns on “play from your other Motes”: they see what this one fetches.',
   found: 'Motes on your home network:',
   link: 'link',
   linked: 'linked already',
@@ -192,11 +194,15 @@ export const TEXT = {
   whose: name => `${name} is linked. Whose is it?`,
   used: name => `${name} used your code`,
   at: ip => `A device at ${ip}.`,
-  whoseLead: 'It can see this Mote’s library. Whose is it?',
+  whoseLead: 'It can see this Mote’s library.',
   itIsMine: 'it is mine',
   updateForMore: 'To keep in sync with your own devices, update this Mote’s bridge.',
   connecting: 'linking…',
   half: 'This can take up to half a minute.',
+  bothPlay: name => `${name} and this Mote see and play each other’s library.`,
+  linkedWith: name => `linked with ${name}`,
+  onePress: name => `One press is left, on ${name}. Then this Mote plays from it too.`,
+  noPress: name => `${name} can play from this Mote. The press on ${name} did not come, so this Mote cannot play from it.`,
   linkedTitle: (mine, name) => `${mine || 'This Mote'} and ${name} are linked`,
   remoteDone: (phone, mine) => `${phone} is a remote for ${mine || 'this Mote'}`,
   remoteTry: 'Try it: press play on the phone.',
@@ -220,7 +226,6 @@ export const TEXT = {
     other: ['See and play each other’s library', '- Libraries stay apart: nothing is mixed or removed', '- Neither downloads on the other']
   },
   // the answer's lines
-  typeOldStep: name => onStep(name, '', 'check that the codes match and press “allow”'),
   unasked: name => `${name} can play from this Mote. This Mote could not ask ${name} for the same.`,
   oneDone: name => `${name} can play from this Mote.`,
   notFound: name => `${name} can play from this Mote. This Mote does not find ${name}, so it cannot play from it yet.`,
@@ -244,7 +249,7 @@ const sentence = path => DOT[path][0].toLowerCase() + DOT[path].slice(1)
 
 /** The four sentences. knows: this bridge keeps whose a device is, so "mine" turns on more (0.12). */
 export function chooseScreen (knows) {
-  const row = (k, title, sub) => ({ k, title, sub })
+  const row = (k, title, sub) => ({ k, title, sub, icon: { remote: 'remote', phone: 'phone', computer: 'device', other: 'person' }[k] })
   return screen('choose', TEXT.title, [['p', TEXT.lead, 'lead'], ['choices', [
     row('remote', TEXT.remoteDot, 'Play, pause and search from the sofa. No app.'),
     row('phone', TEXT.phoneDot, knows ? 'Android, with the Mote app. One library on both, and everything shared.' : 'Android, with the Mote app. Your library on the phone too.'),
@@ -267,7 +272,7 @@ function codeScreen (s) {
   const path = s.path; const of = { remote: 2, phone: 3, computer: 2, other: 2 }[path]
   const beside = {
     remote: [['p', 'Open the phone’s camera and point it here.'], ['p', 'On the phone, press “use as a remote”.']],
-    phone: [['step', onStep('', 'camera', 'scan this, then open it in the Mote app', 'your phone')]],
+    phone: [['step', { ...onStep('', 'camera', 'scan this, then open it in the Mote app', 'your phone'), icon: 'phone' }]],
     computer: [['step', onStep('', '', 'copy this link to it, then paste it into Mote’s search', 'the other computer')]],
     other: [['step', onStep('', '', 'paste this link into Mote’s search', 'their computer')]]
   }[path]
@@ -275,8 +280,7 @@ function codeScreen (s) {
   const copy = link('copy', path === 'remote' ? TEXT.noCamera : TEXT.copy)
   if (!s.url) return screen('nocode', sentence(path), [['p', TEXT.none], s.trouble && ['p', s.trouble.text, 'warn']], [BACK, troubleButton(s.trouble)])
   return screen('code', title, [
-    ['qr', [...beside, ['p', TEXT.once, 'small']]],
-    path === 'phone' && ['p', 'No app yet? Get Mote for Android first: the link is below.', 'small'],
+    ['qr', [...beside, ['left']]],
     path === 'phone' && ['app'],
     s.remoteNote && ['status', TEXT.remoteAlso],
     // a phone can still be the remote while the other half has trouble
@@ -285,8 +289,6 @@ function codeScreen (s) {
     !s.pad && (path === 'remote' || path === 'phone') && ['p', TEXT.remoteNo, 'small'],
     s.plays && path === 'other' && ['box', { k: 'tick', label: TEXT.box, on: s.tick, note: s.tick ? TEXT.boxOn : TEXT.boxOff }],
     s.note && ['status', s.note],
-    s.plays && s.turnsOn && ['p', TEXT.askTurnsOn, 'small'],
-    ['left'],
     ['help']
   ], [copy, troubleButton(s.trouble), BACK], kicker(path, 1, of))
 }
@@ -327,8 +329,6 @@ function typingScreen (o, { step = '', two = false, buttons }) {
       ? ['code', [...o.code].join(' '), TEXT.typeThis(o.name)]
       : ['status', `Asking ${o.name}…`],
     ['p', TEXT.noCard(o.name), 'small'],
-    // a bridge before 0.11 shows a code and "allow" instead of asking for it
-    !two && ['step', TEXT.typeOldStep(o.name)]
   ], buttons, step)
 }
 
@@ -357,7 +357,7 @@ export function pathScreen (s) {
 
 /* ---- "whose is it?" and how the link stands ---- */
 
-const whoseBlocks = () => [['two', [{ k: 'mine', label: TEXT.mine, sub: TEXT.mineSub }, { k: 'other', label: TEXT.other, sub: TEXT.otherSub, sec: true }]], ['p', TEXT.mineLine, 'small'], ['p', TEXT.otherLine, 'small']]
+const whoseBlocks = () => [['two', [{ k: 'mine', label: TEXT.mine, sub: TEXT.mineSub }, { k: 'other', label: TEXT.other, sub: TEXT.otherSub, sec: true }]], ['says', TEXT.mineLine], ['says', TEXT.otherLine]]
 
 /**
  * The dialog once there is a link. a: { name, mine, path, knows, whose: null (not asked) | 'ask' | 'mine' | 'other', byCode, ip,
@@ -370,10 +370,12 @@ export function afterScreen (a) {
   const unknown = a.byCode && link('unlink', TEXT.unknown)
   // the other computer's card first: it is what runs out
   if (a.typing) return typingScreen(a.typing, { two: true, buttons: [link('stop', TEXT.leave)] })
-  if (a.returning) return screen('returning', TEXT.pressThere(a.name), [['step', TEXT.pressThereStep(a.name)], ['status', TEXT.half]], [sec('close', TEXT.close)])
+  // these words are what the other one's owner is asked to look for
+  if (a.returning) return screen('returning', TEXT.linkedWith(a.name), [['p', TEXT.onePress(a.name), 'lead'], ['step', TEXT.pressThereStep(a.name)]], [sec('close', TEXT.close)])
   if (a.whose === 'ask') {
+    // the question stands once: in the title, or after the sentence under it
     return screen('whose', a.byCode ? TEXT.used(a.name) : TEXT.whose(a.name), [
-      ['p', [a.ip && TEXT.at(a.ip), TEXT.whoseLead].filter(Boolean).join(' '), 'lead'],
+      ['p', [a.ip && TEXT.at(a.ip), TEXT.whoseLead, a.byCode && 'Whose is it?'].filter(Boolean).join(' '), 'lead'],
       ...whoseBlocks(), a.trouble && ['p', a.trouble, 'warn']
     ], [unknown || link('close', TEXT.later)], a.path === 'phone' ? kicker('phone', 3, 3) : '')
   }
@@ -387,7 +389,8 @@ export function afterScreen (a) {
     return screen('half', TEXT.oneWay, [['p', a.missed.text, 'lead'], ...(a.missed.steps || []).map(t => ['step', t])], [sec('close', TEXT.leave), btn('again', TEXT.finish)])
   }
   if (m.state === 'asking') return screen('connecting', TEXT.connecting, [['status', TEXT.half]], [sec('close', TEXT.close)])
-  const lines = m.lines.map(t => typeof t === 'string' ? ['p', t] : ['step', t])
+  // the ticks under "linked" say it already
+  const lines = m.lines.filter(t => !(a.whose && t === TEXT.bothPlay(a.name))).map(t => typeof t === 'string' ? ['p', t] : ['step', t])
   const old = a.old?.length && ['old', a.old]
   if (m.state === 'works') {
     const gets = a.whose === 'mine' ? [...TEXT.gets.mine, ...(a.path === 'phone' ? [TEXT.gets.phone] : [])] : a.whose === 'other' ? TEXT.gets.other : null
@@ -465,9 +468,10 @@ export function moteAsk ({ name, at = '', both, tick, plays, sharing, back = '',
     boxNote: tick ? 'Both ways. Never private torrents.' : `${name || 'That Mote'} gets nothing from this device.`,
     small: [
       unread ? 'The bridge did not say who else can read the library, so this goes only this way round. For both, open the link again.' : !both && 'Only this way round: for both, each side needs bridge 0.11.',
-      two && !sharing && (back || 'This also turns on sharing on this device, for the Motes you link only.'),
       // the tick is about what is given; to play from that one is what opening its code is for
-      turnsOn({ tick: true, plays }) && TEXT.turnsOn,
+      ...(two && !sharing && !back && turnsOn({ tick: true, plays })
+        ? ['This also turns on sharing, for linked Motes only, and “play from your other Motes”.']
+        : [two && !sharing && (back || 'This also turns on sharing on this device, for the Motes you link only.'), turnsOn({ tick: true, plays }) && TEXT.turnsOn]),
       plays?.available === false && 'This device can see the library, but cannot play from other Motes yet.'
     ].filter(Boolean)
   }
@@ -546,7 +550,7 @@ export function answer ({ name, takes, gives, reached = '', mine = '', vpn = fal
   const lines = []; let state = 'works'; let oneWay = false
   const worse = s => { const order = ['works', 'waits', 'missing']; if (order.indexOf(s) > order.indexOf(state)) state = s }
   if (takes === 'asking') return { state: 'asking', lines: [], away: '', isAway: false, oneWay }
-  if (takes === 'plays' && gives === 'plays') lines.push(`${name} and this Mote see and play each other’s library.`)
+  if (takes === 'plays' && gives === 'plays') lines.push(TEXT.bothPlay(name))
   else {
     if (takes === 'plays') lines.push(`This Mote plays from ${name}.`)
     if (takes === 'list') {

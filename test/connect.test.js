@@ -147,8 +147,8 @@ describe('the device that opens it', () => {
     expect(w.lines[0]).toBe('Desk at 192.168.1.20 can then see this Mote’s whole library and play what is downloaded here, and this one can do the same there.')
     expect(w.lines[1]).toBe('Only for a device of your own: a code from somebody else gives them the same.')
     expect(w.box).toBe(TEXT.box)
-    expect(w.small.join(' ')).toContain('turns on sharing on this device')
-    expect(w.small).toContain(TEXT.turnsOn)
+    expect(w.small.join(' ')).toContain('turns on sharing, for linked Motes only')
+    expect(w.small).toEqual(['This also turns on sharing, for linked Motes only, and “play from your other Motes”.'])
   })
   it('without the tick, or with an older bridge, it says that nothing is given', () => {
     const off = moteAsk({ name: 'Desk', both: true, tick: false, plays, sharing: false })
@@ -173,7 +173,7 @@ describe('the device that opens it', () => {
     expect(w.small).toEqual(['The bridge did not say who else can read the library, so this goes only this way round. For both, open the link again.'])
   })
   it('names what playing from others tells them', () => {
-    expect(TEXT.askTurnsOn).toContain('Those Motes can then see what this one fetches from them.')
+    expect(TEXT.askTurnsOn).toContain('they see what this one fetches')
   })
   it('turns playing from others on only with the tick, where it can', () => {
     expect(turnsOn({ tick: true, plays })).toBe(true)
@@ -320,7 +320,10 @@ describe('the dialog before a link exists', () => {
     expect(textOf(at({ path: 'remote', plays: false }))).toContain(TEXT.onlyRemote)
     expect(textOf(at({ path: 'phone', pad: false }))).toContain(TEXT.remoteNo)
     expect(textOf(at({ path: 'phone', remoteNote: true }))).toContain(TEXT.remoteAlso)
-    expect(textOf(at({ path: 'computer', useCode: true, note: 'x-note', turnsOn: true }))).toContain(TEXT.askTurnsOn)
+    // what linking turns on is said at the answer, not under the code
+    const code = textOf(at({ path: 'computer', useCode: true, note: 'x-note', turnsOn: true }))
+    expect(code).toContain('x-note')
+    expect(code).not.toContain(TEXT.askTurnsOn)
   })
   it('lists the Motes found, each by its address, and offers the ways on', () => {
     const rows = [{ bid: 'a', name: 'Attic', addr: '192.168.1.5', act: 'ask', state: 'found', text: '' }, { bid: 'b', name: 'Den', addr: '192.168.1.6', act: null, state: 'known', text: 'x' }]
@@ -377,14 +380,14 @@ describe('the dialog once there is a link', () => {
   it('asks whose it is, on both sides, before it says done', () => {
     const s = at({ whose: 'ask', byCode: true, ip: '192.168.1.5', path: 'phone' })
     expect(ways(s)).toEqual(['unlink', 'mine', 'other'])
-    expect(textOf(s)).toContain(TEXT.mineLine)
-    expect(textOf(s)).toContain(TEXT.otherLine)
+    expect(textOf(s)).toContain(TEXT.mineLine[1])
+    expect(textOf(s)).toContain(TEXT.otherLine[1])
     expect(ways(at({ whose: 'ask', trouble: 'no' }))).toEqual(['close', 'mine', 'other'])
     expect(ways(at({ whose: null, newCode: true, byCode: true }))).toEqual(['unlink', 'ismine'])
   })
   it('leads to the other computer first, whose card runs out', () => {
     expect(at({ typing: { name: 'Attic', code: '1234' }, whose: 'ask' })).toMatchObject({ id: 'typing' })
-    expect(at({ returning: true })).toMatchObject({ id: 'returning', title: 'one press is left on Attic' })
+    expect(at({ returning: true })).toMatchObject({ id: 'returning', title: 'linked with Attic' })
   })
   it('never says done while only one direction works', () => {
     const not = s => expect([s.id, ways(s).includes('more'), s.buttons.some(b => b.label === 'done')]).toEqual([s.id, false, false])

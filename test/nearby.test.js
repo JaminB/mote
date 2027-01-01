@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
-  seenLine, pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, typeDigits, mergeFound, mergeHeard
+  seenLine, pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, confirmBody, typeDigits, mergeFound, mergeHeard
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -93,8 +93,18 @@ describe('whose a device is, and one round for both directions (0.12)', () => {
   })
   it('reads the pair that waits for a press here, and the one tried there', () => {
     const held = { pid: p.pid, remote: 'a1b2c3d4', name: 'Den', ip: '192.168.1.33' }
-    expect(model({ bothWays: true, confirm: [held, { ...held, remote: 'x' }, { ...held, ip: '203.0.113.7' }], returning: [{ pid: p.pid }, { pid: 'x' }] })).toMatchObject({ bothWays: true, confirm: [held], returning: [p.pid] })
+    expect(model({ bothWays: true, confirm: [held, { ...held, remote: 'x' }, { ...held, ip: '203.0.113.7' }], returning: [{ pid: p.pid }, { pid: 'x' }] })).toMatchObject({ bothWays: true, confirm: [held], returning: [{ pid: p.pid }] })
     expect(model({ bothWays: 1 }).bothWays).toBe(false)
+  })
+})
+
+describe('the press that confirms', () => {
+  it('says yes or no, and lets play only with a yes', () => {
+    expect(confirmBody('p0000001', true, true)).toEqual({ pid: 'p0000001', yes: true, stream: true })
+    expect(confirmBody('p0000001', true, false)).toEqual({ pid: 'p0000001', yes: true })
+    expect(confirmBody('p0000001', false, true)).toEqual({ pid: 'p0000001', yes: false })
+    expect(answerBody('a1b2c3d4', true, false, true, true, true)).toEqual({ rid: 'a1b2c3d4', allow: true, block: false, stream: true, both: true })
+    for (const [allow, stream] of [[false, true], [true, false]]) expect(answerBody('a1b2c3d4', allow, false, stream, true, true)).not.toHaveProperty('both')
   })
 })
 
@@ -343,7 +353,7 @@ describe('the owner’s side', () => {
 describe('promptOf', () => {
   it('asks about one request, with its address and code', () => {
     expect(promptOf(model({ left: null }))).toEqual({
-      rid: 'a1b2c3d4', typed: true, name: 'anna-laptop', title: 'anna-laptop wants to link', ip: '192.168.1.33', code: '4827', check: 'Type the code anna-laptop shows. Both then see and play each other’s library. If anna-laptop shows no code, press deny.', clash: '', count: '', held: false, stream: false, both: false
+      rid: 'a1b2c3d4', typed: true, name: 'anna-laptop', title: 'anna-laptop wants to link', ip: '192.168.1.33', code: '4827', check: 'Type the code anna-laptop shows. No code there? Press deny.', clash: '', count: '', held: false, stream: false, both: false
     })
   })
   it('beside a bridge before 0.11 it is the card as it was: compare, allow, and a box nobody ticked', () => {
@@ -459,5 +469,13 @@ describe('answers as they come (0.11.2)', () => {
     expect(mergeHeard(shown, search, { asked: 1, now: 2, busy: true })).toBe(shown)
     expect(mergeHeard(shown, search, { asked: 2, now: 2, busy: false })).toBe(shown)
     expect(mergeHeard(shown, null, { asked: 2, now: 2, busy: true })).toBe(shown)
+  })
+})
+
+describe('when it last asked', () => {
+  const p = { pid: 'p0000001', name: 'Attic', ip: '192.168.1.33', made: 1800000000, from: null }
+  it('says nothing of a zero time', () => {
+    for (const used of [null, 0, 9]) expect(pairLine({ ...p, used }, 1800000100)).not.toContain('last asked')
+    expect(pairLine({ ...p, used: 1800000000 }, 1800000100)).toContain('last asked')
   })
 })

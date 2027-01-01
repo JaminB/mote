@@ -54,6 +54,14 @@ export function checkNearby (json) {
     timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
     left: Number.isSafeInteger(own(json, 'left')) && own(json, 'left') > 0 ? own(json, 'left') : null, // seconds of that time
     search: readSearch(own(json, 'search')),
+    // one typing for both directions: this bridge can offer that; pairs held until the owner's press here; and those whose
+    // other owner has that press still to make
+    bothWays: own(json, 'bothWays') === true,
+    confirm: each(json, 'confirm', 8, get => {
+      const pid = PID(get('pid')); const at = ip(get('ip')); const remote = ID(get('remote'))
+      return pid && at && remote && { pid, name: named(get, at), ip: at, remote }
+    }),
+    returning: each(json, 'returning', 8, get => { const pid = PID(get('pid')); return pid && { pid } }),
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
       return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...owned(get), ...asks(get) }
@@ -66,14 +74,7 @@ export function checkNearby (json) {
       const rid = ID(get('rid')); const at = ip(get('ip')); const code = CODE(get('code'))
       return rid && at && code && { rid, name: named(get, at), ip: at, code, clash: get('clash') === true, both: get('both') === true }
     }),
-    out: each(json, 'out', 8, readOut),
-    // one round for both directions: a bridge that says so (`bothWays`), what waits for the press here, what is tried there
-    bothWays: own(json, 'bothWays') === true,
-    confirm: each(json, 'confirm', 8, get => {
-      const pid = PID(get('pid')); const at = ip(get('ip')); const remote = ID(get('remote'))
-      return pid && at && remote && { pid, remote, name: named(get, at), ip: at }
-    }),
-    returning: each(json, 'returning', 8, get => PID(get('pid')))
+    out: each(json, 'out', 8, readOut)
   }
 }
 
@@ -147,6 +148,7 @@ export const TEXT = {
   streamNote: 'It can play what this computer has downloaded, and so learns what that is. Never private torrents.',
   streamMore: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
   streamBack: 'If it shares too, this Mote then asks it for the same.',
+  cardNote: 'Each plays what the other has. Never private ones.',
   streamRow: 'can play from here',
   streamOn: name => `${name} can play what this computer has downloaded`,
   streamOff: name => `${name} no longer plays from here`,
@@ -194,9 +196,12 @@ export function seenLine (n, { share, back = '', lan = false } = {}) {
   return line('Others cannot find this computer.', [show])
 }
 
+/** Has it asked at a time worth saying? A count near zero is no time (it read "20819 days ago"). */
+export const wasAsked = p => p.used > 1e9
+
 /** An allowed bridge's line. now: Unix seconds. */
 export function pairLine (p, now) {
-  const used = p.used ? `last asked ${ago(Math.max(0, now - p.used))}${p.from && p.from !== p.ip ? ' from ' + p.from : ''}` : ''
+  const used = wasAsked(p) ? `last asked ${ago(Math.max(0, now - p.used))}${p.from && p.from !== p.ip ? ' from ' + p.from : ''}` : ''
   return [p.ip, `${p.via ? 'came with a code' : 'allowed'} ${day(p.made)}`, used].filter(Boolean).join(' · ')
 }
 export const blockedLine = b => `blocked ${day(b.at)}`
@@ -215,7 +220,7 @@ export function promptOf (n, { fullscreen = false } = {}) {
     title: `${a.name} wants to link`,
     ip: a.ip,
     code: a.code, // never on the screen: whoever sees it here could type it without looking at the other device
-    check: `Type the code ${a.name} shows. Both then see and play each other’s library. If ${a.name} shows no code, press deny.`,
+    check: `Type the code ${a.name} shows. No code there? Press deny.`,
     both: a.both,
     clash: a.clash ? TEXT.clash : '',
     count: n.asking.length > 1 ? `1 of ${n.asking.length}` : '',
@@ -246,8 +251,10 @@ const comparing = (p, name) => ({ ...p, typed: false, both: false, title: `${nam
 
 /** The POST /nearby/answer body. `stream` only with an allow, and only to a bridge that knows it (older ones refuse the key). */
 export function answerBody (rid, allow, block, stream, lends, both = false) {
-  return { rid, allow: !!allow, block: !!block, ...(allow && stream && lends && { stream: true }), ...(allow && both && { both: true }) }
+  return allow && stream && lends ? { rid, allow: true, block: false, stream: true, ...(both && { both: true }) } : { rid, allow: !!allow, block: !!block }
 }
+/** The POST /nearby/confirm body. */
+export const confirmBody = (pid, yes, stream) => ({ pid, yes: !!yes, ...(yes && stream && { stream: true }) })
 
 /** A request that has just taken another's place must not be answered by a press meant for that one. */
 export const PRESS_AFTER = 600

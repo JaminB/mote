@@ -723,7 +723,7 @@ function moteRow (f, p, r) {
   const words = gives && takes ? ['shares both ways'] : [out, r && (takes ? 'this one plays from it' : 'this one sees its list')]
   if (p?.isNew) words.push('new')
   if (r && !online) words.push({ asking: 'looking for it', offline: 'not reached now', revoked: 'lets this one in no more', gone: 'lets this one in no more' }[state] ?? 'no list from it now')
-  else if (!r && p.used > 0) words.push(`last asked ${since(f, p.used)}`)
+  else if (!r && p.used > 1e9) words.push(`last asked ${since(f, p.used)}`)
   return { k: 'mote:' + (p?.pid ?? r.id), name: nameOf(p ?? r), kind: 'Mote', dot: online || (!r && gives && p.used > 0) ? 'live' : state === 'asking' ? 'wait' : '', text: ['Mote', ...words].filter(Boolean).join(' · '), pid: p?.pid ?? null, rid: r?.id ?? null, pad: null }
 }
 
