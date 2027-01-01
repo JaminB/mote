@@ -47,11 +47,11 @@ Both sides are asked: **It is mine** or **Someone else’s**. The answer is sent
 
 If a device used your code and you do not know it, press **I do not know it: unlink**.
 
-A bridge before 0.12 does not keep this answer. There the side that showed the code is asked **it is mine** or **I do not know it: unlink**, and nothing is kept in sync.
+A bridge before 0.11.4 does not keep this answer. There the side that showed the code is asked **it is mine** or **I do not know it: unlink**, and nothing is kept in sync.
 
 The dialog says **are linked** only when both directions work. Until then it says what is left, on which device, and offers **try again**, **finish from here** or **leave it so**.
 
-With bridge 0.12 on two computers, the four digits typed on one link both directions. The other computer then asks whether that screen says **linked with**, its name and **those digits**; press **yes, it says** only when the digits are the same. If more than one connection waits, one question shows the digits of each.
+With bridge 0.11.4 on two computers, the four digits typed on one link both directions. The other computer then asks whether that screen says **linked with**, its name and **those digits**; press **yes, it says** only when the digits are the same. If more than one connection waits, one question shows the digits of each.
 
 The steps in detail are in [Link a device](devices.md#link-a-device).
 

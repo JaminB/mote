@@ -158,7 +158,7 @@ const ROW = {
   away: f => motesRow(f) && (has(f.share, 'tailscale') || f.share.unread === true),
   remote: f => knows(f, 'meet') && has(f.info.meet, 'on'),
   address: f => !!f.gate && !f.gate.brief && (f.gate.can.vpn || f.gate.can.proxy),
-  // where the bridge keeps whose a device is (0.12), one's own downloads by itself and the switch is in its row
+  // where the bridge keeps whose a device is (0.11.4), one's own downloads by itself and the switch is in its row
   fetch: f => !f.perDevice && motesRow(f) && f.info.wants?.can === true,
   tv: f => knows(f, 'lan') && knows(f, 'discover')
 }
@@ -701,7 +701,7 @@ export const FIRST = ['motes', 'remote'] // ticked when the first run opens; awa
  * What home shows about this -> 'screen' (the first run) | 'line' | 'wait' (still being read) | null.
  * f: the facts, null while they are read, or { unread: true }. paired: this page made this browser's first pairing just now.
  * empty: nothing in the library. kept: the bridge keeps library documents. The screen is for a Mote on which nothing was
- * ever set up; whatever could not be read counts as set up. `fromMotes` tells nothing: from 0.12 on a new Mote has it on.
+ * ever set up; whatever could not be read counts as set up. `fromMotes` tells nothing: from 0.11.4 on a new Mote has it on.
  */
 export function greet ({ bridge, asked, seen, lan, app, paired, empty, kept, facts: f }) {
   if (!bridge || asked || lan) return null

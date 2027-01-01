@@ -1352,7 +1352,7 @@ pub struct Host {
     pub sync: bool,
     /// As `Pair::own`, and the same as that of `pair`.
     pub own: Option<Whose>,
-    /// It said yes to four digits, and the owner has not said yet that its screen shows them (0.12): who it is, nobody knows
+    /// It said yes to four digits, and the owner has not said yet that its screen shows them (0.11.4): who it is, nobody knows
     /// (`bothways.rs`). It has no `pair`, no `own` and no `sync` until then.
     pub look: bool,
 }

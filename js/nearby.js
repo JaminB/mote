@@ -31,10 +31,10 @@ function each (json, key, max, read) {
 // a name that has nothing to show is replaced by the address
 const named = (get, at) => cleanName(typeof get('name') === 'string' ? get('name').slice(0, 256) : '') || at
 
-// 0.12: whose the owner said a device is, and whether this bridge keeps that at all (`knows`)
+// 0.11.4: whose the owner said a device is, and whether this bridge keeps that at all (`knows`)
 const owned = get => ({ own: ['mine', 'other'].includes(get('own')) ? get('own') : null, knows: get('own') !== undefined })
 // what it may ask this Mote to download (0.11, wants.js): off, with no question and no limit where nothing is said
-// 0.12: whether the device is told the plugins here; left out by an older bridge, so no switch
+// 0.11.4: whether the device is told the plugins here; left out by an older bridge, so no switch
 const since012 = get => ({
   ...(typeof get('plugins') === 'boolean' && { plugins: get('plugins') })
 })
@@ -51,7 +51,7 @@ export function checkNearby (json) {
     here: typeof own(net, 'here') === 'string',
     allowed: own(net, 'allowed') === true,
     elsewhere: own(net, 'elsewhere') === true, // 0.10.1: visible on another network this computer is on
-    // 0.12: found on this network without an end, and its router is known, so `here` keeps it; left out by an older bridge
+    // 0.11.4: found on this network without an end, and its router is known, so `here` keeps it; left out by an older bridge
     ...(typeof own(net, 'kept') === 'boolean' && { kept: own(net, 'kept') }),
     ...(typeof own(net, 'router') === 'boolean' && { router: own(net, 'router') }),
     port: own(json, 'port') === true,
@@ -61,7 +61,7 @@ export function checkNearby (json) {
     timed: Object.hasOwn(json, 'left'), // 0.11: it can be visible for a time, and share without making a link
     left: Number.isSafeInteger(own(json, 'left')) && own(json, 'left') > 0 ? own(json, 'left') : null, // seconds of that time
     search: readSearch(own(json, 'search')),
-    // 0.12: the networks it is found on without an end, each known by the owner's devices that were linked there; left out by an older bridge
+    // 0.11.4: the networks it is found on without an end, each known by the owner's devices that were linked there; left out by an older bridge
     ...(Array.isArray(own(json, 'homes')) && {
       homes: each(json, 'homes', 8, get => {
         const id = ID(get('id')); const who = get('with'); const net = get('net')

@@ -634,7 +634,7 @@ describe('uses: who is greeted how', () => {
     ['torrents', { info: { ...old.info, torrents: { known: 1 } } }], ['an older bridge', { info: { ...old.info, torrents: undefined } }],
     ...['meet', 'lan'].map(k => [k, { info: { ...old.info, settings: { ...old.info.settings, [k]: true } } }])
   ])('%s: only the line', (_, f) => expect(say({}, f)).toBe('line'))
-  it('shows it also where playing from other Motes is on from the start (0.12), and start then has nothing to send', () => {
+  it('shows it also where playing from other Motes is on from the start (0.11.4), and start then has nothing to send', () => {
     const info = { ...old.info, settings: { ...old.info.settings, fromMotes: true } }
     expect(say({}, { info })).toBe('screen')
     expect(startPlan(FIRST, settings(facts(), { fromMotes: true }))).toEqual({ requests: [], wishes: FIRST })

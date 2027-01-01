@@ -115,7 +115,7 @@ js/layers.js    what Back closes: a history entry for each sheet and for the pla
 js/rowmenu.js   the menu at the end of a song's row: which entries, and why one cannot be pressed (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
-js/handed.js    what another app handed to the Android app, read for the question before it is opened (tested)
+js/handed.js    what another app handed to the Android app, read for the question before it is opened; a `mote:` address's connect code (tested)
 js/host.js      the Android app around the page: its bridge's address, saving a copy, what other apps hand over, the back button, its updates; null in a browser (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   without a bridge: which notice a view gets (the front page, a banner, none) (tested)
@@ -144,15 +144,22 @@ js/playlink.js  play links: a code's row and time, the notice of a new device, t
 js/uses.js      what this Mote is for: the use cases, how each stands (worked out from the bridge's answers, never stored), what turning
                 one on or off sends and says; only the ticks are stored, the pref `uses`; also the tab `#/settings/mote`,
                 who gets the first run or the line on home, and every word of them; app.js draws it (`UC`, `showMote`, `greetHome`) (tested)
-js/connect.js   connect a device: the link `#c=` that holds a play code and a remote's pairing, what the screen turns on and takes back,
+js/connect.js   link a device: the four ways and every screen of them, whose the other one is, the link `#c=` that holds a play code and a
+                remote's pairing, what the screen turns on and takes back,
                 which half a device takes, what each press gives (its words), the other way round after four digits (also what is
                 said when the other Mote is not found, and that a yes whose bridge was removed does not count), the answer; app.js draws
                 it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
+js/claimremote.js  the remote's half of a connect code, taken by the Android app with the library half: when it is taken (never of a device that
+                is someone else's, nor for "only see its library"), stored, connected to once (tested)
+js/devicespage.js  the one devices page: each row, its state, its switches, the networks this Mote is found on, and a device whose screen nobody
+                compared; app.js draws it (`showBridges`) (tested)
 js/wants.js     what other Motes ask this one to download, for its owner: the pair's box with its sentence, the notice, the question, the list, every word of it (tested)
+js/told.js      what linked Motes ended, and whether they heard of a change here: the card, the line, the words (tested)
 js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, what can be put back, the message after a removal (tested)
 js/there.js     asking another Mote to download there: which can be asked, the requests, its book and every word for the device that asks (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows (also the
-                linked ones no search found), whether others can find this computer and the press for it (`seenLine`), when to search, words (tested)
+                linked ones no search found), when to search, the question what the other screen shows (`confirmOf`, `doubtOf`: asked by the linked Mote's
+                id, with or without a held pair; `inRows`: in the device's row or on the card), the networks this Mote is found on, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading
                 ids as GitHub makes them, the outline; caps in MD_LIMITS; never HTML (tested)

@@ -45,7 +45,7 @@ export const onAsk = fn => { askListeners.add(fn); return () => askListeners.del
 export const onNew = fn => { newListeners.add(fn); return () => newListeners.delete(fn) }
 // What other Motes asked for (`_wants`, 0.11), once a message: undefined beside a bridge that cannot be asked. js/wants.js reads it.
 export const onWants = fn => { wantsListeners.add(fn); return () => wantsListeners.delete(fn) }
-// What linked Motes ended (`_told`, 0.12), once a message: undefined beside an older bridge. js/told.js reads it.
+// What linked Motes ended (`_told`, 0.11.4), once a message: undefined beside an older bridge. js/told.js reads it.
 export const onTold = fn => { toldListeners.add(fn); return () => toldListeners.delete(fn) }
 // The networks' states (`_net`), as GET /net answers them; null when the bridge stops answering and when it is back.
 export const onNet = fn => { netListeners.add(fn); return () => netListeners.delete(fn) }
@@ -708,7 +708,7 @@ export const wants = {
   // id: a request's, or the hash of what is left of one; data: what it fetched goes too
   remove: (id, data = false) => pcall('/wants/' + encodeURIComponent(id) + (data ? '?data=1' : ''), { method: 'DELETE' })
 }
-// What linked Motes ended, and who was told of a change here (0.12): js/told.js reads the answers. Asked only where `_told` was heard.
+// What linked Motes ended, and who was told of a change here (0.11.4): js/told.js reads the answers. Asked only where `_told` was heard.
 export const toldNews = {
   get: () => pcall('/told'),
   seen: ns => pcall('/told/seen', jbody('POST', { n: ns }))
@@ -726,7 +726,7 @@ export const nearby = {
   search: () => pcall('/nearby/search', { method: 'POST' }),
   // both: one round for both directions, only where GET /nearby said `bothWays`
   ask: (bid, both = false) => pcall('/nearby/ask', jbody('POST', { bid, ...(both && { both: true }) })),
-  // 0.12: whose a linked device is. Sent only for a press on this page.
+  // 0.11.4: whose a linked device is. Sent only for a press on this page.
   own: (id, whose) => pcall('/nearby/own/' + encodeURIComponent(id), jbody('PUT', { own: whose })),
   // does this bridge know that question? A body that answers nothing: 400 or 403 where it does, 404 before
   knowsOwn: () => pcall('/nearby/own/0', jbody('PUT', {})).then(() => true, e => e.status === 400 || e.status === 403),

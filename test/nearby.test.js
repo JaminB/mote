@@ -86,7 +86,7 @@ describe('checkNearby', () => {
   })
 })
 
-describe('whose a device is, and one round for both directions (0.12)', () => {
+describe('whose a device is, and one round for both directions (0.11.4)', () => {
   const p = { pid: 'p3f9c0a6', name: 'Den', ip: '192.168.1.33', made: 5 }
   it('reads what the bridge keeps, and nothing odd', () => {
     expect(model({ pairs: [{ ...p, own: 'mine' }] }).pairs[0]).toMatchObject({ own: 'mine', knows: true })
@@ -177,7 +177,7 @@ describe('the time left', () => {
   })
 })
 
-describe('found at home for good (0.12)', () => {
+describe('found at home for good (0.11.4)', () => {
   it('reads what an older bridge does not send as not there', () => {
     expect(model({ net: { here: 'x', kept: true, router: false } })).toMatchObject({ kept: true, router: false })
     expect('kept' in model({ net: { here: 'x', kept: 1 } })).toBe(false)
@@ -428,7 +428,7 @@ describe('answers as they come (0.11.2)', () => {
   })
 })
 
-describe('both directions with four digits (0.12)', () => {
+describe('both directions with four digits (0.11.4)', () => {
   const held = { pid: 'p0000abc', name: 'DESK-PC', ip: '192.168.1.20', remote: '0000000a', code: '4827', left: 590 }
   it('reads what waits on either side, and nothing odd', () => {
     const n = model({ bothWays: true, asking: [request({ both: true })], confirm: [held, { ...held, pid: 'x' }, { ...held, remote: null }, { ...held, ip: '203.0.113.7' }, 7], returning: [{ pid: 'p0000abd', code: '1093', left: 9, full: true }, { pid: 'p0000abe', code: 7 }, {}] })

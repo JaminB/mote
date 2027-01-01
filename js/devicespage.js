@@ -69,7 +69,7 @@ export const TEXT = {
   padNote: 'A remote moves around and plays things here. It shows no library.',
   motesNote: 'This Mote plays what your linked Motes have downloaded, where they let it. Never private torrents.',
   motesLocked: 'Set when the bridge was started.',
-  // a link from before 0.12: nothing about it changes until one of the two answers is pressed
+  // a link from before 0.11.4: nothing about it changes until one of the two answers is pressed
   oldLead: 'New: your own devices can share everything.',
   oldAsk: name => `Is ${name} yours?`,
   oldNote: 'Yours: play, sync and download both ways. Someone else’s: nothing new opens, and sync and downloads stop.',
@@ -84,7 +84,7 @@ const RECENT = 150 // seconds: a device that asked this lately is here
 
 const fact = (on, text) => ({ on: !!on, text })
 
-/** Whose the device is, as its owner said on this Mote (0.12): 'mine', 'other', or null (not said, or an older bridge). */
+/** Whose the device is, as its owner said on this Mote (0.11.4): 'mine', 'other', or null (not said, or an older bridge). */
 export const whoseOf = (pair, remote) => [pair?.own, remote?.own].find(v => v === 'mine' || v === 'other') ?? null
 
 /**
@@ -313,7 +313,7 @@ export function findSwitch ({ nearby: n, share, lan = false, back = '' }) {
   return {
     on,
     disabled: lan || (!on && !shown && !n.here),
-    // where the router is known (0.12) the bridge keeps this network; else it is for 10 minutes
+    // where the router is known (0.11.4) the bridge keeps this network; else it is for 10 minutes
     changes: on ? [{ visible: false }] : [!n.asks && { asks: true }, (!shown || off) && n.here && { here: true, ...(n.timed && !n.router && { for: 600 }) }].filter(Boolean),
     notes,
     more: lan ? null : more,
@@ -323,7 +323,7 @@ export function findSwitch ({ nearby: n, share, lan = false, back = '' }) {
 
 const together = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 /**
- * The networks this Mote is found on without an end (0.12), each in the words its owner knows it by -> [{ id, text }], the one it
+ * The networks this Mote is found on without an end (0.11.4), each in the words its owner knows it by -> [{ id, text }], the one it
  * is on now first. An older bridge says none, and then nothing is shown.
  */
 export const homesOf = n => list(n?.homes).slice().sort((a, b) => b.here - a.here).map(x => {

@@ -260,7 +260,7 @@ const steps = s => s.path === 'computer' || s.looks ? 3 : 2
 const kicker = (path, n, of) => `${PATHS[path]} · ${n} of ${of}`
 const sentence = path => DOT[path][0].toLowerCase() + DOT[path].slice(1)
 
-/** The four sentences. knows: this bridge keeps whose a device is, so "mine" turns on more (0.12). */
+/** The four sentences. knows: this bridge keeps whose a device is, so "mine" turns on more (0.11.4). */
 export function chooseScreen (knows) {
   const row = (k, title, sub) => ({ k, title, sub, icon: { remote: 'remote', phone: 'phone', computer: 'device', other: 'person' }[k] })
   return screen('choose', TEXT.title, [['p', TEXT.lead, 'lead'], ['choices', [

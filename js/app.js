@@ -13130,7 +13130,7 @@ const pairAt = p => N.data?.pairs.filter(x => x.ip === p.ip && x.name === p.name
 // Nothing here is a remote's or a plugin's to press: data-pad="no", and no plugin call leads here.
 // screen: the dialog while nothing is linked yet; answer: the one once something is; asks: what was asked for by name from here,
 // by the ask's id; back: who let this one in just now; claiming: this page opens a code; shown: the pair the answer is about;
-// knows: does this bridge keep whose a device is (0.12)
+// knows: does this bridge keep whose a device is (0.11.4)
 const CN = { asked: false, owed: null, screen: null, answer: null, opening: false, asks: new Map(), back: [], claiming: false, shown: null, knows: false }
 const knowsConnect = () => isPin(R.share?.pin) && !!N.data?.timed
 const freshRemotes = () => engine.remotes.list().catch(() => null)

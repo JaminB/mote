@@ -135,7 +135,7 @@ export function newPairNotice (n) {
     ip: p.ip,
     // no code of this Mote made it: this one opened the other's, and the page that did was closed before it said how it went
     title: p.via === null ? `${p.name} can play from this Mote` : `${p.name} used your code`,
-    // a bridge that keeps whose a device is (0.12) asks that, in place of "it is mine"
+    // a bridge that keeps whose a device is (0.11.4) asks that, in place of "it is mine"
     ask: p.knows === true,
     text: p.knows
       ? `It can see this Mote’s library${p.stream ? ' and play what is downloaded here' : ''}. Whose is it?`

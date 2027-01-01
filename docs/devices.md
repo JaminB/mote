@@ -14,15 +14,15 @@ When you run the bridge on more than one device, each Mote can show what the oth
 - The switches are **Play from each other**, **Keep in sync**, **Download on each other** (for a device that is not yours: **Let it download here**) and **Show each other’s plugins**. A switch the other bridge or yours is too old for is not shown. They are described below.
 - On this Mote's row: **pause sharing** or **share again**, and under **change** the switch **Your home network can find this Mote**, this computer's addresses, **on disk** and **settings**.
 - **Your home network can find this Mote** is one switch for being found and for being asked. Off, your home network does not find this Mote, and no new device there can ask to link. What is linked already goes on.
-- Under that switch stands where this Mote is found at home (bridge 0.12), under **It is found on:**, one line for each network, by the devices you linked there: **the network you are on now, where you linked Pocket**. **forget** ends it for that network, right away. The devices stay linked. Linking another device of yours there, or the switch, brings it back.
-- When a linked Mote turned something off, a card under the heading says so, such as **Laptop turned off sync with Desk.**, until you read it. Its row says **off on Laptop** with the day, and the bridge learns it at once, or when it starts again. After your own change the row says whether that device heard of it: **Laptop was told.** or **Laptop did not answer. It hears this when it is back.** This needs bridge 0.12.
+- Under that switch stands where this Mote is found at home (bridge 0.11.4), under **It is found on:**, one line for each network, by the devices you linked there: **the network you are on now, where you linked Pocket**. **forget** ends it for that network, right away. The devices stay linked. Linking another device of yours there, or the switch, brings it back.
+- When a linked Mote turned something off, a card under the heading says so, such as **Laptop turned off sync with Desk.**, until you read it. Its row says **off on Laptop** with the day, and the bridge learns it at once, or when it starts again. After your own change the row says whether that device heard of it: **Laptop was told.** or **Laptop did not answer. It hears this when it is back.** This needs bridge 0.11.4.
 - Under **Advanced** at the bottom: **a link that only shows this library** (links, codes, **new link**, and the field for another Mote's link), **hidden devices** (the ones you said **always deny** to, each with **unblock**), **remotes** (link a phone, and control another Mote by its link) and **away from home** (**phones find this Mote**).
 
 Addresses of the former tabs, such as `#/devices/nearby`, open this page.
 
 ## After an update: is it yours?
 
-A link from before bridge 0.12 keeps exactly what it had. The page asks once for each: **New: your own devices can share everything.** **Is Attic yours?**
+A link from before bridge 0.11.4 keeps exactly what it had. The page asks once for each: **New: your own devices can share everything.** **Is Attic yours?**
 
 - **it is mine**: the two play from each other, keep in sync, download on each other and show plugin names, on this side. The other computer is asked on its own.
 - **someone else’s**: nothing new opens. Keeping in sync and downloads with it stop.
@@ -36,7 +36,7 @@ One code lets another Mote in, and makes a phone a remote. It needs bridge 0.11 
 
 1. Open **devices** and press **link a device**. Press what you want to do (see [Connect your devices](connect.md#link-a-device)). For a phone a code appears; it works for one device, once, for 10 minutes.
 2. On the other device, scan it with the camera. Or press **copy a link** (**no camera: copy a link** for a remote), send it to yourself, and open it in Mote there (paste it into the search box or into **open**).
-3. The other device says what linking gives, to whom and at which address, and asks **whose is it?** Press **It is mine** or **Someone else’s**. Between bridges before 0.12 it asks once, with **link**. **only see its library, give nothing** links one way only.
+3. The other device says what linking gives, to whom and at which address, and asks **whose is it?** Press **It is mine** or **Someone else’s**. Between bridges before 0.11.4 it asks once, with **link**. **only see its library, give nothing** links one way only.
 4. The first computer says that a device used your code and asks the same. Until you answer, your Mote asks nothing of that device. If it is not yours, press **I do not know it: unlink**.
 
 Both screens then say what works, or the one thing that is missing.
@@ -48,7 +48,7 @@ What the press turns on is said beside it:
 - On the computer that shows the code: sharing, for the Motes you link, and its name on this home network for 10 minutes. If you had links or linked Motes before, they could read the library again too: then the screen says so first, and nothing happens until you press **go on**. Close the dialog before anyone linked, and the code ends and sharing goes off again; if somebody is asking at that moment, the page says so, and it goes off once you denied that or it is over, while that page stays open. Sharing that you turned on in another tab meanwhile, or a link you made there, is left alone; turned off and on again there, it is not noticed. If you copied the link, both stay, so that it still works. Sharing then stays on until you turn it off.
 - On the device that opens it: sharing, for the Motes you link, and **play from each other**. If linking fails, sharing goes off again; **play from each other** stays on, and the page says so. If the device cannot reach the computer, the page says what to check, with **try again**.
 
-While you link, your computer's name shows on your home network, for 10 minutes at most. Once you have linked a device there and said that it is yours, it stays: from bridge 0.12 your home network can then find this computer whenever sharing is on. A device of somebody else does not do that. When you unlink the last of your devices that was linked there, or say that it is someone else's, it ends. Mote knows that network by its numbers and by its router, so another network with the same numbers, such as a café's, does not find it. Turning **Your home network can find this Mote** off ends it, and linking another device does not bring it back. Where Mote cannot read the router (on Android, beside some VPNs), nothing stays after the 10 minutes. If you made the computer visible yourself before, that stays as it was.
+While you link, your computer's name shows on your home network, for 10 minutes at most. Once you have linked a device there and said that it is yours, it stays: from bridge 0.11.4 your home network can then find this computer whenever sharing is on. A device of somebody else does not do that. When you unlink the last of your devices that was linked there, or say that it is someone else's, it ends. Mote knows that network by its numbers and by its router, so another network with the same numbers, such as a café's, does not find it. Turning **Your home network can find this Mote** off ends it, and linking another device does not bring it back. Where Mote cannot read the router (on Android, beside some VPNs), nothing stays after the 10 minutes. If you made the computer visible yourself before, that stays as it was.
 
 A phone or a browser without the bridge becomes a remote with the same code (see [Remotes](remotes.md)). An iPhone or iPad can only be a remote. On Android, the camera opens the link in the browser: to link the Mote app instead, press **open in the Mote app** there. The app asks whose the computer is before it does anything, and one press links it: its library, and, when you say that it is yours, the phone as the remote. The button names the Mote app, so no other app is given the code. If the Play Store opens, the app is not on the phone yet: Mote is not in the Play Store, so do not install anything from there. Get it as [The Android app](getting-started.md#the-android-app) says, then scan a new code. If nothing happens or the browser shows an error, go back, press **copy link**, and paste it in the app.
 
@@ -65,7 +65,7 @@ Until that press the other computer gets nothing from the first one: it is only 
 
 On **devices** the question stands under that computer's row instead of on a card, as **one step left**. If Mote was restarted before you answered, the digits are gone: the row then has **link again** and **unlink**.
 
-One typing is enough when both computers have bridge 0.12 and sharing is on at the one that shows the digits. Otherwise the computer where you typed asks the other way round by itself and shows four digits of its own; type them on the first one.
+One typing is enough when both computers have bridge 0.11.4 and sharing is on at the one that shows the digits. Otherwise the computer where you typed asks the other way round by itself and shows four digits of its own; type them on the first one.
 
 If the computer on which you typed the digits cannot find the other one to ask it back, it says **linked one way only**, with **finish from here** and **leave it so**. On the other computer, press **link a device**, then **Link another computer of mine**, and then **finish from here** on the first.
 
@@ -104,7 +104,7 @@ The code is for another device that runs the bridge. Opened on a phone where no 
 
 ### Found on your home network
 
-1. On the computer that shares, open **devices**, press **change** on this Mote's row and turn on **Your home network can find this Mote**. With bridge 0.11 it stays on for 10 minutes and the line says how long is left (with bridge 0.12, where it can read your router, it stays on at home until you turn it off); **find it on this network too** is offered where you moved to another network. If sharing is off, turning it on turns sharing on too, which lets the Motes and links you had before read the list again, and the line says that before you press. On a page that is not on the computer the bridge runs on, the switch cannot be pressed.
+1. On the computer that shares, open **devices**, press **change** on this Mote's row and turn on **Your home network can find this Mote**. With bridge 0.11 it stays on for 10 minutes and the line says how long is left (with bridge 0.11.4, where it can read your router, it stays on at home until you turn it off); **find it on this network too** is offered where you moved to another network. If sharing is off, turning it on turns sharing on too, which lets the Motes and links you had before read the list again, and the line says that before you press. On a page that is not on the computer the bridge runs on, the switch cannot be pressed.
 2. On the other computer, open **devices**. Motes that share on the same network appear under **found on your home network** after a few seconds. Press **link** beside the one you want.
 3. This computer shows four digits. On the computer that shares, a card appears over whatever is open: "… wants to link". Type the digits there. **deny** refuses this once; **always deny** blocks that computer. (With an older bridge the card shows the digits itself: [press **link** only when they match](#with-an-older-bridge).)
 4. The asking computer opens that library.
@@ -163,7 +163,7 @@ With bridge 0.11.3 on both, turn on **Keep in sync** on a device's row on the **
 ## What each side learns
 
 - A computer with a link, or one you allowed: the names, file lists and magnet links of every torrent this bridge knows, this computer's name and addresses, and when it asks.
-- A computer you allowed, only while you let it know (**Show each other’s plugins** on its row; with a bridge before 0.12 the setting under **settings**, then **network**; off by default): also which plugins are installed here, by id, version and checksum. Never the plugins themselves, their settings or their data, or where you got them. A computer with a link never learns this.
+- A computer you allowed, only while you let it know (**Show each other’s plugins** on its row; with a bridge before 0.11.4 the setting under **settings**, then **network**; off by default): also which plugins are installed here, by id, version and checksum. Never the plugins themselves, their settings or their data, or where you got them. A computer with a link never learns this.
 - The computer that shares: the address of each computer that asks, and when.
 - Anyone on the home network: that a computer shares, and its name, while it is visible there.
 - The computer that lends, with **play from each other**: which of its torrents you play, change or resume, when, and which parts you fetch.
