@@ -266,6 +266,20 @@ describe('the answer', () => {
     expect(lines('offline', false)).not.toContain(vpn)
     expect(lines('plays', true)).not.toContain(vpn)
   })
+  it('leaves sharing on while the last press after four digits is open here', () => {
+    const at = confirm => undo({ turned: true, copied: false, nearby: near({ confirm }) })
+    expect(at([{ pid: 'p0000abc' }])).toMatchObject({ share: false, later: true })
+    expect(at([])).toMatchObject({ share: true, later: false })
+  })
+  it('says the last press after four digits for both directions, on either side', () => {
+    const there = say('press', 'quiet')
+    // these very words are what the other owner is asked to look for
+    expect(there).toMatchObject({ state: 'waits', title: 'linked with Desk' })
+    expect(there.lines.slice(1).map(stepText)).toEqual(['On Desk: press “yes, it says so”.'])
+    expect(say('unpressed', 'plays')).toMatchObject({ state: 'missing', lines: ['This Mote cannot play from Desk: “yes” was not pressed there in time.', 'Desk plays from this Mote.'] })
+    expect(say('plays', 'confirm')).toMatchObject({ state: 'waits', title: 'connected. one press is left' })
+    expect([takesOf({ press: 'press' }), takesOf({ press: 'unpressed', status: 'online' })]).toEqual(['press', 'unpressed'])
+  })
   it('claims nothing about being away before it was seen', () => {
     expect(say('plays', 'plays').away).toBe('Away from home: not known.')
     expect(say('plays', 'plays', '192.168.1.20').away).toContain('not known')

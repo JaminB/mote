@@ -34,9 +34,11 @@ A phone or a browser without the bridge becomes a remote with the same code (see
 1. Press **connect a device** on both computers. Each finds the other under "found on this network" after a few seconds, with its name and address.
 2. On one, press **connect** beside the other's name. It shows four digits.
 3. On the other, a card appears: "… wants to connect". Type the four digits there. The fourth is the yes; there is nothing else to press. If the other computer shows no code, press **deny**.
-4. If the box was ticked there, that computer now asks the other way round by itself and shows four digits of its own. Type them on the first one. Now both can play from each other. The box on that second card stands as you left it when you connected: unticked, the other one only sees the list.
+4. If the box was ticked there, that computer now says "linked with" and the name of the first one. On the first one a card asks whether it does. Look at the other screen, then press **yes, it says so**. Now both can play from each other.
 
-If the computer on which you typed the digits cannot find the other one to ask it back, it says so, with **try again**: the two are then linked one way only. On the other computer, open **devices**, then **nearby**, press **make visible for 10 minutes**, and then press **try again**.
+Until that press the other computer gets nothing from the first one, and after 10 minutes the question is over; then only one direction is linked. Press **no, it does not** when the other screen says nothing of the kind: somebody else on the network may have answered in its place, and what was just connected is removed again. **Share files with it** on that card stands as you left it when you connected; unticked, the other one only sees the list. The card comes up only in Mote on the computer itself.
+
+One typing is enough when both computers have bridge 0.12 and sharing is on at the one that shows the digits. Otherwise the computer where you typed asks the other way round by itself and shows four digits of its own; type them on the first one. If it cannot find the other one to ask it back, it says so, with **try again**: the two are then linked one way only. On the other computer, open **devices**, then **nearby**, press **make visible for 10 minutes**, and then press **try again**.
 
 Three wrong tries deny the request. The card never shows the digits: whoever types them has seen the other screen, which keeps a stranger on your network from passing for your computer. A phone used as a remote cannot type them.
 

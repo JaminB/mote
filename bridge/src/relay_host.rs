@@ -2522,6 +2522,7 @@ pub mod testkit {
             allow: true,
             block: false,
             stream,
+            back: false,
         };
         n.answer(10, 1, &v, |_| Ok::<(), ()>(())).unwrap();
         let Step::Yes(pid) = turn(n, 2000) else {

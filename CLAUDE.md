@@ -830,6 +830,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 nearby.rs bridges on the home network: finding (who is asked and when, and when each address is), asking
                 (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
+                bothways.rs four digits for both directions: the offer in a knock's reveal, the pair held until the owner's press, the bridge tried until then (tested in
+                process, a test for each line of the threat table in API.md)
                 beside.rs a request to a paired bridge at home once more from the network card, when a VPN took the usual way: which address may go so
                 (`card`), the order of the two ways, which one worked last (tested on 127.0.0.1; `egress/sources.rs` holds who may use it)
                 neighbours.rs the system's neighbour table, read only (parsers tested)

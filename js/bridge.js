@@ -715,10 +715,13 @@ export const nearby = {
   get: () => pcall('/nearby'),
   set: change => pcall('/nearby', jbody('PUT', change)),
   search: () => pcall('/nearby/search', { method: 'POST' }),
-  ask: bid => pcall('/nearby/ask', jbody('POST', { bid })),
+  // both: the other direction is offered as well; only to a bridge that knows it (`bothWays` in GET /nearby)
+  ask: (bid, both = false) => pcall('/nearby/ask', jbody('POST', { bid, ...(both && { both: true }) })),
   cancel: id => call('/nearby/ask/' + encodeURIComponent(id), { method: 'DELETE' }),
   // body: answerBody in js/nearby.js
   answer: body => pcall('/nearby/answer', jbody('POST', body)),
+  // body: confirmBody in js/nearby.js
+  confirm: body => pcall('/nearby/confirm', jbody('POST', body)),
   stream: (pid, on) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { stream: !!on })),
   // back (0.11): this bridge asks that device too, where its claim offered it
   seen: (pid, back = false) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { seen: true, ...(back && { back: true }) })),

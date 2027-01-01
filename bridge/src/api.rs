@@ -44,6 +44,7 @@
 //!   POST   /{token}/nearby/search         look for bridges on this network
 //!   POST   /{token}/nearby/ask            ask one that was found; DELETE /nearby/ask/{id} stops asking
 //!   POST   /{token}/nearby/answer         allow or deny a request
+//!   POST   /{token}/nearby/confirm        the other screen says "linked": the other direction counts, or not
 //!   DELETE /{token}/nearby/pairs/{pid}    take access away; /nearby/blocked/{bid}: unblock
 //!   PUT    /{token}/nearby/pairs/{pid}    let it stream from this one, or not: {"stream": bool};
 //!                                         a new pair was seen: {"seen": true}
@@ -289,6 +290,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/{token}/nearby/answer",
             post(nearby_answer).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/nearby/confirm",
+            post(nearby_confirm).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
         .route(
             "/{token}/nearby/pairs/{pid}",
@@ -2941,7 +2946,9 @@ async fn stop_sharing(app: &Arc<App>) {
     }
     app.lender.only(&[]);
     if let Some(n) = &app.nearby {
-        n.lock().unwrap().drop_requests();
+        let mut n = n.lock().unwrap();
+        n.drop_requests();
+        n.holds.clear(); // what was not confirmed does not wait for sharing to start again
     }
     answer_udp(app).await;
 }
@@ -3432,11 +3439,11 @@ async fn lend(
     crate::relay_host::answer(app.lender.clone(), cell, holder, open, at, asked).await
 }
 
-/// Requests waiting for the owner; `None` without a data directory.
+/// What waits for the owner: requests, and pairs held until the press (`bothways.rs`). `None` without a data directory.
 pub fn asking(app: &App) -> Option<usize> {
-    app.nearby
-        .as_ref()
-        .map(|n| n.lock().unwrap().asking(mono(app)))
+    let mut n = app.nearby.as_ref()?.lock().unwrap();
+    n.settle(play_now(app));
+    Some(n.asking(mono(app)) + n.held_pairs(mono(app)))
 }
 
 fn nearby(app: &App) -> Result<&std::sync::Mutex<crate::nearby::Nearby>, Response> {
@@ -3842,12 +3849,14 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
     if !app.discover_on.load(Ordering::Relaxed) {
         return jerr(StatusCode::CONFLICT, TURNED_OFF);
     }
-    let Some(bid) = nb::parse_ask(&body) else {
+    let Some((bid, both)) = nb::parse_ask(&body) else {
         return jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"bid": "<16 hex>"}"#,
+            r#"body must be {"bid": "<16 hex>"}, optionally with "both": bool"#,
         );
     };
+    // what cannot be offered now leaves the ask one way, as before
+    let back = both.then(|| offer_back(&app, cell).ok()).flatten();
     let id = match crate::remotes::new_id() {
         Ok(i) => i,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
@@ -3871,7 +3880,7 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
                 "two bridges are being asked already",
             );
         }
-        let asker = match nb::Asker::new(&f, &n.data.bid, &app.name()) {
+        let asker = match nb::Asker::with_offer(&f, &n.data.bid, &app.name(), back) {
             Ok(a) => a,
             Err(m) => return jerr(StatusCode::BAD_GATEWAY, m),
         };
@@ -3920,14 +3929,21 @@ async fn run_ask(
         every: nb::POLL_EVERY,
         clock: || mono(&app),
     };
-    nb::run_ask(cell, &id, &f, asker, line, shown, |pid, secret| {
-        keep_host(&app, &id, &f, pid, secret)
+    nb::run_ask(cell, &id, &f, asker, line, shown, |pid, secret, back| {
+        keep_host(&app, &id, &f, (pid, secret), back)
     })
     .await
 }
 
-/// Store a bridge that allowed our ask `id`, unless that was cancelled.
-async fn keep_host(app: &App, id: &str, f: &crate::nearby::Found, pid: String, secret: [u8; 32]) {
+/// Store a bridge that allowed our ask `id`, unless that was cancelled. `back`: it took up the other direction, which is
+/// held until the owner's press (`bothways.rs`).
+async fn keep_host(
+    app: &App,
+    id: &str,
+    f: &crate::nearby::Found,
+    (pid, secret): (String, [u8; 32]),
+    back: Option<crate::playlink::Back>,
+) {
     let (Some(cell), Ok(remote)) = (&app.nearby, crate::remotes::new_id()) else {
         return; // `nearby::run_ask` ends the ask
     };
@@ -3948,6 +3964,12 @@ async fn keep_host(app: &App, id: &str, f: &crate::nearby::Found, pid: String, s
     let links = links_kept(app);
     let mut n = cell.lock().unwrap();
     n.keep(id, h, links, |d| save_nearby(app, d));
+    let kept = n.out.iter().find(|o| o.id == id);
+    let kept = kept.and_then(|o| o.remote.clone());
+    // stopped meanwhile: nothing that would wait for sharing to start again
+    if let (Some(b), Some(host), Some(_)) = (back, kept, share_port(app)) {
+        n.hold(b, &host, play_now(app));
+    }
     drop(n);
     crate::instep_run::follow(app); // connected anew, its switch is off
 }
@@ -3979,16 +4001,26 @@ async fn nearby_answer(State(app): S, body: Bytes) -> Response {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let Some(v) = crate::nearby::parse_answer(&body) else {
+    let Some(mut v) = crate::nearby::parse_answer(&body) else {
         return jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"rid": "<8 hex>", "allow": bool, "block": bool}, with an allow optionally "stream": bool"#,
+            r#"body must be {"rid": "<8 hex>", "allow": bool, "block": bool}, with an allow optionally "stream": bool and "both": bool"#,
         );
     };
-    let done = cell
-        .lock()
-        .unwrap()
-        .answer(mono(&app), now(), &v, |d| save_nearby(&app, d));
+    let links = links_kept(&app);
+    let done = {
+        let mut n = cell.lock().unwrap();
+        n.settle(play_now(&app));
+        v.back = v.back && n.room_to_return(links);
+        let before = n.returns.len();
+        let done = n.answer(mono(&app), now(), &v, |d| save_nearby(&app, d));
+        // the pair made just now, if it offered the other direction and that was taken up
+        let pair = n.data.pairs.last().map(|p| p.pid.clone());
+        if let (true, Some(pid)) = (n.returns.len() > before, pair) {
+            tokio::spawn(seek_return(app.clone(), pid));
+        }
+        done
+    };
     // a block, or the same bridge allowed again, may have taken a pair away
     let live = cell.lock().unwrap().streaming();
     app.lender.only(&live);
@@ -3996,6 +4028,126 @@ async fn nearby_answer(State(app): S, body: Bytes) -> Response {
     match done {
         Ok(_) => nearby_json(&app),
         Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, "that request is gone"),
+        Err(AnswerErr::Full) => jerr(
+            StatusCode::CONFLICT,
+            "at most 16 bridges can be allowed; remove one first",
+        ),
+        Err(AnswerErr::Save(r)) => r,
+    }
+}
+
+/// How often the other direction is tried, until the press on that computer, and how long one try may take.
+const RETURN_EVERY: Duration = Duration::from_secs(3);
+const RETURN_WITHIN: Duration = Duration::from_secs(4);
+
+/// The bridge of the pair `pid` offered to let this one in, and the owner typed its digits: it is asked for its sealed
+/// list at the address its knock came from, until that opens (its owner pressed) or the time is over. Nothing is stored before.
+async fn seek_return(app: Arc<App>, pid: String) {
+    use crate::remotes::{fetch_usual, Scope};
+    loop {
+        tokio::time::sleep(RETURN_EVERY).await;
+        let h = app
+            .nearby
+            .as_ref()
+            .and_then(|n| n.lock().unwrap().returning(&pid, play_now(&app)));
+        let Some(h) = h else { return };
+        let since = app.pull.generation();
+        let Ok((list, at)) = fetch_usual(Scope::Lan, &h, RETURN_WITHIN).await else {
+            continue;
+        };
+        if keep_return(&app, Scope::Lan, &pid, &h, (&list, at, since)).await {
+            return;
+        }
+    }
+}
+
+/// -> false: it could not be saved, and is tried again.
+async fn keep_return(
+    app: &App,
+    scope: crate::remotes::Scope,
+    pid: &str,
+    h: &crate::nearby::Host,
+    (list, at, since): (&[u8], Ipv4Addr, u64),
+) -> bool {
+    use crate::remotes::{self as rm, RelayErr};
+    let (Some(cell), Ok(id)) = (&app.nearby, rm::new_id()) else {
+        return true;
+    };
+    let _g = app.remote_op.lock().await; // the 8 places are counted by one at a time
+                                         // an entry that says it is the same bridge gives its place up only when it lets this one in no more
+    let old = cell.lock().unwrap().data.hosts.clone();
+    let mut dead = None;
+    for o in old.iter().filter(|o| o.bid == h.bid) {
+        let got = rm::fetch_sealed(scope, o, on_tailscale(), None, RETURN_WITHIN).await;
+        if matches!(got, Err(RelayErr::Refused)) {
+            dead = Some(o);
+            break;
+        }
+    }
+    let said = serde_json::from_slice::<Value>(list).ok();
+    let said = said.as_ref().and_then(|v| v["name"].as_str());
+    let name = crate::share::clean_name(&rm::final_name("", said, &h.name));
+    let links = links_kept(app);
+    let done = cell
+        .lock()
+        .unwrap()
+        .returned(pid, (id, dead), (name, links), play_now(app), |d| {
+            save_nearby(app, d)
+        });
+    match done {
+        Ok(Some(id)) => {
+            app.reached.lock().unwrap().insert(id.clone(), at);
+            app.pull.note_list_since(&id, list, since);
+            crate::instep_run::follow(app); // linked anew, its switch is off
+            true
+        }
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+/// The asking side's owner: does the other screen say "linked"? Until this press nothing is answered under that pair, so it
+/// is taken only from a page on this computer.
+async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
+    use crate::nearby::AnswerErr;
+    let cell = match nearby(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, NOT_THIS);
+    }
+    let Some(c) = crate::bothways::parse_confirm(&body) else {
+        return jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"pid": "<p and 7 hex>", "yes": bool}, with a yes optionally "stream": bool"#,
+        );
+    };
+    let at = play_now(&app);
+    let save = |d: &crate::nearby::Data| save_nearby(&app, d);
+    const OVER: &str = "that is over; ask again";
+    if !c.yes {
+        let gone = cell.lock().unwrap().refuse(at, &c.pid, save);
+        return match gone {
+            Ok(Some(id)) => {
+                crate::instep_run::follow(&app);
+                app.asker.forget(&id);
+                app.pull.forget_host(&id);
+                app.reached.lock().unwrap().remove(&id);
+                nearby_json(&app)
+            }
+            Ok(None) => jerr(StatusCode::NOT_FOUND, OVER),
+            Err(r) => r,
+        };
+    }
+    let done = cell.lock().unwrap().confirm(at, &c, save);
+    // the same bridge linked anew may have taken a pair away
+    let live = cell.lock().unwrap().streaming();
+    app.lender.only(&live);
+    crate::want_host::pairs_changed(&app);
+    match done {
+        Ok(true) => nearby_json(&app),
+        Ok(false) | Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, OVER),
         Err(AnswerErr::Full) => jerr(
             StatusCode::CONFLICT,
             "at most 16 bridges can be allowed; remove one first",
@@ -5191,7 +5343,13 @@ mod tests {
             "elseifcrate::want_host::is_want(path){letkind=h.get(header::CONTENT_TYPE).map(|v|v.as_bytes());letok=crate::want_host::request_ok(",
             "letdone=cell.lock().unwrap().set_fetch(pid,to,set);crate::want_host::pairs_changed(app);",
             "pair_changed(app,cell,pid);crate::want_host::pairs_changed(app);",
-            "app.lender.only(&live);crate::want_host::pairs_changed(&app);",
+            "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(_)=>nearby_json(&app),",
+            "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(true)=>nearby_json(&app),",
+            // a pair held until the owner's press is no wish that outlives sharing, and is made only while that is on
+            "n.drop_requests();n.holds.clear();",
+            "iflet(Some(b),Some(host),Some(_))=(back,kept,share_port(app)){n.hold(b,&host,play_now(app));}",
+            // the other direction is looked for the usual way only, at the address that is not stored yet
+            "letOk((list,at))=fetch_usual(Scope::Lan,&h,RETURN_WITHIN).awaitelse{continue;};",
             "drop((s,pairs));crate::want_host::pairs_changed(app);",
             "stop_sharing(&app).await;crate::want_host::pairs_changed(&app);",
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));",
@@ -5408,6 +5566,7 @@ mod tests {
             .route("/{token}/nearby/ask", post(|| async { "{}" }))
             .route("/{token}/nearby/ask/{id}", delete(|| async { "" }))
             .route("/{token}/nearby/answer", post(|| async { "{}" }))
+            .route("/{token}/nearby/confirm", post(|| async { "{}" }))
             .route(
                 "/{token}/nearby/pairs/{pid}",
                 delete(|| async { "" }).put(|| async { "{}" }),
@@ -5468,6 +5627,7 @@ mod tests {
             (Method::POST, "nearby/ask"),
             (Method::DELETE, "nearby/ask/a1b2c3d4"),
             (Method::POST, "nearby/answer"),
+            (Method::POST, "nearby/confirm"),
             (Method::DELETE, "nearby/pairs/p3f9c0a6"),
             (Method::PUT, "nearby/pairs/p3f9c0a6"),
             (Method::DELETE, "nearby/blocked/0123456789abcdef"),
@@ -6995,6 +7155,133 @@ mod tests {
         let page = r#"{"full":false,"items":[],"seen":0}"#;
         let page = library_push(State(app.clone()), Bytes::from_static(page.as_bytes()));
         assert_eq!(page.await.status(), StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The press that opens the other direction after four digits (`bothways.rs`).
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_pair_is_confirmed_on_this_computer_only() {
+        let key = format!("p{}", "5f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, app) = lending_app("bothways", &key).await;
+        let host = |id: &str, secret| crate::nearby::Host {
+            id: id.into(),
+            pid: "p0000005".into(),
+            secret,
+            bid: "2222222222222222".into(),
+            ip: Ipv4Addr::new(192, 168, 1, 20),
+            port: 6683,
+            alt: None,
+            name: "desk".into(),
+            added: 1,
+            pair: None,
+            sync: false,
+        };
+        let back = |pid: &str| crate::playlink::Back {
+            pid: pid.into(),
+            port: 6683,
+        };
+        {
+            let mut n = app.nearby.as_ref().unwrap().lock().unwrap();
+            for (id, secret, pid) in [
+                ("0000000a", [7; 32], "p0000abc"),
+                ("0000000b", [8; 32], "p0000abd"),
+            ] {
+                n.data.hosts.push(host(id, secret));
+                n.hold(back(pid), id, play_now(&app));
+            }
+        }
+        let post = |own, body: &'static str| {
+            nearby_confirm(
+                State(app.clone()),
+                Own(own),
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+        let pids = || {
+            let n = app.nearby.as_ref().unwrap().lock().unwrap();
+            let pids: Vec<String> = n.data.pairs.iter().map(|p| p.pid.clone()).collect();
+            (pids, n.data.hosts.len())
+        };
+        let yes = r#"{"pid":"p0000abc","yes":true,"stream":true}"#;
+        let no = r#"{"pid":"p0000abd","yes":false}"#;
+        assert_eq!(
+            asking(&app),
+            Some(2),
+            "every page of this bridge hears of it"
+        );
+        for body in [yes, no] {
+            assert_eq!(post(false, body).await.status(), StatusCode::FORBIDDEN);
+        }
+        let bad = post(true, r#"{"pid":"p0000abc"}"#).await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        let other = post(true, r#"{"pid":"p0000abe","yes":true}"#).await;
+        assert_eq!(other.status(), StatusCode::NOT_FOUND);
+        assert_eq!(pids(), (vec!["p0000001".to_string()], 2));
+        assert_eq!(post(true, no).await.status(), StatusCode::OK);
+        assert_eq!(pids().1, 1, "what said yes in its place goes too");
+        assert_eq!(post(true, yes).await.status(), StatusCode::OK);
+        let now = (vec!["p0000001".to_string(), "p0000abc".to_string()], 1);
+        assert_eq!(pids(), now);
+        assert_eq!(post(true, yes).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(asking(&app), Some(0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A bridge that offered the other direction is stored when its list opened, and takes the place only of an entry that
+    /// lets this one in no more.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_other_direction_replaces_only_an_entry_that_is_refused() {
+        use crate::remotes::Scope;
+        let key = format!("p{}", "6f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, app) = lending_app("returns", &key).await;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refuses = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, Router::new()).await.unwrap() });
+        // one that nobody answers at: bound and let go
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent = l.local_addr().unwrap().port();
+        drop(l);
+        let cell = app.nearby.as_ref().unwrap();
+        let list = br#"{"v":1,"name":"Laptop","torrents":[]}"#;
+        let offer = crate::playlink::Back {
+            pid: "p0000abc".into(),
+            port: 6683,
+        };
+        for (port, ids) in [
+            (silent, vec!["0000000a", "new"]),
+            (refuses, vec!["0000000a"]),
+        ] {
+            let h = {
+                let mut n = cell.lock().unwrap();
+                let p = n.data.pairs[0].clone();
+                let who = (p.name.as_str(), p.bid.as_str(), Ipv4Addr::LOCALHOST);
+                let r =
+                    crate::bothways::Return::new(&offer, &p.pid, &p.secret, who, play_now(&app));
+                n.returns = vec![r];
+                let h = n.returning(&p.pid, play_now(&app)).unwrap();
+                n.data.hosts = vec![crate::nearby::Host {
+                    id: "0000000a".into(),
+                    secret: [9; 32],
+                    port,
+                    pair: None,
+                    sync: true,
+                    ..h.clone()
+                }];
+                h
+            };
+            let got = (&list[..], Ipv4Addr::LOCALHOST, app.pull.generation());
+            assert!(keep_return(&app, Scope::TestLoopback, "p0000001", &h, got).await);
+            let n = cell.lock().unwrap();
+            let hosts = &n.data.hosts;
+            assert_eq!(hosts.len(), ids.len());
+            assert_eq!(hosts[0].id, "0000000a");
+            let new = hosts.last().unwrap();
+            assert!(new.secret == h.secret && !new.sync && new.name == "Laptop");
+            assert_eq!(new.pair.as_deref(), Some("p0000001"));
+            assert!(n.returns.is_empty());
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
