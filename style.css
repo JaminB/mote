@@ -909,6 +909,11 @@ body.has-dock .rlayer { bottom: calc(var(--dockh) + var(--safe-b)); }
 .digits input:focus ~ i.cur { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .askcard .digsaid { min-height: 1.4em; margin: 0 0 var(--s2); color: var(--text); }
 .askcard .notice { margin: 0 0 var(--s4); }
+.askcard .askwhy { margin: var(--s2) 0 0; color: var(--dim); }
+.heldrow { margin-top: var(--s4); }
+.heldrow + .heldrow { border-top: 1px solid var(--ctl); padding-top: var(--s4); }
+.askcard .heldrow .askc { margin-top: 0; }
+.heldrows + .small { margin-top: var(--s3); color: var(--dim); }
 .askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
 .askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
 /* what a connected device may do here, and what it asked for */

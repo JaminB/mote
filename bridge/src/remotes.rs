@@ -834,6 +834,15 @@ pub async fn fetch_sealed(
     sealed_list(scope, h, tailscale, etag, within, true).await
 }
 
+/// `fetch_sealed` the usual way only, never past a VPN: for a bridge that is not stored yet (`bothways.rs`).
+pub async fn fetch_usual(
+    scope: Scope,
+    h: &crate::nearby::Host,
+    within: Duration,
+) -> Result<(Vec<u8>, Ipv4Addr), RelayErr> {
+    sealed_list(scope, h, None, None, within, false).await
+}
+
 /// Is the bridge of this pair at an address that is not stored yet? `there`: the pair with that address. The usual way
 /// only: past a VPN goes nothing but what is for an address the pair already has.
 pub async fn is_there(scope: Scope, there: &crate::nearby::Host, within: Duration) -> bool {

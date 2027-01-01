@@ -25,7 +25,7 @@
 use crate::{
     home::{self, Home, Mac, Router},
     netguard::v4_private,
-    playlink::{Back, Now, SKEW_S},
+    playlink::{yes_msg, Back, Now, SKEW_S},
     remotes::{etag_ok, ipv4_strict, Scope, MAX_REMOTES},
     share::clean_name,
 };
@@ -1817,9 +1817,12 @@ pub struct Knock {
     pub name: String,
     pub c: [u8; 32],
     pub gn: Option<[u8; 16]>,
+    /// The other direction, offered (`bothways.rs`).
+    pub back: Option<Back>,
 }
 
-/// Exactly `v`, `pk`, `hpk`, `bid`, `name`, `c`, and `gn` once it is revealed.
+/// Exactly `v`, `pk`, `hpk`, `bid`, `name`, `c`, and `gn` once it is revealed, then with `both` when it offers the
+/// other direction. The name must then be clean as sent: the secret is made with it.
 pub fn parse_knock(b: &[u8]) -> Option<Knock> {
     if b.len() > KNOCK_BODY_LIMIT {
         return None;
@@ -1829,16 +1832,27 @@ pub fn parse_knock(b: &[u8]) -> Option<Knock> {
         None => None,
         Some(g) => Some(unhex(g.as_str()?)?),
     };
-    if m.len() != 6 + usize::from(gn.is_some()) || m.get("v") != Some(&json!(1)) {
+    let back = match m.get("both") {
+        None => None,
+        Some(b) if gn.is_some() => Some(Back::parse(b)?),
+        Some(_) => return None,
+    };
+    let fields = 6 + usize::from(gn.is_some()) + usize::from(back.is_some());
+    if m.len() != fields || m.get("v") != Some(&json!(1)) {
+        return None;
+    }
+    let name = sent_name(&m)?;
+    if back.is_some() && text(&m, "name") != Some(name.as_str()) {
         return None;
     }
     Some(Knock {
         pk: unhex(text(&m, "pk")?)?,
         hpk: unhex(text(&m, "hpk")?)?,
         bid: text(&m, "bid").filter(|b| bid_ok(b))?.to_string(),
-        name: sent_name(&m)?,
+        name,
         c: unhex(text(&m, "c")?)?,
         gn,
+        back,
     })
 }
 
@@ -1850,22 +1864,27 @@ pub struct Verdict {
     pub block: bool,
     /// Allowed to stream from this bridge as well (`Pair::stream`).
     pub stream: bool,
+    /// And this bridge asks that one too, where it offered that (`bothways.rs`).
+    pub back: bool,
 }
 
-/// `{"rid", "allow", "block"}` and, with an allow only, `"stream"`; never allow and block at once.
+/// `{"rid", "allow", "block"}` and, with an allow only, `"stream"` and `"both"`; never allow and block at once.
 pub fn parse_answer(b: &[u8]) -> Option<Verdict> {
-    let m = object(b).filter(|m| m.len() == 3 || (m.len() == 4 && m.contains_key("stream")))?;
+    let more = ["stream", "both"];
+    let m = object(b)?;
+    if m.len() != 3 + more.iter().filter(|k| m.contains_key(**k)).count() {
+        return None;
+    }
+    let yes = |k: &str| m.get(k).map_or(Some(false), Value::as_bool);
     let rid = text(&m, "rid").filter(|r| crate::remotes::id_ok(r))?;
     let v = Verdict {
         rid: rid.to_string(),
         allow: m.get("allow")?.as_bool()?,
         block: m.get("block")?.as_bool()?,
-        stream: match m.get("stream") {
-            None => false,
-            Some(s) => s.as_bool()?,
-        },
+        stream: yes("stream")?,
+        back: yes("both")?,
     };
-    (!(v.allow && v.block) && (v.allow || !v.stream)).then_some(v)
+    (!(v.allow && v.block) && (v.allow || !(v.stream || v.back))).then_some(v)
 }
 
 /// What the owner may change about one pair.
@@ -1927,10 +1946,19 @@ pub enum FetchSet {
     Other,
 }
 
-/// `{"bid"}` of a bridge a search found.
-pub fn parse_ask(b: &[u8]) -> Option<String> {
-    let m = object(b).filter(|m| m.len() == 1)?;
-    text(&m, "bid").filter(|b| bid_ok(b)).map(str::to_string)
+/// `{"bid"}` of a bridge a search found, and with `"both": true` that the other direction is offered to it. The page that
+/// sends this can show the question that follows (`bothways.rs`).
+pub fn parse_ask(b: &[u8]) -> Option<(String, bool)> {
+    let m = object(b)?;
+    let both = match m.get("both") {
+        None => false,
+        Some(b) => b.as_bool()?,
+    };
+    if m.len() != 1 + usize::from(m.contains_key("both")) {
+        return None;
+    }
+    let bid = text(&m, "bid").filter(|b| bid_ok(b))?;
+    Some((bid.to_string(), both))
 }
 
 /// What `PUT /nearby` may change.
@@ -1977,6 +2005,8 @@ enum AskState {
     Allowed {
         pid: String,
         tag: [u8; 32],
+        /// To an offer of the other direction: was it taken up?
+        both: Option<bool>,
         until: u64,
     },
 }
@@ -1992,6 +2022,7 @@ struct Ask {
     ip: Ipv4Addr,
     at: u64,
     polled: u64,
+    back: Option<Back>,
     state: AskState,
 }
 
@@ -2036,7 +2067,8 @@ fn nothing() -> Reply {
 }
 
 fn opened(a: &Ask) -> Reply {
-    let v = json!({ "v": 1, "state": "open", "hn": hex(&a.hn) });
+    // `both`: an offer of the other direction is understood; a bridge that does not know the word passes over it
+    let v = json!({ "v": 1, "state": "open", "hn": hex(&a.hn), "both": true });
     (200, Some(v))
 }
 
@@ -2079,10 +2111,26 @@ pub struct Asker {
     gn: [u8; 16],
     hn: Option<[u8; 16]>,
     secret: [u8; 32],
+    /// The other direction, and the pair's secret with it in it (`bothways::secret`).
+    offer: Option<(Back, [u8; 32])>,
+    /// That bridge understands the offer: it is in the reveal, and every `yes` must fit it.
+    offered: bool,
+    noted: bool,
 }
 
 impl Asker {
+    #[cfg(test)]
     pub fn new(f: &Found, own_bid: &str, own_name: &str) -> Result<Asker, String> {
+        Asker::with_offer(f, own_bid, own_name, None)
+    }
+
+    /// `back`: the pair this bridge would make for the other one, if it offers that.
+    pub fn with_offer(
+        f: &Found,
+        own_bid: &str,
+        own_name: &str,
+        back: Option<Back>,
+    ) -> Result<Asker, String> {
         let key = KeyPair::new()?;
         let who = Parties {
             gpk: key.pk,
@@ -2091,12 +2139,20 @@ impl Asker {
             hbid: f.bid.clone(),
         };
         let secret = derive(&key, &f.pk, &who).ok_or("that bridge's key is not usable")?;
+        let name = clean_name(own_name);
+        let offer = back.and_then(|b| {
+            let s = crate::bothways::secret(&key, &f.pk, &who, &b, &name)?;
+            Some((b, s))
+        });
         Ok(Asker {
             who,
-            name: clean_name(own_name),
+            name,
             gn: random()?,
             hn: None,
             secret,
+            offer,
+            offered: false,
+            noted: false,
         })
     }
 
@@ -2107,17 +2163,32 @@ impl Asker {
                             "bid": self.who.gbid, "name": self.name, "c": hex(&c) });
         if self.hn.is_some() {
             v["gn"] = hex(&self.gn).into();
+            if let Some((b, _)) = self.taken() {
+                v["both"] = b.to_json();
+            }
         }
         v
     }
 
-    /// Computable once the host sent its value.
+    /// The offer, once that bridge said that it understands one.
+    fn taken(&self) -> Option<&(Back, [u8; 32])> {
+        self.offer.as_ref().filter(|_| self.offered)
+    }
+
+    /// The offer, if the `yes` said that it was taken up.
+    pub fn noted(&self) -> Option<Back> {
+        let (b, _) = self.taken().filter(|_| self.noted)?;
+        Some(b.clone())
+    }
+
+    /// Computable once the host sent its value. Of the secret without the offer: that is chosen after the host's value is
+    /// known, so somebody between could try offers until the digits fit (`bothways.rs`).
     pub fn code(&self) -> Option<String> {
         self.hn.map(|hn| code_of(&self.secret, &self.gn, &hn))
     }
 
     pub fn secret(&self) -> [u8; 32] {
-        self.secret
+        self.taken().map_or(self.secret, |(_, s)| *s)
     }
 
     pub fn step(&mut self, status: u16, v: &Value) -> Step {
@@ -2136,15 +2207,27 @@ impl Asker {
         let field = |k: &str| v.get(k).and_then(Value::as_str);
         match field("state") {
             Some("open") => match field("hn").and_then(unhex) {
-                Some(hn) if *self.hn.get_or_insert(hn) == hn => Step::Reveal,
+                Some(hn) if *self.hn.get_or_insert(hn) == hn => {
+                    if !committed {
+                        self.offered = self.offer.is_some() && v.get("both") == Some(&json!(true));
+                    }
+                    Step::Reveal
+                }
                 _ => Step::Bad,
             },
             Some("no") => Step::No,
             Some("wait") if committed => Step::Wait,
             Some("yes") if committed => {
                 let pid = field("pid").filter(|p| pid_ok(p));
+                let both = v.get("both").and_then(Value::as_bool);
+                let both = both.filter(|_| self.taken().is_some());
                 match (pid, field("tag").and_then(unhex::<32>)) {
-                    (Some(p), Some(t)) if mac_ok(&self.secret, &tag_msg(p), &t) => {
+                    // who offered takes no yes to anything else, also not to an ask without the offer
+                    (Some(p), Some(t))
+                        if both.is_some() == self.taken().is_some()
+                            && mac_ok(&self.secret(), &yes_msg(p, both), &t) =>
+                    {
+                        self.noted = both == Some(true);
                         Step::Yes(p.to_string())
                     }
                     _ => Step::Bad,
@@ -2278,7 +2361,8 @@ impl Drop for Ends<'_> {
 /// One ask whose entry is in `out`, from the first knock to its end. `shown` gets the entry once the
 /// other owner sees the request or it was not taken; nothing when it was cancelled before that. Then
 /// the answer is asked for until there is one, the time is up, or the entry is gone (cancelled). A yes
-/// goes to `keep`, which stores the bridge with `Nearby::keep`.
+/// goes to `keep`, which stores the bridge with `Nearby::keep`; its last part is the other direction, if that
+/// bridge took the offer up.
 pub async fn run_ask<F: Future<Output = ()>>(
     cell: &Mutex<Nearby>,
     id: &str,
@@ -2286,7 +2370,7 @@ pub async fn run_ask<F: Future<Output = ()>>(
     mut asker: Asker,
     line: Line<impl Fn() -> u64>,
     shown: oneshot::Sender<Value>,
-    keep: impl FnOnce(String, [u8; 32]) -> F,
+    keep: impl FnOnce(String, [u8; 32], Option<Back>) -> F,
 ) {
     let _ends = Ends { cell, id };
     let step = if line.near {
@@ -2325,7 +2409,7 @@ pub async fn run_ask<F: Future<Output = ()>>(
             state
         };
         match step {
-            Step::Yes(pid) => return keep(pid, asker.secret()).await,
+            Step::Yes(pid) => return keep(pid, asker.secret(), asker.noted()).await,
             _ if state != "wait" => return,
             _ => {}
         }
@@ -2376,6 +2460,8 @@ pub struct Facts<'a> {
     pub nets: Vec<String>,
     /// The discovery port is open.
     pub port: bool,
+    /// The page that asks is on this bridge's own computer.
+    pub own: bool,
 }
 
 pub struct Nearby {
@@ -2402,6 +2488,9 @@ pub struct Nearby {
     pub out: Vec<Out>,
     /// A time to be visible for is over, and the file does not say so yet.
     pub unsaved: bool,
+    /// The other direction of a four-digit knock, on either side, until it is settled (`bothways.rs`). In memory only.
+    pub(crate) holds: Vec<crate::bothways::Hold>,
+    pub(crate) returns: Vec<crate::bothways::Return>,
 }
 
 impl Nearby {
@@ -2429,6 +2518,8 @@ impl Nearby {
             met: HashMap::new(),
             out: vec![],
             unsaved: false,
+            holds: vec![],
+            returns: vec![],
         };
         Ok((n, fresh))
     }
@@ -2463,6 +2554,7 @@ impl Nearby {
     /// `Data::settle`, before each look at who can find this bridge.
     pub fn settle(&mut self, now: Now) {
         self.unsaved |= self.data.settle(now, false);
+        self.settle_both(now);
     }
 
     /// The network this bridge is visible on for a time, while that time runs.
@@ -2605,6 +2697,7 @@ impl Nearby {
             ip: src,
             at: now,
             polled: now,
+            back: None,
             state: AskState::Closed,
         };
         let r = opened(&a);
@@ -2622,9 +2715,11 @@ impl Nearby {
             && a.bid == k.bid
             && match (&a.gn, &k.gn) {
                 (None, Some(gn)) => same(&commitment(&a.pk, gn), &a.c),
-                (Some(x), Some(y)) => same(x, y),
+                // and the offer it was opened with
+                (Some(x), Some(y)) => same(x, y) && a.back == k.back,
                 _ => true,
-            };
+            }
+            && (k.back.is_none() || a.name == or_ip(&k.name, src));
         if !honest {
             // another value than the one it committed to: the ask ends, and costs a second knock
             self.asks.remove(i);
@@ -2646,18 +2741,30 @@ impl Nearby {
                 self.asks.remove(i);
                 return (400, None);
             };
-            a.gn = Some(gn);
-            a.state = AskState::Waiting {
-                code: code_of(&secret, &gn, &a.hn),
-                secret,
+            // the digits never depend on the offer, and the pair always does
+            let code = code_of(&secret, &gn, &a.hn);
+            let secret = match &k.back {
+                None => Some(secret),
+                Some(b) => crate::bothways::secret(&self.key, &a.pk, &who, b, &k.name),
             };
+            let Some(secret) = secret else {
+                self.asks.remove(i);
+                return (400, None);
+            };
+            a.gn = Some(gn);
+            a.back = k.back.clone();
+            a.state = AskState::Waiting { code, secret };
         } else if now < a.polled + POLL_MIN_MS {
             return (429, None);
         }
         a.polled = now;
         let v = match &a.state {
-            AskState::Allowed { pid, tag, .. } => {
-                json!({ "v": 1, "state": "yes", "pid": pid, "tag": hex(tag) })
+            AskState::Allowed { pid, tag, both, .. } => {
+                let mut v = json!({ "v": 1, "state": "yes", "pid": pid, "tag": hex(tag) });
+                if let Some(b) = both {
+                    v["both"] = (*b).into();
+                }
+                v
             }
             _ => json!({ "v": 1, "state": "wait", "ttl": a.left(now) }),
         };
@@ -2975,11 +3082,23 @@ impl Nearby {
             .ok_or(AnswerErr::Gone)?;
         let pid = self.new_pid().ok_or(AnswerErr::Gone)?;
         let a = &mut self.asks[i];
-        let AskState::Waiting { secret, .. } = a.state else {
+        let AskState::Waiting { secret, ref code } = a.state else {
             return Err(AnswerErr::Gone);
         };
+        let code = code.clone();
         let name = a.name.clone();
         if v.allow {
+            let offer = a.back.as_ref();
+            let taken = offer.filter(|b| {
+                v.back
+                    && a.bid != self.data.bid
+                    && crate::remotes::remote_dest_ok(a.ip, b.port, None)
+            });
+            let both = offer.map(|_| taken.is_some());
+            let back = taken.map(|b| {
+                let who = (a.name.as_str(), a.bid.as_str(), a.ip, code.as_str());
+                crate::bothways::Return::new(b, &pid, &secret, who, (now, secs))
+            });
             let pair = Pair {
                 pid: pid.clone(),
                 secret,
@@ -3012,10 +3131,12 @@ impl Nearby {
                 |d| save(d).map_err(AnswerErr::Save),
             )?;
             a.state = AskState::Allowed {
-                tag: mac(&secret, &tag_msg(&pid)),
+                tag: mac(&secret, &yes_msg(&pid, both)),
                 pid,
+                both,
                 until: now + YES_MS,
             };
+            self.returns.extend(back);
             return Ok(name);
         }
         if v.block {
@@ -3462,7 +3583,7 @@ impl Nearby {
                     .any(|p| p.bid != a.bid && alike(&p.name, &a.name))
                     || shown().any(|b| b.rid != a.rid && alike(&b.name, &a.name));
                 json!({ "rid": a.rid, "name": a.name, "ip": a.ip.to_string(), "code": a.shown(),
-                        "left": a.left(now), "clash": clash })
+                        "left": a.left(now), "clash": clash, "both": a.back.is_some() })
             })
             .collect();
         let pairs: Vec<Value> = d
@@ -3504,7 +3625,7 @@ impl Nearby {
                 "net": { "here": f.here, "allowed": allowed, "elsewhere": elsewhere,
                          "kept": kept, "router": router }, "port": f.port, "pairs": pairs,
                 "blocked": blocked, "asking": asking, "out": out, "held": self.held.len(),
-                "lends": true })
+                "lends": true, "bothWays": true, "confirm": self.confirm_json(now, f.own), "returning": self.returns_json(now) })
     }
 }
 
@@ -3616,6 +3737,7 @@ mod tests {
             here: Some("192.168.1.0/24".into()),
             nets: vec!["192.168.1.0/24".into()],
             port: true,
+            own: false,
         }
     }
 
@@ -3808,6 +3930,7 @@ mod tests {
             allow,
             block,
             stream: false,
+            back: false,
         }
     }
 
@@ -5730,7 +5853,7 @@ mod tests {
         }
         assert_eq!(
             parse_ask(br#"{"bid":"aaaaaaaaaaaaaaaa"}"#),
-            Some(BID.into())
+            Some((BID.into(), false))
         );
         for bad in [
             &br#"{"bid":"192.168.1.20"}"#[..],
@@ -7398,7 +7521,7 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         let g2 = g.clone();
         let run = async move {
-            run_ask(&g2, ASK, &f, a, line(), tx, |pid, secret| {
+            run_ask(&g2, ASK, &f, a, line(), tx, |pid, secret, _| {
                 keep_it(&g2, pid, secret);
                 std::future::ready(())
             })
@@ -7446,14 +7569,14 @@ mod tests {
             near: false,
             ..line()
         };
-        run_ask(&g, ASK, &f, a, far, tx, |_, _| async {}).await;
+        run_ask(&g, ASK, &f, a, far, tx, |_, _, _| async {}).await;
         assert_eq!(rx.await.unwrap()["state"], "silent");
         assert_eq!(g.lock().unwrap().out[0].state, "silent");
         // cancelled while it starts
         let (g, f, a) = guest(&n, port);
         g.lock().unwrap().out.clear();
         let (tx, rx) = oneshot::channel();
-        run_ask(&g, ASK, &f, a, line(), tx, |_, _| async {}).await;
+        run_ask(&g, ASK, &f, a, line(), tx, |_, _, _| async {}).await;
         assert!(rx.await.is_err());
         n.lock().unwrap().drop_requests();
         // a panic while the yes is stored
@@ -7461,7 +7584,7 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         let g2 = g.clone();
         let run = async move {
-            let keep = |_, _| async { panic!("on purpose") };
+            let keep = |_, _, _| async { panic!("on purpose") };
             run_ask(&g2, ASK, &f, a, line(), tx, keep).await
         };
         let shown = on_its_own(run, rx).await.unwrap();
@@ -7474,7 +7597,7 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (g, f, a) = guest(&n, l.local_addr().unwrap().port());
         let (tx, _rx) = oneshot::channel();
-        let run = run_ask(&g, ASK, &f, a, line(), tx, |_, _| async {});
+        let run = run_ask(&g, ASK, &f, a, line(), tx, |_, _, _| async {});
         let cut = tokio::time::timeout(Duration::from_millis(50), run).await;
         assert!(cut.is_err());
         assert_eq!(g.lock().unwrap().out[0].state, "error");
@@ -7486,7 +7609,7 @@ mod tests {
         let port = serve(n.clone()).await;
         let (g, f, a) = guest(&n, port);
         let (tx, _rx) = oneshot::channel();
-        let store = |pid: String, secret: [u8; 32]| {
+        let store = |pid: String, secret: [u8; 32], _| {
             let g = g.clone();
             async move {
                 // api.rs may wait here, for another bridge being added

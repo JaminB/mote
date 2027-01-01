@@ -2763,6 +2763,7 @@ mod tests {
             here: None,
             nets: vec![],
             port: true,
+            own: false,
         };
         b.nearby.lock().unwrap().view(0, &f)["pairs"][0]["used"].clone()
     }

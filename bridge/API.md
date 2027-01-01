@@ -2596,6 +2596,9 @@ Limits: one open request per address (a new one replaces it) and 4 in all; 3 new
 in 10 minutes, those never revealed included; 15 s to reveal; 10 minutes for the owner; a
 request whose bridge has not asked for 30 s is dropped. A request is bound to the address that made it.
 
+From 0.12 on `open` has `"both": true` as well, and the reveal may have `both`:
+[below](#both-directions-with-four-digits-012).
+
 #### `GET /pair/{pid}/list?n=<24 hex>&etag=<etag>&m=<64 hex>`
 
 The guest list for an allowed bridge, sealed. Method, `Host`, peer and `Origin` as for `/guest`, so this also works over
@@ -2630,6 +2633,56 @@ when `GET /remotes/{id}/list` is asked. Without such a tag, as from an older bri
   must treat it as hostile (an id by the plugin id's pattern, a `version` of at most 64 bytes that may hold any character, checked with `parseVersion`, 64 hex, at most 64 entries, each id once) and as a hint only: it says what the other bridge
   claims to run, never that it is safe or where to get it.
 `404` for an unknown `pid` or a wrong `m`; `429` above one request a second per pair or 16 lists in flight.
+
+### Both directions with four digits (0.12)
+
+`bothways.rs`. G asks H. One typing at H and one press at G link both directions.
+
+1. H says in `open` that it understands an offer: `"both": true`. An older asking bridge passes over the field.
+2. If G's page asked for it, sharing is on there and it has a place for a pair, every body from the reveal on has one more field,
+   `"both": {"pid": "p0000abc", "port": 6683}`: the id of the pair G would make for H, and G's share port. Exactly these two; before the
+   reveal the field is `400`. `name` must then be as `clean_name` leaves it. Without `"both": true` in `open` the bodies are byte for byte as before.
+3. The pair's secret is `S1 = HKDF-SHA256(salt "mote-nearby-1", X25519, "pair-both" ‖ gpk ‖ hpk ‖ gbid ‖ hbid ‖ pid ‖ port ‖ name)`, `pid` 8 ASCII characters,
+   `port` 2 bytes big-endian. **The four digits are still made with `S`**, without the offer.
+4. Each poll must repeat the offer and the name; another one ends the request (`404`).
+5. `yes` has `"both": bool`, whether H took the offer up, and `tag = HMAC(S1, "ok-both\n" + pid + "\n" + ("1" | "0"))`. G takes no `yes` without `both`, nor one whose tag
+   does not fit. To a knock without an offer, `yes` is as before.
+6. The other direction's secret is `HMAC(S1, "mote-play-back-1")`.
+
+**At H**, where the digits were typed, the pair is stored as for any knock. G is not stored yet: H asks it for its sealed list every 3 s, for 11 minutes at most, only at
+the address the knock came from with the port offered, only while that address is on a home network this machine is on (looked at before each try) and only the usual way (never past a VPN). When that list opens, G becomes one of the bridges in `GET /remotes`, joined to the pair.
+It takes no other entry's place, whatever `bid` it claims and whatever that entry answers now: a `404` has no seal, so anybody at its address can give it. The page offers to remove an old one.
+With the 8 places taken it is tried on, and `returning` says `full`. Trying ends with the pair.
+
+**At G** H is stored as after any `yes`, and the pair for H is **held**: in memory, beside the pairs and not among them, so every route of the share listener
+answers under it as under an unknown one (an empty `404`), and no switch can be set on it. Its owner's press ([`POST /nearby/confirm`](#post-tokennearbyconfirm-012)), only from a page on
+the computer G runs on, makes it a pair. It is over after 10 minutes by either clock (the run's or the computer's), when the bridge stops, when sharing stops, and when the entry for H is removed, linked anew or blocked.
+
+Why the press: the digits typed at H prove to H that nobody is between. They prove nothing to G, which has nothing typed into it: whoever is between could say `yes`
+himself. G's owner therefore looks at H's screen, which says "linked with", G's name and the four digits only after the digits were right there. G keeps
+the digits with the held pair and asks for exactly those: two asks may run at once, and a name is anybody's.
+
+| Against | What holds | Test in `bothways.rs` |
+| --- | --- | --- |
+| Somebody in between who passes the knock on with keys of his own | Both screens show other digits (`S` has both keys in it, the commitment keeps him from trying keys). As without the offer: 1 in 10,000 for each try. | `somebody_between_who_says_yes_himself_gets_no_answer` |
+| … who tries offers until the digits fit | The offer comes after both random values are known, so it is not in the digits. | `no_offer_changes_the_digits` |
+| … who changes, adds or strikes the offer or the name | H then has another secret: no `yes` fits at G, which stores nothing. What H tries, nobody answers. | `a_changed_offer_gives_no_yes` |
+| … who strikes or adds `both` in `open`, or turns the word in `yes` round | One direction as before, or a knock that fails. | `a_yes_says_truly_whether_the_offer_was_taken_up`, `a_mote_that_does_not_know_the_offer_is_asked_as_before` |
+| … who says `yes` to G himself | G stores him as a bridge to ask, as it did before 0.12, and holds a pair that answers nothing. The press "it does not" takes both away. | `somebody_between_who_says_yes_himself_gets_no_answer`, `a_held_pair_answers_nothing_on_any_route_until_the_owners_press` |
+| H lies: it says `yes` though nobody typed anything | The same: nothing opens without G's owner, who sees H's screen. | the same two |
+| A stranger who answers G's search as a second "desk", and says `yes` to an ask of his own while the real one is linked | Each held pair carries the digits of its own ask, which no one can steer (the commitment). G's page shows all that wait as one question with their digits; H's screen shows one set. A yes to one leaves the other held. By luck the same: 1 in 10,000. | `of_two_asks_at_once_each_question_has_the_digits_of_its_own`, and `confirmOf` in `test/nearby.test.js` |
+| G lies about its `bid` | It gets a place of its own beside the entry with that `bid`, which stays, also when that one answers `404` now. | `who_offers_cannot_take_the_place_of_another_bridge`, `the_other_direction_replaces_no_entry` in `api.rs` |
+| H lies about its `bid` | The press takes the place of a pair with that `bid` only when it is at the same address. | `who_offers_cannot_take_the_place_of_another_bridge` |
+| H is on another network when it tries | It waits: the address is somebody else's there. | `it_is_tried_only_on_a_network_this_machine_is_on_now` |
+| G lies about its port | H asks a device on the home network, at the knock's own address, for a list that does not open; nothing is stored. | `an_offer_is_only_in_a_reveal_and_fits_the_limit` (form only) |
+| G offers and never lets H in | H tries for 11 minutes and keeps nothing. | `a_hold_that_is_never_confirmed_is_over_by_either_clock_and_by_a_restart` |
+| A replay of a knock, a reveal or a `yes` | `hn` and both keys are new; a reveal counts from its own address only. An old request under the other direction is asked anew by the list's nonce and the lending routes' counter. | `what_was_heard_before_opens_nothing_again` |
+| A request of one direction used in the other | Each has a secret of its own. | `a_request_of_one_direction_opens_nothing_in_the_other` |
+| An older H | No `both` in `open`: nothing is offered. | `a_mote_that_does_not_know_the_offer_is_asked_as_before` |
+| An older G | Offers nothing; its `yes` is the one it checks. | `a_mote_that_offers_nothing_is_let_in_as_before` |
+| An older page at either one | At G it does not send `"both"`; at H it does not either, so the offer is declined. | `a_yes_says_truly_whether_the_offer_was_taken_up` |
+
+What stays open: a G's owner who presses "yes" without comparing the digits lets in whoever answered. Somebody on the network can keep the knock from arriving at all.
 
 ### Play links (0.10)
 
@@ -2990,7 +3043,7 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 ```json
 { "available": true, "name": "DESK-PC", "visible": true, "left": null, "asks": true, "port": true,
   "net": { "here": "192.168.1.0/24", "allowed": true, "elsewhere": false, "kept": true, "router": true },
-  "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
+  "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false, "both": true } ],
   "held": 0,
   "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
                "stream": false, "via": null, "new": false, "back": false,
@@ -2998,7 +3051,9 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   "blocked": [ { "bid": "0123456789abcdef", "name": "x", "at": 1797616100 } ],
   "out": [ { "id": "0a1b2c3d", "bid": "aaaaaaaaaaaaaaaa", "name": "ATTIC", "addr": "192.168.1.22:6683", "code": "1093",
              "state": "wait", "left": 580, "remote": null } ],
-  "lends": true }
+  "lends": true, "bothWays": true,
+  "confirm": [ { "pid": "p0000abc", "name": "ATTIC", "ip": "192.168.1.22", "remote": "0a1b2c3d", "code": "1093", "left": 590 } ],
+  "returning": [ { "pid": "p3f9c0a6", "code": "4827", "full": false, "left": 650 } ] }
 ```
 
 - `lends` (0.9): this bridge can lend pieces, and `stream` on each pair says whether that pair may ask
@@ -3029,6 +3084,10 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 - `out`: asks of this bridge. `state` is `wait`, `yes` (then `remote` is the new bridge's id), `no` (denied or blocked), `off` (it takes no requests now: `404` to the first knock), `timeout`, `silent` (three polls without
   an answer), `gone` (restarted), `busy`, `bad`, `full` (8 bridges remembered) or `error` (could not be saved, or this bridge failed). After 10 minutes no answer is `timeout`, also when the
   other bridge no longer knows the request.
+- `bothWays` (0.12): this bridge knows [both directions with four digits](#both-directions-with-four-digits-012); a page sends `"both"` only then. `both` in `asking`: that request
+  offers it. `confirm`: pairs held until the owner's press here (`remote`: the bridge in `GET /remotes` that came with it; `left`: seconds; `code`: the four digits of that ask, only to a page on the computer the bridge runs on). All
+  that wait are one question: a page shows their digits side by side, never one after the other. `returning`: pairs whose own bridge is tried
+  until its owner pressed (`code`: the digits typed here; `full`: it pressed, and the 8 places are taken); gone from there, `GET /remotes` has an entry with that `pair`, or nobody pressed. `_ask` in `/events` counts `asking` and `confirm`.
 - `{"available": false}` without a data directory; the other routes then answer `409`.
 
 #### `PUT /{token}/nearby`
@@ -3068,7 +3127,8 @@ has proved itself). A page takes its absence as a bridge that answers only at th
 
 Body `{"bid": "<16 hex>"}` of a bridge a search in this run found (else `404`): the page never names an address. Answers the
 entry of `out` once the other bridge shows the request or did not take it. `429` at 2 asks at once; `409` at 8 remembered
-bridges. The bridge keeps asking without the page, also when the page goes away before this is answered. `DELETE` stops
+bridges. With `"both": true` (0.12) the other direction is offered as well, where sharing is on and a place for a pair is free; else it goes one way as without. Only a page that can show
+what `confirm` asks sends it. The bridge keeps asking without the page, also when the page goes away before this is answered. `DELETE` stops
 (`204`) and wins over a yes that arrives with it: a bridge that ask had just connected is forgotten again.
 
 #### `POST /{token}/nearby/answer`
@@ -3078,6 +3138,18 @@ Exactly `{"rid": "a1b2c3d4", "allow": bool, "block": bool}` (not both `true`), a
 the key). Deny keeps that address and `bid` away for 10
 minutes; `block` keeps the `bid` away until unblocked (at most 32, the oldest forgotten) and takes away the access it had. `404` when the request is over;
 `409` at 16 allowed bridges. Answers like `GET`.
+
+With an allow also `"both": true` (0.12; with a deny or not a boolean `400`): take up the other direction. Without an offer, or with no place among the 8 bridges, it changes nothing. Where it was taken up,
+`returning` has the new pair, and the page must then say "linked with", the other bridge's name and the digits that were typed (`code`): that is what the other owner is asked to look for.
+
+#### `POST /{token}/nearby/confirm` (0.12)
+
+Exactly `{"pid", "yes": bool}`, and with a yes optionally `"stream": bool` (else `400`), for a `pid` of `confirm`. Only from a page on the computer the bridge runs on (else `403` `not-this-computer`).
+
+- `"yes": true`: the other screen shows `code`. The held pair is stored and answers from now on, with "can play from here" as `stream` says and every other switch off. It takes the place of a pair with the same `bid` and address. `409` at 16 allowed bridges; it is still held then.
+- `"yes": false`: it does not. The held pair and the bridge that came with it are forgotten in one write.
+
+`404` when it is over. Answers like `GET`.
 
 #### `PUT /{token}/nearby/pairs/{pid}` (0.9)
 
