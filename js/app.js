@@ -12128,6 +12128,8 @@ function rowBody (x) {
       t.state === 'revoked' && t.steps.map(stepLine)),
     t?.vpn && h('p', { class: 'small', data: { k: 'vpn-may' } }, t.vpn),
     t?.hint && h('p', { class: 'small' }, t.hint, t.state !== 'revoked' && t.steps.map(stepLine)),
+    // the question stays here after "later" (and stands at the top until then)
+    x.unsaid && h('div', { class: 'dask-row' }, h('span', {}, DEVICES.oldAsk(x.name)), h('span', { class: 'dask-acts' }, oldAnswers(x, 'r')), h('p', { class: 'small' }, DEVICES.oldNote)),
     x.switches.map(s => switchRow({ ...s, name: x.name, key: x.key }, on => PRESS[s.id](x, on), switchExtra(x, s))),
     x.motesOff && motesOffLine(),
     x.pair?.isNew && x.pair.back && h('p', { class: 'small' }, backLine(x.pair)),

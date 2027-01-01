@@ -782,7 +782,7 @@ export const TEXT = {
   tab: 'what this mote is for',
   mine: 'is mine',
   traffic: 'torrent traffic',
-  under: ['These set the switches under ', 'network', ' for you. A switch you change there by hand shows here as “one step left”, with its name.'],
+  under: ['These set switches under ', 'network', ' and under devices for you. A switch you change by hand shows here as “one step left”, with its name.'],
   fewer: 'This Mote does not have every use. A newer one may.',
   devices: 'your devices',
   devicesLink: 'devices',

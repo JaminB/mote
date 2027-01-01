@@ -1434,7 +1434,7 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
 .dsw > .opt { margin: 0; padding: 0; overflow-wrap: anywhere; }
 .dsw > * { grid-column: 1 / -1; }
 .dsw > .opt:first-child { grid-column: 1; }
-.dsw > .dside { grid-column: 2; grid-row: 1; color: var(--dim); font-size: var(--t-small); text-align: right; overflow-wrap: anywhere; max-width: 16em; }
+.dsw > .dside { grid-column: 2; grid-row: 1; color: var(--dim); font-size: var(--t-small); text-align: right; overflow-wrap: anywhere; max-width: min(16em, 34vw); }
 .dsw > .small, .dsw > .pmore, .dsw > button { margin: var(--s1) 0 0 calc(16px + var(--s2)); justify-self: start; }
 .dsw > .pmore { padding: 0; }
 .dfoot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s5); margin: 0; padding-top: var(--s3); border-top: 1px solid var(--line); color: var(--dim); font-size: var(--t-small); overflow-wrap: anywhere; }
@@ -1839,3 +1839,6 @@ p.hline { margin-bottom: 0; }
 
 /* "is it yours?": links from before an update (devicespage.js) */
 .dask > p:first-child { margin: 0 0 var(--s3); font-weight: var(--w-bold); }
+.dask-row { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.dask-acts { display: flex; flex-wrap: wrap; gap: var(--s3); }
+.dask-row > .small { margin: 0; }
