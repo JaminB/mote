@@ -238,6 +238,7 @@ struct Rules {
     bound_v6: bool,
     bound_listen: bool,
     bound_lsd: bool,
+    notes_by_vpn_alone: bool,
 }
 
 const RULES: Rules = Rules {
@@ -249,6 +250,7 @@ const RULES: Rules = Rules {
     bound_v6: rules::BOUND_V6,
     bound_listen: rules::BOUND_LISTEN,
     bound_lsd: rules::BOUND_LSD,
+    notes_by_vpn_alone: rules::NOTES_BY_VPN_ALONE,
 };
 
 /// Whose traffic it is.
@@ -258,6 +260,8 @@ pub enum Purpose {
     Plugin,
     /// A network beside BitTorrent (#293). Held like torrents.
     Net,
+    /// The notes between linked Motes in the DHT (#422).
+    Note,
     /// The owner's other Motes, devices at home, the remotes.
     Own,
     /// The bridge's update and the daily tracker list.
@@ -282,7 +286,7 @@ pub fn policy(who: Purpose, way: &Way) -> Route {
 
 fn policy_by(r: &Rules, who: Purpose, way: &Way) -> Route {
     let held = match who {
-        Purpose::Torrent | Purpose::Net => true,
+        Purpose::Torrent | Purpose::Net | Purpose::Note => true,
         Purpose::Plugin => {
             r.plugins_held && (r.choose_holds_plugins || *way != Way::Closed(Why::Choose))
         }
@@ -292,6 +296,9 @@ fn policy_by(r: &Rules, who: Purpose, way: &Way) -> Route {
         }
     };
     match way {
+        Way::Direct if who == Purpose::Note && r.notes_by_vpn_alone => Route::Not,
+        // it carries no UDP
+        Way::Proxied(..) if who == Purpose::Note => Route::Not,
         Way::Direct => Route::Plain,
         _ if !held => Route::Plain,
         // whoever runs a free proxy could read a login there and change the files. For every network, whatever it says of
@@ -1016,9 +1023,10 @@ mod tests {
         assert!(!go(named(plugin()), "8.8.8.8:1081"));
     }
 
-    const WHO: [Purpose; 5] = [
+    const WHO: [Purpose; 6] = [
         Purpose::Torrent,
         Purpose::Net,
+        Purpose::Note,
         Purpose::Plugin,
         Purpose::Own,
         Purpose::Upkeep,
@@ -1029,7 +1037,7 @@ mod tests {
         let choose = Way::Closed(Why::Choose);
         let held = Route::Refuse(Why::Choose);
         for who in WHO {
-            let peers = matches!(who, Purpose::Torrent | Purpose::Net);
+            let peers = matches!(who, Purpose::Torrent | Purpose::Net | Purpose::Note);
             let want = if peers { held } else { Route::Plain };
             assert_eq!(policy(who, &choose), want, "{who:?}");
         }
@@ -1046,7 +1054,7 @@ mod tests {
         let theirs = by(By::Plugin("some.plugin".into()));
         for who in WHO {
             let want = match who {
-                Purpose::Net => Route::Not,
+                Purpose::Net | Purpose::Note => Route::Not,
                 Purpose::Torrent | Purpose::Plugin => Route::Through,
                 Purpose::Own | Purpose::Upkeep => Route::Plain,
             };
@@ -1084,10 +1092,12 @@ mod tests {
             Refuse(Why::Stopped),
         ];
         let free = [Plain; 5];
+        let note = [Not, Through, Not, held[3], held[4]];
         let row = |r: &Rules, who| ways.map(|w| policy_by(r, who, w));
         for who in WHO {
             let want = match who {
                 Purpose::Own | Purpose::Upkeep => free,
+                Purpose::Note => note,
                 _ => held,
             };
             assert_eq!(ways.map(|w| policy(who, w)), want, "{who:?}");
@@ -1122,6 +1132,15 @@ mod tests {
             },
             Purpose::Plugin,
             free,
+        );
+        let usual_too = [Plain, Through, Not, held[3], held[4]];
+        turned(
+            Rules {
+                notes_by_vpn_alone: false,
+                ..RULES
+            },
+            Purpose::Note,
+            usual_too,
         );
         let only_stop = [Plain, Plain, Plain, Plain, Refuse(Why::Stopped)];
         turned(

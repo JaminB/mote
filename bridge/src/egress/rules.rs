@@ -24,6 +24,10 @@ pub const STOP_HOLDS_UPKEEP: bool = false;
 /// nothing is loaded from peers by them, and the question would stand before somebody who has started nothing.
 pub const CHOOSE_HOLDS_PLUGINS: bool = false;
 
+/// Do the notes that linked Motes leave each other in the DHT go by a held VPN alone? They do: whoever keeps one sees the
+/// address it came from, and a Mote's real address never reaches the DHT for them.
+pub const NOTES_BY_VPN_ALONE: bool = true;
+
 /// May a page over `--lan` press stop? It changes nothing of the gate.
 pub const LAN_PAGE_MAY_STOP: bool = false;
 
