@@ -1246,6 +1246,33 @@ pub fn list_path(secret: &[u8; 32], pid: &str, n: &str, etag: Option<&str>) -> S
 
 // ---- <data>/nearby.json ----
 
+/// Whose a linked device is, as the owner of this bridge said on its own computer. Nothing that comes from the device is ever taken for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    Mine,
+    Other,
+}
+
+impl Whose {
+    pub fn word(self) -> &'static str {
+        match self {
+            Whose::Mine => "mine",
+            Whose::Other => "other",
+        }
+    }
+    fn read(v: &Value) -> Option<Whose> {
+        [Whose::Mine, Whose::Other]
+            .into_iter()
+            .find(|w| v == w.word())
+    }
+}
+
+/// `PUT /nearby/own/{id}`: exactly `{"own": "mine"}` or `{"own": "other"}`.
+pub fn parse_own(b: &[u8]) -> Option<Whose> {
+    let m = object(b).filter(|m| m.len() == 1)?;
+    Whose::read(m.get("own")?)
+}
+
 /// A bridge its owner allowed to read this one's list.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pair {
@@ -1274,6 +1301,10 @@ pub struct Pair {
     /// This Mote and that one keep in step (`instep.rs`): off until the owner turns it on. As with `fetch`, a file
     /// without the key and a bridge that does not know it mean off.
     pub sync: bool,
+    /// Its list says which plugins are here (`share::pair_listing`): off until the owner turns it on, as `fetch`.
+    pub plugins: bool,
+    /// Whose it is; `None`: the owner has not said.
+    pub own: Option<Whose>,
     /// Its claim offered the other direction (0.11): this bridge may play from it too, once the owner says it
     /// is theirs (`Nearby::mine`). Kept here and not among `hosts`, so nothing can ask it before, and a bridge
     /// that does not know the field drops it.
@@ -1308,6 +1339,8 @@ pub struct Host {
     pub pair: Option<String>,
     /// As `Pair::sync`: this bridge is the one that asks.
     pub sync: bool,
+    /// As `Pair::own`, and the same as that of `pair`.
+    pub own: Option<Whose>,
 }
 
 impl Host {
@@ -1319,7 +1352,7 @@ impl Host {
         json!({ "id": self.id, "name": self.name, "addr": self.addr(), "added": self.added,
                 "via": "nearby", "addrs": crate::remotes::shown_addrs(self.ip, self.alt),
                 "reached": reached.map(|r| r.to_string()), "pair": self.pair,
-                "way": crate::beside::way(self) })
+                "own": self.own.map(Whose::word), "way": crate::beside::way(self) })
     }
 }
 
@@ -1407,6 +1440,7 @@ impl Data {
                         "ip": p.ip.to_string(), "made": p.made, "stream": p.stream,
                         "via": p.via, "new": p.new, "fetch": p.fetch,
                         "fetchAsk": p.fetch_ask, "fetchRoom": p.fetch_room, "sync": p.sync,
+                        "plugins": p.plugins, "own": p.own.map(Whose::word),
                         "back": p.back.as_ref().map(Back::to_json) })
             })
             .collect();
@@ -1422,7 +1456,7 @@ impl Data {
                 json!({ "id": h.id, "pid": h.pid, "secret": hex(&h.secret), "bid": h.bid,
                         "ip": h.ip.to_string(), "port": h.port,
                         "alt": h.alt.map(|a| a.to_string()), "name": h.name, "added": h.added,
-                        "pair": h.pair, "sync": h.sync })
+                        "pair": h.pair, "sync": h.sync, "own": h.own.map(Whose::word) })
             })
             .collect();
         let brief = self
@@ -1539,6 +1573,21 @@ impl Data {
         self.nets.retain(|n| !now.contains(n));
     }
 
+    /// Both directions of the device `who`: a bridge that let this one in (`Host::id`) or a pair (`Pair::pid`).
+    fn both_of(&mut self, who: &str) -> (Vec<&mut Host>, Option<&mut Pair>) {
+        let host = self.hosts.iter().find(|h| h.id == who);
+        let pid = host.map_or(Some(who), |h| h.pair.as_deref());
+        let pid = pid.map(str::to_string);
+        let pair = self.pairs.iter_mut().find(|p| Some(&p.pid) == pid.as_ref());
+        let its = |h: &&mut Host| h.id == who || (pid.is_some() && h.pair == pid);
+        let mut hosts: Vec<&mut Host> = self.hosts.iter_mut().filter(its).collect();
+        if pair.is_none() {
+            // that pair was taken away: from now on it is this direction alone
+            hosts.iter_mut().for_each(|h| h.pair = None);
+        }
+        (hosts, pair)
+    }
+
     /// Store a bridge that allowed this one. The same bridge again keeps its id and place.
     pub fn put_host(&mut self, h: Host) -> Host {
         match self.hosts.iter_mut().find(|x| x.bid == h.bid) {
@@ -1605,6 +1654,11 @@ fn parse_sync(e: &Value) -> bool {
     e.get("sync") == Some(&Value::Bool(true))
 }
 
+/// `own` of a stored entry. One that cannot be read is no answer.
+fn stored_own(e: &Value) -> Option<Whose> {
+    e.get("own").and_then(Whose::read)
+}
+
 fn parse_pair(e: &Value) -> Option<Pair> {
     let new = match e.get("new") {
         None => false,
@@ -1634,6 +1688,8 @@ fn parse_pair(e: &Value) -> Option<Pair> {
         fetch_ask,
         fetch_room,
         sync: parse_sync(e) && !new,
+        plugins: e.get("plugins") == Some(&Value::Bool(true)),
+        own: stored_own(e),
         // one that cannot be read is none: less access, and no reason to lose the pairs
         back: e.get("back").and_then(Back::parse),
     })
@@ -1672,6 +1728,7 @@ fn parse_host(e: &Value) -> Option<Host> {
             .filter(|p| pid_ok(p))
             .map(str::to_string),
         sync: parse_sync(e),
+        own: stored_own(e),
     })
 }
 
@@ -1747,11 +1804,12 @@ pub enum PairChange {
     Fetch(bool),
     FetchAsk(bool),
     FetchRoom(Option<u64>),
+    /// Its list says which plugins are here.
+    Plugins(bool),
 }
 
 /// `PUT /nearby/pairs/{pid}`: exactly one of `{"stream": bool}`, `{"seen": true}`, `{"fetch": bool}`,
-/// `{"fetchAsk": bool}` and `{"fetchRoom": one of ROOMS or null}`. The route takes only the first two so far
-/// (`put_pair`), and `seen` with `back` beside it (`seen_change`).
+/// `{"fetchAsk": bool}`, `{"fetchRoom": one of ROOMS or null}` and `{"plugins": bool}`; the route also takes `seen` with `back` beside it (`seen_change`).
 pub fn parse_pair_change(b: &[u8]) -> Option<PairChange> {
     let m = object(b).filter(|m| m.len() == 1)?;
     let (k, v) = m.iter().next()?;
@@ -1760,6 +1818,7 @@ pub fn parse_pair_change(b: &[u8]) -> Option<PairChange> {
         ("seen", Value::Bool(true)) => Some(PairChange::Seen),
         ("fetch", v) => v.as_bool().map(PairChange::Fetch),
         ("fetchAsk", v) => v.as_bool().map(PairChange::FetchAsk),
+        ("plugins", v) => v.as_bool().map(PairChange::Plugins),
         ("fetchRoom", Value::Null) => Some(PairChange::FetchRoom(None)),
         ("fetchRoom", v) => {
             let r = v.as_u64().filter(|r| ROOMS.contains(r))?;
@@ -2584,6 +2643,8 @@ impl Nearby {
             fetch_ask: false,
             fetch_room: None,
             sync: false,
+            plugins: false,
+            own: None,
             back,
         };
         if spend(&link.id).is_err() {
@@ -2653,17 +2714,32 @@ impl Nearby {
         secs: u64,
         save: impl FnOnce(&Data) -> Result<(), E>,
     ) -> Result<bool, AnswerErr<E>> {
-        let Some(p) = self.data.pairs.iter().find(|p| p.pid == pid).cloned() else {
+        if !self.data.pairs.iter().any(|p| p.pid == pid) {
             return Ok(false);
-        };
-        if p.back.is_some() && self.data.hosts.len() + links >= MAX_REMOTES {
+        }
+        self.take_up(pid, (id, links, secs), |_| {}, save)?;
+        Ok(true)
+    }
+
+    /// The owner acknowledges the pair `pid`, if there is one, and what its claim offered is taken up (`mine`); `also` goes with it
+    /// in the same write.
+    fn take_up<E>(
+        &mut self,
+        pid: &str,
+        (id, links, secs): (String, usize, u64),
+        also: impl FnOnce(&mut Data),
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<(), AnswerErr<E>> {
+        let p = self.data.pairs.iter().find(|p| p.pid == pid).cloned();
+        let offer = p.and_then(|mut p| p.back.take().map(|b| (b, p)));
+        if offer.is_some() && self.data.hosts.len() + links >= MAX_REMOTES {
             return Err(AnswerErr::Full);
         }
         let set = |d: &mut Data| {
             for x in d.pairs.iter_mut().filter(|x| x.pid == pid) {
                 (x.new, x.back) = (false, None);
             }
-            if let Some(b) = p.back {
+            if let Some((b, p)) = offer {
                 d.hosts.push(Host {
                     id,
                     pid: b.pid,
@@ -2676,12 +2752,77 @@ impl Nearby {
                     added: secs,
                     pair: Some(p.pid),
                     sync: false,
+                    own: None,
                 });
+            }
+            also(d);
+            Ok(())
+        };
+        crate::share::commit(&mut self.data, set, |d| save(d).map_err(AnswerErr::Save))
+    }
+
+    /// The owner says whose the device `who` is (named as for `set_sync`): one answer for both directions, in one write with what it
+    /// opens. His own may do everything here; `fetch`: can it be let ask for downloads at all? Another one's may play from here, and the
+    /// rest is off, whatever was on. The same answer again changes nothing, and going from "mine" to "other" opens nothing. It acknowledges
+    /// a new pair and takes up its offer, as `mine`. The route that calls it must take it only from this bridge's own
+    /// computer. -> false: no such device
+    pub fn set_own<E>(
+        &mut self,
+        who: &str,
+        own: Whose,
+        fetch: bool,
+        as_host: (String, usize, u64),
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<bool, AnswerErr<E>> {
+        let d = &self.data;
+        let host = d.hosts.iter().find(|h| h.id == who);
+        if host.is_none() && !d.pairs.iter().any(|p| p.pid == who) {
+            return Ok(false);
+        }
+        let pid = host.map_or(Some(who), |h| h.pair.as_deref());
+        let pid = pid.unwrap_or_default().to_string();
+        let mine = own == Whose::Mine;
+        let answer = |d: &mut Data| {
+            let (hosts, pair) = d.both_of(who);
+            for h in hosts.into_iter().filter(|h| h.own != Some(own)) {
+                (h.own, h.sync) = (Some(own), mine);
+            }
+            if let Some(p) = pair.filter(|p| p.own != Some(own)) {
+                p.stream |= mine || p.own.is_none();
+                (p.sync, p.plugins, p.fetch) = (mine, mine, mine && fetch);
+                p.own = Some(own);
+            }
+        };
+        self.take_up(&pid, as_host, answer, save)?;
+        Ok(true)
+    }
+
+    /// The owner's switch for telling the pair `pid`, or every one there is, which plugins are here. Saved first.
+    /// -> false: no such pair
+    pub fn set_plugins<E>(
+        &mut self,
+        pid: Option<&str>,
+        on: bool,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let its = |p: &Pair| pid.is_none_or(|x| x == p.pid);
+        if !self.data.pairs.iter().any(its) {
+            return Ok(false);
+        }
+        let set = |d: &mut Data| {
+            for p in d.pairs.iter_mut().filter(|p| its(p)) {
+                p.plugins = on;
             }
             Ok(())
         };
-        crate::share::commit(&mut self.data, set, |d| save(d).map_err(AnswerErr::Save))?;
+        crate::share::commit(&mut self.data, set, save)?;
         Ok(true)
+    }
+
+    /// Is the pair `pid`, or any, told which plugins are here?
+    pub fn tells_plugins(&self, pid: Option<&str>) -> bool {
+        let its = |p: &Pair| p.plugins && pid.is_none_or(|x| x == p.pid);
+        self.data.pairs.iter().any(its)
     }
 
     /// Take away what the play link `link` made, before the link itself goes. -> the pairs' ids
@@ -2745,6 +2886,8 @@ impl Nearby {
                 fetch_ask: false,
                 fetch_room: None,
                 sync: false,
+                plugins: false,
+                own: None,
                 back: None,
             };
             crate::share::commit(
@@ -2899,8 +3042,7 @@ impl Nearby {
     ) -> Result<FetchSet, E> {
         let host = self.data.hosts.iter().find(|h| h.id == who);
         let pid = host.map_or(Some(who), |h| h.pair.as_deref());
-        let pid = pid.map(str::to_string);
-        let its = |p: &&Pair| Some(&p.pid) == pid.as_ref();
+        let its = |p: &&Pair| Some(p.pid.as_str()) == pid;
         let pair = self.data.pairs.iter().find(its);
         if host.is_none() && pair.is_none() {
             return Ok(FetchSet::Missing);
@@ -2909,20 +3051,10 @@ impl Nearby {
             return Ok(FetchSet::New);
         }
         let set = |d: &mut Data| {
-            let there: Vec<String> = d.pairs.iter().map(|p| p.pid.clone()).collect();
-            for h in &mut d.hosts {
-                if h.id == who || (h.pair.is_some() && h.pair == pid) {
-                    h.sync = on;
-                    // that pair was taken away: from now on it is this direction alone
-                    if h.pair.as_ref().is_some_and(|p| !there.contains(p)) {
-                        h.pair = None;
-                    }
-                }
-            }
-            for p in &mut d.pairs {
-                if Some(&p.pid) == pid.as_ref() {
-                    p.sync = on;
-                }
+            let (hosts, pair) = d.both_of(who);
+            hosts.into_iter().for_each(|h| h.sync = on);
+            if let Some(p) = pair {
+                p.sync = on;
             }
             Ok(())
         };
@@ -2952,7 +3084,8 @@ impl Nearby {
 
     /// Is the bridge `h`, which let this one in, one of the pairs? Only where its sealed `list` shows that it holds that
     /// pair's secret. Then both are one device from now on, as if one claim had made them, and keeping in step is on for it
-    /// if it was on for one of the two. Saved first. -> were they joined now?
+    /// if it was on for one of the two. Where the owner did not say the same of both, the one device waits for the answer again: nothing
+    /// that comes from there opens more. Saved first. -> were they joined now?
     pub fn join<E>(
         &mut self,
         h: &Host,
@@ -2984,13 +3117,14 @@ impl Nearby {
         };
         // of a pair that is gone: its switch went with it
         let on = p.sync || (x.sync && x.pair.is_none());
+        let own = p.own.filter(|_| p.own == x.own);
         let (id, pid) = (x.id.clone(), p.pid.clone());
         let set = |d: &mut Data| {
             for x in d.hosts.iter_mut().filter(|x| x.id == id) {
-                (x.pair, x.sync) = (Some(pid.clone()), on);
+                (x.pair, x.sync, x.own) = (Some(pid.clone()), on, own);
             }
             for p in d.pairs.iter_mut().filter(|p| p.pid == pid) {
-                p.sync = on;
+                (p.sync, p.own) = (on, own);
             }
             Ok(())
         };
@@ -3028,7 +3162,9 @@ impl Nearby {
             PairChange::Fetch(on) => p.fetch = on,
             PairChange::FetchAsk(on) => p.fetch_ask = on,
             PairChange::FetchRoom(r) => p.fetch_room = r,
-            PairChange::Stream(_) | PairChange::Seen => return Ok(FetchSet::Other),
+            PairChange::Stream(_) | PairChange::Seen | PairChange::Plugins(_) => {
+                return Ok(FetchSet::Other)
+            }
         }
         let set = |d: &mut Data| {
             d.pairs[at] = p;
@@ -3219,7 +3355,9 @@ impl Nearby {
                 let u = self.used.get(&p.pid);
                 json!({ "pid": p.pid, "name": p.name, "ip": p.ip.to_string(), "made": p.made,
                         "used": u.map(|x| x.0), "from": u.map(|x| x.1.to_string()),
-                        "stream": p.stream, "via": p.via, "new": p.new, "back": p.back.is_some() })
+                        "stream": p.stream, "via": p.via, "new": p.new, "back": p.back.is_some(),
+                        "own": p.own.map(Whose::word), "fetch": p.fetch, "fetchAsk": p.fetch_ask,
+                        "fetchRoom": p.fetch_room, "plugins": p.plugins })
             })
             .collect();
         let blocked: Vec<Value> = d
@@ -4113,6 +4251,7 @@ mod tests {
             added: 5,
             pair: None,
             sync: false,
+            own: None,
         }
     }
 
@@ -5005,6 +5144,8 @@ mod tests {
             fetch_ask: false,
             fetch_room: None,
             sync: false,
+            plugins: false,
+            own: None,
             back: Some(Back {
                 pid: "p7777777".into(),
                 port: 7001,
@@ -5266,6 +5407,7 @@ mod tests {
         assert_eq!(ok(r#"{"stream":false}"#), Some(PairChange::Stream(false)));
         assert_eq!(ok(r#"{"seen":true}"#), Some(PairChange::Seen));
         assert_eq!(ok(r#"{"fetch":true}"#), Some(PairChange::Fetch(true)));
+        assert_eq!(ok(r#"{"plugins":true}"#), Some(PairChange::Plugins(true)));
         assert_eq!(
             ok(r#"{"fetchAsk":false}"#),
             Some(PairChange::FetchAsk(false))
@@ -5280,6 +5422,8 @@ mod tests {
             br#"{"fetch":null}"#,
             br#"{"fetch":true,"fetchAsk":false}"#,
             br#"{"fetchAsk":"no"}"#,
+            br#"{"plugins":1}"#,
+            br#"{"own":"mine"}"#,
             br#"{}"#,
             b"true",
         ] {
@@ -5774,6 +5918,8 @@ mod tests {
                 fetch_ask: false,
                 fetch_room: None,
                 sync: false,
+                plugins: false,
+                own: None,
                 back: None,
             });
         }
@@ -6236,6 +6382,20 @@ mod tests {
         assert_eq!(a.join(&h, &good, saved), Ok(false));
         a.data.pairs[0].new = false;
         a.data.hosts[0].sync = true;
+        // one answer for one device: said of one half alone it is asked again, and proving it opened nothing
+        for (of_pair, of_host, both) in [
+            (Some(Whose::Mine), Some(Whose::Mine), Some(Whose::Mine)),
+            (None, Some(Whose::Mine), None),
+            (Some(Whose::Other), Some(Whose::Mine), None),
+        ] {
+            let was = a.data.clone();
+            (a.data.pairs[0].own, a.data.hosts[0].own) = (of_pair, of_host);
+            assert_eq!(a.join(&h, &good, saved), Ok(true));
+            let (p, x) = (&a.data.pairs[0], &a.data.hosts[0]);
+            assert_eq!((p.own, x.own), (both, both));
+            assert!(p.stream && !p.fetch && !p.plugins);
+            a.data = was;
+        }
         assert_eq!(a.join(&h, &good, saved), Ok(true));
         let d = Data::parse_file(&a.data.file_bytes()).unwrap();
         assert_eq!(d.hosts[0].pair.as_deref(), Some("p0000001"));
@@ -6287,6 +6447,177 @@ mod tests {
         assert!(parse_sync(&json!({ "sync": true })));
         for v in [json!({}), json!({ "sync": 1 }), json!({ "sync": "true" })] {
             assert!(!parse_sync(&v));
+        }
+    }
+
+    /// `full_data` with an acknowledged pair, and the bridge the other way round as the same device. All of it off.
+    fn linked() -> Nearby {
+        let mut n = host();
+        n.data = full_data();
+        let p = &mut n.data.pairs[0];
+        (p.new, p.back, p.stream) = (false, None, false);
+        n.data.hosts[0].pair = Some(p.pid.clone());
+        n
+    }
+
+    fn anew() -> (String, usize, u64) {
+        ("00000099".into(), 0, 5)
+    }
+
+    /// stream, sync, fetch, plugins
+    fn switches(p: &Pair) -> [bool; 4] {
+        [p.stream, p.sync, p.fetch, p.plugins]
+    }
+
+    #[test]
+    fn whose_it_is_opens_what_the_answer_says_for_both_directions() {
+        for who in ["p3f9c0a6", "a1b2c3d4"] {
+            let mut n = linked();
+            let was = n.data.clone();
+            let full = n.set_own(who, Whose::Mine, true, anew(), |_| Err(7));
+            assert!(matches!(full, Err(AnswerErr::Save(7))) && n.data == was);
+            assert!(matches!(
+                n.set_own(who, Whose::Mine, true, anew(), saved),
+                Ok(true)
+            ));
+            let d = Data::parse_file(&n.data.file_bytes()).unwrap();
+            assert!(d.hosts == n.data.hosts && d.pairs == n.data.pairs);
+            assert_eq!(switches(&d.pairs[0]), [true; 4]);
+            assert!(d.hosts[0].sync && !d.pairs[0].fetch_ask);
+            assert_eq!(
+                (d.hosts[0].own, d.pairs[0].own),
+                (Some(Whose::Mine), Some(Whose::Mine))
+            );
+            // nobody else
+            assert!(d.hosts[1] == was.hosts[1]);
+
+            let mut n = linked();
+            assert!(matches!(
+                n.set_own(who, Whose::Other, true, anew(), saved),
+                Ok(true)
+            ));
+            assert_eq!(switches(&n.data.pairs[0]), [true, false, false, false]);
+            assert!(!n.data.hosts[0].sync);
+            assert_eq!(n.data.hosts[0].own, Some(Whose::Other));
+        }
+        let mut n = linked();
+        assert!(matches!(
+            n.set_own("p0000000", Whose::Mine, true, anew(), saved),
+            Ok(false)
+        ));
+        // nothing can be asked for on this system
+        assert!(matches!(
+            n.set_own("p3f9c0a6", Whose::Mine, false, anew(), saved),
+            Ok(true)
+        ));
+        assert_eq!(switches(&n.data.pairs[0]), [true, true, false, true]);
+        // one that only let this bridge in
+        assert!(matches!(
+            n.set_own("00000001", Whose::Mine, true, anew(), saved),
+            Ok(true)
+        ));
+        assert!(n.data.hosts[1].sync && n.data.hosts[1].own == Some(Whose::Mine));
+    }
+
+    #[test]
+    fn the_same_answer_resets_nothing_and_the_other_closes_what_mine_opened() {
+        let mut n = linked();
+        let pid = "p3f9c0a6";
+        let say = |n: &mut Nearby, own| {
+            assert!(matches!(n.set_own(pid, own, true, anew(), saved), Ok(true)));
+            switches(&n.data.pairs[0])
+        };
+        say(&mut n, Whose::Mine);
+        assert_eq!(n.set_plugins(Some(pid), false, saved), Ok(true));
+        assert_eq!(n.set_sync(pid, false, saved), Ok(FetchSet::Done));
+        assert_eq!(n.set_stream(pid, false, saved), Ok(true));
+        let was = n.data.clone();
+        assert_eq!(say(&mut n, Whose::Mine), [false, false, true, false]);
+        assert!(n.data == was);
+        assert_eq!(say(&mut n, Whose::Other), [false; 4], "opens nothing");
+        assert_eq!(say(&mut n, Whose::Mine), [true; 4]);
+        assert!(n.data.hosts[0].sync);
+        assert_eq!(say(&mut n, Whose::Other), [true, false, false, false]);
+        assert!(!n.data.hosts[0].sync && n.fetching().is_empty());
+        // turned on by itself after that, and the same answer again
+        let on = PairChange::Fetch(true);
+        assert_eq!(n.set_fetch(pid, on, saved), Ok(FetchSet::Done));
+        assert_eq!(say(&mut n, Whose::Other), [true, false, true, false]);
+        // what was on before the first answer, for somebody else
+        n = linked();
+        assert_eq!(n.set_fetch(pid, on, saved), Ok(FetchSet::Done));
+        assert_eq!(n.set_plugins(None, true, saved), Ok(true));
+        assert_eq!(say(&mut n, Whose::Other), [true, false, false, false]);
+    }
+
+    #[test]
+    fn the_answer_acknowledges_a_new_pair_and_takes_up_its_offer() {
+        for own in [Whose::Mine, Whose::Other] {
+            let mut n = host();
+            n.data = full_data();
+            n.data.hosts.clear();
+            let full = ("00000099".into(), MAX_REMOTES, 5);
+            let r = n.set_own("p3f9c0a6", own, true, full, saved);
+            assert!(matches!(r, Err(AnswerErr::Full)) && n.data.pairs[0].own.is_none());
+            assert!(matches!(
+                n.set_own("p3f9c0a6", own, true, anew(), saved),
+                Ok(true)
+            ));
+            let (p, h) = (&n.data.pairs[0], &n.data.hosts[0]);
+            assert!(!p.new && p.back.is_none() && h.pair.as_ref() == Some(&p.pid));
+            assert_eq!(
+                (p.own, h.own, h.sync),
+                (Some(own), Some(own), own == Whose::Mine)
+            );
+        }
+        // the word of an older page says nothing of whose it is, and opens what it did
+        let mut n = host();
+        n.data = full_data();
+        assert!(matches!(
+            n.mine("p3f9c0a6", "00000099".into(), 0, 5, saved),
+            Ok(true)
+        ));
+        assert_eq!(switches(&n.data.pairs[0]), [true, false, false, false]);
+        assert!(n.data.pairs[0].own.is_none() && n.data.hosts.last().unwrap().own.is_none());
+    }
+
+    #[test]
+    fn a_link_from_before_has_no_answer_and_keeps_its_switches() {
+        let mut n = linked();
+        n.data.pairs[0].fetch = true;
+        n.data.hosts[0].sync = true;
+        n.data.pairs[0].sync = true;
+        let mut v: Value = serde_json::from_slice(&n.data.file_bytes()).unwrap();
+        for (list, keys) in [("pairs", &["own", "plugins"][..]), ("hosts", &["own"])] {
+            for e in v[list].as_array_mut().unwrap() {
+                for k in keys {
+                    assert!(e.as_object_mut().unwrap().remove(*k).is_some());
+                }
+            }
+        }
+        let d = Data::parse_file(v.to_string().as_bytes()).unwrap();
+        assert!(d.pairs == n.data.pairs && d.hosts == n.data.hosts);
+        assert_eq!(switches(&d.pairs[0]), [false, true, true, false]);
+        // what cannot be read is no answer, and only `true` is on
+        v["pairs"][0]["own"] = "everybody".into();
+        v["pairs"][0]["plugins"] = 1.into();
+        v["hosts"][0]["own"] = true.into();
+        assert!(Data::parse_file(v.to_string().as_bytes()).unwrap().pairs == d.pairs);
+    }
+
+    #[test]
+    fn only_the_two_answers_are_taken() {
+        assert_eq!(parse_own(br#"{"own":"mine"}"#), Some(Whose::Mine));
+        assert_eq!(parse_own(br#"{"own":"other"}"#), Some(Whose::Other));
+        for bad in [
+            &br#"{"own":null}"#[..],
+            br#"{"own":true}"#,
+            br#"{"own":"Mine"}"#,
+            br#"{"own":"mine","fetch":true}"#,
+            b"{}",
+            b"",
+        ] {
+            assert_eq!(parse_own(bad), None);
         }
     }
 

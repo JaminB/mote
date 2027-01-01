@@ -746,7 +746,7 @@ export const FIRST = ['motes', 'remote'] // ticked when the first run opens; awa
  * What home shows about this -> 'screen' (the first run) | 'line' | 'wait' (still being read) | null.
  * f: the facts, null while they are read, or { unread: true }. paired: this page made this browser's first pairing just now.
  * empty: nothing in the library. kept: the bridge keeps library documents. The screen is for a Mote on which nothing was
- * ever set up; whatever could not be read counts as set up.
+ * ever set up; whatever could not be read counts as set up. `fromMotes` tells nothing: from 0.12 on a new Mote has it on.
  */
 export function greet ({ bridge, asked, seen, lan, app, paired, empty, kept, facts: f }) {
   if (!bridge || asked || lan) return null
@@ -757,7 +757,7 @@ export function greet ({ bridge, asked, seen, lan, app, paired, empty, kept, fac
   return seen ? null : 'line'
 }
 function untouched (f) {
-  return f.info?.torrents?.known === 0 && ['fromMotes', 'meet', 'lan'].every(k => f.info.settings?.[k] === false) &&
+  return f.info?.torrents?.known === 0 && ['meet', 'lan'].every(k => f.info.settings?.[k] === false) &&
     f.share?.available === true && !sharing(f) && Array.isArray(f.share.links) && !f.share.links.length &&
     Array.isArray(f.nearby?.pairs) && !f.nearby.pairs.length && Array.isArray(f.remotes) && !f.remotes.length && !list(f.pads).length
 }
