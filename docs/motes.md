@@ -70,7 +70,7 @@ With bridge 0.11.3 on both, two of your Motes can keep one library: what you add
 - After that a change is on the other one within about a minute while both run, else once they see each other again. Under the tick Mote says when both were last in step and how many changes wait.
 - **Files are not sent.** A film that comes from the other library plays as any other does. See above for playing it from the other Mote.
 - **What you remove goes there too, but only the entry**, without a question and however much it is. No file is ever deleted by it.
-- **Put back**: what the other Mote removed here is kept for 30 days. The line under its tick says how many, and **put back** brings them back with what you watched and your places, on the other Mote too. The line stays when you untick the device. Removing the device ends it, so put back first.
+- **Put back**: what the other Mote removed here is kept for 30 days. The line under its tick says how many, and **put back** brings them back with what you watched and your places, on the other Mote too. Soon after such a removal, a message such as **Desk removed 2 things** also shows wherever you are in Mote, with **put back** in it on the computer Mote runs on. The line stays when you untick the device. Removing the device ends it, so put back first.
 - Something that was removed there and is added again there comes back here as it was, with your own name for it and what you watched, for the same 30 days.
 - If one of the two loses its library, it gets it back from the other, without the names, covers and tags you chose there.
 - When both changed the same thing, the later change stays. A computer whose clock is wrong does not win by that.

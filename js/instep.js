@@ -50,6 +50,8 @@ export const TEXT = {
   stopped: name => `No longer in step with ${name}. Both libraries stay as they are.`,
   removed: n => count(n, 'thing was', 'things were') + ' removed from there in the last 30 days.',
   back: 'put back',
+  backAll: n => `put back all ${n}`,
+  gone: (name, n) => `${name === TEXT.noName ? 'A device without a name' : name} removed ${count(n, 'thing')}.`,
   notHere: 'This can be changed only on the computer Mote runs on.'
 }
 
@@ -75,6 +77,40 @@ export function linesOf (d, now = Date.now()) {
     d.full && count(d.full, 'thing', 'things') + ' from there did not fit: the library here is full'
   ].filter(Boolean)
 }
+
+/** Where the counts as last heard are kept in this browser: { id: removed }. */
+export const SEEN_KEY = 'mote:back-seen'
+export function checkSeen (json) {
+  let v = null
+  try { v = JSON.parse(json) } catch { /* nothing kept that can be read */ }
+  return new Map(plain(v) ? Object.entries(v).filter(([id, n]) => ID.test(id) && num(n) === n).slice(0, MAX.devices) : [])
+}
+
+/**
+ * What to say of removals. The bridge counts what can still be put back (30 days), so only a rise since `seen` is news; a
+ * device never heard of has none. Rows of one name are one device. shown: name -> how many the standing message says.
+ * -> { seen: what to keep now, says: [{ name, n, ids, text, button }] }; a standing message whose name is not in says goes.
+ */
+export function removalNews (devices, seen, shown = new Map()) {
+  const by = new Map()
+  for (const d of devices) {
+    const g = by.get(d.name) || { total: 0, rise: 0, ids: [] }
+    by.set(d.name, g)
+    g.total += d.removed
+    g.rise += Math.max(0, d.removed - (seen.get(d.id) ?? d.removed))
+    if (d.removed) g.ids.push(d.id)
+  }
+  const says = []
+  for (const [name, g] of by) {
+    const n = Math.min(g.total, (shown.get(name) || 0) + g.rise)
+    // "put back" brings back everything from there, so a button that does more than the words say says how much
+    if (n) says.push({ name, n, ids: g.ids, text: TEXT.gone(name, n), button: g.total > n ? TEXT.backAll(g.total) : TEXT.back })
+  }
+  return { seen: Object.fromEntries(devices.map(d => [d.id, d.removed])), says }
+}
+
+/** Can anybody be keeping in step with this Mote? /state -> it asks a linked one, or lets one in. Else nothing is asked. */
+export const linked = state => get(get(state, 'share'), 'on') === true || num(get(get(state, 'remotes'), 'count')) > 0
 
 /** Is this bridge too old, or without a library of its own? Then nothing is shown. */
 export const cannot = status => status === 404 || status === 405 || status === 409

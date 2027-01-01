@@ -491,6 +491,21 @@ describe('sync: file lists', () => {
   })
 })
 
+describe('sync: what was removed elsewhere', () => {
+  it('is told after each connect, and after a pull that brings a removal, also one this browser has already', async () => {
+    const onGone = vi.fn()
+    const s = wire({ onGone })
+    await s.connect({ available: true })
+    expect(onGone).toHaveBeenCalledTimes(1)
+    bridge.put({ h: H(1), u: 10, n: 'a', added: 1 })
+    await s.remoteRev(bridge.rev)
+    expect(onGone).toHaveBeenCalledTimes(1)
+    bridge.put({ h: H(2), u: Date.now(), x: 1 })
+    await s.remoteRev(bridge.rev)
+    expect(onGone).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('sync: words', () => {
   it('says where the library is kept', () => {
     const now = 10 * 60000
