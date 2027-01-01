@@ -89,7 +89,7 @@ import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, seenLine, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeHeard, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
-import { checkSync, linesOf, cannot as cannotStep, switchError, TEXT as STEP_TEXT } from './instep.js'
+import { checkSync, linesOf, cannot as cannotStep, switchError, checkSeen, removalNews, linked, SEEN_KEY, TEXT as STEP_TEXT } from './instep.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
 import { codeSteps, howSteps, playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
@@ -12462,7 +12462,7 @@ const Y = { data: null, none: false, at: 0, loading: null, turn: Promise.resolve
 const onLibraries = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'libraries' }
 function loadSteps () {
   Y.at = Date.now()
-  Y.loading ||= Y.reads.load().then(j => { Y.data = checkSync(j); Y.none = !Y.data }, e => { if (cannotStep(e.status)) { Y.data = null; Y.none = true } })
+  Y.loading ||= Y.reads.load().then(j => { Y.data = checkSync(j); Y.none = !Y.data; hearRemoved() }, e => { if (cannotStep(e.status)) { Y.data = null; Y.none = true } })
     .finally(() => { Y.loading = null; if (onLibraries() && $('#modal').hidden && Y.sig !== stepsSig()) showBridges({ quiet: true }) })
   return Y.loading
 }
@@ -12481,11 +12481,50 @@ function stepsPart () {
 }
 const changeSteps = (ask, said) => { Y.turn = Y.turn.then(() => changeStep(ask, said)); return Y.turn }
 async function changeStep (ask, said) {
-  try { Y.data = checkSync(await Y.reads.after(ask())); if (said) toast(said) } catch (e) { toast(switchError(e.status ?? 0, e.message), 'bad'); await loadSteps() }
+  try { Y.data = checkSync(await Y.reads.after(ask())); hearRemoved(); if (said) toast(said) } catch (e) { toast(switchError(e.status ?? 0, e.message), 'bad'); await loadSteps() }
   if (onLibraries() && $('#modal').hidden) showBridges({ quiet: true })
 }
 const setStep = (d, on) => changeSteps(() => engine.instep.set(d.id, on), (on ? STEP_TEXT.started : STEP_TEXT.stopped)(d.name))
 const stepBack = d => changeSteps(() => engine.instep.back(d.id)) // the line goes: that says it
+
+// The message after a removal, wherever the page is. said: name -> the standing message. due: asked for while the page was hidden.
+const BACK = { said: new Map(), due: false, waits: false }
+/** The library says that something was removed, or was just read anew: ask what can be put back. */
+async function lookBack () {
+  if (engine.mode !== 'bridge' || Y.none || !linked(C.state)) return
+  if (document.hidden) { BACK.due = true; return }
+  if (BACK.waits) return
+  BACK.waits = true
+  await Y.loading // an answer under way may be from before the removal
+  BACK.waits = false
+  loadSteps()
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && BACK.due) { BACK.due = false; lookBack() } })
+function hearRemoved () {
+  if (!Y.data) return
+  if (document.hidden) { BACK.due = true; return } // another tab may be looked at: this one keeps nothing as said
+  let seen = null
+  try { seen = localStorage.getItem(SEEN_KEY) } catch { /* then only what rises while this page is open */ }
+  const news = removalNews(Y.data.devices, checkSeen(seen), new Map([...BACK.said].map(([name, m]) => [name, m.n])))
+  try { if (Y.data.devices.length) localStorage.setItem(SEEN_KEY, JSON.stringify(news.seen)); else localStorage.removeItem(SEEN_KEY) } catch { /* full: said again after a reload */ }
+  for (const [name, m] of BACK.said) if (!news.says.some(s => s.name === name)) { m.el.remove(); BACK.said.delete(name) }
+  for (const s of news.says) sayRemoved(s)
+}
+function sayRemoved ({ name, n, ids, text, button }) {
+  let m = BACK.said.get(name)
+  if (m) { // in place: a focus on its button stays there
+    Object.assign(m, { n, ids })
+    m.el.firstChild.nodeValue = text
+    const b = m.el.querySelector('button.link'); if (b) b.textContent = button
+    return
+  }
+  m = { n, ids }
+  const drop = () => BACK.said.delete(name)
+  const run = () => { drop(); for (const id of m.ids) stepBack({ id }) }
+  m.el = toast(text, '', { stay: true, closed: drop, ...(ownPage() && { label: button, run }) })
+  m.el.classList.add('over') // style.css: not over a film
+  BACK.said.set(name, m)
+}
 
 const onSharing = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'sharing' }
 
@@ -13907,6 +13946,7 @@ const SY = { status: null, reported: false }
 const sync = createSync({
   transport: bridgeLibrary,
   lib,
+  onGone: () => lookBack(),
   onStatus: st => {
     const first = SY.status?.state !== 'synced' && st.state === 'synced' && st.arrived
     SY.status = st

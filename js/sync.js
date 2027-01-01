@@ -55,7 +55,7 @@ export const backoff = n => Math.min(RETRY_MAX, RETRY_FIRST * 2 ** Math.max(0, n
  *   restoreFileList).
  * onStatus(status): the line the page shows. onReport({ rejected: [{ h, why }] }): once per document.
  */
-export function createSync ({ transport, lib, timers = globalThis, now = Date.now, onStatus = () => {}, onReport = () => {}, fileLists = FILE_LIST_BACKUP }) {
+export function createSync ({ transport, lib, timers = globalThis, now = Date.now, onStatus = () => {}, onReport = () => {}, onGone = () => {}, fileLists = FILE_LIST_BACKUP }) {
   const st = { state: 'off', at: 0, arrived: 0, error: null, restored: 0 }
   const pending = new Map() // id -> 'normal' | 'quiet'
   const reported = new Set()
@@ -169,6 +169,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         for (const h of refused) behind.add(h) // changed here while the answer was on its way
         failures = 0
         set({ state: 'synced', at: now(), arrived: st.arrived + arrived, error: null })
+        onGone() // a page just opened: what was removed while it was closed
         for (const h of came) toRestore.add(h)
         if (toRestore.size && fileLists) await restore(g)
         if (fileLists) await backupFileLists(g)
@@ -271,6 +272,8 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         seen = Math.max(seen, r?.rev ?? seen)
         if (wantRev != null && wantRev <= seen) wantRev = null
         set({ state: 'synced', at: now(), error: null })
+        // asked of the answer, not of this browser's copy: another tab may have taken it into that already
+        if ((r?.items || []).some(i => i?.x)) onGone()
       } catch (err) {
         if (g !== gen) return
         wantRev = Math.max(wantRev ?? -1, rev)

@@ -45,6 +45,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    with the touchpad; a record from before `surf` loads unchanged and keeps the ring, `surfOf`), and each paired page's room, id, key and name,
    and the hint `h` where its bridge answers (private IPv4 addresses and a port only, `decodeHint` in `pad-meet.js`);
    the playing item's pictures a page sends it are held in memory only, at most 4, never stored),
+   how many things each linked Mote had removed here that can be put back, as last heard (`mote:back-seen` in `instep.js`:
+   `{ id: count }`, checked again when read, never synced or exported; only a rise is said),
    the music to come back to after a reload (`comeback.js`, checked again when read, never synced or exported, at most 64 KB): `mote:now`,
    the song, its order and history, and the queue; the first thing dropped when the library or a playlist does not fit,
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
@@ -664,7 +666,7 @@ js/connect.js   connect a device: the link `#c=` that holds a play code and a re
                 said when the other Mote is not found, and that a yes whose bridge was removed does not count), the answer; app.js draws
                 it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
 js/wants.js     what other Motes ask this one to download, for its owner: the pair's box with its sentence, the notice, the question, the list, every word of it (tested)
-js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, what can be put back (tested)
+js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, what can be put back, the message after a removal (tested)
 js/there.js     asking another Mote to download there: which can be asked, the requests, its book and every word for the device that asks (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows (also the
                 linked ones no search found), whether others can find this computer and the press for it (`seenLine`), when to search, words (tested)

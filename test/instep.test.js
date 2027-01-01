@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { checkSync, linesOf, cannot, switchError, TEXT } from '../js/instep.js'
+import { checkSync, linesOf, cannot, switchError, checkSeen, removalNews, linked, TEXT } from '../js/instep.js'
 
 const NOW = 1800000000000
 const dev = more => ({ id: 'p0000001', name: 'Laptop', on: true, new: false, asks: true, state: 'ok', last: NOW / 1000 - 120, waits: 0, kept: 0, full: 0, removed: 0, ...more })
@@ -64,5 +64,47 @@ describe('errors', () => {
   it('words with a name', () => {
     expect([TEXT.box('A'), TEXT.started('A'), TEXT.stopped('A')].every(t => t.includes('A'))).toBe(true)
     expect([1, 24].map(TEXT.removed)).toEqual(['1 thing was removed from there in the last 30 days.', '24 things were removed from there in the last 30 days.'])
+  })
+})
+
+describe('the message after a removal', () => {
+  const rows = (...more) => checkSync({ devices: more.map(dev) }).devices
+  const kept = o => checkSeen(JSON.stringify(o))
+  const desk = removed => ({ name: 'Desk', removed })
+  it('is none at the first reading of a device, which is only kept', () => {
+    expect(removalNews(rows(desk(5)), kept({}))).toEqual({ seen: { p0000001: 5 }, says: [] })
+  })
+  it('says a rise since the last reading, once', () => {
+    const r = removalNews(rows(desk(2)), kept({ p0000001: 0 }))
+    expect(r.says).toEqual([{ name: 'Desk', n: 2, ids: ['p0000001'], text: 'Desk removed 2 things.', button: 'put back' }])
+    expect(removalNews(rows(desk(2)), kept(r.seen)).says).toEqual([])
+  })
+  it('says how much the button puts back when that is more than was just removed', () => {
+    expect(removalNews(rows(desk(5)), kept({ p0000001: 4 })).says[0]).toMatchObject({ text: 'Desk removed 1 thing.', button: 'put back all 5' })
+  })
+  it('adds further removals to the standing message, and follows a count that went down', () => {
+    const more = removalNews(rows(desk(3)), kept({ p0000001: 2 }), new Map([['Desk', 2]]))
+    expect(more.says[0]).toMatchObject({ n: 3, text: 'Desk removed 3 things.' })
+    expect(removalNews(rows(desk(1)), kept({ p0000001: 3 }), new Map([['Desk', 3]])).says[0].n).toBe(1)
+    expect(removalNews(rows(desk(0)), kept({ p0000001: 3 }), new Map([['Desk', 3]])).says).toEqual([])
+  })
+  it('says nothing new of a count that only went down', () => {
+    expect(removalNews(rows(desk(1)), kept({ p0000001: 3 })).says).toEqual([])
+  })
+  it('adds up the rows of one name, and puts back from each that has something', () => {
+    const r = removalNews(rows(desk(1), { id: 'p0000002', ...desk(2) }, { id: 'p0000003', ...desk(0) }), kept({ p0000001: 0, p0000002: 0, p0000003: 0 }))
+    expect(r.says).toEqual([{ name: 'Desk', n: 3, ids: ['p0000001', 'p0000002'], text: 'Desk removed 3 things.', button: 'put back' }])
+  })
+  it('names a device without a name', () => {
+    expect(TEXT.gone(TEXT.noName, 1)).toBe('A device without a name removed 1 thing.')
+  })
+  it('reads what is kept strictly', () => {
+    for (const bad of [null, 'x', '[1]', '5']) expect(checkSeen(bad).size).toBe(0)
+    expect([...checkSeen('{"p1":2,"P!":1,"p3":-1,"p4":"2","__proto__":3}')]).toEqual([['p1', 2]])
+  })
+  it('asks nothing of somebody with no linked Mote', () => {
+    for (const no of [null, {}, { share: { on: false }, remotes: { count: 0 } }]) expect(linked(no)).toBe(false)
+    expect(linked({ share: { on: true } })).toBe(true)
+    expect(linked({ remotes: { count: 1 } })).toBe(true)
   })
 })
