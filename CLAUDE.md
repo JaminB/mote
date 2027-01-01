@@ -832,7 +832,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 (tested in process on 127.0.0.1; tests never broadcast)
                 beside.rs a request to a paired bridge at home once more from the network card, when a VPN took the usual way: which address may go so
                 (`card`), the order of the two ways, which one worked last (tested on 127.0.0.1; `egress/sources.rs` holds who may use it)
-                neighbours.rs the system's neighbour table, read only (parsers tested)
+                neighbours.rs the system's neighbour table and its ways out, read only (parsers tested)
+                home.rs the networks the bridge is found on for good: subnet and router's hardware address
                 wants.rs what other Motes asked this one to download: the wire, the book and its states, wants.json (tested)
                 want_host.rs the door for such a request (`POST /pair/{pid}/want`), and the one place that keeps the book and saves it
                 want_ask.rs asking another Mote to download there: sealed, only where its list said `fetch`, its book checked before the page gets it (tested on 127.0.0.1)
@@ -2111,9 +2112,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and
   UDP together), the Local Network prompt of macOS 15 for a bridge started at login, telling Tailscale's interface from others on
   each system, a DHCP change, and a phone camera reading the code from the screen (the code was read back from screenshots). Android
-  filters incoming broadcasts, so a Termux bridge can search and ask but is not found. A network is remembered by
-  its subnet only: another network with the same subnet (a café on `192.168.1.0/24`) counts as home until the owner
-  presses hide. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
+  filters incoming broadcasts, so a Termux bridge can search and ask but is not found. A network from before 0.12, or one whose
+  router could not be read, is remembered by its subnet only: another network with the same subnet (a café on `192.168.1.0/24`)
+  counts as home until the owner presses hide.
+  **Found at home** (0.12; `home.rs`, `neighbours::routers`, `Data::show_at_home` / `linked_at`, `linked_at` in `api.rs`): a network kept without an end is its
+  subnet and its router's hardware address. The router is the one in the system's table of ways out that lies on the network card's own
+  subnet, as that card's neighbour table has it, whatever holds the default route; nothing is sent to learn it. Unit-tested over
+  made-up tables; never run on a real network, nor beside any VPN. Silent at home, until a press or the next linking: after a new router,
+  and while the system has no neighbour entry for the router (an idle card) or a VPN took the card's own route. Linking keeps nothing when
+  the device came over Tailscale, or after a restart between the claim and the owner's word. A café where somebody links a device is
+  kept as well. Who copies the router's hardware address passes for home. `nets` and `visible` stay beside `homes`, and an older
+  bridge that reads the file is hidden where only `homes` was. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
   **Finding** (0.11.2, #378; `ask_directly`, `neighbours.rs`, `usual_errands`, `sweep_errands`, `ask_each`, `Sweeps`): a search also

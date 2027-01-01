@@ -23,6 +23,7 @@ mod health;
 mod healthnet;
 #[cfg(any(windows, target_os = "linux"))]
 mod hello;
+mod home;
 #[allow(dead_code)] // the program has no host
 pub mod host;
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]

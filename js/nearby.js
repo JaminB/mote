@@ -45,6 +45,8 @@ export function checkNearby (json) {
     here: typeof own(net, 'here') === 'string',
     allowed: own(net, 'allowed') === true,
     elsewhere: own(net, 'elsewhere') === true, // 0.10.1: visible on another network this computer is on
+    kept: own(net, 'kept') === true, // 0.12: found here without an end, on this network by its router and on no other with its numbers
+    router: own(net, 'router') === true, // 0.12: this network's router is known, so a press can keep it that way
     port: own(json, 'port') === true,
     held: num(own(json, 'held')),
     // 0.9: an allowed bridge may stream from this one (`stream` per pair; off until the owner ticks it)
@@ -144,6 +146,8 @@ export const TEXT = {
   blockedToast: name => `${name} is blocked`,
   connected: name => `Connected to ${name}`,
   show: 'make visible for 10 minutes',
+  keep: 'let my home network find it',
+  keepNote: 'Found here from then on, and on no other network.',
   noPort: 'Another program uses the discovery port, so others cannot find this computer.',
   unseenShare: 'Others cannot find this computer: sharing is off.',
   linked: 'already connected',
@@ -180,9 +184,12 @@ export function seenLine (n, { share, back = '', lan = false } = {}) {
   if (!n.here) return line('This computer is on no home network now.')
   if (!n.port) return line(shareState(share) === 'waiting' ? 'Others cannot find this computer yet: sharing has not started.' : TEXT.noPort)
   if (!n.asks) return line('Not taking requests.', [{ label: 'take requests', change: { asks: true } }])
+  if (n.kept) return line('Your home network can find this computer.', [hide])
   if (n.visible && n.allowed) return line(n.left ? `Others can find this computer for ${Math.ceil(n.left / 60)} more min.` : 'Others can find this computer.', [hide])
   if (n.visible && n.elsewhere) return line('Visible on another network only, which may be a VPN’s.', [show, hide])
-  return line('Others cannot find this computer.', [show])
+  return n.router
+    ? line('Others cannot find this computer.', [{ label: TEXT.keep, change: { here: true } }, show], TEXT.keepNote)
+    : line('Others cannot find this computer.', [show])
 }
 
 /** An allowed bridge's line. now: Unix seconds. */
