@@ -2537,7 +2537,7 @@ interface that is neither internal nor Tailscale's. "On-link" means: another mac
     stored address nor from one it then proved: only the network its stored address is on.
 - Nothing is ever announced unasked, and an answer is never longer than its question.
 - A host answers only while sharing is on, it is visible, the network is one its owner made it visible on
-  (remembered by subnet, at most 4), and the sender is on-link; at most 1 answer a second per address and 20 in all.
+  (at most 4; from 0.12 known by subnet and router, `net.kept` [below](#the-pages-routes), else by subnet), and the sender is on-link; at most 1 answer a second per address and 20 in all.
 - A seeker takes an answer only with its nonce, from an on-link address, with exactly those four fields, or
   those and `ips`, and not its own `bid`; at most 16. The address is the one the answer came from.
 - `ips`: the host's addresses on the networks it was made visible on, when there are two to four (more are left
@@ -2986,7 +2986,7 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 
 ```json
 { "available": true, "name": "DESK-PC", "visible": true, "left": null, "asks": true, "port": true,
-  "net": { "here": "192.168.1.0/24", "allowed": true, "elsewhere": false },
+  "net": { "here": "192.168.1.0/24", "allowed": true, "elsewhere": false, "kept": true, "router": true },
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
   "held": 0,
   "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
@@ -3008,6 +3008,13 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   is not visible, or visible without an end. `visible` and `net` count such a time too.
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
   `elsewhere` (0.10.1): also, or only, visible on another network this machine is on now (a VPN's, made visible on by 0.10.0).
+- `net.kept` (0.12): this is a network the bridge is found on without an end, known by its subnet and its router's hardware address. On
+  another network with the same numbers, and while the router cannot be read (always on Android; beside a VPN that takes the
+  card's own route away), it is `false` and the bridge is silent, but for what else makes it visible. `net.router` (0.12): the
+  router of `here` is known now, so `{"here": true}` keeps it this way. Neither says the router's address; no answer does.
+  A network is kept by that request, or when the owner links a device on it: an answer that allows, `{"seen": true}` for a pair whose
+  code was claimed from there in this run, an ask that was allowed, a code opened here. Linking changes nothing where the bridge is
+  visible without an end already, and keeps nothing after `{"visible": false}` until the owner makes it visible without an end again.
 - `asking`: requests for the owner, oldest first. `clash`: an allowed bridge or another request has the same name.
   `held`: addresses turned away by the limits in the last 2 minutes.
 - `out`: asks of this bridge. `state` is `wait`, `yes` (then `remote` is the new bridge's id), `no` (denied or blocked), `off` (it takes no requests now: `404` to the first knock), `timeout`, `silent` (three polls without
@@ -3018,8 +3025,9 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
 #### `PUT /{token}/nearby`
 
 Exactly one of `{"visible": bool}`, `{"asks": bool}`, `{"here": true}`, `{"here": true, "for": 60 to 600}`. `here` and `visible: true` make this bridge visible
-on the network it is on now (`409` when on none). `visible: false` also forgets the networks it is on now
-(0.10.1), so that a later `here` brings back only the one it is on then. `asks: false` drops what waits; a bridge allowed a moment ago is still told.
+on the network it is on now (`409` when on none), from 0.12 known by its router too where that can be read (`net.kept`), which takes
+the place of the same numbers alone. `visible: false` also forgets the networks it is on now
+(0.10.1) and every one known by its router (0.12), so that a later `here` brings back only the one it is on then. `asks: false` drops what waits; a bridge allowed a moment ago is still told.
 Answers like `GET`.
 
 `for` (0.11): visible on this network for that many seconds only, a whole number (else `400`). The bridge ends it by itself, with no page
@@ -3030,7 +3038,7 @@ stopping sharing end it. A request begun before the end goes on after it, as aft
 network with the same addresses counts as the same one. If the computer's clock was set back while the bridge was off, at most 11 minutes
 are left. A bridge before 0.11 answers `400`.
 
-After an update from 0.6 a bridge is not visible until its owner says so.
+After an update from 0.6 a bridge is not visible until its owner says so. After one to 0.12 it is visible where it was, as it was.
 
 #### `POST /{token}/nearby/search`
 
@@ -3227,7 +3235,7 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <data>/share.json              sharing: on/off, its port, the links (keys), whether a first link is made by itself (0.11) (written to share.json.tmp then renamed)
 <data>/remotes.json            other bridges: addresses, port, key, name (written to remotes.json.tmp then renamed)
-<data>/nearby.json             this install's id, where it is visible and until when (0.11), allowed and blocked bridges (and whether each
+<data>/nearby.json             this install's id, where it is visible and until when (0.11), with the hardware address of the router there (0.12), allowed and blocked bridges (and whether each
                                may stream from this one, 0.9), and those that allowed this one, with the pairs'
                                secrets (owner-only like pairing.json)
 <data>/sync.json               keeping in step (0.11.3), only while it is on with somebody: when each entry of the library and each mark of a file changed, and how far each
