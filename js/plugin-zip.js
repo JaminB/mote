@@ -50,9 +50,12 @@ export function safeName (name) {
 
 // Inflate raw deflate data, stopping as soon as the output would pass `max` bytes (a zip bomb is
 // caught after `max` bytes, not after the gigabytes it would expand to).
-export async function inflateRaw (data, max) {
-  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))
-  const reader = stream.getReader()
+export const inflateRaw = (data, max) => inflateStream(new Blob([data]).stream(), max)
+
+// The same for data that arrives in pieces (a ReadableStream of Uint8Arrays; bookzip.js). cut: the first
+// `max` bytes are all that is wanted, so more is no fault and the rest is never inflated.
+export async function inflateStream (source, max, { cut = false } = {}) {
+  const reader = source.pipeThrough(new DecompressionStream('deflate-raw')).getReader()
   const chunks = []
   let n = 0
   try {
@@ -60,6 +63,12 @@ export async function inflateRaw (data, max) {
       const { value, done } = await reader.read()
       if (done) break
       n += value.length
+      if (cut && n >= max) {
+        reader.cancel().catch(() => {})
+        chunks.push(value.subarray(0, value.length - (n - max)))
+        n = max
+        break
+      }
       if (n > max) { reader.cancel().catch(() => {}); fail('an entry inflates to more than it declares') }
       chunks.push(value)
     }
