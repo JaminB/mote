@@ -145,6 +145,22 @@ struct Peer {
 }
 
 impl Peer {
+    /// The same Mote under two names: of each number the lower one, or a change that one of them lacks would be passed over.
+    fn with(mut self, mut b: Peer) -> Peer {
+        if b.last > self.last || self.id.is_empty() {
+            std::mem::swap(&mut self, &mut b);
+        }
+        if self.id == b.id {
+            self.have = self.have.min(b.have);
+        }
+        self.given = self.given.min(b.given);
+        self.all = self.all.max(b.all);
+        self.since = self.since.min(b.since);
+        self.full = self.full.max(b.full);
+        self.untold.append(&mut b.untold);
+        self
+    }
+
     /// What it does not have by its own word.
     fn due<'a>(&self, to: &'a str) -> Due<'a> {
         Due {
@@ -698,6 +714,41 @@ impl Ledger {
                 ..Peer::default()
             });
         }
+    }
+
+    /// `from` and `to` were two names of one Mote, each with an exchange of its own: `to` from now on. What only one of
+    /// them had heard is told again. -> was there anything of `from`?
+    pub fn join(&mut self, from: &str, to: &str) -> bool {
+        let mut any = false;
+        let mut name = |x: &mut Option<String>| {
+            if x.as_deref() == Some(from) {
+                (*x, any) = (Some(to.into()), true);
+            }
+        };
+        for t in self.things.values_mut() {
+            name(&mut t.by);
+            name(&mut t.src);
+            t.marks.values_mut().for_each(|m| name(&mut m.by));
+            if t.knows.remove(from) {
+                t.knows.insert(to.into());
+            }
+        }
+        let Some(a) = self.peers.remove(from) else {
+            return any;
+        };
+        let p = match self.peers.remove(to) {
+            Some(b) => {
+                let apart = a.given != b.given;
+                let mut p = a.with(b);
+                if apart {
+                    p.all = self.rev; // the lower one may be that of a Mote that lost what it had said
+                }
+                p
+            }
+            None => a,
+        };
+        self.peers.insert(to.into(), p);
+        true
     }
 
     pub fn is_on(&self, key: &str) -> bool {
@@ -2313,6 +2364,53 @@ mod tests {
         // its own ledger, copied with its directory: that is this very Mote
         let own = b.says(false, ANY, T);
         assert_eq!(b.l.take(&mut b.lib, &b.back, "a", &own, ANY, T), Taken::Off);
+    }
+
+    #[test]
+    fn two_names_of_one_mote_become_one_and_nothing_is_lost() {
+        // `a` knows `b` as "b" and as "h", and only "b" heard of the last changes
+        let (mut a, mut b) = two(&[item(1, T), list(T, &[1])], &[item(2, T)]);
+        a.l.only(&["b".to_string(), "h".to_string()].into(), T);
+        talk(&mut a, &mut b, T);
+        a.with = "h";
+        b.l.only(&["a".to_string(), "k".to_string()].into(), T);
+        b.with = "k";
+        talk(&mut a, &mut b, T);
+        let w = with(item(1, T + MIN), "w", json!({ "0": T / 1000 }));
+        a.fresh(&[w, item(3, T + MIN)], T + MIN);
+        b.fresh(&[gone(2, T + MIN), item(4, T + MIN)], T + MIN);
+        (a.with, b.with) = ("b", "a");
+        let m = b.says(false, ANY, T + MIN);
+        a.hears(&m, ANY, T + MIN);
+        assert!(a.l.join("h", "b") && !a.l.join("h", "b"));
+        assert_eq!(a.l.peers.len(), 1);
+        let said = a.l.file_bytes();
+        assert!(!String::from_utf8(said).unwrap().contains("\"h\""));
+        assert!(a.l.shown("b").waits > 0);
+        // the other one does it later, or never: its second name hears nothing more
+        talk(&mut a, &mut b, T + 2 * MIN);
+        b.l.join("k", "a");
+        // the first one tells the lower number, the second brings what follows from it
+        talk(&mut a, &mut b, T + 2 * MIN);
+        talk(&mut a, &mut b, T + 2 * MIN);
+        for m in [&a, &b] {
+            assert_eq!(m.live(), 4, "1, 3, 4 and the list");
+            assert!(m.doc(&id(2)).is_null());
+            assert_eq!(m.doc(&id(1))["w"], json!({ "0": T / 1000 }));
+        }
+        assert_eq!(talk(&mut a, &mut b, T + 3 * MIN), 0);
+        // it lost all, is here under a new name too, and is joined before it was told anything
+        let (mut a, mut b) = two(&[], &[item(1, T)]);
+        talk(&mut a, &mut b, T);
+        b = mote("a", &[]);
+        a.l.only(&["b".to_string(), "h".to_string()].into(), T);
+        assert!(a.l.join("h", "b"));
+        talk(&mut a, &mut b, T + MIN);
+        assert_eq!((a.live(), b.live()), (1, 1));
+        // one that was never asked under its first name
+        let mut c = mote("b", &[item(1, T)]);
+        c.l.only(&["h".to_string()].into(), T);
+        assert!(c.l.join("h", "b") && c.l.is_on("b") && !c.l.is_on("h"));
     }
 
     #[test]

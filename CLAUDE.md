@@ -104,9 +104,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `Host`, an on-link RFC 1918 peer (for a play link's claim, below, also a `100.64.0.0/10` one, but only when the socket's
    local address is this machine's own Tailscale address: `knock_way`), no `Origin`, `application/json`, 512 bytes, strict fields, rate limits; it
    changes nothing until the owner allows it in the page), and `GET`/`HEAD /pair/{pid}/list` is the same metadata for a
-   bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed), with one field a guest never gets:
+   bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed), with two fields a guest never gets:
    while the setting `sharePlugins` is on (off by default, applied at once), `plugins`, the id, version and sha256 of each installed package
-   (at most 64) and nothing else: no name, package, setting, plugin data or source, and no route that gives a package (`share::pair_listing`). The next two are for a
+   (at most 64) and nothing else: no name, package, setting, plugin data or source, and no route that gives a package (`share::pair_listing`). Beside it `ties` (`Nearby::mark_ties`): four tags, of which one shows, only to a device that holds the secrets of both directions,
+   that this bridge was let in by it; a `bid` alone never joins two entries (`Nearby::join`). The next two are for a
    bridge the owner allowed and let stream (`stream` on that pair, off until the owner turns it on):
    `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
    for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
@@ -397,7 +398,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `Shares::opened` / `parse_ask` / `listing` / `pair_listing` with the settings patch for `sharePlugins` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
-   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `show_for` / `Data::settle` / `findable` / `parse_brief` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
+   `parse_knock` / `Nearby::knock` / `read_ties` / `Nearby::join` / `check_pair` / `parse_change` / `show_for` / `Data::settle` / `findable` / `parse_brief` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
    the meeting point's `stun_request_ok` / `sender_of` / `Meet::answer` / `socket_wanted` in `meet.rs` with the settings patch for `meet`,
    `Steady` / `Told::due` in `steady.rs`,
    the play links' `key_ok` / `key_in_path` / `parse_new` / `Play::stands` / `Play::to_json` / `parse_knock` / `PlayKnock::proves` / `host_nonce` / `Claimer` / `ways` / `claim` in
@@ -2748,6 +2749,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   another Mote: it is put back. A song or torrent that did not fit (`full`) is not told again until the pair is turned off and on. A library file that was lost is filled again from the other Motes (`Peer::all`), but without what never travels: names given by hand, covers, tags, trackers.
   A library that went back to an earlier state is known by its lower `rev` (`note`): one that was lost while an older bridge ran, and grew past that number since, is not, and then only the age of a tombstone
   or a list protects (`gone_here`, `list_here`), not marks. Marks cleared there and songs taken out of a list there cannot be put back.
+  A device linked by two knocks has two rows until one side has read the other's list (the devices page does): only then does it show that both are one (`Nearby::join`).
+  With an older Mote, and where a claim's offer of the other direction still waits for the owner, they stay two.
   A request that is held back on the way, with no later one of that pair in this run, is taken when it comes, its times moved by its age (`How::time`).
   Among three Motes, where two clocks are over 2 minutes apart, a time that is later by less than that is not passed on (`How::later`: small shifts would go round for ever): when the third changed
   the same value in between, it keeps its own until the value changes again.

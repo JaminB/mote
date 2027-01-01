@@ -114,6 +114,14 @@ impl Back {
         self.only(|id, w| w.at.saturating_add(KEEP_MS) > now && !here(id));
     }
 
+    /// `from` and `to` are one device: `to` from now on.
+    pub fn join(&mut self, from: &str, to: &str) {
+        for w in self.things.values_mut().filter(|w| w.from == from) {
+            w.from = to.into();
+            self.new = true;
+        }
+    }
+
     pub fn devices(&mut self, all: &BTreeSet<String>) {
         self.only(|_, w| all.contains(&w.from));
     }
@@ -174,8 +182,13 @@ mod tests {
         k.prune(&lib, T + KEEP_MS);
         assert!(k.count("a") == 0 && k.file_bytes().is_none());
         k.keep("a", vec![film(7)], T);
-        k.devices(&["b".to_string()].into());
-        assert_eq!(k.count("a"), 0);
+        k.new = false;
+        k.join("c", "b");
+        assert!(!k.new);
+        k.join("a", "b");
+        assert!(k.new && k.count("b") == 1);
+        k.devices(&["a".to_string()].into());
+        assert_eq!(k.count("b"), 0);
     }
 
     #[test]

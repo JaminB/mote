@@ -289,6 +289,15 @@ impl Steps {
         let pair = |id: &String| d.pairs.iter().any(|p| p.pid == *id);
         self.visits.lock().unwrap().retain(|id, _| pair(id));
         let mut k = self.kept.lock().unwrap();
+        // a device that had two names has one now (`Nearby::join`): what is known under the other goes with it, also when
+        // the last run ended before this was written
+        let mut joined = false;
+        for h in &d.hosts {
+            if let Some(key) = host_key(d, h).filter(|k| *k != h.id) {
+                k.back.join(&h.id, key);
+                joined |= k.ledger.as_mut().is_some_and(|l| l.join(&h.id, key));
+            }
+        }
         k.back.devices(&devices(d));
         lib.with(|lib| k.back.prune(lib, now_ms()));
         if keys.is_empty() {
@@ -309,7 +318,7 @@ impl Steps {
                 let now = now_ms();
                 l.only(&keys, now);
                 lib.with(|lib| l.note(lib, None, now));
-                if l.outline() != before {
+                if joined || l.outline() != before {
                     k.save_in(Duration::ZERO);
                 }
             }
@@ -960,13 +969,62 @@ mod with_two {
         [asked, asks]
     }
 
+    const PID2: &str = "p0000002";
+    const SECRET2: [u8; 32] = [8; 32];
+
+    /// The same two after a second knock, the other way round: `b` has `a` as "h1" and as the pair `PID2`, `a` has `b` as
+    /// "h2" and as the pair `PID`.
+    async fn both_ways(name: &str) -> [(PathBuf, Arc<App>); 2] {
+        let [a, b] = two(name).await;
+        let bid = |x: &App| x.nearby.as_ref().unwrap().lock().unwrap().data.bid.clone();
+        let (bid_a, bid_b) = (bid(&a.1), bid(&b.1));
+        let port = door(&b.1).await;
+        {
+            let mut n = a.1.nearby.as_ref().unwrap().lock().unwrap();
+            n.data.pairs[0].bid = bid_b.clone();
+            let mut h = host_at(port, SECRET2, PID2);
+            (h.id, h.bid) = ("h2".into(), bid_b);
+            n.data.hosts.push(h);
+        }
+        {
+            let p = a.1.nearby.as_ref().unwrap().lock().unwrap().data.pairs[0].clone();
+            let mut n = b.1.nearby.as_ref().unwrap().lock().unwrap();
+            n.data.hosts[0].bid = bid_a.clone();
+            n.data.pairs.push(crate::nearby::Pair {
+                pid: PID2.into(),
+                secret: SECRET2,
+                bid: bid_a,
+                ..p
+            });
+        }
+        follow(&a.1);
+        follow(&b.1);
+        [a, b]
+    }
+
+    /// Reads the other one's list, as the page lets it, and looks whether it is a pair.
+    async fn reads_list(app: &Arc<App>) {
+        let h = app.nearby.as_ref().unwrap().lock().unwrap().data.hosts[0].clone();
+        let t = Duration::from_secs(10);
+        let got = crate::remotes::fetch_sealed(Scope::TestLoopback, &h, None, None, t).await;
+        crate::api::join_device(app, &h, &got.unwrap().0);
+    }
+
+    fn rows(app: &App) -> usize {
+        view(app).unwrap()["devices"].as_array().unwrap().len()
+    }
+
     async fn post(app: &Arc<App>, uri: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
+        send(app, "POST", uri, body).await
+    }
+
+    async fn send(app: &Arc<App>, method: &str, uri: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
         let ends = crate::share::Ends {
             peer: ([127, 0, 0, 1], 40_000).into(),
             local: ([127, 0, 0, 1], PORT).into(),
         };
         let r = Http::builder()
-            .method("POST")
+            .method(method)
             .uri(uri)
             .header(header::HOST, format!("192.168.1.2:{PORT}"))
             .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -986,9 +1044,10 @@ mod with_two {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         let a = app.clone();
-        let r = axum::Router::new().fallback(move |u: axum::http::Uri, b: axum::body::Bytes| {
+        type Asked = (axum::http::Method, axum::http::Uri);
+        let r = axum::Router::new().fallback(move |(m, u): Asked, b: axum::body::Bytes| {
             let a = a.clone();
-            async move { post(&a, &u.to_string(), b.to_vec()).await }
+            async move { send(&a, m.as_str(), &u.to_string(), b.to_vec()).await }
         });
         tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
         port
@@ -1028,7 +1087,7 @@ mod with_two {
     async fn asks(app: &Arc<App>) -> String {
         let n = links(&app.nearby.as_ref().unwrap().lock().unwrap().data);
         for l in n {
-            let h = l.host.unwrap();
+            let Some(h) = l.host else { continue };
             visit(app.clone(), Scope::TestLoopback, h, l.key).await;
         }
         row(app)["state"].as_str().unwrap().to_string()
@@ -1121,6 +1180,106 @@ mod with_two {
         assert_eq!((live(&a), live(&b)), (2, 2));
         set(&b, "h1", false);
         assert!(back.exists() && !file(&db).exists() && !step(&b, Scope::TestLoopback));
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn linked_by_two_knocks_it_is_one_device_with_one_switch() {
+        let [(da, a), (db, b)] = both_ways("knocks").await;
+        assert_eq!((rows(&a), rows(&b)), (2, 2));
+        page(&a, &[item(1)]);
+        page(&b, &[item(2)]);
+        reads_list(&a).await;
+        assert_eq!((rows(&a), rows(&b)), (1, 2));
+        reads_list(&b).await;
+        assert_eq!((rows(&a), rows(&b)), (1, 1));
+        assert_eq!(
+            (row(&a)["id"].as_str(), row(&b)["id"].as_str()),
+            (Some(PID), Some(PID2))
+        );
+        // written, and no more than that
+        let d = std::fs::read(a.store.dirs.data.join(crate::nearby::FILE)).unwrap();
+        let d: Value = serde_json::from_slice(&d).unwrap();
+        let h = &d["hosts"][0];
+        assert_eq!((&h["pair"], &h["sync"]), (&json!(PID), &json!(false)));
+        set(&a, PID, true);
+        set(&b, PID2, true);
+        assert_eq!((asks(&b).await, asks(&a).await), ("ok".into(), "ok".into()));
+        assert_eq!((live(&a), live(&b)), (2, 2));
+        assert_eq!(a.instep.as_ref().unwrap().visits.lock().unwrap().len(), 1);
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn who_only_says_that_it_is_a_device_stays_apart() {
+        let [(da, a), (db, b)] = both_ways("claims").await;
+        // it has the `bid` of the one that `a` let in, and not its secret
+        b.nearby.as_ref().unwrap().lock().unwrap().data.hosts[0].secret = [9; 32];
+        set(&a, PID, true);
+        reads_list(&a).await;
+        assert_eq!(rows(&a), 2);
+        let v = view(&a).unwrap();
+        let on = |id: &str| {
+            let all = v["devices"].as_array().unwrap();
+            all.iter().find(|d| d["id"] == id).unwrap()["on"].clone()
+        };
+        assert_eq!((on(PID), on("h2")), (json!(true), json!(false)));
+        for d in [da, db] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn on_under_both_names_before_it_goes_on_under_one() {
+        let [(da, a), (db, b)] = both_ways("names").await;
+        page(&a, &[item(1), item(2)]);
+        for (x, who) in [(&a, PID), (&a, "h2"), (&b, PID2), (&b, "h1")] {
+            set(x, who, true);
+        }
+        for x in [&b, &a] {
+            asks(x).await;
+        }
+        assert_eq!((live(&a), live(&b)), (2, 2));
+        // removed there, and kept under the name by which it came
+        page(&a, &[json!({ "h": id(1), "u": now_ms() + 1000, "x": 1 })]);
+        asks(&b).await;
+        let kept = |x: &App| {
+            let v = view(x).unwrap();
+            let all = v["devices"].as_array().unwrap();
+            all.iter()
+                .map(|d| d["removed"].as_u64().unwrap())
+                .sum::<u64>()
+        };
+        assert_eq!((live(&b), kept(&b)), (1, 1));
+        // changes that wait on both while they are joined
+        page(&a, &[item(3)]);
+        page(&b, &[item(4)]);
+        for x in [&a, &b] {
+            reads_list(x).await;
+            assert_eq!((rows(x), row(x)["on"].clone()), (1, json!(true)));
+            save_at_exit(x);
+        }
+        let again = Steps::load(&db.join("index"), 1);
+        {
+            let k = again.kept.lock().unwrap();
+            assert!(
+                k.ledger.as_ref().unwrap().is_on(PID2) && !k.ledger.as_ref().unwrap().is_on("h1")
+            );
+            assert_eq!(k.back.count(PID2), 1);
+        }
+        assert_eq!((asks(&b).await, asks(&a).await), ("ok".into(), "ok".into()));
+        assert_eq!((live(&a), live(&b)), (3, 3));
+        assert_eq!(row(&b)["removed"], 1);
+        assert_eq!(put_back(&b, PID2), Some(true));
+        assert_eq!(asks(&a).await, "ok");
+        assert_eq!((live(&a), live(&b)), (4, 4));
+        // one press ends it
+        set(&b, PID2, false);
+        assert!(!step(&b, Scope::TestLoopback));
         for d in [da, db] {
             let _ = std::fs::remove_dir_all(d);
         }

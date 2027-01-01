@@ -3355,6 +3355,7 @@ async fn pair_list(
     crate::relay_host::mark_list(&mut v, cell.lock().unwrap().streams(&pid));
     let asks = app.wants.is_some() && cell.lock().unwrap().asks(&pid).is_some();
     crate::want_host::mark_list(&mut v, asks);
+    cell.lock().unwrap().mark_ties(&pid, &mut v);
     match crate::nearby::seal(&secret, &pid, n, v.to_string().into_bytes()) {
         Some(b) => (
             [(
@@ -3462,6 +3463,15 @@ fn change_nearby<R>(
 ) -> Result<R, Response> {
     let mut n = nearby(app)?.lock().unwrap();
     crate::share::commit(&mut n.data, f, |d| save_nearby(app, d))
+}
+
+/// The sealed `list` of a bridge that let this one in may show that it is one of the pairs: then they are one device.
+pub(crate) fn join_device(app: &App, h: &crate::nearby::Host, list: &[u8]) {
+    let Some(cell) = &app.nearby else { return };
+    let done = cell.lock().unwrap().join(h, list, |d| save_nearby(app, d));
+    if matches!(done, Ok(true)) {
+        crate::instep_run::follow(app);
+    }
 }
 
 /// The network this machine is on now, as nearby.json names it.
@@ -4818,6 +4828,7 @@ async fn remotes_relay_list(
         if let Ok((b, from)) = &r {
             app.pull.note_list_since(&h.id, b, since);
             app.asker.note_list(&h, b, *from, asked);
+            join_device(&app, &h, b);
         }
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
