@@ -669,8 +669,13 @@ describe('uses: who is greeted how', () => {
     ['a pair', { nearby: near(pair('Den', 1)) }], ['a remote', { remotes: [remote('Den', 1)] }], ['a phone', { pads: [pad('Pocket', 'p1')] }],
     ['a link', { share: { ...old.share, links: [{}] } }], ['sharing', { share: { ...old.share, ...ON } }], ['no word on sharing', { share: null }], ['no word on pairs', { nearby: null }],
     ['torrents', { info: { ...old.info, torrents: { known: 1 } } }], ['an older bridge', { info: { ...old.info, torrents: undefined } }],
-    ...['fromMotes', 'meet', 'lan'].map(k => [k, { info: { ...old.info, settings: { ...old.info.settings, [k]: true } } }])
+    ...['meet', 'lan'].map(k => [k, { info: { ...old.info, settings: { ...old.info.settings, [k]: true } } }])
   ])('%s: only the line', (_, f) => expect(say({}, f)).toBe('line'))
+  it('shows it also where playing from other Motes is on from the start (0.12), and start then has nothing to send', () => {
+    const info = { ...old.info, settings: { ...old.info.settings, fromMotes: true } }
+    expect(say({}, { info })).toBe('screen')
+    expect(startPlan(FIRST, settings(facts(), { fromMotes: true }))).toEqual({ requests: [], wishes: FIRST })
+  })
 })
 
 describe('uses: the first run', () => {

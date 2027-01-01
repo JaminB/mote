@@ -47,6 +47,7 @@
 //!   DELETE /{token}/nearby/pairs/{pid}    take access away; /nearby/blocked/{bid}: unblock
 //!   PUT    /{token}/nearby/pairs/{pid}    let it stream from this one, or not: {"stream": bool};
 //!                                         a new pair was seen: {"seen": true}
+//!   PUT    /{token}/nearby/own/{id}      whose a linked device is, and what that opens: {"own": "mine" or "other"}
 //!   GET    /{token}/sync                  linked Motes that keep in step (instep_run.rs); PUT /sync/{id} turns it
 //!                                         on or off, POST /sync/{id}/back puts back what it removed here
 //!   GET|HEAD /s/{ticket}/{name}           the one route without the token: a ticket's file,
@@ -293,6 +294,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/{token}/nearby/pairs/{pid}",
             delete(nearby_unpair).put(nearby_pair_put),
+        )
+        .route(
+            "/{token}/nearby/own/{id}",
+            put(nearby_own).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
         .route("/{token}/nearby/blocked/{bid}", delete(nearby_unblock))
         .route("/{token}/sync", get(sync_get))
@@ -1529,8 +1534,12 @@ fn info_json(app: &App, own: bool) -> Value {
     );
     let known = app.store.index.lock().unwrap().torrents.len();
     let cache_default = cache_default(app);
-    let running = app.running.lock().unwrap().clone();
-    let saved = app.settings.as_ref().map(|s| s.lock().unwrap().clone());
+    let mut running = app.running.lock().unwrap().clone();
+    let mut saved = app.settings.as_ref().map(|s| s.lock().unwrap().clone());
+    running.share_plugins = tells_plugins(app, None);
+    if let Some(s) = &mut saved {
+        s.share_plugins = running.share_plugins;
+    }
     let pending: Vec<&str> = saved
         .as_ref()
         .map(|s| s.pending(&running))
@@ -1797,13 +1806,27 @@ async fn settings_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     // same old settings (or write settings.json.tmp at once). Nothing in here awaits.
     {
         let mut cur = cell.lock().unwrap();
-        let next = match cur.patch(&body, app.locks) {
+        // what an older page knows as one setting for all is each pair's own (`Pair::plugins`)
+        let told = tells_plugins(&app, None);
+        let shown = crate::settings::Settings {
+            share_plugins: told,
+            ..cur.clone()
+        };
+        let mut next = match shown.patch(&body, app.locks) {
             Ok(n) => n,
             Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
         };
         if let Some(m) = crate::settings::save_clash(&cur, &next, app.port, share_port_wanted(&app))
         {
             return jerr(StatusCode::BAD_REQUEST, m);
+        }
+        let all = std::mem::replace(&mut next.share_plugins, cur.share_plugins);
+        if let (true, Some(n)) = (all != told, &app.nearby) {
+            let save = |d: &crate::nearby::Data| save_nearby(&app, d);
+            if let Err(r) = n.lock().unwrap().set_plugins(None, all, save) {
+                return r;
+            }
+            next.share_plugins = false;
         }
         let env = crate::paths::Env::current();
         let mut login = |on: bool| match &app.install_target {
@@ -1958,7 +1981,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     }
     app.health.on.store(s.health, Ordering::Relaxed);
     crate::tracklist::set_on(app, s.tracker_list);
-    app.pull.set_on(s.from_motes);
+    app.pull.set_on(s.plays_from_motes());
     app.meet.lock().unwrap().set_on(s.meet); // its socket: `answer_udp`
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
@@ -1979,7 +2002,6 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.tracker_list = s.tracker_list;
     r.health = s.health;
     r.meet = s.meet;
-    r.share_plugins = s.share_plugins;
     r.from_motes = s.from_motes;
 }
 
@@ -3205,9 +3227,15 @@ fn name_self(app: &App, v: &mut Value) {
     }
 }
 
-/// The installed plugins, while the owner tells allowed bridges (`sharePlugins`): for `pair_list` only.
-fn told_plugins(app: &App) -> Option<Value> {
-    let on = app.running.lock().unwrap().share_plugins;
+/// Does the owner tell the pair `pid`, or any, which plugins are here?
+fn tells_plugins(app: &App, pid: Option<&str>) -> bool {
+    let n = app.nearby.as_ref().map(|n| n.lock().unwrap());
+    n.is_some_and(|n| n.tells_plugins(pid))
+}
+
+/// The installed plugins, while the owner tells them to this pair: for `pair_list` only.
+fn told_plugins(app: &App, pid: &str) -> Option<Value> {
+    let on = tells_plugins(app, Some(pid));
     app.plugins.as_ref().filter(|_| on).map(|p| p.list())
 }
 
@@ -3348,7 +3376,7 @@ async fn pair_list(
         &app.name(),
         share_torrents(&app, Some(&pid)),
         crate::share::LIST_MAX_BYTES,
-        told_plugins(&app).as_ref(),
+        told_plugins(&app, &pid).as_ref(),
     );
     let mut v = crate::share::list_answer(full, Some(etag));
     name_self(&app, &mut v);
@@ -3468,9 +3496,10 @@ fn change_nearby<R>(
 /// The sealed `list` of a bridge that let this one in may show that it is one of the pairs: then they are one device.
 pub(crate) fn join_device(app: &App, h: &crate::nearby::Host, list: &[u8]) {
     let Some(cell) = &app.nearby else { return };
-    let done = cell.lock().unwrap().join(h, list, |d| save_nearby(app, d));
+    let (fetch, save) = (wants_can(app).is_none(), |d: &_| save_nearby(app, d));
+    let done = cell.lock().unwrap().join(h, list, fetch, save);
     if matches!(done, Ok(true)) {
-        crate::instep_run::follow(app);
+        crate::want_host::pairs_changed(app);
     }
 }
 
@@ -3943,6 +3972,7 @@ async fn keep_host(app: &App, id: &str, f: &crate::nearby::Found, pid: String, s
         added: now(),
         pair: None,
         sync: false,
+        own: None,
     };
     let _g = app.remote_op.lock().await;
     let links = links_kept(app);
@@ -4100,6 +4130,15 @@ async fn nearby_pair_put(
     {
         return pair_fetch(&app, cell, &pid, to, own);
     }
+    if let Some(P::Plugins(on)) = crate::nearby::parse_pair_change(&body) {
+        let save = |d: &crate::nearby::Data| save_nearby(&app, d);
+        let done = cell.lock().unwrap().set_plugins(Some(&pid), on, save);
+        return match done {
+            Ok(true) => nearby_json(&app),
+            Ok(false) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
+            Err(r) => r,
+        };
+    }
     let done = cell
         .lock()
         .unwrap()
@@ -4108,7 +4147,7 @@ async fn nearby_pair_put(
     match done {
         None => jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"stream": bool}, {"seen": true}, {"seen": true, "back": true}, {"fetch": bool}, {"fetchAsk": bool} or {"fetchRoom": bytes or null}"#,
+            r#"body must be {"stream": bool}, {"seen": true}, {"seen": true, "back": true}, {"fetch": bool}, {"fetchAsk": bool}, {"fetchRoom": bytes or null} or {"plugins": bool}"#,
         ),
         Some(Ok(true)) => nearby_json(&app),
         Some(Ok(false)) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
@@ -4117,6 +4156,42 @@ async fn nearby_pair_put(
 }
 
 const NOT_THIS: &str = "not-this-computer";
+
+/// The owner says whose a linked device is (`Nearby::set_own`): from this computer only.
+async fn nearby_own(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    use crate::nearby::AnswerErr;
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, NOT_THIS);
+    }
+    let Some(whose) = crate::nearby::parse_own(&body) else {
+        return jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"own": "mine"} or {"own": "other"}"#,
+        );
+    };
+    let (cell, new) = match (nearby(&app), crate::remotes::new_id()) {
+        (Ok(c), Ok(i)) => (c, i),
+        (Err(r), _) => return r,
+        (_, Err(m)) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+    };
+    let _g = app.remote_op.lock().await; // as in `pair_mine`
+    let at = (new, links_kept(&app), now());
+    let fetch = wants_can(&app).is_none();
+    let save = |d: &crate::nearby::Data| save_nearby(&app, d);
+    let done = cell.lock().unwrap().set_own(&id, whose, fetch, at, save);
+    crate::want_host::pairs_changed(&app);
+    match done {
+        Ok(true) => nearby_json(&app),
+        Ok(false) | Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, "no such device"),
+        Err(AnswerErr::Full) => too_many_bridges(),
+        Err(AnswerErr::Save(r)) => r,
+    }
+}
 
 /// Whether an allowed bridge may ask this one to download: only from the computer the bridge runs on.
 fn pair_fetch(
@@ -5205,7 +5280,7 @@ mod tests {
             "let(since,asked)=(app.pull.generation(),app.asker.now());letgot=ifletSome(h)=paired_host(&app,&id){",
             "app.pull.note_list_since(&h.id,b,since);",
             "app.pull.note_link(&r.id,b,since);",
-            "app.pull.set_on(s.from_motes);",
+            "app.pull.set_on(s.plays_from_motes());",
             "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
             "{app.asker.forget(gone);app.pull.forget_host(gone);}drop(n);",
             "{app.asker.forget(id);app.pull.forget_host(id);",
@@ -5412,6 +5487,7 @@ mod tests {
                 "/{token}/nearby/pairs/{pid}",
                 delete(|| async { "" }).put(|| async { "{}" }),
             )
+            .route("/{token}/nearby/own/{id}", put(|| async { "{}" }))
             .route("/{token}/nearby/blocked/{bid}", delete(|| async { "" }))
             .route("/{token}/remotes/play", post(|| async { "{}" }))
             .route(
@@ -5470,6 +5546,7 @@ mod tests {
             (Method::POST, "nearby/answer"),
             (Method::DELETE, "nearby/pairs/p3f9c0a6"),
             (Method::PUT, "nearby/pairs/p3f9c0a6"),
+            (Method::PUT, "nearby/own/p3f9c0a6"),
             (Method::DELETE, "nearby/blocked/0123456789abcdef"),
             (Method::POST, "remotes/play"),
         ] {
@@ -6742,13 +6819,13 @@ mod tests {
         let (guest, pair) = (body("asyncfnguest_list("), body("asyncfnpair_list("));
         assert!(guest.contains("crate::share::listing(") && !guest.contains("plugins"));
         assert!(
-            pair.contains("crate::share::pair_listing(") && pair.contains("told_plugins(&app)")
+            pair.contains("crate::share::pair_listing(")
+                && pair.contains("told_plugins(&app,&pid)")
         );
         for want in [
-            "told_plugins(&app)",
+            "told_plugins(&app,&pid)",
             "share::pair_listing(",
-            "leton=app.running.lock().unwrap().share_plugins;app.plugins.as_ref().filter(|_|on).map(|p|p.list())",
-            "r.share_plugins=s.share_plugins;",
+            "leton=tells_plugins(app,Some(pid));app.plugins.as_ref().filter(|_|on).map(|p|p.list())",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
         }
@@ -6778,6 +6855,8 @@ mod tests {
             fetch_ask: false,
             fetch_room: None,
             sync: false,
+            plugins: false,
+            own: None,
             back: None,
         };
         let data = Data {
@@ -6805,7 +6884,8 @@ mod tests {
         let query = |uri: &str| Query::try_from_uri(&uri.parse().unwrap()).unwrap();
         let n = "000102030405060708090a0b";
         for (i, on) in [(0u8, false), (1, true), (2, false)] {
-            app.running.lock().unwrap().share_plugins = on;
+            let cell = app.nearby.as_ref().unwrap();
+            cell.lock().unwrap().data.pairs[i as usize].plugins = on;
             let (pid, secret) = (format!("p000000{i}"), [i; 32]);
             let peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000)));
             let q = query(&list_path(&secret, &pid, n, None));
@@ -6851,6 +6931,8 @@ mod tests {
             fetch_ask: false,
             fetch_room: None,
             sync: false,
+            plugins: false,
+            own: None,
             back: None,
         };
         for i in 0..crate::playlink::MAX_PLAYS {
@@ -6940,6 +7022,8 @@ mod tests {
                 fetch_ask: false,
                 fetch_room: None,
                 sync: false,
+                plugins: false,
+                own: None,
                 back: None,
             }],
             ..Data::default()
@@ -6995,6 +7079,73 @@ mod tests {
         let page = r#"{"full":false,"items":[],"seen":0}"#;
         let page = library_push(State(app.clone()), Bytes::from_static(page.as_bytes()));
         assert_eq!(page.await.status(), StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Whose a device is, is said on this computer only, and an older page's one switch for plugins is one of every pair.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn whose_a_device_is_is_said_on_this_computer_only() {
+        let key = format!("p{}", "5f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, mut app) = lending_app("whose", &key).await;
+        let host = crate::want_host::Host::load(&d.join("index"), now()).unwrap();
+        let a = Arc::get_mut(&mut app).unwrap();
+        a.wants = Some(Arc::new(host));
+        a.settings = Some(Mutex::new(crate::settings::Settings::default()));
+        let pid = "p0000001";
+        let say = |own, id: &str, body: &'static str| {
+            let at = Path((String::new(), id.to_string()));
+            let body = Bytes::from_static(body.as_bytes());
+            nearby_own(State(app.clone()), Own(own), at, body)
+        };
+        let pair = || app.nearby.as_ref().unwrap().lock().unwrap().data.pairs[0].clone();
+        let (mine, was) = (r#"{"own":"mine"}"#, pair());
+        assert_eq!(say(false, pid, mine).await.status(), StatusCode::FORBIDDEN);
+        let bad = say(true, pid, r#"{"own":1}"#).await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        let none = say(true, "p0000009", mine).await;
+        assert_eq!(none.status(), StatusCode::NOT_FOUND);
+        assert!(pair() == was);
+        let r = say(true, pid, mine).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        let shown = &v["pairs"][0];
+        assert_eq!(shown["own"], "mine");
+        for on in ["stream", "fetch", "plugins"] {
+            assert_eq!(shown[on], true, "{on}");
+        }
+        assert!(pair().sync);
+
+        let told = || info_json(&app, true)["settings"]["sharePlugins"].clone();
+        assert_eq!(told(), true);
+        let set = |body: &'static str| {
+            settings_put(
+                State(app.clone()),
+                Own(true),
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+        for (body, on) in [
+            (r#"{"discover":true}"#, true),
+            (r#"{"sharePlugins":false}"#, false),
+            (r#"{"sharePlugins":true}"#, true),
+        ] {
+            assert_eq!(set(body).await.status(), StatusCode::OK, "{body}");
+            assert_eq!((pair().plugins, told()), (on, json!(on)), "{body}");
+            let kept = app.settings.as_ref().unwrap().lock().unwrap().share_plugins;
+            assert!(!kept, "only the pairs know it");
+        }
+        // one switch alone, from any page as `stream`
+        let at = Path((String::new(), pid.to_string()));
+        let off = Bytes::from_static(br#"{"plugins":false}"#);
+        let r = nearby_pair_put(State(app.clone()), Own(false), at, off).await;
+        assert_eq!((r.status(), pair().plugins), (StatusCode::OK, false));
+        assert_eq!(pair().own, Some(crate::nearby::Whose::Mine));
+        let r = say(true, pid, r#"{"own":"other"}"#).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let p = pair();
+        assert!(p.stream && !p.fetch && !p.sync && !p.plugins);
         let _ = std::fs::remove_dir_all(&d);
     }
 

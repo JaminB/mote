@@ -132,7 +132,7 @@ With bridge 0.11.3 on both, tick **keep in step with** a device under **devices*
 ## What each side learns
 
 - A computer with a link, or one you allowed: the names, file lists and magnet links of every torrent this bridge knows, this computer's name and addresses, and when it asks.
-- A computer you allowed, only while the bridge's setting `sharePlugins` is on (bridge 0.10.1, off by default): also which plugins are installed here, by id, version and checksum. Never the plugins themselves, their settings or their data, or where you got them. A computer with a link never learns this.
+- A computer you allowed, only while you let it know (bridge 0.10.1, **tell your other Motes your plugins**, off by default; kept for each computer from 0.12): also which plugins are installed here, by id, version and checksum. Never the plugins themselves, their settings or their data, or where you got them. A computer with a link never learns this.
 - The computer that shares: the address of each computer that asks, and when.
 - Anyone on the home network: that a computer shares, and its name, while it is visible there.
 - The computer that lends, with **can play from here**: which of its torrents you play, change or resume, when, and which parts you fetch.

@@ -335,6 +335,7 @@ pub(crate) mod tests {
             added: 0,
             pair: None,
             sync: false,
+            own: None,
         }
     }
 

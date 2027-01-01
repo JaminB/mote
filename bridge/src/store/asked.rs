@@ -1166,6 +1166,8 @@ mod tests {
                 fetch_ask: false,
                 fetch_room: None,
                 sync: false,
+                plugins: false,
+                own: None,
                 back: None,
             }
         }

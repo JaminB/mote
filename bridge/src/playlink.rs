@@ -616,6 +616,8 @@ impl Claimed {
             fetch_ask: false,
             fetch_room: None,
             sync: false,
+            plugins: false,
+            own: None,
             back: None,
         }
     }
@@ -635,6 +637,7 @@ impl Claimed {
             added,
             pair: None,
             sync: false,
+            own: None,
         }
     }
 }
