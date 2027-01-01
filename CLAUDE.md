@@ -648,12 +648,14 @@ js/uses.js      what this Mote is for: the use cases, how each stands (worked ou
                 one on or off sends and says; only the ticks are stored, the pref `uses`; also the tab `#/settings/mote`,
                 who gets the first run or the line on home, and every word of them; app.js draws it (`UC`, `showMote`, `greetHome`) (tested)
 js/connect.js   connect a device: the link `#c=` that holds a play code and a remote's pairing, what the screen turns on and takes back,
-                which half a device takes, what each press gives (its words), the other way round after four digits, the answer; app.js draws
+                which half a device takes, what each press gives (its words), the other way round after four digits (also what is
+                said when the other Mote is not found, and that a yes whose bridge was removed does not count), the answer; app.js draws
                 it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
 js/wants.js     what other Motes ask this one to download, for its owner: the pair's box with its sentence, the notice, the question, the list, every word of it (tested)
 js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, what can be put back (tested)
 js/there.js     asking another Mote to download there: which can be asked, the requests, its book and every word for the device that asks (tested)
-js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows, when to search, words (tested)
+js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows (also the
+                linked ones no search found), whether others can find this computer and the press for it (`seenLine`), when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading
                 ids as GitHub makes them, the outline; caps in MD_LIMITS; never HTML (tested)
