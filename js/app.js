@@ -89,6 +89,7 @@ import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, seenLine, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeHeard, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
+import { checkSync, linesOf, cannot as cannotStep, switchError, TEXT as STEP_TEXT } from './instep.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
 import { codeSteps, howSteps, playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
@@ -11869,6 +11870,7 @@ function showBridges ({ quiet = false } = {}) {
   if (!quiet) { N.opened = Date.now(); N.last = N.searches = 0; N.off = false; if (nearbyOn()) loadNearby() }
   // the sharing state is read whenever it is missing, also after a quiet first draw
   if (!quiet || !R.share) loadShare()
+  if (!quiet && onLibraries()) loadSteps()
   if (!quiet) loadRemotes().then(() => { for (const x of R.list) if (!R.last.has(x.id)) askListing(x.id) })
   const fk = focusKeyOf(document.activeElement); const y = scrollY
   const typed = $('#join-q')?.value // a link being typed or pasted survives a redraw
@@ -11919,6 +11921,7 @@ function librariesPane () {
         h('input', { name: 'j', id: 'join-q', placeholder: BTEXT.connectPlaceholder, 'aria-label': BTEXT.connectPlaceholder, autocomplete: 'off', spellcheck: 'false', data: { k: 'join-q' } }),
         h('button', { class: 'btn', type: 'submit' }, 'connect')),
       !R.list.length && h('p', { class: 'quietline' }, BTEXT.noneYet, ' ', nearbyOn() && h('a', { class: 'link', href: href.devices('nearby') }, 'look nearby'), stepLine(BTEXT.noneStep))),
+    stepsPart(),
     h('section', { class: 'dsec' }, h('h2', {}, BTEXT.thisBridge),
       h('p', { class: 'bline' }, h('span', {}, h('span', { class: 'dot live' }), ' connected'), u.text && [sep(), h('span', {}, u.text)],
         sep(), h('a', { class: 'link', href: href.disk() }, 'on disk'), sep(), h('a', { class: 'link', href: href.bridge() }, 'settings')))
@@ -12273,6 +12276,7 @@ setInterval(() => {
   if (engine.mode !== 'bridge') return
   if (document.getElementById('asked-list') && !document.hidden && Date.now() - W.at >= 3000) loadWants()
   const r = pageRoute()
+  if (!Y.none && onLibraries() && !document.hidden && Date.now() - Y.at >= (Y.data?.devices.length ? 5000 : 30000)) loadSteps()
   // searching only while the nearby pane is open; the sharing pane still reads who was let in (allowParts)
   const here = r.view === 'bridges' && r.tab === 'nearby'
   const reading = here || (r.view === 'bridges' && r.tab === 'sharing')
@@ -12451,6 +12455,38 @@ function askUnpair (p) {
 const W = { can: false, wait: 0, fresh: 0, data: null, at: 0, loading: null, seen: 0, goTo: false, reads: newest(() => engine.wants.get()), rows: new Map(), list: null, note: null, none: null, movedAt: -Infinity, keeping: new Set() }
 const ownPage = () => gateHere()?.editable === true
 const fetchRow = p => pairFetchRow(p, { own: ownPage() })
+
+/* ---- linked Motes that keep in step (js/instep.js decides and words) ---- */
+// none: this bridge has nothing of it; turn: changes go one after the other, so that the last answer is the last press
+const Y = { data: null, none: false, at: 0, loading: null, turn: Promise.resolve(), sig: '', reads: newest(() => engine.instep.get()) }
+const onLibraries = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'libraries' }
+function loadSteps () {
+  Y.at = Date.now()
+  Y.loading ||= Y.reads.load().then(j => { Y.data = checkSync(j); Y.none = !Y.data }, e => { if (cannotStep(e.status)) { Y.data = null; Y.none = true } })
+    .finally(() => { Y.loading = null; if (onLibraries() && $('#modal').hidden && Y.sig !== stepsSig()) showBridges({ quiet: true }) })
+  return Y.loading
+}
+const stepsSig = () => JSON.stringify([Y.data && Y.data.devices.map(d => [d, linesOf(d)]), ownPage()])
+function stepsPart () {
+  Y.sig = stepsSig()
+  if (!Y.data?.devices.length) return null
+  const own = ownPage()
+  return h('section', { class: 'dsec', id: 'steps' }, h('h2', {}, STEP_TEXT.title),
+    h('p', { class: 'small' }, STEP_TEXT.intro, ' ', docsLink('more', 'motes', 'keep-in-step', 'step-more')),
+    h('div', { class: 'steprows', data: { pad: 'no' } }, Y.data.devices.map(d => h('div', { class: 'steprow' },
+      h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: d.on || null, disabled: !own || (d.isNew && !d.on) || null, data: { k: 'st:' + d.id }, onchange: ev => setStep(d, ev.target.checked) }), STEP_TEXT.box(d.name)),
+      linesOf(d).map(t => h('p', { class: 'small' }, t)),
+      d.removed > 0 && h('p', { class: 'small' }, STEP_TEXT.removed(d.removed), ' ', own && h('button', { class: 'link', type: 'button', data: { k: 'st-back:' + d.id }, onclick: () => stepBack(d) }, STEP_TEXT.back))))),
+    h('p', { class: 'small' }, own ? STEP_TEXT.passes : STEP_TEXT.notHere))
+}
+const changeSteps = (ask, said) => { Y.turn = Y.turn.then(() => changeStep(ask, said)); return Y.turn }
+async function changeStep (ask, said) {
+  try { Y.data = checkSync(await Y.reads.after(ask())); if (said) toast(said) } catch (e) { toast(switchError(e.status ?? 0, e.message), 'bad'); await loadSteps() }
+  if (onLibraries() && $('#modal').hidden) showBridges({ quiet: true })
+}
+const setStep = (d, on) => changeSteps(() => engine.instep.set(d.id, on), (on ? STEP_TEXT.started : STEP_TEXT.stopped)(d.name))
+const stepBack = d => changeSteps(() => engine.instep.back(d.id)) // the line goes: that says it
+
 const onSharing = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'sharing' }
 
 engine.onWants(v => {
@@ -12464,7 +12500,7 @@ engine.onWants(v => {
   drawNearby()
 })
 // what may be pressed hangs on the gate, which can be heard after the requests are
-engine.onGate(() => { if (W.can) drawWants(); if (UC.read) showMote({ quiet: true }) })
+engine.onGate(() => { if (W.can) drawWants(); if (Y.data && onLibraries() && $('#modal').hidden && Y.sig !== stepsSig()) showBridges({ quiet: true }); if (UC.read) showMote({ quiet: true }) })
 function loadWants () {
   W.at = Date.now()
   W.loading ||= W.reads.load().then(j => { W.data = checkWants(j) }, () => {}).finally(() => { W.loading = null; drawWants() })

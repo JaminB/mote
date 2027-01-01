@@ -28,7 +28,7 @@ opens the running bridge's link and exits. `POST /pairing/rotate` makes a new to
   renderer on the LAN. See [Stream tickets](#stream-tickets).
 - One listener beside the API gives the port and token to a page of https://mote.watch in a browser of the same user on
   this computer (0.10.2, Windows and Linux). See [The door](#the-door-post-hello).
-- A second listener, off by default, serves other bridges; it has its own five routes and its own
+- A second listener, off by default, serves other bridges; it has its own seven routes and its own
   rules, and a UDP responder that lets bridges on the same home network find this one. See
   [Other bridges](#other-bridges) and [Bridges nearby](#bridges-nearby).
 - librqbit itself listens for BitTorrent peers only when the owner turns incoming connections on
@@ -847,6 +847,7 @@ Per id, last writer wins by `u`:
   stored document too, and the clamped document is returned to the page so it adopts it.
   A clamped document is re-serialised by the bridge, so its keys may come back in another
   order; it is the only case where the bridge rewrites a document.
+- The bridge writes documents itself only for [Keeping in step](#keeping-in-step-0113), with a `u` later than that of the stored one.
 - When a torrent's main document (`<hash>`) becomes a tombstone, each of its live attachment
   documents (`<hash>.*`) is replaced by a tombstone the bridge writes itself,
   `{"h":"<hash>.th","u":U,"x":1}` with `U` = the larger of the two `u`s. Tombstoned, not deleted
@@ -884,6 +885,11 @@ Per id, last writer wins by `u`:
 
 `full: true` means "this is everything I have" (sent when the page connects); `full: false`
 is an incremental push of changed items.
+
+`seen` (0.11.3, optional, a number): the `rev` up to which the page had read the library when it made these documents. It changes nothing in the
+merge above. Only where this bridge keeps in step with another ([Keeping in step](#keeping-in-step-0113)): what came from there after `seen` (or at
+any time, without `seen`) and is missing in a document sent was not taken away by the page, and is put back in a newer copy, which the page gets
+with its next `GET`. An older bridge ignores the field.
 
 ```json
 { "rev": 7, "accepted": 1,
@@ -2168,7 +2174,8 @@ Tailscale network, and can connect to up to 8 bridges that share theirs. The pag
 to its own bridge on `127.0.0.1`; the bridge asks the other bridge for its list (`share.rs`,
 `remotes.rs`). Torrent data is served to another bridge only by [lending](#lending-pieces-to-a-pair-09)
 (0.9): whole verified pieces, to a bridge nearby the owner allowed and let stream, never to a link's
-guest. Nothing is synced: the other bridge's list is read when asked for, and a torrent opened from it
+guest. Libraries are kept the same between two bridges only where both owners turned that on ([Keeping in step](#keeping-in-step-0113)). Otherwise
+nothing is synced: the other bridge's list is read when asked for, and a torrent opened from it
 is added to this page's library and this bridge fetches it from the swarm like any other magnet. Every
 device keeps its own cache.
 
@@ -2287,11 +2294,11 @@ on their way to that device are cut. `500` when a file could not be written: ask
 
 ### The share listener (guests)
 
-The share listener serves exactly six routes and nothing else: no token routes, no CORS, no
+The share listener serves exactly seven routes and nothing else: no token routes, no CORS, no
 tickets, and no torrent data for a guest. `GET /guest/{key}/list` is described here; `POST /knock` and
 `GET /pair/{pid}/list` are in [Bridges nearby](#the-share-listeners-other-two-routes), and the two that
-lend pieces to a pair in [Lending pieces to a pair](#lending-pieces-to-a-pair-09), and the one a pair asks for a download through in
-[Downloading for another Mote](#downloading-for-another-mote-011). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
+lend pieces to a pair in [Lending pieces to a pair](#lending-pieces-to-a-pair-09), the one a pair asks for a download through in
+[Downloading for another Mote](#downloading-for-another-mote-011), and the one that keeps two libraries the same in [Keeping in step](#keeping-in-step-0113). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
 `Host` and the share port (else `403`), from a private (RFC 1918), CGNAT/Tailscale
 (`100.64.0.0/10`) or loopback peer (else `403`), with no
 `Origin` header (else `403`: no page can read an answer; a tag's no-cors `GET` carries no
@@ -2724,7 +2731,7 @@ turns it on). The bridge that plays from them is described below ("Playing from 
   being read is `404`, one being sent is cut at its next chunk (what the system already took to send still goes).
 - The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
   reading included; keep-alive does not outlive it), and takes at most 8 connections from one address at once: another
-  is closed as it is accepted. This holds for all five routes. The asking side should open a fresh connection for
+  is closed as it is accepted. This holds for all seven routes. The asking side should open a fresh connection for
   each request: one kept alive may be cut at its 90 s whatever it is in the middle of.
 - Plain HTTP on the home network: the bodies are sealed, but someone who sees the traffic sees the pair's id, the piece
   numbers, sizes and timing, not which torrent it is.
@@ -2828,6 +2835,78 @@ The changes below answer the same, are saved to `wants.json` first, and are take
 - `POST /{token}/wants/seen`: the owner has looked; `new` is 0.
 - `POST /{token}/wants/{rid}` with exactly `{"allow": bool}`: the answer to one in `wait`.
 - `DELETE /{token}/wants/{rid}`: stops it; what is there stays in the cache. `?data=1`: that goes too. With a torrent's hash in place of `rid`: what is `left` of it.
+
+### Keeping in step (0.11.3)
+
+Two linked bridges tell each other what was added to the library, removed and watched, the places in films and books, and the playlists. No file, and nothing of
+the settings, the plugins, the names given by hand, covers, tags or trackers. It is off until the owner of each turned it on for the other, `"sync": true` in
+`nearby.json` (`GET /{token}/sync` below). While it is on with nobody there is no file, no timer and no request. Code: `instep.rs` (what is
+told and taken), `instep_run.rs` (the door, asking, keeping).
+
+The bridge notes each change of the library in a ledger, `<data>/sync.json`, with a number that goes up and a time for each value: is the item there, and per file
+when it was watched and the place. A removal is a tombstone of the library, never an item that is missing.
+
+#### `POST /pair/{pid}/sync?e=&c=&n=&m=`
+
+As `/pair/{pid}/want` above, with `"sync"` for `"want"` in both places of `m`, the switch `sync` in place of `fetch`, a body and an answer of at most
+300 KiB before sealing, 20 s for the body to arrive, one request of a pair and 4 of all at a time, 300 of a pair in a minute (else an empty `429`). Only a counter above the highest one seen is taken, and that is kept as long as the
+pair and the run, also while the switch is off: an earlier request brought later is a `409`. With the switch off the
+body is not read. An older bridge answers `405`.
+
+The bridge that was let in asks, 10 s after a change and once a minute; when there is no answer after 30 s, then twice as long each time up to 15 minutes. The body
+and the sealed `200` have one form, so one exchange carries the changes of both:
+
+```json
+{ "v": 1, "now": 1800000000000, "id": "<16 hex>", "have": ["<16 hex>", 41], "after": 7, "upto": 9, "more": false, "recs": [] }
+```
+
+`now`: the sender's clock. `id`: its ledger. `have`: the other's ledger and up to which number all of it was taken (`null`: nothing). `recs` are all changes with a
+number after `after` up to `upto`; `more`: there are further ones. A bridge starts at 0 when `have` names another ledger. When `have` is lower than before, the other one lost
+its library or its ledger: then it is told what it said itself, too. A bridge whose library was lost or went back says 0. The first message of a bridge
+that does not know the other's ledger has no records. A message in another form, or with the same id twice, is a sealed `400`. Up to 5,000 records; one
+that cannot be read is passed over.
+
+| Record | |
+| --- | --- |
+| `{"h","a","n","s","fc","f"}` | the torrent is there since `a`; name, size, and where known the number of files and the media files `[number, path, length]` (left out above 48 KiB) |
+| `{"h","x"}` | removed at `x` |
+| `{"h","m"}`, also beside `a` | per file `[number, time, watched]` (seconds, 0: not) or `[number, time, at, of]` (the place, `0, 0`: none) |
+| `{"h":"_pl…","u","n","c","r","e"}` | a playlist, as the page keeps it, changed at `u` |
+
+Times are ms. For each value the later time wins. At the same time removed wins, then the larger value.
+
+- **Clocks.** When the clocks are over 2 minutes apart, the times in a message are moved by the difference. A time that is still ahead (by over 2 minutes, where the clocks agree) is stored as now. Over a day apart
+  nothing is exchanged. A change made here is always later than the value it changes.
+- **Removals.** Only the library's entry goes, never a file. A removal from before the switch was turned on here counts for nothing, so turning it on takes nothing away.
+  It is done without a question, however many they are. Only a tombstone in the library counts: not an item that is missing, not a library that is empty, was set aside or came from a
+  backup (its `rev` went back: what is missing in it is forgotten in the ledger), and not a tombstone or a playlist over 2 minutes older than what is known of the item, as a
+  browser's old copy brings it into such a library. Removals are remembered for 180 days, and longer until each linked bridge has heard of them.
+- **Added again.** What another bridge removed here and any of them adds again is here as it was: its kept document (below), with the name, size and time of the record. Its marks are told as changes made here.
+- **Put back.** The document of what another bridge removed here is kept for 30 days in `<data>/sync-back.json`, at most 5,200 and 16 MiB. What the bridge that removed it had brought itself goes first, then the oldest. It is dropped once the item is
+  here again, or the device is removed; turning the switch off keeps it. Cleared marks and songs taken out of a playlist are not kept.
+- **Private torrents.** Told only when the pair's list shows the torrent, when this bridge knows that it is not private, or when the other bridge named it first. The others are counted
+  (`kept`). A song of such a torrent is left out of a playlist, and stays in it here when the other's version comes. Items of [networks](#networks) are never told.
+- **Limits.** Nothing is added beyond 5,000 torrents, 200 playlists or 8 MiB of library text, and what is there does not grow beyond 16 MiB. 1,000 songs in a list, 4,000 values in a torrent, and
+  no value of another file beyond 200,000 in all, cleared ones included. A linked bridge adds nothing new once the library holds 25,000 documents, removed ones included; the other half is for the owner's own.
+
+What one linked bridge told is told to another one, too.
+
+#### `GET /{token}/sync`
+
+```json
+{ "devices": [ { "id": "p3f9c0a6", "name": "Laptop", "on": true, "new": false, "asks": true, "state": "ok", "last": 1800000000, "waits": 0, "kept": 1, "full": 0, "removed": 24 } ] }
+```
+
+One row for each device of `/nearby`'s `pairs` and each bridge that let this one in. `asks`: this bridge is one that asks. `state`: `off`, `never` (not yet), `ok`, `silent`, `refused` (not turned on
+there, or an older bridge), `clock` (over a day apart), `bad`. `last`: when both had everything (seconds, 0: never). `waits`: changes it has not
+got. `kept`: torrents it is not told of. `full`: things from there that did not fit. `removed`: what it removed here that can be put back, also while it is off.
+`409` without a data directory, `404` from an older bridge.
+
+#### `PUT /{token}/sync/{id}` and `POST /{token}/sync/{id}/back`
+
+`{"on": bool}` for one device, both directions of it. `back` (no body) puts back what that device removed here, with its marks and places, as a change made now, so that every bridge in step gets
+it too; `409` when the library has no room for all of it. Its thumbnails are gone, the page makes them anew. Both answer as `GET`, only for a page on the computer the bridge runs on (else `403`). `409` for a new device that was not acknowledged, `404` for an unknown one.
+Turned off, or with the device removed, an exchange under way is cut, what was known of that device is forgotten, and both libraries stay as they are.
 
 ### Playing from a pair (0.9)
 
@@ -3144,6 +3223,9 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/nearby.json             this install's id, where it is visible and until when (0.11), allowed and blocked bridges (and whether each
                                may stream from this one, 0.9), and those that allowed this one, with the pairs'
                                secrets (owner-only like pairing.json)
+<data>/sync.json               keeping in step (0.11.3), only while it is on with somebody: when each entry of the library and each mark of a file changed, and how far each
+                               linked bridge is with it; owner-only; one that cannot be read is renamed sync.json.unusable-<time>, and the bridges begin anew
+<data>/sync-back.json          what linked bridges removed from the library here in the last 30 days, to be put back (0.11.3); owner-only, only while there is something
 <data>/wants.json              what other bridges asked this one to download (0.11): {"v":1,"lines":[…],"withdrawn":[…],"marks":{…}},
                                the requests and, per torrent and file, whose the bytes are; owner-only; one that cannot be read is renamed wants.json.unusable-<time>
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",

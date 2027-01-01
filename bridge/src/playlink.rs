@@ -615,6 +615,7 @@ impl Claimed {
             fetch: false,
             fetch_ask: false,
             fetch_room: None,
+            sync: false,
             back: None,
         }
     }
@@ -633,6 +634,7 @@ impl Claimed {
             name,
             added,
             pair: None,
+            sync: false,
         }
     }
 }

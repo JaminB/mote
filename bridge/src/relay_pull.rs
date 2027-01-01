@@ -2672,6 +2672,7 @@ mod tests {
             name: "DESK-PC".into(),
             added: 0,
             pair: None,
+            sync: false,
         }
     }
 

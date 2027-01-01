@@ -92,7 +92,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    port taken, `api::keep_up` keeps trying until the exit begins (`PUT /share` saves such a wish only with
    `"wait": true`; without it, as an older page sends, it fails and saves nothing), at most every 2 s and at least every 30 s, and a failure
    never turns it off, `steady.rs`), a separate listener on its own port
-   with exactly six routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
+   with exactly seven routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
    progress, plugins or plugin data), and this machine's own addresses. It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
@@ -119,7 +119,15 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the pair's secret over the whole request is right; a counter that is never accepted twice; the answer sealed. The engine gets the hash, and which file numbers to fetch, and nothing else that came from the other side:
    never a name, tracker, address or path. What it fetches goes through the gate, only into the cache, never to `keep`, never a private torrent, and gives way to
    what the owner has: nothing of the owner's leaves the cache for it but a torrent the bridge knows, at that moment, to be watched to the end. While a download of his own gets something, it waits. A torrent that was not here before is in the lists of the pairs that asked for it,
-   lent to them, and in no other list and lent to nobody else until the owner makes it his own; one that was his stays in the lists it was in, with what is fetched in it. The switch off, the pair removed or sharing stopped ends what waits and runs, once that is saved. Beside them the
+   lent to them, and in no other list and lent to nobody else until the owner makes it his own; one that was his stays in the lists it was in, with what is fetched in it. The switch off, the pair removed or sharing stopped ends what waits and runs, once that is saved.
+   The seventh is `POST /pair/{pid}/sync` (`instep_run.rs`), for a pair whose owner turned on keeping in step (`sync` on that pair, off until then, only on the computer
+   the bridge runs on: `own_computer`). Peer, `Host` and no `Origin` as for a pair's list; the body sealed, at most 300 KiB before the sealing, and nothing of it opened before
+   a MAC under a key of its own is right; only a counter above the highest one seen from that pair in this run, also after the switch was off; the answer sealed. It changes only
+   entries, marks and playlists of the library (`Ledger::take`): it never deletes a file, starts a torrent or makes this bridge fetch. A removal from there always follows, without a
+   bound or a question, but only one that is a tombstone in that Mote's library and was made after the switch was turned on here; a library that is missing, empty, set aside or
+   from a backup removes nothing. What it removed is kept for 30 days, and only the owner puts it back, on this computer (`put_back`); when a linked Mote adds it again, it returns from
+   that kept document. Other Motes add nothing new once the library holds 25,000 documents, removed ones included, nor more than 200,000 marks in all. No private torrent is told,
+   nor one of which the bridge cannot tell, unless that pair's list shows it or that Mote named it first; never a tracker, setting, plugin or key. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key and, to a seeker that reads them,
    its home addresses on the networks it was made visible on, never more bytes than it was asked with; nothing is announced unasked. Being visible may have an end (`PUT /nearby` with `for`, 60 to 600 s,
@@ -157,7 +165,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    checked in `relay_pull.rs` (`Motes::piece`, where a wrong one is known to be its lender's); librqbit checks it again and writes it.
    The log says a lender's join, refusal and leaving with `logln!`, never a title, hash, key, name or address.
    Nothing from another bridge is trusted: every answer opens only for its own request and status under the pair's key. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
-   the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
+   the library and fetched from the swarm; every device keeps its own cache. Never add an eighth route to the share
    listener or a third UDP message (beside `MOTE-FIND` and the bare STUN Binding request). Never add another tokenless route.
    **The door** (`hello.rs`, issue 173) is the one exception that gives the token itself, never another: a listener of its own,
    `127.0.0.1` only (never `::1` or another address; exclusive on Windows), at the first free one of three fixed ports, for exactly `POST /hello` and its preflight
@@ -226,6 +234,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    A sixth is the book of what other Motes asked this one to download (`wants.rs`, #280), `<data>/wants.json`, owner-only: per request the
    pair, the hash, a name, the size it expects, file numbers, the time, the state and whether the owner said yes (one that was taken back stays a day, for the owner only), and per torrent and file whose the bytes are; never a tracker, address or path. The pair's three settings for it (`fetch`, `fetchAsk`, `fetchRoom` in `nearby.json`)
    are off, off and none in every file without them. They, and every change to a request (`/wants`), are taken only from this bridge's own computer (`own_computer`).
+   Beside it, owner-only too, the two files of keeping in step: `<data>/sync.json` (`instep.rs`): when each entry and mark of the library changed and how far each linked Mote is, only while a pair keeps in step;
+   `<data>/sync-back.json` (`instep_back.rs`): the library's documents that linked Motes removed here, for 30 days, only while there are any; it outlives the switch and ends with the device.
    A seventh kind is an item of a network
    (`POST /net/items`, `net/`): the page's document names the network, a person, a folder and at most 2,000 files with their sizes (128 KiB body), or handles the bridge gave out itself. `document` (`net/api.rs`) takes no other field, `Item::make`
    (`net/item.rs`) checks each part by `net/rules.rs`, and the id must be the hash over all of it. It is written as the bridge's own serialisation into the one file `<cache>/<id>/item.json`. What song a file is (`want`: artist, title, album, two numbers and a quality, `Want::parse` in `net/again.rs`; `POST /net/items` beside handles, `/net/find` with a file, `/net/{id}/looking`) is taken
@@ -332,7 +342,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    It goes out by `Gate::connect` and only while the way is plain: never while the gate is closed, a VPN is held to or a proxy is set; a test that the gate cut short is no word about the address. The bridge
    alone names the sites: `mote.watch` and `one.one.one.one` through the proxy being tried, and `SPEED`, one fixed file of `mote.watch`. Any other host or use is a question to the owner first.
    The caller gets back a word, a rounded time, how many sites were reached and a step of speed, never a byte a proxy sent nor which site it was. Requests to other bridges
-   (`remotes.rs`, `nearby.rs`, `relay_pull.rs`, `want_ask.rs`) are only for their list, to knock, to ask a bridge that allowed this one and whose own list said `fetch` to download a torrent the page names there, to look at what became of that, or to take it back
+   (`remotes.rs`, `nearby.rs`, `relay_pull.rs`, `want_ask.rs`, `instep_run.rs`) are only for their list, to keep in step with a bridge that allowed this one (only while the owner turned that on here), to knock, to ask a bridge that allowed this one and whose own list said `fetch` to download a torrent the page names there, to look at what became of that, or to take it back
    (sealed: the hash, a name, a size and file numbers, never a tracker, address or path; never one this bridge knows to be private or cannot tell; the page lets no plugin and no remote start it), or, to a bridge that allowed this one
    and said it lets it stream, for what it holds of a torrent this bridge is loading that its list names (never a private
    torrent; a fresh connection each, at most 2 at once to one bridge, its own time limits, every body capped), and go only to an address a search in this run
@@ -399,6 +409,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `fits` / `handshake_ok` / `parse_message` / `Asks` (never a cancelled block, never an unverified piece) in `relay_peer.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` / `parse_fetch` / `set_fetch` / `check_want` / `fetching` in `nearby.rs`, `Request::parse` / `parse_op` / `parse_file` and every bound of `Wants` in `wants.rs`, `is_want` / `request_ok` / `Host::admit` / `answer` (the MAC before the body is opened) / `settle` in `want_host.rs`, `begin` / `clear_one` / `undo` / `warm` in `store/asked.rs`, `asked_room` / `watched_out` / `unasked` in `cache.rs`, `parse_told` / `takes_old` / `plays_again` / `known` in `store/watched.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` / `learn_alt` / `learn_home` / `via_home` / `confirm_home` / `Follow` / `send_want` in
    `remotes.rs`, `card` / `differs` / `either` / `Memory` in `beside.rs`, `is_there` / `client_on` in `remotes.rs`, `vpn_there` in `nearby.rs`,
+   `parse_sync` / `check_sync` / `set_sync` in `nearby.rs`, `links` / `host_key` / `devices` / `Steps::admit` / `answer` / `tellable` / `turn` / `put_back` in `instep_run.rs`,
+   `read` / `Rec::parse` / `Ledger::take` / `note` / `gone_here` in `instep.rs`, `Back::parse_file` in `instep_back.rs`, `Door` in `wants.rs`,
    `ask_body` / `check_book` / `Asker::ask` / `Asker::forget` in `want_ask.rs`, `stays_here` in `store/asked.rs`, `moved` in `nearby.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
@@ -652,6 +664,7 @@ js/connect.js   connect a device: the link `#c=` that holds a play code and a re
                 said when the other Mote is not found, and that a yes whose bridge was removed does not count), the answer; app.js draws
                 it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
 js/wants.js     what other Motes ask this one to download, for its owner: the pair's box with its sentence, the notice, the question, the list, every word of it (tested)
+js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, what can be put back (tested)
 js/there.js     asking another Mote to download there: which can be asked, the requests, its book and every word for the device that asks (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows (also the
                 linked ones no search found), whether others can find this computer and the press for it (`seenLine`), when to search, words (tested)
@@ -820,6 +833,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 wants.rs what other Motes asked this one to download: the wire, the book and its states, wants.json (tested)
                 want_host.rs the door for such a request (`POST /pair/{pid}/want`), and the one place that keeps the book and saves it
                 want_ask.rs asking another Mote to download there: sealed, only where its list said `fetch`, its book checked before the page gets it (tested on 127.0.0.1)
+                instep.rs linked Motes keep in step (#446): the ledger (`sync.json`), the records, the merge and its bounds; pure (tested)
+                instep_back.rs what linked Motes removed here, kept for 30 days to be put back (`sync-back.json`, tested)
+                instep_run.rs its door (`POST /pair/{pid}/sync`), its runner, the owner's routes (tested with two bridges in one process on 127.0.0.1)
                 steady.rs sharing and the UDP port come up by themselves: when to try again, what to log, `waiting` (tested)
                 playlink.rs play links: a code that makes one device a pair that may play; both sides' protocol (tested)
                 meet.rs the meeting point: which STUN request is answered, to whom, how often, `/bridge`'s `meet` (tested)
@@ -2724,6 +2740,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never put back for data the bridge itself moved (`Resume::Discard`: a moved cache, a kept file moved back). Data changed
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
+* Keeping in step (#446, `instep.rs`, `instep_run.rs`, `js/instep.js`, `Y` in `js/app.js`): run in tests with two bridges in one process and in headless Chrome against a stand-in
+  bridge, never between two real Motes, over Tailscale, beside a VPN or on Android. Locks: `nearby`, then the ledger, then the library; the switch is read under the first at every step. On the
+  disk the library comes before the ledger. A browser that was behind when it changed the same item (no `seen`, or an older one) cannot clear a mark that came from
+  another Mote: it is put back. A song or torrent that did not fit (`full`) is not told again until the pair is turned off and on. A library file that was lost is filled again from the other Motes (`Peer::all`), but without what never travels: names given by hand, covers, tags, trackers.
+  A library that went back to an earlier state is known by its lower `rev` (`note`): one that was lost while an older bridge ran, and grew past that number since, is not, and then only the age of a tombstone
+  or a list protects (`gone_here`, `list_here`), not marks. Marks cleared there and songs taken out of a list there cannot be put back.
+  A request that is held back on the way, with no later one of that pair in this run, is taken when it comes, its times moved by its age (`How::time`).
+  Among three Motes, where two clocks are over 2 minutes apart, a time that is later by less than that is not passed on (`How::later`: small shifts would go round for ever): when the third changed
+  the same value in between, it keeps its own until the value changes again.
 * Download on another Mote (#280): the asked side is there (`wants.rs`, `want_host.rs`, `store/asked.rs`), with the cache's order for what is asked for (`cache.rs`).
   The page gives the permission and shows the requests (`js/wants.js`, `W` in `js/app.js`), only where the events carry `_wants`; run in headless Chrome against a stand-in
   bridge, never with a real one, a phone or a TV remote. The asking side is `want_ask.rs`, `js/there.js` and `TH` in `js/app.js`: offered only where this bridge says `asks` (`/state`, `remotes`) and that Mote's list `fetch`,

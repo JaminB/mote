@@ -47,13 +47,16 @@
 //!   DELETE /{token}/nearby/pairs/{pid}    take access away; /nearby/blocked/{bid}: unblock
 //!   PUT    /{token}/nearby/pairs/{pid}    let it stream from this one, or not: {"stream": bool};
 //!                                         a new pair was seen: {"seen": true}
+//!   GET    /{token}/sync                  linked Motes that keep in step (instep_run.rs); PUT /sync/{id} turns it
+//!                                         on or off, POST /sync/{id}/back puts back what it removed here
 //!   GET|HEAD /s/{ticket}/{name}           the one route without the token: a ticket's file,
 //!                                         --lan only, IPv4-literal Host, private/loopback peer
 //!
-//! The share listener (only while sharing is on) is another router (`share_router`) with exactly five
-//! routes: GET|HEAD /guest/{key}/list, POST /knock, GET|HEAD /pair/{pid}/list, and, for a pair the
-//! owner lets stream, GET /pair/{pid}/have/{tid} and GET /pair/{pid}/piece/{tid}/{index}
-//! (`relay_host.rs`: whole verified pieces, sealed). A link's guest gets the list, never data.
+//! The share listener (only while sharing is on) is another router (`share_router`) with exactly seven
+//! routes: GET|HEAD /guest/{key}/list, POST /knock, GET|HEAD /pair/{pid}/list, for a pair the
+//! owner lets stream GET /pair/{pid}/have/{tid} and GET /pair/{pid}/piece/{tid}/{index}
+//! (`relay_host.rs`: whole verified pieces, sealed), and, each with a switch of its own, POST /pair/{pid}/want
+//! (`want_host.rs`) and POST /pair/{pid}/sync (`instep_run.rs`). A link's guest gets the list, never data.
 
 use crate::{
     cache::Mode,
@@ -292,6 +295,15 @@ pub fn router(app: Arc<App>) -> Router {
             delete(nearby_unpair).put(nearby_pair_put),
         )
         .route("/{token}/nearby/blocked/{bid}", delete(nearby_unblock))
+        .route("/{token}/sync", get(sync_get))
+        .route(
+            "/{token}/sync/{id}/back",
+            post(sync_back).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/sync/{id}",
+            put(sync_put).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
         .route("/{token}/wants", get(wants_get))
         .route(
             "/{token}/wants/seen",
@@ -723,7 +735,7 @@ async fn library_push(State(app): S, body: Bytes) -> Response {
         Ok(l) => l,
         Err(r) => return r,
     };
-    match lib.push(&body) {
+    match crate::instep_run::push(&app, lib, &body) {
         Ok(b) => json_bytes(b),
         Err(m) => err(StatusCode::BAD_REQUEST, m),
     }
@@ -3064,7 +3076,8 @@ fn link_revoke(app: &App, cell: &Mutex<crate::share::Shares>, id: &str) -> Respo
 }
 
 /// The share listener's router: a link's list, a knock, a pair's list, and for a pair the owner lets
-/// stream what this bridge holds of a torrent and its whole pieces; nothing else, ever.
+/// stream what this bridge holds of a torrent and its whole pieces, a request to download, and the changes of a pair that
+/// keeps in step; nothing else, ever.
 pub fn share_router(app: Arc<App>) -> Router {
     Router::new()
         .route(crate::share::GUEST_LIST, get(guest_list))
@@ -3073,6 +3086,7 @@ pub fn share_router(app: Arc<App>) -> Router {
         .route(crate::relay_host::HAVE, get(relay_have))
         .route(crate::relay_host::PIECE, get(relay_piece))
         .route(crate::want_host::WANT, post(pair_want))
+        .route(crate::instep_run::SYNC, post(pair_sync))
         .layer(from_fn_with_state(app.clone(), share_guard))
         .with_state(app)
 }
@@ -3363,6 +3377,17 @@ async fn pair_want(
     body: axum::body::Body,
 ) -> Response {
     crate::want_host::answer(app, peer.ip(), pid, q, body).await
+}
+
+/// A sealed message of a pair that keeps in step (`instep_run::answer`).
+async fn pair_sync(
+    State(app): S,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(pid): Path<String>,
+    RawQuery(q): RawQuery,
+    body: axum::body::Body,
+) -> Response {
+    crate::instep_run::answer(app, peer.ip(), pid, q, body).await
 }
 
 async fn relay_have(
@@ -3907,11 +3932,14 @@ async fn keep_host(app: &App, id: &str, f: &crate::nearby::Found, pid: String, s
         name: f.name.clone(),
         added: now(),
         pair: None,
+        sync: false,
     };
     let _g = app.remote_op.lock().await;
     let links = links_kept(app);
     let mut n = cell.lock().unwrap();
     n.keep(id, h, links, |d| save_nearby(app, d));
+    drop(n);
+    crate::instep_run::follow(app); // connected anew, its switch is off
 }
 
 async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
@@ -3931,6 +3959,7 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
         app.pull.forget_host(gone);
     }
     drop(n);
+    crate::instep_run::follow(&app);
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
@@ -4104,6 +4133,80 @@ fn pair_fetch(
             jerr(StatusCode::NOT_FOUND, "that bridge is not allowed")
         }
         Err(r) => r,
+    }
+}
+
+fn sync_json(app: &App) -> Response {
+    match crate::instep_run::view(app) {
+        Some(v) => Json(v).into_response(),
+        None => jerr(StatusCode::CONFLICT, NO_DATA_DIR),
+    }
+}
+
+async fn sync_get(State(app): S) -> Response {
+    sync_json(&app)
+}
+
+/// The owner's switch for keeping in step with one device: from this computer only.
+async fn sync_put(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Switch {
+        on: bool,
+    }
+    use crate::nearby::FetchSet;
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, NOT_THIS);
+    }
+    let Ok(Switch { on }) = serde_json::from_slice(&body) else {
+        return jerr(StatusCode::BAD_REQUEST, r#"body must be {"on": bool}"#);
+    };
+    let (Ok(cell), true) = (nearby(&app), app.instep.is_some()) else {
+        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
+    };
+    let done = cell
+        .lock()
+        .unwrap()
+        .set_sync(&id, on, |d| save_nearby(&app, d));
+    crate::instep_run::follow(&app);
+    match done {
+        Ok(FetchSet::Done) => sync_json(&app),
+        Ok(FetchSet::New) => jerr(StatusCode::CONFLICT, "say first that this device is yours"),
+        Ok(_) => jerr(StatusCode::NOT_FOUND, "no such device"),
+        Err(r) => r,
+    }
+}
+
+/// What one device removed here comes back (`instep_run::put_back`): from this computer only.
+async fn sync_back(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+) -> Response {
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, NOT_THIS);
+    }
+    if app.instep.is_none() {
+        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
+    }
+    let a = app.clone();
+    let done = tokio::task::spawn_blocking(move || crate::instep_run::put_back(&a, &id));
+    match done.await {
+        Ok(Some(true)) => sync_json(&app),
+        Ok(Some(false)) => jerr(
+            StatusCode::CONFLICT,
+            "the library has no room for all of it",
+        ),
+        Ok(None) => jerr(StatusCode::NOT_FOUND, "no such device"),
+        Err(_) => jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "it did not work: try again",
+        ),
     }
 }
 
@@ -4564,8 +4667,17 @@ async fn remotes_remove(
         }
         let done = change_nearby(&app, |d| {
             d.hosts.retain(|h| h.id != id);
+            // the other direction stays, but keeping in step was for both
+            for p in d
+                .pairs
+                .iter_mut()
+                .filter(|p| h.pair.as_ref() == Some(&p.pid))
+            {
+                p.sync = false;
+            }
             Ok(())
         });
+        crate::instep_run::follow(&app);
         // no piece is asked of it again, and nothing to download there, from now on
         app.asker.forget(&id);
         app.pull.forget_host(&id);
@@ -5030,7 +5142,7 @@ mod tests {
     /// answers those five and nothing else; the owner's paths are not on it, and its paths do not open
     /// the owner's routes (a share key is not a token).
     #[tokio::test]
-    async fn the_share_router_holds_its_six_routes_only() {
+    async fn the_share_router_holds_its_seven_routes_only() {
         use tower::ServiceExt;
         let share = Router::new()
             .route(crate::share::GUEST_LIST, get(|| async { "list" }))
@@ -5042,7 +5154,7 @@ mod tests {
         let code = include_str!("api.rs");
         let real = &code[code.find("pub fn share_router").unwrap()..];
         let real = &real[..real.find("\n}\n").unwrap()];
-        assert_eq!(real.matches(".route(").count(), 6, "{real}");
+        assert_eq!(real.matches(".route(").count(), 7, "{real}");
         for r in [
             "GUEST_LIST",
             "KNOCK",
@@ -5050,6 +5162,7 @@ mod tests {
             "relay_host::HAVE",
             "relay_host::PIECE",
             "want_host::WANT",
+            "instep_run::SYNC",
         ] {
             assert!(real.contains(r), "{r}");
         }
@@ -6653,6 +6766,7 @@ mod tests {
             fetch: false,
             fetch_ask: false,
             fetch_room: None,
+            sync: false,
             back: None,
         };
         let data = Data {
@@ -6725,6 +6839,7 @@ mod tests {
             fetch: false,
             fetch_ask: false,
             fetch_room: None,
+            sync: false,
             back: None,
         };
         for i in 0..crate::playlink::MAX_PLAYS {
@@ -6813,6 +6928,7 @@ mod tests {
                 fetch: false,
                 fetch_ask: false,
                 fetch_room: None,
+                sync: false,
                 back: None,
             }],
             ..Data::default()
@@ -6821,6 +6937,54 @@ mod tests {
         a.shares = Some(Mutex::new(shares));
         a.nearby = Some(Mutex::new(Nearby::new(data).unwrap().0));
         (d, app)
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keeping_in_step_is_changed_on_this_computer_only() {
+        let key = format!("p{}", "4f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, mut app) = lending_app("instep", &key).await;
+        let get = |app: &Arc<App>| sync_get(State(app.clone()));
+        assert_eq!(get(&app).await.status(), StatusCode::CONFLICT);
+        let index = d.join("index");
+        let a = Arc::get_mut(&mut app).unwrap();
+        a.library = Some(crate::library::Library::open(&index, 1).unwrap());
+        let steps = crate::instep_run::Steps::load(&index, 1);
+        a.instep = Some(Arc::new(steps));
+        let put = |own, id: &str, body: &'static str| {
+            let at = Path((String::new(), id.to_string()));
+            sync_put(
+                State(app.clone()),
+                Own(own),
+                at,
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+        let (pid, on) = ("p0000001", r#"{"on":true}"#);
+        let is_on = || app.nearby.as_ref().unwrap().lock().unwrap().data.pairs[0].sync;
+        assert_eq!(put(false, pid, on).await.status(), StatusCode::FORBIDDEN);
+        for bad in [r#"{"on":1}"#, "{}", r#"{"on":true,"x":1}"#] {
+            assert_eq!(put(true, pid, bad).await.status(), StatusCode::BAD_REQUEST);
+        }
+        let other = put(true, "p0000009", on).await;
+        assert_eq!((other.status(), is_on()), (StatusCode::NOT_FOUND, false));
+        assert_eq!(
+            (put(true, pid, on).await.status(), is_on()),
+            (StatusCode::OK, true)
+        );
+        assert_eq!(get(&app).await.status(), StatusCode::OK);
+        let back = |own, id: &str| {
+            let at = Path((String::new(), id.to_string()));
+            sync_back(State(app.clone()), Own(own), at)
+        };
+        assert_eq!(back(false, pid).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(back(true, "p0000009").await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(back(true, pid).await.status(), StatusCode::OK);
+        // a page's changes still go through
+        let page = r#"{"full":false,"items":[],"seen":0}"#;
+        let page = library_push(State(app.clone()), Bytes::from_static(page.as_bytes()));
+        assert_eq!(page.await.status(), StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Who may ask, and what is done with a request, is changed on this computer only; the pair removed ends all of it.

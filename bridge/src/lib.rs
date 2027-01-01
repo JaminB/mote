@@ -27,6 +27,9 @@ mod hello;
 pub mod host;
 #[cfg_attr(not(feature = "self-update"), allow(dead_code))]
 mod install;
+mod instep;
+mod instep_back;
+mod instep_run;
 mod library;
 mod licenses;
 mod meet;
@@ -208,6 +211,8 @@ pub(crate) struct App {
     pub nearby: Option<Mutex<nearby::Nearby>>,
     /// What other Motes asked this one to download (`want_host.rs`); `None` without a data directory and on Android.
     pub wants: Option<Arc<want_host::Host>>,
+    /// Keeping in step with linked Motes (`instep_run.rs`); `None` without a data directory.
+    pub instep: Option<Arc<instep_run::Steps>>,
     /// Asking other Motes to download (`want_ask.rs`): what each said in this run.
     pub asker: want_ask::Asker,
     /// Lending to pairs that may stream (`relay_host.rs`): this run's epoch, replay windows, places.
@@ -1021,6 +1026,8 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         .then(|| want_host::Host::load(&dirs.data, api::now()))
         .flatten()
         .map(Arc::new);
+    let instep = (nearby.is_some() && library.is_some())
+        .then(|| Arc::new(instep_run::Steps::load(&dirs.data, api::now())));
     let app = Arc::new(App {
         #[cfg(feature = "networks")]
         net: net::start(net::slots().await, &gate, &dirs, persistent),
@@ -1082,6 +1089,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         reached: Mutex::default(),
         nearby: nearby.map(Mutex::new),
         wants,
+        instep,
         asker: Default::default(),
         lender: Arc::default(),
         pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
@@ -1199,6 +1207,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     let shares = share::start_on(flags.share, saved_on) && app.shares.is_some();
     // before anybody can ask, and before the runner: what is still the asked one's, and who may ask
     want_host::settle(&app, shares);
+    instep_run::follow(&app);
     if shares {
         app.keep.lock().unwrap().share.want(true);
         api::open_sharing(&app, true).await;
@@ -1221,6 +1230,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     store::sweep_parts_at_start(app.clone()).await;
     tokio::spawn(store::housekeeping(app.clone()));
     tokio::spawn(store::asked::run(app.clone()));
+    tokio::spawn(instep_run::run(app.clone()));
     let server = axum::serve(
         listener,
         api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>(),
@@ -1242,6 +1252,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     // (`shutdown_timeout`), and a part left (a copy already whole, one cut off) stays recorded for
     // the next start's sweep
     app.store.stop_copies();
+    instep_run::save_at_exit(&app);
     if let Some(l) = &app.library {
         l.save();
     }

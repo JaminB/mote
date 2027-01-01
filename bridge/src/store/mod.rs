@@ -760,7 +760,7 @@ impl Store {
 
     /// The torrent's `private` flag, from its info dict read in this run.
     /// Its info dict was read (an add wrote it): a missing one is said again.
-    fn note_private(&self, id: Id20, private: bool) {
+    pub(crate) fn note_private(&self, id: Id20, private: bool) {
         let mut rt = self.runtime.lock().unwrap();
         let r = rt.entry(id).or_default();
         r.private = Some(private);
@@ -854,7 +854,7 @@ impl Store {
     }
 
     /// Is the torrent private (`private=1`)? Loaded: what its handle says, never the disk.
-    fn private_of(&self, session: &librqbit::Session, id: Id20) -> bool {
+    pub(crate) fn private_of(&self, session: &librqbit::Session, id: Id20) -> bool {
         let loaded = session
             .get(TorrentIdOrHash::Hash(id))
             .map(|h| handle_private(&h));

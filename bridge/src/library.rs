@@ -375,6 +375,55 @@ pub fn prune(lib: &mut Lib, now: u64) -> usize {
     old.len()
 }
 
+/// The documents a page works with itself: every one but the attachments.
+pub fn main_doc(id: &str) -> bool {
+    att_parent(id).is_none()
+}
+
+/// The bridge's own write (`instep.rs`), past whatever is stored: `doc` under `id`, its `u` set here. `None`: too large,
+/// or the library is full, and nothing changed. -> the `rev` it has now
+pub fn write(
+    lib: &mut Lib,
+    id: &str,
+    mut doc: serde_json::Map<String, Value>,
+    now: u64,
+) -> Option<u64> {
+    let old = lib.items.get(id);
+    let u = old.map_or(now, |o| now.max(o.u.saturating_add(1)));
+    doc.insert("h".into(), id.into());
+    doc.insert("u".into(), u.into());
+    let text = Value::Object(doc).to_string();
+    let had = old.map_or(0, |o| o.doc.get().len());
+    if !id_ok(id)
+        || text.len() > MAX_ITEM
+        || (old.is_none() && lib.items.len() >= MAX_ITEMS)
+        || lib.bytes - had + text.len() > MAX_TOTAL
+    {
+        return None;
+    }
+    let p = Parsed {
+        h: id.to_string(),
+        u,
+        tomb: false,
+        doc: RawValue::from_string(text).ok()?,
+        clamped: false,
+    };
+    lib.rev += 1;
+    let rev = lib.rev;
+    put(lib, p, rev);
+    Some(rev)
+}
+
+/// The same for a removal: a tombstone, with those of its attachments. Only of a document that is there.
+pub fn bury(lib: &mut Lib, id: &str, now: u64) -> Option<u64> {
+    let u = now.max(lib.items.get(id)?.u.saturating_add(1));
+    lib.rev += 1;
+    let rev = lib.rev;
+    put(lib, tombstone(id, u), rev);
+    cascade(lib, id, u, rev);
+    Some(rev)
+}
+
 #[derive(Deserialize)]
 struct Push<'a> {
     full: bool,
@@ -582,12 +631,18 @@ impl Library {
     }
 
     pub fn push(&self, body: &[u8]) -> Result<Vec<u8>, String> {
+        self.with(|lib| push(lib, body, now_ms()).map(|(_, b)| b))
+    }
+
+    /// The whole library in one hand, for a change that must not have another between its reading and its writing.
+    pub fn with<R>(&self, f: impl FnOnce(&mut Lib) -> R) -> R {
         let mut lib = self.lib.lock().unwrap();
-        let (out, bytes) = push(&mut lib, body, now_ms())?;
-        if out.changed {
+        let before = lib.rev;
+        let out = f(&mut lib);
+        if lib.rev != before {
             self.dirty.store(true, Ordering::Relaxed);
         }
-        Ok(bytes)
+        out
     }
 
     pub fn changes(&self, since: u64, att: bool) -> Vec<u8> {
@@ -618,11 +673,11 @@ impl Library {
         std::fs::metadata(&self.path).map_or(0, |m| m.len())
     }
 
-    /// Write the file if anything changed since the last save (pruning old tombstones first).
-    pub fn save(&self) {
+    /// Write the file if anything changed since the last save (pruning old tombstones first). -> is all of it on the disk?
+    pub fn save(&self) -> bool {
         let _w = self.saving.lock().unwrap();
         if !self.dirty.swap(false, Ordering::Relaxed) {
-            return;
+            return true;
         }
         let bytes = {
             let mut lib = self.lib.lock().unwrap();
@@ -632,7 +687,9 @@ impl Library {
         if let Err(e) = write_atomic(&self.path, &bytes) {
             elogln!("library: could not write library.json: {e}");
             self.dirty.store(true, Ordering::Relaxed);
+            return false;
         }
+        true
     }
 }
 
@@ -671,6 +728,40 @@ mod tests {
 
     fn att(h: &str) -> String {
         format!("{h}.th")
+    }
+
+    #[test]
+    fn the_bridges_own_write_wins_and_keeps_the_bounds() {
+        let mut lib = Lib::default();
+        run(
+            &mut lib,
+            &[&item(A, NOW, r#","n":"a""#), &item(&att(A), 5, "")],
+            true,
+        );
+        let map = |v: Value| v.as_object().unwrap().clone();
+        let rev = write(&mut lib, A, map(serde_json::json!({ "n": "b" })), NOW - 9);
+        assert_eq!((rev, lib.rev), (Some(2), 2));
+        let i = &lib.items[A];
+        assert_eq!(
+            (i.u, i.rev, i.tomb),
+            (NOW + 1, 2, false),
+            "past what was stored"
+        );
+        assert_eq!(
+            lib.bytes,
+            lib.items.values().map(|i| i.doc.get().len()).sum::<usize>()
+        );
+        let big = map(serde_json::json!({ "n": "x".repeat(MAX_ITEM) }));
+        assert_eq!(write(&mut lib, B, big, NOW), None);
+        assert_eq!(
+            write(&mut lib, "../x", map(serde_json::json!({})), NOW),
+            None
+        );
+        assert_eq!((lib.rev, lib.items.len()), (2, 2), "nothing changed");
+        assert_eq!(bury(&mut lib, B, NOW), None);
+        assert_eq!(bury(&mut lib, A, NOW), Some(3));
+        assert!(lib.items[A].tomb && lib.items[&att(A)].tomb);
+        assert!(lib.items[A].u > NOW + 1);
     }
 
     #[test]
