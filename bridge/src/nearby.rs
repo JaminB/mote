@@ -1352,6 +1352,9 @@ pub struct Host {
     pub sync: bool,
     /// As `Pair::own`, and the same as that of `pair`.
     pub own: Option<Whose>,
+    /// It said yes to four digits, and the owner has not said yet that its screen shows them (0.12): who it is, nobody knows
+    /// (`bothways.rs`). It has no `pair`, no `own` and no `sync` until then.
+    pub look: bool,
 }
 
 impl Host {
@@ -1363,7 +1366,8 @@ impl Host {
         json!({ "id": self.id, "name": self.name, "addr": self.addr(), "added": self.added,
                 "via": "nearby", "addrs": crate::remotes::shown_addrs(self.ip, self.alt),
                 "reached": reached.map(|r| r.to_string()), "pair": self.pair,
-                "own": self.own.map(Whose::word), "way": crate::beside::way(self) })
+                "own": self.own.map(Whose::word), "look": self.look,
+                "way": crate::beside::way(self) })
     }
 }
 
@@ -1484,7 +1488,7 @@ impl Data {
                 json!({ "id": h.id, "pid": h.pid, "secret": hex(&h.secret), "bid": h.bid,
                         "ip": h.ip.to_string(), "port": h.port,
                         "alt": h.alt.map(|a| a.to_string()), "name": h.name, "added": h.added,
-                        "pair": h.pair, "sync": h.sync, "own": h.own.map(Whose::word) })
+                        "pair": h.pair, "sync": h.sync, "own": h.own.map(Whose::word), "look": h.look })
             })
             .collect();
         let brief = self
@@ -1882,6 +1886,8 @@ fn parse_host(e: &Value) -> Option<Host> {
             .map(str::to_string),
         sync: parse_sync(e),
         own: stored_own(e),
+        // a file from before has none; what cannot be read is a doubt
+        look: e.get("look").is_some_and(|l| *l != Value::Bool(false)),
     })
 }
 
@@ -2021,6 +2027,8 @@ pub enum FetchSet {
     /// A claim made it (a play link's, or this bridge's own of another's) and the owner has not said that they
     /// saw it: it cannot be let ask yet.
     New,
+    /// This bridge waits for the word that its screen shows the digits, as `AnswerErr::Held`.
+    Held,
     /// No change of this kind.
     Other,
 }
@@ -2569,6 +2577,7 @@ pub struct Nearby {
     pub unsaved: bool,
     /// The other direction of a four-digit knock, on either side, until it is settled (`bothways.rs`). In memory only.
     pub(crate) holds: Vec<crate::bothways::Hold>,
+    pub(crate) looks: Vec<crate::bothways::Look>,
     pub(crate) returns: Vec<crate::bothways::Return>,
 }
 
@@ -2597,6 +2606,7 @@ impl Nearby {
             out: vec![],
             unsaved: false,
             holds: vec![],
+            looks: vec![],
             returns: vec![],
         };
         Ok((n, fresh))
@@ -3029,6 +3039,7 @@ impl Nearby {
                     pair: Some(p.pid),
                     sync: false,
                     own: None,
+                    look: false,
                 });
                 d.met_too(pid, &new);
             }
@@ -3349,7 +3360,10 @@ impl Nearby {
             return Ok(FetchSet::Missing);
         }
         // neither to one whose screen the owner has still to look at: what is here would go to whoever said yes
-        if on && (pair.is_some_and(|p| p.new) || self.waits(who)) {
+        if on && self.waits(who) {
+            return Ok(FetchSet::Held);
+        }
+        if on && pair.is_some_and(|p| p.new) {
             return Ok(FetchSet::New);
         }
         let set = |d: &mut Data| {
@@ -3404,7 +3418,8 @@ impl Nearby {
             return Ok(false);
         };
         let live = |pid: &String| d.pairs.iter().any(|p| p.pid == *pid);
-        if x.secret != h.secret || x.pair.as_ref().is_some_and(live) {
+        // one in doubt stays apart too: joined, it would take over what was said of the pair
+        if x.look || x.secret != h.secret || x.pair.as_ref().is_some_and(live) {
             return Ok(false);
         }
         // one that waits for the owner's word stays apart until then
@@ -4973,6 +4988,7 @@ mod tests {
             pair: None,
             sync: false,
             own: None,
+            look: false,
         }
     }
 
@@ -7429,7 +7445,10 @@ mod tests {
         n.data.hosts[0].sync = true;
         n.data.pairs[0].sync = true;
         let mut v: Value = serde_json::from_slice(&n.data.file_bytes()).unwrap();
-        for (list, keys) in [("pairs", &["own", "plugins"][..]), ("hosts", &["own"])] {
+        for (list, keys) in [
+            ("pairs", &["own", "plugins"][..]),
+            ("hosts", &["own", "look"]),
+        ] {
             for e in v[list].as_array_mut().unwrap() {
                 for k in keys {
                     assert!(e.as_object_mut().unwrap().remove(*k).is_some());
@@ -7444,6 +7463,17 @@ mod tests {
         v["pairs"][0]["plugins"] = 1.into();
         v["hosts"][0]["own"] = true.into();
         assert!(Data::parse_file(v.to_string().as_bytes()).unwrap().pairs == d.pairs);
+        // a bridge is in doubt by every word but `false`
+        for (look, doubt) in [
+            (json!(false), false),
+            (json!(true), true),
+            (Value::Null, true),
+            (json!("no"), true),
+        ] {
+            v["hosts"][0]["look"] = look;
+            let d = Data::parse_file(v.to_string().as_bytes()).unwrap();
+            assert_eq!(d.hosts[0].look, doubt);
+        }
     }
 
     #[test]

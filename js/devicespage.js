@@ -163,7 +163,7 @@ function switchesOf (f, { pair, remote, listing, step, name, stood }) {
   }
   if (step) {
     const notes = [pair?.isNew ? STEP.first : 'One library on both: what you add, remove and watch, your places, your playlists. No file is sent.']
-    if (!step.isNew) notes.push(...linesOf(step, f.now * 1000))
+    if (!step.isNew) notes.push(...linesOf(step, f.now * 1000, !!stood?.since.sync).filter(Boolean))
     if (whoseOf(pair, remote) !== 'mine') notes.push(STEP.passes)
     put('sync', {
       id: 'sync',

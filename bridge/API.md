@@ -2355,6 +2355,8 @@ way round; else `null`. That pair may have been removed since.
 
 `own` (0.12, only beside `via: "nearby"`): whose the device is, as on a pair in `GET /nearby`.
 
+`look` (0.12, only beside `via: "nearby"`): it said yes to four digits, and the owner has not said yet that its screen shows them ([`confirm`](#post-tokennearbyconfirm-012)).
+
 `via` (0.7) is `link`, or `nearby` for a bridge that allowed this one. The routes below work for both.
 `addrs` (0.7.2): every address stored for it, Tailscale first. `reached` (0.7.2): the address its list last
 came from in this run (`null` before the first answer, after one that failed, and after a restart); kept in
@@ -2663,6 +2665,11 @@ With the 8 places taken it is tried on, and `returning` says `full`. Trying ends
 answers under it as under an unknown one (an empty `404`), and no switch can be set on it. Its owner's press ([`POST /nearby/confirm`](#post-tokennearbyconfirm-012)), only from a page on
 the computer G runs on, makes it a pair. It is over after 10 minutes by either clock (the run's or the computer's), when the bridge stops, when sharing stops, and when the entry for H is removed, linked anew or blocked.
 
+The entry for H is **in doubt** until that press (`look` in `GET /remotes` and in `nearby.json`), whether or not H took an offer up: an older H, or a stranger who acts like one, makes no held pair. Neither the end
+of the held pair nor a restart lifts it. G reads its list and plays from it as from any other, but it can be called neither `mine` nor `other`, is not kept in step (`409`) and is not joined to a pair by its `ties`, so nothing of G's library goes there.
+The press lifts it, also where no pair is held, and then does nothing else. The digits are kept in memory only, for as long as the question is open: after a restart there is none, and H is linked again or removed.
+Not in doubt are links from before 0.12 (`nearby.json` without `look`), links by a code, and a bridge that came back by an offer (its digits were typed here).
+
 Why the press: the digits typed at H prove to H that nobody is between. They prove nothing to G, which has nothing typed into it: whoever is between could say `yes`
 himself. G's owner therefore looks at H's screen, which says "linked with", G's name and the four digits only after the digits were right there. G keeps
 the digits with the held pair and asks for exactly those: two asks may run at once, and a name is anybody's.
@@ -2675,6 +2682,7 @@ the digits with the held pair and asks for exactly those: two asks may run at on
 | … who strikes or adds `both` in `open`, or turns the word in `yes` round | One direction as before, or a knock that fails. | `a_yes_says_truly_whether_the_offer_was_taken_up`, `a_mote_that_does_not_know_the_offer_is_asked_as_before` |
 | … who says `yes` to G himself | G stores him as a bridge to ask, as it did before 0.12, and holds a pair that answers nothing. The press "it does not" takes both away. | `somebody_between_who_says_yes_himself_gets_no_answer`, `a_held_pair_answers_nothing_on_any_route_until_the_owners_press` |
 | H lies: it says `yes` though nobody typed anything | The same: nothing opens without G's owner, who sees H's screen. | the same two |
+| … or says it without taking the offer up, or waits until the held pair is over | He stays in doubt: never `mine`, never kept in step, without the press. | `a_bridge_that_offered_nothing_back_is_in_doubt_too`, `a_hold_that_ran_out_leaves_the_bridge_in_doubt`, `a_restart_keeps_the_doubt_and_only_linking_again_lifts_it`, `sharing_stopped_in_between_ends_the_hold_and_not_the_doubt`, `a_bridge_in_doubt_is_not_joined_to_a_pair` |
 | A stranger who answers G's search as a second "desk", and says `yes` to an ask of his own while the real one is linked | Each held pair carries the digits of its own ask, which no one can steer (the commitment). G's page shows all that wait as one question with their digits; H's screen shows one set. A yes to one leaves the other held. By luck the same: 1 in 10,000. | `of_two_asks_at_once_each_question_has_the_digits_of_its_own`, and `confirmOf` in `test/nearby.test.js` |
 | G lies about its `bid` | It gets a place of its own beside the entry with that `bid`, which stays, also when that one answers `404` now. | `who_offers_cannot_take_the_place_of_another_bridge`, `the_other_direction_replaces_no_entry` in `api.rs` |
 | H lies about its `bid` | The press takes the place of a pair with that `bid` only when it is at the same address. | `who_offers_cannot_take_the_place_of_another_bridge` |
@@ -3139,7 +3147,8 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   an answer), `gone` (restarted), `busy`, `bad`, `full` (8 bridges remembered) or `error` (could not be saved, or this bridge failed). After 10 minutes no answer is `timeout`, also when the
   other bridge no longer knows the request.
 - `bothWays` (0.12): this bridge knows [both directions with four digits](#both-directions-with-four-digits-012); a page sends `"both"` only then. `both` in `asking`: that request
-  offers it. `confirm`: pairs held until the owner's press here (`remote`: the bridge in `GET /remotes` that came with it; `left`: seconds; `code`: the four digits of that ask, only to a page on the computer the bridge runs on). All
+  offers it. `confirm`: the open questions whether another screen shows the digits (`remote`: the bridge in `GET /remotes` that said yes; `code`: the four digits of that ask, only to a page on the computer the bridge runs on;
+  `pid`: the pair held until that press, and `left`: its seconds; both `null` where none is held, or not any more: the question stays). All
   that wait are one question: a page shows their digits side by side, never one after the other. `returning`: pairs whose own bridge is tried
   until its owner pressed (`code`: the digits typed here; `full`: it pressed, and the 8 places are taken); gone from there, `GET /remotes` has an entry with that `pair`, or nobody pressed. `_ask` in `/events` counts `asking` and `confirm`.
 - `{"available": false}` without a data directory; the other routes then answer `409`.
@@ -3203,12 +3212,13 @@ With an allow also `"both": true` (0.12; with a deny or not a boolean `400`): ta
 
 #### `POST /{token}/nearby/confirm` (0.12)
 
-Exactly `{"pid", "yes": bool}`, and with a yes optionally `"stream": bool` (else `400`), for a `pid` of `confirm`. Only from a page on the computer the bridge runs on (else `403` `not-this-computer`).
+Exactly `{"pid", "yes": bool}`, and with a yes optionally `"stream": bool` (else `400`), for a `pid` of `confirm`; or, where that is `null`, exactly `{"remote", "yes": bool}` with its `remote`. Only from a page on the computer the bridge runs on (else `403` `not-this-computer`).
 
 - `"yes": true`: the other screen shows `code`. The held pair is stored and answers from now on, with "can play from here" as `stream` says and every other switch off. It takes the place of a pair with the same `bid` and address. `409` at 16 allowed bridges; it is still held then.
-- `"yes": false`: it does not. The held pair and the bridge that came with it are forgotten in one write.
+  With `remote` only the doubt goes (`look`): no pair is made.
+- `"yes": false`: it does not. The held pair and the bridge that said yes are forgotten in one write.
 
-`404` when it is over. Answers like `GET`.
+`404` when it is over, and for a yes with `remote` while a pair is held. Answers like `GET`.
 
 #### `PUT /{token}/nearby/pairs/{pid}` (0.9)
 
@@ -3255,8 +3265,8 @@ Exactly `{"own": "mine"}` or `{"own": "other"}` (else `400`): the owner says who
   it there; a switch he turned off by itself stays off for both. Only where he said different things `own` is `null` again and nothing opens: keeping in step then
   stays on only if it was on for both. A `new` pair is not joined before it is acknowledged. The answer is the one stored here, never anything the other bridge sent.
 - Linked anew, an entry has no answer, unless it turns out to be a device that has one. `404` for an unknown `id`. Answers like `GET /nearby`.
-- `409` for a bridge whose pair is held in `confirm`: first its owner looks at the other screen. Until then `PUT /sync/{id}` does not turn keeping in step on for it either (`409`), since this bridge would send its library to
-  whoever said yes. After the press both directions are one device without an answer.
+- `409` for a bridge in doubt (`look` in `GET /remotes`): first its owner looks at the other screen. Until then `PUT /sync/{id}` does not turn keeping in step on for it either (`409`), since this bridge would send its library to
+  whoever said yes. After the press it is a device without an answer, in both directions where a pair was held.
 - `mine` also keeps the network the device was linked on, and `other` lets it go (`homes`).
 
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`

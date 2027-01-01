@@ -139,8 +139,8 @@ export function mergeHeard (shown, search, { asked, now, busy }) {
 export const TEXT = {
   saysSo: code => `yes, it says ${code}`,
   saysNot: 'no, it does not',
-  typedSo: code => `yes, I typed ${code}`,
-  typedNot: 'no, I did not',
+  typedSo: code => `yes, typed ${code}`,
+  typedNot: 'no, not typed',
   whichDigits: 'Which digits does the other screen show?',
   whichTyped: 'Which digits did you type on the other device?',
   here: 'found on your home network',

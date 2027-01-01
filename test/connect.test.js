@@ -388,6 +388,9 @@ describe('the dialog before a link exists', () => {
     const o = at({ path: 'other', rows, turnsOn: true })
     expect(ways(o)).toContain('code')
     expect(textOf(o)).toContain('Neither downloads on the other')
+    // where the bridge asks what the other screen shows, that is one step more
+    expect(textOf(o)).toContain('1 of 2')
+    expect(textOf(at({ path: 'other', rows, looks: true }))).toContain('1 of 3')
     expect(textOf(at({ path: 'computer', rows: [] }))).toContain(TEXT.looking)
     expect(textOf(s)).toContain(TEXT.findable('Desk'))
   })

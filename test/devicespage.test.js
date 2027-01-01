@@ -268,7 +268,7 @@ describe('a device whose screen nobody has compared yet', () => {
     expect(m.linked[0].status).toMatch(/^one step left/)
   })
   it('asks what was typed there where no pair is held any more', () => {
-    expect(first(at([row({ pid: null })])).doubt).toMatchObject({ text: 'Did you type 4827 on Attic?', yes: 'yes, I typed 4827', no: 'no, I did not' })
+    expect(first(at([row({ pid: null })])).doubt).toMatchObject({ text: 'Did you type 4827 on Attic?', yes: 'yes, typed 4827', no: 'no, not typed' })
   })
   it('says where to answer, and what is left when the digits are gone', () => {
     expect(first(at([row({ code: null })])).doubt).toEqual({ state: 'elsewhere', text: TEXT.elsewhere })
@@ -292,6 +292,7 @@ describe('what a linked Mote ended, in its row', () => {
     expect(sw(r, 'play')).toMatchObject({ side: 'off on Laptop' })
     expect(sw(r, 'play').notes[0]).toMatch(/^Laptop turned it off on \d+ \w+\.$/)
     expect(sw(r, 'sync').notes[0]).toMatch(/^Laptop turned it off on /)
+    expect(sw(r, 'sync').notes.join()).not.toContain('Off on the other one') // said once
     expect(r.heard).toBe('Laptop did not answer. It hears this when it is back.')
   })
   it('claims nothing where that is not known, or where it is on', () => {

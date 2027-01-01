@@ -11988,6 +11988,8 @@ function deviceRow (x, acts, body) {
 
 // A device whose screen nobody has compared yet: the question, or the ways on once its digits are gone, in the row itself
 const doubtPart = x => h('div', { class: 'ddoubt', data: { pad: 'no' } }, h('p', {}, x.doubt.text),
+  // the same tick as on the card: only where a yes lets that one in here as well
+  x.doubt.row?.pid && h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: heldTick(x.doubt.row) || null, data: { k: 'ht:' + x.rid, pad: 'no' }, onchange: ev => { N.boxes.set(x.rid, ev.target.checked); drawAsk() } }), NTEXT.streamBox),
   x.doubt.row && [dbutton(x.doubt.yes, 'hy:' + x.rid, () => confirmHeld(x.doubt.row, true, !!x.doubt.row.pid && heldTick(x.doubt.row)), { primary: true, pad: 'no' }),
     dbutton(x.doubt.no, 'hn:' + x.rid, () => confirmHeld(x.doubt.row, false), { pad: 'no' })],
   x.doubt.state === 'lost' && [dbutton(DEVICES.linkAgain, 'ha:' + x.rid, () => askAgain(x.remote), { primary: true, aria: `${DEVICES.linkAgain}: ${x.name}`, pad: 'no' }),
@@ -12790,7 +12792,7 @@ const waitTold = (pair = null) => { const w = toldPress(TD.data, pair, Date.now(
 const readTold = ns => TD.reads.after(engine.toldNews.seen(ns)).then(hearTold, e => toast(e.message, 'bad'))
 function toldPart () {
   const l = missedLine(TD.data)
-  return l && h('p', { class: 'notice', role: 'status' }, l.text, ' ', h('button', { class: 'link', type: 'button', data: { k: 'told-ok', pad: 'no' }, onclick: () => readTold(l.ns) }, TOLD_TEXT.ok))
+  return l && h('p', { class: 'notice dtold', role: 'status' }, l.text, ' ', h('button', { class: 'link', type: 'button', data: { k: 'told-ok', pad: 'no' }, onclick: () => readTold(l.ns) }, TOLD_TEXT.ok))
 }
 function drawEnded (c) {
   askCard('told' + JSON.stringify(c), 'told' + c.n, `${c.title} ${c.text}`, TOLD_TEXT.region, press => [
@@ -13371,7 +13373,7 @@ function drawConnect (c) {
   if (!connectLive(c)) return
   const url = connectUrl(c)
   const s = pathScreen({
-    path: c.path, knows: CN.knows, motes: c.motes, busy: c.busy, back: c.back, unread: c.unread, over: c.over, trouble: c.trouble, url, plays: !!c.code && !c.trouble && !!url && !!shareLink('', R.share, c.code.key), pad: !!(c.pad || c.padTaken), remote: c.remote, remoteNote: c.remoteNote, mine: N.data?.name, tick: c.tick, note: c.note, turnsOn: turnsOn({ tick: true, plays: playFacts() }), useCode: c.useCode, rows: connectRows(), searches: N.searches, searchOff: N.off, lost: c.lost, myAddr: R.share?.addr, ask: askState(c.ask), confirm: c.confirm ? heldQuestion() : null
+    path: c.path, knows: CN.knows, motes: c.motes, busy: c.busy, back: c.back, unread: c.unread, over: c.over, trouble: c.trouble, url, plays: !!c.code && !c.trouble && !!url && !!shareLink('', R.share, c.code.key), pad: !!(c.pad || c.padTaken), remote: c.remote, remoteNote: c.remoteNote, mine: N.data?.name, tick: c.tick, note: c.note, turnsOn: turnsOn({ tick: true, plays: playFacts() }), useCode: c.useCode, rows: connectRows(), searches: N.searches, searchOff: N.off, lost: c.lost, looks: !!N.data?.bothWays && ownPage(), myAddr: R.share?.addr, ask: askState(c.ask), confirm: c.confirm ? heldQuestion() : null
   })
   const left = url ? `${CTEXT.once} ${connectLeft(c)}` : ''
   const el = c.body.querySelector('.codeleft')
@@ -13461,9 +13463,11 @@ async function confirmHeld (held, yes, stream = false) {
   if (!yes) {
     if (!heldQuestion()) CN.screen?.close()
     await loadRemotes()
+    drawNearby()
     return toast([stepLine(CTEXT.undone(held.name))], '', { stay: true })
   }
   await refreshCache(); await loadRemotes()
+  drawNearby() // its row: one of yours now like any other
   if (heldQuestion()) return
   await knowsWhose()
   const about = { name: held.name, rid: held.remote, pid: held.pid, ip: held.ip, whose: CN.knows ? note?.own || 'ask' : null, path: note?.path, listOnly: held.pid ? !stream : note?.tick === false, otherwise: !held.pid && note?.tick ? 'card' : null }

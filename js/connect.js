@@ -255,6 +255,8 @@ const link = (k, label) => ({ k, label, kind: 'link' })
 const BACK = sec('back', TEXT.back)
 const PATHS = { remote: 'remote', phone: 'my phone', computer: 'my other computer', other: 'someone else’s mote' }
 const DOT = { remote: TEXT.remoteDot, phone: TEXT.phoneDot, computer: TEXT.computerDot, other: TEXT.otherDot }
+// linking by four digits: the last step is the look at the other screen, for somebody else's too where the bridge asks it
+const steps = s => s.path === 'computer' || s.looks ? 3 : 2
 const kicker = (path, n, of) => `${PATHS[path]} · ${n} of ${of}`
 const sentence = path => DOT[path][0].toLowerCase() + DOT[path].slice(1)
 
@@ -306,7 +308,7 @@ function codeScreen (s) {
 const troubleButton = t => t && (t.kind === 'full' ? btn('codes', TEXT.seeCodes) : btn('again', TEXT.tryAgain))
 
 function foundScreen (s) {
-  const of = s.path === 'computer' ? 3 : 2
+  const of = steps(s)
   const rows = s.rows || []
   if (s.searchOff) return screen('searchoff', sentence(s.path), [['p', TEXT.searchOff]], [BACK, btn('code', TEXT.useCode)])
   if (!rows.length && (s.lost || s.searches >= 2)) {
@@ -356,7 +358,7 @@ export function pathScreen (s) {
   if (no) return no
   // the last press: the digits are the main thing on it, and all that wait are one question. key: other rows, another screen
   if (s.confirm) return { ...screen('confirm', s.confirm.title, [['p', s.confirm.text, 'lead'], ['held', s.confirm.rows]], [link('close', TEXT.later)], kicker(s.path, 3, 3)), key: s.confirm.id }
-  if (s.ask) return typingScreen(s.ask, { step: kicker(s.path, 2, s.path === 'computer' ? 3 : 2), buttons: [link('stop', TEXT.stop)] })
+  if (s.ask) return typingScreen(s.ask, { step: kicker(s.path, 2, steps(s)), buttons: [link('stop', TEXT.stop)] })
   if (s.busy) return screen('starting', title, [['status', TEXT.starting]], [BACK])
   if (s.unread) return screen('unread', title, [['status', TEXT.unread]], [BACK, btn('again', TEXT.tryAgain)])
   if (s.back) return screen('back', title, [['p', s.back, 'lead']], [BACK, btn('agree', TEXT.goOn)])

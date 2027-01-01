@@ -55,7 +55,7 @@ export const TEXT = {
 }
 
 /** The lines under a device's switch: how it goes, then what stays here. */
-export function linesOf (d, now = Date.now()) {
+export function linesOf (d, now = Date.now(), known = false) { // known: the page says already who turned it off there
   if (d.isNew) return [TEXT.first]
   if (!d.on) return []
   const last = d.last ? 'last in sync ' + ago(d.last * 1000, now) : ''
@@ -65,7 +65,7 @@ export function linesOf (d, now = Date.now()) {
     never: () => d.asks ? 'Asking it now' : 'Off on the other one',
     ok: () => d.waits ? say(waits, last) : say('In sync', last),
     silent: () => say('No answer', last, waits),
-    refused: () => say('Off on the other one. It needs Mote 0.11.3 or newer', last, waits),
+    refused: () => say(!known && 'Off on the other one. It needs Mote 0.11.3 or newer', last, waits),
     clock: () => say('The clocks of the two are more than a day apart: set them right', last),
     bad: () => say('Its answer could not be read. Is Mote up to date there?', last, waits),
     off: () => ''
