@@ -4,7 +4,7 @@
 
 use crate::{
     cache::is_hex_hash,
-    instep::is_list,
+    instep::{is_list, Gone},
     library::{write, Lib},
 };
 use serde::{Deserialize, Serialize};
@@ -14,17 +14,20 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const FILE: &str = "sync-back.json";
 const VERSION: u64 = 1;
 const KEEP_MS: u64 = 30 * 86_400_000;
-/// As many as other Motes may add here, and as much as the library may grow by them. The oldest go first.
+/// As many as other Motes may add here, and as much as the library may grow by them.
 const THINGS: usize = 5200;
 const BYTES: usize = 16 << 20;
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Was {
+pub struct Was {
     /// The Mote that removed it, as the ledger calls it.
     from: String,
     /// When (ms).
     at: u64,
-    doc: Value,
+    pub doc: Value,
+    /// Had that Mote brought it here itself? Then it is the first to go when it is too much.
+    #[serde(default)]
+    pub own: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -57,24 +60,51 @@ impl Back {
         self.new |= self.things.len() != n;
     }
 
-    pub fn keep(&mut self, from: &str, gone: Vec<(String, Value)>, now: u64) {
+    pub fn keep(&mut self, from: &str, gone: Vec<Gone>, now: u64) {
         if gone.is_empty() {
             return;
         }
         self.new = true;
         self.v = VERSION;
-        for (id, doc) in gone {
-            let from = from.to_string();
-            self.things.insert(id, Was { from, at: now, doc });
+        for (id, doc, own) in gone {
+            let (from, at) = (from.to_string(), now);
+            self.things.insert(id, Was { from, at, doc, own });
         }
         let size = |w: &Was| w.doc.to_string().len();
         let mut all: usize = self.things.values().map(size).sum();
-        while self.things.len() > THINGS || all > BYTES {
-            let first = self.things.iter().min_by_key(|(_, w)| w.at);
-            let Some(id) = first.map(|(id, _)| id.clone()) else {
+        if self.things.len() <= THINGS && all <= BYTES {
+            return;
+        }
+        // what the one that removed it had brought, or rounds of that would push out what is the owner's; then the oldest
+        let order = self.things.iter().map(|(id, w)| (!w.own, w.at, id.clone()));
+        let mut order: Vec<_> = order.collect();
+        order.sort_unstable();
+        for (_, _, id) in order {
+            if self.things.len() <= THINGS && all <= BYTES {
                 break;
-            };
+            }
             all -= self.things.remove(&id).as_ref().map_or(0, size);
+        }
+    }
+
+    /// As it was when another Mote removed it, while that is kept.
+    pub fn get(&self, id: &str, now: u64) -> Option<&Was> {
+        let w = self.things.get(id)?;
+        (w.at.saturating_add(KEEP_MS) > now).then_some(w)
+    }
+
+    /// Is something of it here again?
+    pub fn here(&self, lib: &Lib) -> bool {
+        let live = |id: &String| lib.items.get(id).is_some_and(|i| !i.tomb);
+        self.things.keys().any(live)
+    }
+
+    /// As if added now: with no ledger that knows of the removal, only that says that it came after it.
+    pub fn added(&mut self, from: &str, now: u64) {
+        for (id, w) in self.things.iter_mut().filter(|(_, w)| w.from == from) {
+            if let Some(d) = w.doc.as_object_mut().filter(|_| !is_list(id)) {
+                d.insert("added".into(), now.into());
+            }
         }
     }
 
@@ -114,9 +144,9 @@ mod tests {
     fn id(n: usize) -> String {
         format!("{n:040x}")
     }
-    fn film(n: usize) -> (String, Value) {
+    fn film(n: usize) -> Gone {
         let d = json!({ "h": id(n), "u": T, "n": format!("Film {n}"), "w": { "0": 5 } });
-        (id(n), d)
+        (id(n), d, false)
     }
 
     #[test]
@@ -154,7 +184,11 @@ mod tests {
         k.keep("a", vec![film(1)], T);
         k.keep("a", (2..THINGS + 2).map(film).collect(), T + 1);
         assert!(k.count("a") == THINGS && !k.things.contains_key(&id(1)));
-        let big = |n: usize| (id(n), json!({ "n": "x".repeat(BYTES / 2) }));
+        // of its own things none pushes out another one
+        let own = |n: usize| (id(n), json!({}), true);
+        k.keep("b", vec![own(9001), own(9002)], T + 2);
+        assert!(k.count("a") == THINGS && k.count("b") == 0);
+        let big = |n: usize| (id(n), json!({ "n": "x".repeat(BYTES / 2) }), false);
         k.keep("a", vec![big(1), big(2)], T + 2);
         assert_eq!(k.count("a"), 1);
         for bad in [

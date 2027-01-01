@@ -244,7 +244,7 @@ impl Steps {
         }
     }
 
-    /// A request whose MAC passed: its counter once under this run's epoch, then a place.
+    /// A request whose MAC passed: a counter above all before it under this run's epoch, then a place.
     fn admit(
         &self,
         r: &Request,
@@ -258,7 +258,8 @@ impl Steps {
             count: 0,
         };
         let v = all.entry(r.pid.as_str().to_string()).or_insert_with(new);
-        if !v.window.admit(&r.epoch, r.counter) {
+        // only a new highest: one asks at a time, and a request that comes after a later one was held back or is a copy
+        if r.counter < v.window.next() || !v.window.admit(&r.epoch, r.counter) {
             let epoch = crate::nearby::hex(&self.epoch);
             return Err(Some(json!({ "epoch": epoch, "next": v.window.next() })));
         }
@@ -284,7 +285,9 @@ impl Steps {
             let same = |h: &&Host| h.id == *id && h.pid == t.pid;
             hosts.iter().any(same)
         });
-        self.visits.lock().unwrap().retain(|p, _| keys.contains(p));
+        // as long as the pair, on or off: else what it once sent would count again. Without the pair its key is gone
+        let pair = |id: &String| d.pairs.iter().any(|p| p.pid == *id);
+        self.visits.lock().unwrap().retain(|id, _| pair(id));
         let mut k = self.kept.lock().unwrap();
         k.back.devices(&devices(d));
         lib.with(|lib| k.back.prune(lib, now_ms()));
@@ -387,7 +390,7 @@ fn with<R>(app: &App, key: &str, f: impl FnOnce(&mut Ledger, &mut Lib, &Back) ->
     let Kept { ledger, back, .. } = &mut *k;
     let l = ledger.as_mut().filter(|l| l.is_on(key))?;
     let (before, rev) = (l.outline(), l.rev());
-    let out = lib.with(|lib| f(l, lib, back));
+    let (out, again) = lib.with(|lib| (f(l, lib, back), back.here(lib)));
     let gone = l.removed();
     let (changed, new) = (l.outline() != before, l.rev() != rev);
     k.save_in(if changed { SAVE } else { SAVE_LAST });
@@ -396,6 +399,13 @@ fn with<R>(app: &App, key: &str, f: impl FnOnce(&mut Ledger, &mut Lib, &Back) ->
     drop(k);
     drop(n);
     if out_of {
+        s.save_back();
+    }
+    // what came back from there is not kept any more, once the library is on the disk with it
+    if again && lib.save() {
+        let mut k = s.kept.lock().unwrap();
+        lib.with(|lib| k.back.prune(lib, now_ms()));
+        drop(k);
         s.save_back();
     }
     if new {
@@ -759,6 +769,9 @@ pub fn put_back(app: &App, id: &str) -> Option<bool> {
     let mut k = s.kept.lock().unwrap();
     let Kept { ledger, back, .. } = &mut *k;
     let mut ledger = ledger.as_mut().filter(|l| l.on());
+    if ledger.is_none() {
+        back.added(id, now);
+    }
     let all = lib.with(|lib| {
         if let Some(l) = &mut ledger {
             l.note(lib, None, now);

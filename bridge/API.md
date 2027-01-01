@@ -2844,7 +2844,8 @@ when it was watched and the place. A removal is a tombstone of the library, neve
 #### `POST /pair/{pid}/sync?e=&c=&n=&m=`
 
 As `/pair/{pid}/want` above, with `"sync"` for `"want"` in both places of `m`, the switch `sync` in place of `fetch`, a body and an answer of at most
-300 KiB before sealing, 20 s for the body to arrive, one request of a pair and 4 of all at a time, 300 of a pair in a minute (else an empty `429`). With the switch off the
+300 KiB before sealing, 20 s for the body to arrive, one request of a pair and 4 of all at a time, 300 of a pair in a minute (else an empty `429`). Only a counter above the highest one seen is taken, and that is kept as long as the
+pair and the run, also while the switch is off: an earlier request brought later is a `409`. With the switch off the
 body is not read. An older bridge answers `405`.
 
 The bridge that was let in asks, 10 s after a change and once a minute; when there is no answer after 30 s, then twice as long each time up to 15 minutes. The body
@@ -2855,7 +2856,8 @@ and the sealed `200` have one form, so one exchange carries the changes of both:
 ```
 
 `now`: the sender's clock. `id`: its ledger. `have`: the other's ledger and up to which number all of it was taken (`null`: nothing). `recs` are all changes with a
-number after `after` up to `upto`; `more`: there are further ones. A bridge starts at 0 when `have` names another ledger. The first message of a bridge
+number after `after` up to `upto`; `more`: there are further ones. A bridge starts at 0 when `have` names another ledger. When `have` is lower than before, the other one lost
+its library or its ledger: then it is told what it said itself, too. A bridge whose library was lost or went back says 0. The first message of a bridge
 that does not know the other's ledger has no records. A message in another form, or with the same id twice, is a sealed `400`. Up to 5,000 records; one
 that cannot be read is passed over.
 
@@ -2874,11 +2876,13 @@ Times are ms. For each value the later time wins. At the same time removed wins,
   It is done without a question, however many they are. Only a tombstone in the library counts: not an item that is missing, not a library that is empty, was set aside or came from a
   backup (its `rev` went back: what is missing in it is forgotten in the ledger), and not a tombstone or a playlist over 2 minutes older than what is known of the item, as a
   browser's old copy brings it into such a library. Removals are remembered for 180 days, and longer until each linked bridge has heard of them.
-- **Put back.** The document of what another bridge removed here is kept for 30 days in `<data>/sync-back.json`, at most 5,200 and 16 MiB, the oldest go first. It is dropped once the item is
+- **Added again.** What another bridge removed here and any of them adds again is here as it was: its kept document (below), with the name, size and time of the record. Its marks are told as changes made here.
+- **Put back.** The document of what another bridge removed here is kept for 30 days in `<data>/sync-back.json`, at most 5,200 and 16 MiB. What the bridge that removed it had brought itself goes first, then the oldest. It is dropped once the item is
   here again, or the device is removed; turning the switch off keeps it. Cleared marks and songs taken out of a playlist are not kept.
 - **Private torrents.** Told only when the pair's list shows the torrent, when this bridge knows that it is not private, or when the other bridge named it first. The others are counted
   (`kept`). A song of such a torrent is left out of a playlist, and stays in it here when the other's version comes. Items of [networks](#networks) are never told.
-- **Limits.** Nothing is added beyond 5,000 torrents, 200 playlists or 8 MiB of library text, and what is there does not grow beyond 16 MiB. 1,000 songs in a list, 4,000 values in a torrent.
+- **Limits.** Nothing is added beyond 5,000 torrents, 200 playlists or 8 MiB of library text, and what is there does not grow beyond 16 MiB. 1,000 songs in a list, 4,000 values in a torrent, and
+  no value of another file beyond 200,000 in all, cleared ones included. A linked bridge adds nothing new once the library holds 25,000 documents, removed ones included; the other half is for the owner's own.
 
 What one linked bridge told is told to another one, too.
 

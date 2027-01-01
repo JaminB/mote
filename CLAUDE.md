@@ -2725,9 +2725,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Keeping in step (#446, `instep.rs`, `instep_run.rs`, `js/instep.js`, `Y` in `js/app.js`): run in tests with two bridges in one process and in headless Chrome against a stand-in
   bridge, never between two real Motes, over Tailscale, beside a VPN or on Android. Locks: `nearby`, then the ledger, then the library; the switch is read under the first at every step. On the
   disk the library comes before the ledger. A browser that was behind when it changed the same item (no `seen`, or an older one) cannot clear a mark that came from
-  another Mote: it is put back. A song or torrent that did not fit (`full`) is not told again until the pair is turned off and on. A library file that was lost is not filled again from the other Mote either.
+  another Mote: it is put back. A song or torrent that did not fit (`full`) is not told again until the pair is turned off and on. A library file that was lost is filled again from the other Motes (`Peer::all`), but without what never travels: names given by hand, covers, tags, trackers.
   A library that went back to an earlier state is known by its lower `rev` (`note`): one that was lost while an older bridge ran, and grew past that number since, is not, and then only the age of a tombstone
   or a list protects (`gone_here`, `list_here`), not marks. Marks cleared there and songs taken out of a list there cannot be put back.
+  A request that is held back on the way, with no later one of that pair in this run, is taken when it comes, its times moved by its age (`How::time`).
   Among three Motes, where two clocks are over 2 minutes apart, a time that is later by less than that is not passed on (`How::later`: small shifts would go round for ever): when the third changed
   the same value in between, it keeps its own until the value changes again.
 * Download on another Mote (#280): the asked side is there (`wants.rs`, `want_host.rs`, `store/asked.rs`), with the cache's order for what is asked for (`cache.rs`).

@@ -16,7 +16,7 @@
 use crate::{
     cache::is_hex_hash,
     instep_back::Back,
-    library::{bury, main_doc, write, Lib, TOMBSTONE_TTL_MS},
+    library::{bury, main_doc, write, Lib, MAX_ITEMS, TOMBSTONE_TTL_MS},
     nearby::{hex, random},
     share::clean_text,
 };
@@ -36,6 +36,10 @@ const RECORDS_MAX: usize = 5000;
 /// Values known of one torrent's files.
 const MARKS: usize = 4000;
 const FILES: u64 = 100_000;
+/// Other Motes add no value of another file beyond so many in all. Cleared ones count: they are in no document.
+const ALL_MARKS: usize = 200_000;
+/// Nor a thing beyond so many in the library, removed ones included: the other half is for the owner's own.
+const ROWS: usize = MAX_ITEMS / 2;
 /// Nothing is added by another Mote beyond so many torrents, or so many bytes of library.
 pub const ITEMS: usize = 5000;
 const LIBRARY_BYTES: usize = 8 << 20;
@@ -75,6 +79,9 @@ struct Thing {
     r: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     by: Option<String>,
+    /// The Mote that brought it here; `None`: it is the owner's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    src: Option<String>,
     /// The Motes that know of it: they said it, or were told.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     knows: BTreeSet<String>,
@@ -88,12 +95,29 @@ struct Thing {
     sum: String,
 }
 
+/// Which changes a Mote is told.
+#[derive(Clone, Copy)]
+struct Due<'a> {
+    to: &'a str,
+    after: u64,
+    /// `Peer::all`.
+    all: u64,
+}
+
+impl Due<'_> {
+    /// Is the change `r`, made by `by`, one of them? Not what it said itself, unless it lost that.
+    fn is(&self, by: &Option<String>, r: u64) -> bool {
+        r > self.after && (r <= self.all || by.as_deref() != Some(self.to))
+    }
+}
+
 impl Thing {
-    /// The number of the last change that `to` did not make itself.
-    fn top(&self, to: &str) -> u64 {
-        let own = |by: &Option<String>, r: u64| if by.as_deref() == Some(to) { 0 } else { r };
-        let marks = self.marks.values().map(|m| own(&m.by, m.r));
-        marks.fold(own(&self.by, self.r), u64::max)
+    /// The number of its first change that is due. Things are told in this order: a message that ends at a number has left
+    /// out nothing up to it, also of a thing that changed again later.
+    fn first(&self, due: &Due) -> Option<u64> {
+        let marks = self.marks.values().map(|m| (&m.by, m.r));
+        let all = marks.chain([(&self.by, self.r)]);
+        all.filter(|(by, r)| due.is(by, *r)).map(|(_, r)| r).min()
     }
 }
 
@@ -107,6 +131,9 @@ struct Peer {
     have: u64,
     /// Up to which change of this ledger it has all, by its own word.
     given: u64,
+    /// Up to which change it is told what it said itself too: it had less than before, or is another than before.
+    #[serde(default)]
+    all: u64,
     /// When both had said all (ms).
     last: u64,
     /// What it was not told, since it may be private: torrents of the library, and songs left out of a list.
@@ -115,6 +142,17 @@ struct Peer {
     /// What it named and this library has no room for.
     #[serde(default)]
     full: u64,
+}
+
+impl Peer {
+    /// What it does not have by its own word.
+    fn due<'a>(&self, to: &'a str) -> Due<'a> {
+        Due {
+            to,
+            after: self.given,
+            all: self.all,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -127,10 +165,13 @@ pub struct Ledger {
     lib: u64,
     things: BTreeMap<String, Thing>,
     peers: BTreeMap<String, Peer>,
-    /// What other Motes removed since it was last asked for (`removed`): thing and document.
+    /// What other Motes removed since it was last asked for (`removed`).
     #[serde(skip)]
-    out: Vec<(String, Value)>,
+    out: Vec<Gone>,
 }
+
+/// What another Mote removed: thing, document, and whether that Mote had brought it here itself.
+pub type Gone = (String, Value, bool);
 
 // ---- records ----
 
@@ -510,6 +551,7 @@ struct How<'a> {
     /// Their clock less this one, where they are apart.
     skew: i64,
     room: Room,
+    back: &'a Back,
 }
 
 /// How much is here, so that another Mote cannot fill the library.
@@ -517,6 +559,9 @@ struct Room {
     items: usize,
     lists: usize,
     bytes: usize,
+    /// Everything in the library, removed or not.
+    rows: usize,
+    marks: usize,
 }
 
 impl Room {
@@ -529,17 +574,20 @@ impl Room {
             items: live().count() - lists,
             lists,
             bytes: main.map(|(_, i)| i.doc.get().len()).sum(),
+            rows: lib.items.len(),
+            marks: l.things.values().map(|t| t.marks.len()).sum(),
         }
     }
 
-    /// Is there a place for one more? Then it is taken.
-    fn take(&mut self, list: bool) -> bool {
+    /// Is there a place for one more? Then it is taken. `new`: the library has not even its tombstone.
+    fn take(&mut self, list: bool, new: bool) -> bool {
         let (n, most) = match list {
             true => (&mut self.lists, LISTS),
             false => (&mut self.items, ITEMS),
         };
-        let ok = *n < most;
+        let ok = *n < most && (!new || self.rows < ROWS);
         *n += usize::from(ok);
+        self.rows += usize::from(ok && new);
         ok
     }
 
@@ -607,7 +655,8 @@ impl Ledger {
             return Err("written by another version".into());
         }
         let ids = l.things.keys().all(|k| is_hex_hash(k) || is_list(k));
-        let numbers = l.things.values().all(|t| t.top("") <= l.rev);
+        let told = |t: &Thing| t.r <= l.rev && t.marks.values().all(|m| m.r <= l.rev);
+        let numbers = l.things.values().all(told);
         if !crate::nearby::bid_ok(&l.id) || !ids || !numbers {
             return Err("bad entry".into());
         }
@@ -684,7 +733,17 @@ impl Ledger {
             self.things
                 .retain(|id, t| !t.on || lib.items.get(id).is_some_and(|i| !i.tomb));
             let next = lib.rev + 1;
-            self.things.values_mut().for_each(|t| t.wrote = next);
+            for (id, t) in self.things.iter_mut() {
+                t.wrote = next;
+                // an earlier state of a list is not what was noted: the later one comes back from whoever has it
+                let same = |l: List| l.sum() == t.sum;
+                if t.on && is_list(id) && !doc(lib, id).as_ref().and_then(list_of).is_some_and(same)
+                {
+                    t.t = 0;
+                }
+            }
+            // all of them tell again what they have
+            self.peers.values_mut().for_each(|p| p.have = 0);
         }
         let new = |(k, i): &(&String, &crate::library::Item)| {
             i.rev > from && main_doc(k) && (is_hex_hash(k) || is_list(k))
@@ -760,6 +819,7 @@ impl Ledger {
                     _ => added,
                 };
                 (t.on, t.t, t.r, t.by) = (true, at, r, None);
+                t.src = None;
                 t.marks.clear();
             }
         }
@@ -840,7 +900,9 @@ impl Ledger {
     ) -> Option<(Value, bool)> {
         let p = self.peers.get(key)?;
         let have = (!p.id.is_empty()).then(|| json!([p.id, p.have]));
-        let after = if hello { 0 } else { p.given.min(self.rev) };
+        let mut due = p.due(key);
+        due.after = if hello { 0 } else { p.given.min(self.rev) };
+        let after = due.after;
         let (mut upto, mut more, mut size) = (after, false, 0);
         let mut recs = Vec::new();
         if !hello {
@@ -861,8 +923,8 @@ impl Ledger {
                 self.rev = r;
                 self.peers.get_mut(key)?.untold.retain(|h| !may.contains(h));
             }
-            let top = self.things.iter().map(|(id, t)| (t.top(key), id.clone()));
-            let mut new: Vec<(u64, String)> = top.filter(|(r, _)| *r > after).collect();
+            let first = |(id, t): (&String, &Thing)| Some((t.first(&due)?, id.clone()));
+            let mut new: Vec<(u64, String)> = self.things.iter().filter_map(first).collect();
             new.sort_unstable();
             for (r, id) in new {
                 let t = &self.things[&id];
@@ -882,7 +944,7 @@ impl Ledger {
                 // what it never heard of need not be taken away there
                 let t = &self.things[&id];
                 let rec = (t.on || knows)
-                    .then(|| self.record(lib, key, &id, after, tell, now))
+                    .then(|| self.record(lib, &due, &id, tell, now))
                     .flatten();
                 let Some(rec) = rec.map(|r| r.to_json()) else {
                     upto = r;
@@ -924,7 +986,8 @@ impl Ledger {
                 if !t.knows.contains(key) {
                     out.insert(id.clone());
                 }
-            } else if t.top(key) > p.given || m.is_some_and(|m| m.recs.iter().any(|r| r.id == *id))
+            } else if t.first(&p.due(key)).is_some()
+                || m.is_some_and(|m| m.recs.iter().any(|r| r.id == *id))
             {
                 out.extend(songs(lib, id));
             }
@@ -933,32 +996,32 @@ impl Ledger {
     }
 
     /// What other Motes removed here since the last time, as it was.
-    pub fn removed(&mut self) -> Vec<(String, Value)> {
+    pub fn removed(&mut self) -> Vec<Gone> {
         std::mem::take(&mut self.out)
     }
 
     fn record(
         &self,
         lib: &Lib,
-        key: &str,
+        due: &Due,
         id: &str,
-        after: u64,
         tell: &dyn Fn(&str) -> bool,
         now: u64,
     ) -> Option<Rec> {
         let t = &self.things[id];
-        let new = |by: &Option<String>, r: u64| r > after && by.as_deref() != Some(key);
+        // a change soon after another one has a time just after it, and the other Mote would take it for the earlier one
+        let now = now + APART_MS;
         let what = if !t.on {
             What::Gone(t.t.min(now))
         } else if is_list(id) {
             let mut l = list_of(&doc(lib, id)?)?;
-            l.songs.retain(|s| self.told(key, &s.h, tell));
+            l.songs.retain(|s| self.told(due.to, &s.h, tell));
             What::List(t.t.min(now), l)
         } else {
             let d = doc(lib, id).filter(|d| !of_network(d))?;
-            let marks = t.marks.iter().filter(|(_, m)| new(&m.by, m.r));
+            let marks = t.marks.iter().filter(|(_, m)| due.is(&m.by, m.r));
             What::Item {
-                there: new(&t.by, t.r).then(|| (t.t.min(now), info_of(&d))),
+                there: due.is(&t.by, t.r).then(|| (t.t.min(now), info_of(&d))),
                 marks: marks.map(|(i, m)| (*i, m.t.min(now), m.v)).collect(),
             }
         };
@@ -972,7 +1035,7 @@ impl Ledger {
     pub fn take(
         &mut self,
         lib: &mut Lib,
-        _back: &Back,
+        back: &Back,
         key: &str,
         m: &Message,
         tell: &dyn Fn(&str) -> bool,
@@ -988,10 +1051,15 @@ impl Ledger {
         if apart > CLOCK_MS {
             return Taken::Clock;
         }
-        p.given = match &m.have {
+        let given = match &m.have {
             Some((i, r)) if *i == id && *r <= rev => *r,
             _ => 0,
         };
+        // it had more before: its library or its ledger was lost
+        if given < p.given {
+            p.all = rev;
+        }
+        p.given = given;
         // a copy of this very data directory has the same ledger: whatever it says is about itself
         if m.id == id {
             return Taken::Off;
@@ -1005,19 +1073,20 @@ impl Ledger {
         if m.after > p.have {
             return Taken::Yes;
         }
+        if apart <= APART_MS {
+            self.set_right(now);
+        }
         let mut how = How {
             from: key,
-            since: p.since,
+            since: self.peers.get(key).map_or(now, |p| p.since),
             now,
             skew: match apart > APART_MS {
                 true => m.now as i64 - now as i64,
                 false => 0,
             },
             room: Room::of(self, lib),
+            back,
         };
-        if how.skew == 0 {
-            self.set_right(now);
-        }
         for r in &m.recs {
             self.apply(lib, r, &mut how, tell);
         }
@@ -1039,6 +1108,7 @@ impl Ledger {
             right(&mut t.t);
             t.marks.values_mut().for_each(|m| right(&mut m.t));
         }
+        self.peers.values_mut().for_each(|p| right(&mut p.since));
     }
 
     /// Both have said all.
@@ -1061,7 +1131,8 @@ impl Ledger {
                     return;
                 }
                 if let Some(d) = doc(lib, id) {
-                    self.out.push((id.into(), d));
+                    let own = t.src.as_deref() == Some(how.from);
+                    self.out.push((id.into(), d, own));
                 }
                 let r = self.next();
                 let t = self.things.get_mut(id).unwrap();
@@ -1127,21 +1198,32 @@ impl Ledger {
             if i.name.is_empty() {
                 return;
             }
-            let ok = how.room.take(false);
+            let ok = how.room.take(false, !lib.items.contains_key(id));
             if !self.fits(how, ok) {
                 return;
             }
-            d = Map::new();
+            // removed here by another Mote: it is what it was, with the marks, which are news there
+            let kept = how.back.get(id, how.now);
+            d = map(kept.map(|w| w.doc.clone()));
+            let r = self.next();
+            let as_it_was = |(i, (v, t))| {
+                let by = None;
+                (i, Mark { v, t, r, by })
+            };
+            let marks = item_marks(&Value::Object(d.clone()), how.now);
+            how.room.marks += marks.len();
             d.insert("n".into(), i.name.as_str().into());
             d.insert("size".into(), i.size.into());
-            d.insert("tr".into(), json!([]));
-            d.insert("tp".into(), 1.into()); // which trackers it has was not said
             d.insert("added".into(), at.into());
-            d.insert("opened".into(), at.into());
-            let r = self.next();
+            if kept.is_none() {
+                d.insert("tr".into(), json!([]));
+                d.insert("tp".into(), 1.into()); // which trackers it has was not said
+                d.insert("opened".into(), at.into());
+            }
             let t = self.things.entry(id.into()).or_default();
             (t.on, t.t, t.r, t.by) = (true, at, r, Some(how.from.into()));
-            t.marks.clear();
+            t.src = kept.is_none_or(|w| w.own).then(|| how.from.into());
+            t.marks = marks.into_iter().map(as_it_was).collect();
             wrote = true;
         } else if d.is_empty() {
             return; // its document is lost: marks alone make none
@@ -1184,7 +1266,7 @@ impl Ledger {
             let (place, place_t) = now(slot | 1);
             let is_place = slot & 1 == 1;
             if (at, *v) <= (old_t, old)
-                || (t.marks.len() + set.len() >= MARKS && old_t == 0)
+                || (old_t == 0 && (t.marks.len() + set.len() >= MARKS || how.room.marks >= ALL_MARKS))
                 // watched to its end since
                 || (is_place && *v != NONE && seen != NONE && seen_t >= at)
             {
@@ -1200,6 +1282,7 @@ impl Ledger {
                 }
                 continue;
             }
+            how.room.marks += usize::from(old_t == 0);
             set.insert(*slot, mark(*v, at));
             if !is_place && *v != NONE && place != NONE && place_t <= at {
                 set.insert(slot | 1, mark(NONE, at));
@@ -1241,7 +1324,9 @@ impl Ledger {
         tell: &dyn Fn(&str) -> bool,
     ) {
         let at = how.time(at);
-        let d = doc(lib, id);
+        // one that was removed by another Mote and returns: with the songs that were not told
+        let kept = how.back.get(id, how.now);
+        let d = doc(lib, id).or_else(|| kept.map(|w| w.doc.clone()));
         let mine = d.as_ref().and_then(list_of);
         let new = l
             .clone()
@@ -1264,7 +1349,7 @@ impl Ledger {
             }
             Some((true, ..)) => {}
             _ => {
-                let ok = how.room.take(true);
+                let ok = how.room.take(true, !lib.items.contains_key(id));
                 if !self.fits(how, ok) {
                     return;
                 }
@@ -1279,6 +1364,9 @@ impl Ledger {
         let r = self.next();
         let t = self.things.entry(id.into()).or_default();
         (t.on, t.t, t.r, t.by) = (true, at, r, Some(how.from.into()));
+        if !there {
+            t.src = kept.is_none_or(|w| w.own).then(|| how.from.into());
+        }
         (t.sum, t.wrote) = (sum, rev);
         t.knows.insert(how.from.into());
     }
@@ -1297,8 +1385,9 @@ impl Ledger {
         let Some(p) = self.peers.get(key) else {
             return Shown::default();
         };
+        let due = p.due(key);
         let waits = |(id, t): &(&String, &Thing)| {
-            t.top(key) > p.given && !p.untold.contains(*id) && (t.on || t.knows.contains(key))
+            t.first(&due).is_some() && !p.untold.contains(*id) && (t.on || t.knows.contains(key))
         };
         let there = |id: &&String| self.things.get(*id).is_some_and(|t| t.on);
         Shown {
@@ -1990,9 +2079,11 @@ mod tests {
         talk(&mut a, &mut b, T);
         assert_eq!((b.live(), b.l.shown("a").full), (LISTS, 5));
         let mut r = Room::of(&b.l, &b.lib);
-        assert!(!r.take(true) && r.take(false));
+        assert!(!r.take(true, false) && r.take(false, true));
+        r.rows = ROWS;
+        assert!(!r.take(false, true) && r.take(false, false));
         r.items = ITEMS;
-        assert!(!r.take(false));
+        assert!(!r.take(false, false));
         r.bytes = LIBRARY_BYTES - 10;
         assert!(r.grow(5, 15, false) && !r.grow(5, 6, false));
         assert!(r.grow(5, 5, false) && r.grow(5, 6, true));
@@ -2118,7 +2209,7 @@ mod tests {
             }
         }
         let marks: usize = b.l.things.values().map(|t| t.marks.len()).sum();
-        assert!(marks <= 200_000, "{marks}");
+        assert_eq!(marks, ALL_MARKS);
         // the owner's own are noted all the same
         let w = with(item(99, T + 4 * MIN), "w", json!({ "0": T / 1000 }));
         b.fresh(&[w], T + 4 * MIN);
@@ -2142,7 +2233,7 @@ mod tests {
     fn what_was_removed_takes_room_too_but_the_owner_has_his() {
         let (mut a, mut b) = two(&[], &[]);
         talk(&mut a, &mut b, T);
-        let old: Vec<Value> = (1..=25_000).map(|n| gone(n, T)).collect();
+        let old: Vec<Value> = (1..=ROWS).map(|n| gone(n, T)).collect();
         b.fresh(&old, T);
         b.told(&mut a, vec![film(30_000, T)], T + MIN);
         assert_eq!((b.live(), b.l.shown("a").full), (0, 1));

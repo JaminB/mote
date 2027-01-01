@@ -70,6 +70,8 @@ With bridge 0.11.3 on both, two of your Motes can keep one library: what you add
 - **Files are not sent.** A film that comes from the other library plays as any other does. See above for playing it from the other Mote.
 - **What you remove goes there too, but only the entry**, without a question and however much it is. No file is ever deleted by it.
 - **Put back**: what the other Mote removed here is kept for 30 days. The line under its tick says how many, and **put back** brings them back with what you watched and your places, on the other Mote too. The line stays when you untick the device. Removing the device ends it, so put back first.
+- Something that was removed there and is added again there comes back here as it was, with your own name for it and what you watched, for the same 30 days.
+- If one of the two loses its library, it gets it back from the other, without the names, covers and tags you chose there.
 - When both changed the same thing, the later change stays. A computer whose clock is wrong does not win by that.
 - What is not sent: names you gave by hand, chosen covers, tags, what came from a network beside torrents, plugins, and every setting.
 - **Private torrents** stay out of it, unless that Mote can see them in your list anyway. The line under the tick says how many stay here.
