@@ -394,6 +394,21 @@ const weightOf = svg => WEIGHT.get(svg) ?? weigh(svg, new Map())
 // ---- what the page calls ----
 const child = (n, want) => n?.children.find(c => !isText(c) && local(c.tag) === want)
 
+/** Where a chapter's text stands: { html, head, body } of its parsed document. Part of the counting rule (bookplace.js). */
+export function bodyIn (doc) {
+  const html = child(doc, 'html') ?? doc
+  const head = child(html, 'head')
+  const inHead = child(head, 'body') // a head that was never closed
+  const body = child(html, 'body') ?? inHead ?? html
+  return { html, head: body === html || body === inHead ? null : head, body }
+}
+
+/** cleanChapter for a chapter that is parsed already (parseDocument). */
+export function cleanParsed (doc, { entry = () => null } = {}) {
+  const { html, head, body } = bodyIn(doc)
+  return cleaner(entry).chapter(html, head, body)
+}
+
 /**
  * A chapter's text -> { root, left, pictures, chars }. Throws DomError when it is over a limit.
  * entry(ref): the name of the book's entry an address in this chapter means (without its `#…`), or null.
@@ -401,14 +416,7 @@ const child = (n, want) => n?.children.find(c => !isText(c) && local(c.tag) === 
  * root: a clean <div> with what the chapter's body carried. left: noLeft(). pictures: the names of all entries wanted
  * as pictures; the ones that are SVG files are given to placeSvg. chars: all characters under body.
  */
-export function cleanChapter (text, { entry = () => null, mode = 'xhtml', check } = {}) {
-  const doc = parseDocument(text, mode, check, CHAPTER_LIMITS)
-  const html = child(doc, 'html') ?? doc
-  const head = child(html, 'head')
-  const inHead = child(head, 'body') // a head that was never closed
-  const body = child(html, 'body') ?? inHead ?? html
-  return cleaner(entry).chapter(html, body === html || body === inHead ? null : head, body)
-}
+export const cleanChapter = (text, { entry, mode = 'xhtml', check } = {}) => cleanParsed(parseDocument(text, mode, check, CHAPTER_LIMITS), { entry })
 
 /** An SVG file of the book -> a clean <svg> or null ("not shown"). entry: as for a chapter, seen from the file. */
 export function cleanSvg (text, { entry = () => null, check, name } = {}) {
