@@ -706,7 +706,8 @@ fn devices(d: &Data) -> BTreeSet<String> {
 
 /// Every device that can keep in step.
 pub fn view(app: &App) -> Option<Value> {
-    let (s, lib) = (app.instep.as_ref()?, app.library.as_ref()?);
+    app.library.as_ref()?;
+    let s = app.instep.as_ref()?;
     let n = app.nearby.as_ref()?.lock().unwrap();
     let k = s.kept.lock().unwrap();
     let shown = |key: &str| k.ledger.as_ref().map(|l| l.shown(key)).unwrap_or_default();
