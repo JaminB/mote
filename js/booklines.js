@@ -18,11 +18,11 @@ export const BOOK_TEXT = {
   oneNow: 'One book now'
 }
 /** What a book's marks mean, in words: for who cannot see them, and on hover. */
-/** What the button for the whole book does: it is finished when every form of it is. -> { done, listen, read }: the forms a press changes. */
-export function finishWork (b) {
+/** What the button for the whole book does: it is finished when every form of it is. -> { done, listen, read }: the forms a press changes. here: the forms that can be marked (one only a linked library has cannot). */
+export function finishWork (b, here = b.forms) {
   const heard = !!b.progress?.finished; const read = !!b.reading?.finished
-  const done = (!b.forms.listen || heard) && (!b.forms.read || read)
-  return { done, listen: b.forms.listen && heard === done, read: b.forms.read && read === done }
+  const done = (!here.listen || heard) && (!here.read || read)
+  return { done, listen: here.listen && heard === done, read: here.read && read === done }
 }
 export const formWords = b => b.forms.read && b.forms.listen ? BOOK_TEXT.both : b.forms.read ? BOOK_TEXT.read : BOOK_TEXT.listen
 

@@ -161,7 +161,7 @@ describe('a book to read in the library', () => {
     expect(lib.get(H).files[0].m).toMatchObject({ book: 'Cold Sand', author: 'Ina Holt' })
     expect(lib.unlookedTexts()).toEqual([H])
     await lib.lookForTexts()
-    expect(lib.get(H).files.every(f => f.m.type === 'ebook')).toBe(true)
+    expect(lib.get(H).files.filter(f => f?.m.type === 'ebook')).toHaveLength(5000)
   })
   it('search finds it by its words, its form and how far it is read', async () => {
     await start(lib); add(); add([{ p: 'Ina Holt - Cold Sand.epub', l: 9e5 }], 'b'.repeat(40))

@@ -105,11 +105,11 @@ describe('a stamp says when somebody did something', () => {
 })
 
 describe('storage that is nearly full', { timeout: 30000 }, () => {
-  const hex = i => i.toString(16).padStart(40, '0')
+  const hex = i => (i * 37 % 256).toString(16).padStart(2, '0').repeat(20) // spread, as hashes are
   const used = () => [...localStorage.m.values()].reduce((a, b) => a + b.length, 0)
   // words that do not pack well
   let r; const w = () => { let s = ''; for (let k = 0; k < 4; k++) { r = (r * 48271) % 2147483647; s += ' ' + r.toString(36) } return s }
-  const packs = (page, n = 20) => { for (let i = 0; i < n; i++) page.upsert(hex((i + 1) * 0x1000 ** 3), { n: 'Pack ' + i, files: Array.from({ length: 400 }, (_, k) => ({ p: `W${w()}/Title${w()} ${k}.epub`, l: 9e5 })) }) }
+  const packs = (page, n = 20) => { for (let i = 0; i < n; i++) page.upsert(hex(i + 1), { n: 'Pack ' + i, files: Array.from({ length: 400 }, (_, k) => ({ p: `W${w()}/Title${w()} ${k}.epub`, l: 9e5 })) }) }
   const fill = async page => {
     r = 1
     packs(page)
@@ -154,6 +154,18 @@ describe('storage that is nearly full', { timeout: 30000 }, () => {
     await lib.lookForTexts()
     expect(lib.all().filter(e => e.files.some(f => f?.m.type === 'ebook')).length).toBe(20)
     expect(await lib.flush()).toBe(true)
+  })
+  it('a small storage that fills up with the ebooks of a new torrent still takes its places', async () => {
+    await open()
+    localStorage.quota = 20000
+    lib.upsert(H('a'), { n: T, files: [...book(), ...Array.from({ length: 180 }, (_, i) => ({ p: `${T}/papers/Ina Holt - Made-up title number ${i * 7919}.epub`, l: 9e5 }))] })
+    expect(await lib.flush()).toBe(true)
+    localStorage.setItem('filler', 'x'.repeat(20000 - used() - 1500))
+    lib.setProgress(H('a'), 0, 700, 1800)
+    expect(await lib.flush()).toBe(true)
+    expect(lib.get(H('a')).files.filter(f => f.m.type === 'ebook')).toHaveLength(181)
+    await open()
+    expect(lib.get(H('a')).pos[0][0]).toBe(700)
   })
   it('what was read from a book is not saved then, an edit of it is', async () => {
     await open(); r = 1

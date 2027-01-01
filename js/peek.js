@@ -110,8 +110,13 @@ export function needsPeek (f) {
 }
 
 /** Is there anything to read in this torrent? An entry without a file list needs its metadata first. */
-export const wantsPeek = e => !!e && !e.net && (!Array.isArray(e.files) || e.files.some(needsPeek) || e.files.some(f => isCard(f) && e.files.some(x => isText(x) && !x.x?.tg && dirOf(x.p) === dirOf(f.p))))
+export const wantsPeek = e => !!e && !e.net && (!Array.isArray(e.files) || e.files.some(needsPeek) || (e.files.every(Boolean) && e.files.some(f => isCard(f) && cardFor(e.files, f).length > 0)))
 
+// The files a metadata.opf speaks of: of one book only, and those nothing was read of. What an EPUB says itself goes before it.
+function cardFor (files, c) {
+  const beside = files.flatMap((f, k) => isText(f) && dirOf(f.p) === dirOf(c.p) ? [k] : [])
+  return new Set(beside.map(k => files[k].m.bookId)).size === 1 ? beside.filter(k => !files[k].x?.tg) : []
+}
 const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 
@@ -187,9 +192,8 @@ export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true
   if (dense) {
     files.forEach((c, i) => {
       if (!isCard(c) || cards.length >= LIMITS.cards || !may(i)) return
-      const to = files.flatMap((f, k) => isText(f) && dirOf(f.p) === dirOf(c.p) ? [k] : [])
-      // of one book only, and not once something was read of each
-      if (new Set(to.map(k => files[k].m.bookId)).size === 1 && to.some(k => !files[k].x?.tg)) cards.push({ i, to })
+      const to = cardFor(files, c)
+      if (to.length) cards.push({ i, to })
     })
   }
   return { art, files: list, ...(cards.length && { cards }) }

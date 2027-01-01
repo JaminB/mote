@@ -638,7 +638,7 @@ function books (cat, chapters, written, { info: lookup, cover, read }, prefer) {
       dur: v.dur,
       refs: list.map(x => ({ h: x.e.h, i: x.i })),
       th: t.th || th,
-      heardTh: th,
+      ...(t.texts.length && { heardTh: th }),
       added: minOf(list.map(x => x.e.added || 0)),
       progress,
       watched: progress.finished || t.reading.finished,
@@ -760,6 +760,15 @@ function beside (same, written) {
       push(to, at, { ...x, m: x.m.how ? x.m : { ...x.m, how: own ? 'same-title-author' : 'same-work' } })
       if (at !== id) push(was, at, id)
     } else push(rest, at ? id + '~' + x.m.lang : id, x)
+  }
+  // one title in two languages is two books here as well; what says no language, or was named by hand, goes with the first
+  for (const [id, list] of [...rest]) {
+    const langs = [...new Set(list.filter(x => x.m.how !== 'by-hand').map(x => x.m.lang).filter(Boolean))].sort()
+    for (const l of langs.slice(1)) {
+      const theirs = x => x.m.lang === l && x.m.how !== 'by-hand'
+      rest.set(id + '~' + l, [...rest.get(id + '~' + l) ?? [], ...list.filter(theirs)])
+      rest.set(id, rest.get(id).filter(x => !theirs(x)))
+    }
   }
   const texts = sameBooks(rest)
   for (const [id, ids] of texts.was) if (ids.length) was.set(id, ids)

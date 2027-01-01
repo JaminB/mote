@@ -80,6 +80,12 @@ describe('what stands beside a book', () => {
     const both = lib([`${T}/01 - Chapter 1.mp3`, `${T}/02 - Chapter 2.mp3`, `${T}/${T}.epub`, `${T}/cover.jpg`])
     expect(sidecarCover(both.files, { i: 3, dir: T }, 2)).toBe(false)
   })
+  it('a metadata.opf speaks for the files nothing was read of, of one book', () => {
+    const x = { x: { 0: { tg: 2 } } }
+    expect(planTorrent(lib([dir + 'a.epub', dir + 'a.mobi', dir + 'metadata.opf'], x)).cards).toEqual([{ i: 2, to: [1] }])
+    const two = lib(['x/Ina Holt - Night Ferry.mobi', 'x/Odo Brant - Long Jetty.mobi', 'x/metadata.opf'])
+    expect([wantsPeek(two), planTorrent(two).cards]).toEqual([false, undefined])
+  })
   it('only an EPUB is opened for it', () => {
     const e = lib(['Ina Holt - Night Ferry.epub', 'Ina Holt - Night Ferry.azw3'])
     expect(e.files.map(needsPeek)).toEqual([true, false])

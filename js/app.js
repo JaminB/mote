@@ -1784,7 +1784,9 @@ async function peekPass (t) {
       const { saidByOpf } = await import('./peekbook.js')
       const said = saidByOpf(await readerOf(c.i)(0, t.files[c.i].length))
       // what the book's own file says later goes before this
-      if (said) for (const i of c.to) learnText(hash, i, { ...said, learn: /\.epub$/i.test(t.files[i].path) ? { ...said.learn, tg: undefined } : said.learn })
+      for (const i of c.to) {
+        if (!/\.epub$/i.test(t.files[i].path)) learnText(hash, i, said ?? { learn: { tg: 2 } }); else if (said) learnText(hash, i, { ...said, learn: { ...said.learn, tg: undefined } })
+      }
     }
     for (const i of plan.files) {
       if (t.destroyed) return
@@ -3407,7 +3409,7 @@ function remoteHits (q) {
   const m = merged()
   if (!m.remote?.size) return []
   if (SRC.indexKey !== SRC.remoteRev) { SRC.index = createIndex(); for (const e of m.remote.values()) SRC.index.put(e); SRC.indexKey = SRC.remoteRev }
-  return SRC.index.run(q, { disk: refMark, health: hh => healthScore(hh) })
+  return SRC.index.run(q, { disk: refMark, health: hh => healthScore(hh), ...booksNow() })
 }
 function renderTabs (r) {
   drawTabs(r)
@@ -4996,7 +4998,7 @@ function bookView (c, id) {
           going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, b.texts ? 'listen from the start' : 'start over'),
           remoteOnly(refs) ? addButton(refs) : [
             h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(refs[0].h, null) }, [icon('share'), 'share']),
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => finishBook(b) }, finishWork(b).done ? 'mark unfinished' : 'mark finished'),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => finishBook(b) }, finishHere(b).done ? 'mark unfinished' : 'mark finished'),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => editItem('book', b) }, 'edit')],
           b.forms.listen && h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
             rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))),
@@ -5053,10 +5055,12 @@ function otherFile (t, first) {
       : !remoteOnly([t.ref]) && h('button', { class: 'link', type: 'button', data: { k }, onclick: () => saveFile(t.ref.h, t.ref.i) }, 'save a copy')))
 }
 // A book is finished in both its forms at once: it is one book.
+// A form only a linked library has is not marked here, so it does not count either.
+const finishHere = b => finishWork(b, { listen: b.chapters.some(x => acts(x.ref.h)), read: !!b.texts?.some(t => acts(t.ref.h)) })
 // Only the forms that are not as the button says are touched: a place in a recording that is not finished stays. The undo
 // puts back both, each as it was.
 function finishBook (b) {
-  const { done, listen, read } = finishWork(b)
+  const { done, listen, read } = finishHere(b)
   const texts = []
   for (const { ref } of read ? b.texts : []) {
     const t = readAt(ref.h, ref.i)
@@ -5184,7 +5188,7 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
       ? sameAuthorBooks(localCat().books, book, { author: ov.author, own: ownAuthor })
       : []
     lib.setOverrides(refs, ov)
-    if (others.length) lib.mergeOverrides(others.flatMap(bookRefs), { type: 'chapter', author: ov.author })
+    if (others.length) lib.mergeOverrides(others.flatMap(x => x.refs), { type: 'chapter', author: ov.author })
     close()
     toast(!ov ? 'Reset' : others.length ? `Saved. The author is also set on ${others.length === 1 ? 'one other book' : others.length + ' other books'} from the same torrent.` : 'Saved')
     if (stay) { then?.(); return }
@@ -5198,7 +5202,7 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
       ev.preventDefault()
       const d = Object.fromEntries(new FormData(ev.target))
       apply(d.type === 'chapter' || toRead
-        ? { type: d.type, title: d.title.trim(), author: d.author.trim(), ...(!toRead && { narrator: d.narrator.trim() }), series: d.series.trim(), seriesIndex: num(d.seriesIndex), year: num(d.year) }
+        ? { type: toRead ? 'ebook' : d.type, title: d.title.trim(), author: d.author.trim(), ...(!toRead && { narrator: d.narrator.trim() }), series: d.series.trim(), seriesIndex: num(d.seriesIndex), year: num(d.year) }
         : trackOverride({ artist: d.tArtist, album: d.tAlbum, year: d.tYear }))
     }
   },
@@ -5207,7 +5211,7 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
     h('span', {}, own ? 'Set by hand.' : toRead ? 'Read from the file and its name.' : 'Read from names and tags.'),
     h('div', { class: 'ract' },
       // a book to read with a recording: they may be parted here too (reset joins them again)
-      book?.texts && book.forms.listen && !stay && h('button', { class: 'btn sec sm', type: 'button', onclick: () => { partBooks(book); close(); refreshSection(true) } }, BOOK_TEXT.apart),
+      book?.texts && book.forms.listen && !stay && book.textRefs.every(r => acts(r.h)) && h('button', { class: 'btn sec sm', type: 'button', onclick: () => { partBooks(book); close(); refreshSection(true) } }, BOOK_TEXT.apart),
       own && h('button', { class: 'btn sec sm', type: 'button', onclick: () => apply(null) }, 'reset'),
       h('button', { class: 'btn sm', type: 'submit' }, 'save'))))
   sync()

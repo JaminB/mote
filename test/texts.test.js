@@ -55,6 +55,16 @@ describe('which files are books to read', () => {
     expect(textsOf(entry([[`${T}.epub`, 9]], { ov: { 0: { type: 'other' } } }))).toEqual({})
     expect([mayBeText('a.txt'), mayBeText('a.epub'), mayBeText('a.mp3')]).toEqual([true, true, false])
   })
+  it('one title by two people, or in two languages, is two books; an initial is the same person', () => {
+    const ids = (files, x) => new Set(entry(files.map(p => [p, 9]), { n: 'x', x }).files.map(f => f.m.bookId)).size
+    expect(ids(['Ina Holt - Cold Sand.epub', 'Ina Reed - Cold Sand.mobi'])).toBe(2)
+    expect(ids(['Mara Vell - Cold Sand.epub', 'M. Vell - Cold Sand.mobi'])).toBe(1)
+    const two = (a, b, o) => build([entry([['a/Ina Holt - Cold Sand.epub', 9]], { x: { 0: { lang: a, tg: 2 } } }), entry([['b/Ina Holt - Cold Sand.epub', 9]], { x: { 0: { lang: b, tg: 2 } }, ...o })]).books
+    expect([two('en', 'de').length, two('en', 'en').length, two('en', '').length]).toEqual([2, 1, 1])
+    expect(two('en', 'de').map(b => b.lang)).toEqual(['de', 'en'])
+    expect(two('en', 'de', { ov: { 0: { type: 'ebook', title: 'Cold Sand', author: 'Ina Holt' } } })).toHaveLength(1)
+    expect(build([entry([['Ina Holt - Cold Sand [German].epub', 9], ['Ina Holt - Cold Sand [English].epub', 9]])]).books).toHaveLength(2)
+  })
   it('two books without a title worth the name are not one', () => {
     const [a, b] = ['a', 'b'].map(c => entry([['x/1.epub', 9]], { h: c.repeat(40) }))
     expect(build([a, b]).books).toHaveLength(2)
@@ -143,6 +153,7 @@ describe('how far it is read', () => {
     expect(readState({ place: [50, 200, 70] })).toEqual({ started: true, finished: false, done: 0.25, c: 50, n: 200, at: 70 })
     expect(readState({ place: [50, 0, 70], w: [1, 90] })).toMatchObject({ finished: true, done: 1, at: 90 })
     expect(readState({ place: [50, 0, 70], w: [0, 90] })).toMatchObject({ started: true, done: 0 })
+    expect(readState({ place: [50, 0, 70], w: [0, 90] }).at).toBe(70) // taking back "finished" is no reading
     expect([UNREAD.started, UNREAD.at]).toEqual([false, 0])
   })
   it('the file that is read: where it was read last, else an EPUB, else one that is here, else the bigger', () => {
@@ -196,6 +207,7 @@ describe('in the catalog and on continue', () => {
     const th = (o, c = {}) => build([entry(rec(T), { x: o.heard ? { 0: { th: 'sq' } } : {} }), entry([[`${T}.epub`, 9]], { x: o.text ? { 0: { th: 'up' } } : {} })], c).books[0]
     expect([th({ heard: 1 }).th, th({ heard: 1 }).up, th({ heard: 1, text: 1 }).th, th({ heard: 1, text: 1 }).up]).toEqual(['sq', false, 'up', true])
     expect(th({ heard: 1, text: 1 }).heardTh).toBe('sq')
+    expect('heardTh' in build([entry(rec(T), { x: { 0: { th: 'sq' } } })]).books[0]).toBe(false) // then the dock shows what the page shows
   })
   it('looked-up details of a book only to read', () => {
     const e = entry([['saltroad.epub', 9]], { x: { 0: { tg: 2 } } })

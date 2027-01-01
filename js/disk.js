@@ -542,7 +542,7 @@ export function lineWords (st, fit = ANY, live = null, { version = '', noun = ''
     return line(label, cls, join([how, progressWords(st, live, noun)]), { warn: AMBER.has(st.status), fraction: st.fraction })
   }
   if (st.state === 'kept') {
-    const words = join([count, parts || fmtBytes(st.size), parts ? free : st.place || free])
+    const words = join([count, parts || fmtBytes(st.size), st.place || free])
     return line('kept', 'kept', words, { links: [{ id: 'files', mode: null, label: 'files' }] })
   }
   if (st.state === 'cached') {

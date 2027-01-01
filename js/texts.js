@@ -166,8 +166,11 @@ export function markTexts (files, { name = '', hash = '' } = {}) {
       let k = home + '|' + (slug(from.title) || slug(stem(f.p)) || base(f.p)) + said
       // one title by two authors is two books ("M. Vell" and "Mara Vell" are one)
       if (strangers(by.get(k)?.from.author, from.author)) k += '~' + slug(from.author)
-      if (!by.has(k)) by.set(k, { k, home, from, files: [] })
+      const lang = langOf(f)
+      if (!said && differ(by.get(k)?.lang, lang)) k += '~' + lang
+      if (!by.has(k)) by.set(k, { k, home, from, lang, files: [] })
       const g = by.get(k)
+      g.lang ||= lang
       if (!g.from.author && from.author) g.from = from
       g.files.push(f)
     }
@@ -209,7 +212,12 @@ export function markTexts (files, { name = '', hash = '' } = {}) {
     }
   }
 }
-const strangers = (a, b) => !!slug(a) && !!slug(b) && !slug(a).split('-').some(w => slug(b).split('-').includes(w))
+const strangers = (a, b) => {
+  const [x, y] = [slug(a).split('-'), slug(b).split('-')].sort((p, q) => p.length - q.length)
+  // every word of the shorter name is in the other, or stands for one by its first letter
+  return !!slug(a) && !!slug(b) && !x.every(w => y.some(v => v === w || ((w.length === 1 || v.length === 1) && v[0] === w[0])))
+}
+const langOf = f => langCode(f.x?.lang) || langOfPath(f.p)
 // A folder and all those above it, '' (the torrent itself) too.
 function above (dir) {
   const out = ['']
@@ -298,9 +306,9 @@ export function mayBeOne (books) {
 export function readState (t) {
   const [c = 0, n = 0, placed = 0] = t?.place ?? []
   const [over, said = 0] = t?.w ?? []
-  const at = Math.max(placed, said)
-  if (over) return { started: true, finished: true, done: 1, c, n, at }
-  return { started: !!t?.place, finished: false, done: n > 0 ? Math.min(1, c / n) : 0, c, n, at }
+  if (over) return { started: true, finished: true, done: 1, c, n, at: Math.max(placed, said) }
+  // "not finished" is no reading: it was last read at its place
+  return { started: !!t?.place, finished: false, done: n > 0 ? Math.min(1, c / n) : 0, c, n, at: placed }
 }
 /** Nothing read of it. */
 export const UNREAD = readState(null)

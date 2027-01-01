@@ -364,7 +364,7 @@ function hydrate (doc, full = null) {
 
 function nonMedia (files) {
   const c = {}
-  for (const f of files) if (f && !isMedia(f.m)) { const k = f.m?.sample ? 'sample' : f.m?.kind || 'other'; c[k] = (c[k] || 0) + 1 }
+  for (const f of files) if (f && !isMedia(f.m)) { const k = f.m?.type === 'ebook' ? 'ebook' : f.m?.sample ? 'sample' : f.m?.kind || 'other'; c[k] = (c[k] || 0) + 1 }
   return c
 }
 
@@ -749,22 +749,51 @@ function takeMerged (merged) { for (const [id] of merged) if (!dirty.has(id)) ad
 /* The ebooks of a torrent can be read again from its file list; a place, an edit or a playlist cannot. So when storage is
    full they make way before anything else does, and are still in memory as long as this page is open. */
 const hasTexts = () => [...store.docs.values()].some(d => d.tf)
-// -> did any make way?
-async function takeBack () {
-  // what would be new on disk: as it was there
+// What is changed is written beside the old before that goes, which takes room too. This key holds it, as long as there are
+// ebooks that may have to make way; where it does not fit, there are none.
+const RESERVE_KEY = 'mote:look-spare'
+const RESERVE = 64 * 1024
+// storage that is blocked or gone holds nothing in reserve
+const reserved = () => { try { return localStorage.getItem(RESERVE_KEY) != null } catch { return false } }
+function dropReserve () {
+  if (!reserved()) return false
+  localStorage.removeItem(RESERVE_KEY)
+  return true
+}
+function reserveNow () {
+  if (reserved()) return true
+  try { localStorage.setItem(RESERVE_KEY, ' '.repeat(RESERVE)); return true } catch { return false }
+}
+async function reserve () {
+  if (lists.waiting.size) return
+  while (hasTexts()) {
+    if (reserveNow()) return // no room for it: for the ebooks neither
+    patient = true
+    try {
+      if (!await takeBack()) return
+    } catch { return } finally { patient = false }
+  }
+  dropReserve()
+}
+// The ebooks that would be new on disk: as they were there, and nothing to write for them. -> were there any?
+function holdNew () {
   let any = false
   for (const id of [...store.dirty]) {
     const was = store.base.get(id); const now = store.get(id)
-    if (!was || !now?.tf || !items.has(id) || D.canon(was.tf) === D.canon(now.tf)) continue
-    held.set(id, { tf: was.tf, nm: was.nm }); any = true
+    if (!now?.tf || !items.has(id) || (was && D.canon(was.tf) === D.canon(now.tf))) continue
+    held.set(id, was ? { tf: was.tf, nm: was.nm } : { tf: null }); any = true
     if (dirty.has(id)) { settle(id); dirty.delete(id); continue } // changed meanwhile: stamped as that
     const next = docFor(id)
     next.u = ownDoing(was, now) ? was.u : now.u
     setU(id, next.u)
-    if (D.canon(was) === D.canon(next)) store.back(id); else store.put(id, next)
+    if (was && D.canon(was) === D.canon(next)) store.back(id); else store.put(id, next)
   }
-  if (any || !detail.durable) return any
-  // then what is there, the largest first, each saved on its own: a segment is written before the old one goes
+  return any
+}
+// Those on disk, the largest first, each saved on its own: a segment is written before the old one goes. -> did any make way?
+async function takeBack () {
+  if (!detail.durable) return false
+  let any = false
   const have = new Set(await detail.keys('files'))
   const size = d => JSON.stringify(d.tf).length
   const all = [...store.docs.values()].filter(d => d.tf && items.has(d.h) && have.has(d.h)).sort((a, b) => size(b) - size(a))
@@ -781,12 +810,15 @@ async function takeBack () {
 // A commit for which the ebooks make way first, then what always did (room).
 async function commitFully () {
   const merged = []
+  if (hasTexts() && !reserveNow()) holdNew()
   for (let more = true; ;) {
     patient = more && hasTexts()
     const last = !patient
     try { return merged.concat(await store.commit(metaOf)) } catch (err) {
       merged.push(...(err.merged || []))
-      if (!err.quota || last) throw Object.assign(err, { merged })
+      if (!err.quota) throw Object.assign(err, { merged })
+      if (holdNew() || dropReserve()) continue
+      if (last) throw Object.assign(err, { merged })
       more = await takeBack()
     } finally { patient = false }
   }
@@ -819,7 +851,7 @@ async function doFlush () {
     console.warn('library index not saved', err)
     fail('index')
     return false
-  } finally { await saveLists() }
+  } finally { await saveLists(); await reserve() }
 }
 
 // Playlist documents in the index: only an older page puts them there (it takes them from the bridge).
@@ -835,7 +867,7 @@ async function saveLists () {
   while (lists.waiting.size && hasTexts()) {
     patient = true
     let more = false
-    try { more = await takeBack() } catch (err) { if (!err.busy) throw err } finally { patient = false }
+    try { more = dropReserve() || await takeBack() } catch (err) { if (!err.busy) throw err } finally { patient = false }
     if (!more) break
     theirs = theirs.concat(await lists.save())
   }

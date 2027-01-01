@@ -141,6 +141,7 @@ describe('on the disk', () => {
   })
   it('the line names both', () => {
     const st = { state: 'kept', size: 9, units: 1, place: '' }
+    expect(lineWords({ ...st, place: 'copying to the keep folder' }, undefined, null, { parts: 'the book 1 KB' }).words).toBe('the book 1 KB · copying to the keep folder')
     expect(lineWords(st, undefined, null, { parts: L.sizesLine(book()), without: 'plays and opens without peers' }).words).toBe('the book 684 KB, the recording 57.2 MB · plays and opens without peers')
     expect(lineWords(st, undefined, null, { without: 'opens without peers' }).words).toBe('9 B · opens without peers')
   })
