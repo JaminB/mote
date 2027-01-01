@@ -63,7 +63,7 @@ A phone or a browser without the bridge becomes a remote with the same code (see
 
 Until that press the other computer gets nothing from the first one: it is only seen and played from, and you cannot say that it is yours or keep it in sync. This holds for every link by four digits, also when the other computer has an older bridge. After 10 minutes only one direction is linked, and the other screen no longer shows the digits; the card then asks whether you typed them there (**yes, typed** with the digits, or **no, not typed**), and a yes only says who it is. Press **no, it does not** when the other screen shows other digits or none: somebody else on the network may have answered in its place, under the same name, and what was just linked is removed again. If you asked two computers, the card shows the digits of both; say yes only to the right one. The card comes up only in Mote on the computer itself.
 
-The question also stands under that computer's row on **devices**, as **one step left**. If Mote was restarted before you answered, the digits are gone: the row then has **link again** and **unlink**.
+On **devices** the question stands under that computer's row instead of on a card, as **one step left**. If Mote was restarted before you answered, the digits are gone: the row then has **link again** and **unlink**.
 
 One typing is enough when both computers have bridge 0.12 and sharing is on at the one that shows the digits. Otherwise the computer where you typed asks the other way round by itself and shows four digits of its own; type them on the first one.
 

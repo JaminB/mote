@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import './intl.js'
 import {
   checkNearby, checkFound, checkOut, nearbyRows, outWords, blockedLine, promptOf,
-  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, confirmBody, confirmOf, doubtOf, heldBack, typeDigits, wasAsked, mergeFound, mergeHeard
+  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, TRIES, answerBody, confirmBody, confirmOf, inRows, doubtOf, heldBack, typeDigits, wasAsked, mergeFound, mergeHeard
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -477,6 +477,14 @@ describe('both directions with four digits (0.12)', () => {
     expect(two.text).toContain('the one whose digits you typed there')
     expect(confirmOf(n, { ownPage: true }).id).not.toBe(confirmOf(model({ confirm: [held] }), { ownPage: true }).id)
     expect([confirmBody(open, true, true), confirmBody(open, false, true)]).toEqual([{ remote: held.remote, yes: true }, { remote: held.remote, yes: false }])
+  })
+  it('asks in the rows of the devices page, and with a card on every other', () => {
+    const q = confirmOf(model({ confirm: [held, { ...held, remote: '0000000b', pid: null, code: '1093' }], out: [] }), { ownPage: true })
+    const both = [{ id: '0000000a' }, { id: '0000000b' }]
+    expect(inRows(q, both, true)).toBe(true)
+    expect(inRows(q, both, false)).toBe(false)
+    expect(inRows(q, both.slice(1), true)).toBe(false) // one has no row yet: nothing waits unseen
+    expect(inRows(null, both, true)).toBe(false)
   })
   it('knows a bridge that is in doubt, and when its digits are gone', () => {
     const n = model({ confirm: [held, { ...held, remote: '0000000b', code: undefined }] })

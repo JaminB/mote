@@ -87,7 +87,7 @@ import {
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyRows, blockedLine, promptOf, pressOk, answerError, heldBack, doubtOf, askError, searchDue, newest, answerBody, confirmBody, mergeHeard, confirmOf, typeDigits, outWords, TRIES, TEXT as NTEXT
+  checkNearby, checkFound, checkOut, nearbyRows, blockedLine, promptOf, pressOk, answerError, heldBack, doubtOf, inRows, askError, searchDue, newest, answerBody, confirmBody, mergeHeard, confirmOf, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { checkSync, cannot as cannotStep, switchError, checkSeen, removalNews, linked, SEEN_KEY, TEXT as STEP_TEXT } from './instep.js'
@@ -11835,7 +11835,7 @@ function leaveForPage (r) {
 // #/devices: the one devices page (js/devicespage.js decides what is on it). This Mote, what was found on the home network,
 // one row for each linked device with its switches, then Advanced. Every switch changes here, by the bridge's answer.
 // open: the rows that show their switches; adv: the parts of Advanced that are open; sig: what is on the screen
-const DP = { open: new Set(), adv: new Set(), more: new Set(), sig: '' }
+const DP = { open: new Set(), adv: new Set(), more: new Set(), sig: '', held: '' } // held: the question whose row was brought into view
 const onDevices = () => pageRoute().view === 'bridges'
 
 function devicesNow () {
@@ -11870,7 +11870,7 @@ function devicesNow () {
 
 function showBridges ({ quiet = false } = {}) {
   if (!onDevices()) return
-  if (!quiet) { leaveForPage(pageRoute()); DP.sig = '' }
+  if (!quiet) { leaveForPage(pageRoute()); DP.sig = ''; DP.held = '' }
   renderSubnav(null)
   document.title = 'devices · Mote'
   // what ended while this Mote was off (js/told.js) is said under this head
@@ -11886,7 +11886,7 @@ function showBridges ({ quiet = false } = {}) {
   const typing = view.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox])')
   const m = devicesNow()
   const sig = JSON.stringify([m, missedLine(TD.data)?.text, [...DP.open], [...DP.adv], [...DP.more], foundLines(), shareSig(), N.data?.blocked, R.vpnAt, R.share && vpnNote(R.share), meetShown(), BR.meet && meetNote(BR.meet), askedShown(), librarySources().map(s => [s.id, s.active, s.count]), engine.mode, remotesKnown()])
-  if (quiet && (typing || sig === DP.sig)) return
+  if (quiet && (typing || sig === DP.sig)) return heldInView()
   DP.sig = sig
   const fk = focusKeyOf(document.activeElement); const y = scrollY
   const typed = $('#join-q')?.value // a link being typed or pasted survives a redraw
@@ -11894,6 +11894,19 @@ function showBridges ({ quiet = false } = {}) {
   if (typed && $('#join-q')) $('#join-q').value = typed
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   if (quiet) scrollTo(0, y)
+  heldInView()
+}
+// No card says it here, so its row is brought into view, once for each question, and a screen reader hears it
+function heldInView () {
+  if (!$('#modal').hidden) return
+  const q = heldQuestion()
+  if (!q || !heldInRows(q)) { DP.held = ''; return }
+  if (q.id === DP.held) return
+  const at = view.querySelector('.ddoubt [data-k^="hy:"]')?.closest('.drow')
+  if (!at) return
+  DP.held = q.id
+  at.scrollIntoView({ block: 'center' })
+  $('#asksay').textContent = `${q.title} ${q.text}`
 }
 const redrawDevices = () => { if ($('#modal').hidden) showBridges({ quiet: true }) }
 
@@ -11906,7 +11919,7 @@ function readDevices () {
   loadShare()
   loadSteps()
   loadBridgeInfo().then(redrawDevices, () => {})
-  loadRemotes().then(() => { redrawDevices(); for (const x of R.list) if (!R.last.has(x.id)) askListing(x.id) })
+  loadRemotes().then(() => { drawNearby(); for (const x of R.list) if (!R.last.has(x.id)) askListing(x.id) })
 }
 
 const localBytes = () => lib.all().reduce((n, e) => n + (e.size || 0), 0)
@@ -12970,6 +12983,7 @@ function seeWants () {
   location.hash = href.devices()
 }
 
+const heldInRows = q => inRows(q, R.list, onDevices() && theater.hidden)
 // The question itself, over any view, the theater and any dialog: a child of the body, since inside the
 // theater it would lie under a dialog. It never takes the focus and never pauses anything; Tab reaches
 // it from a dialog and from the theater (ui.js trapFocus).
@@ -12986,7 +13000,7 @@ function drawAsk () {
   // a new device's notice waits for a question, and for a film: it stays until it is answered, so it must not lie over one
   // what this page is about to say itself needs no notice
   const held = !p && !CN.screen?.confirm && heldQuestion() // the dialog asks it itself while it is on that step
-  if (held) return drawHeld(held)
+  if (held && !heldInRows(held)) return drawHeld(held)
   // not for what a dialog is asking about already: nothing is asked twice
   if (!p && theater.hidden) { const n = newPairNotice(N.data && { pairs: N.data.pairs.filter(x => x.pid !== CN.shown && (x.via ? x.via !== CN.screen?.code?.id : !CN.claiming)) }); if (n) return drawNewPair(n) }
   const began = !p && W.can && noticeOf(W.data, { fullscreen, film, seen: W.seen })
@@ -14456,6 +14470,7 @@ addEventListener('popstate', () => { const d = navDepth(history.state); if (d !=
 addEventListener('hashchange', navStamp)
 addEventListener('hashchange', route)
 addEventListener('hashchange', () => maybeSyncPluginsDisk())
+addEventListener('hashchange', () => drawAsk()) // the devices page asks in a row what every other page asks with a card
 $('#skip').addEventListener('click', ev => { ev.preventDefault(); view.focus() })
 // copies a closed or crashed tab left behind; one another open tab uses is locked (holdTemp)
 navigator.storage?.getDirectory?.().then(async r => {

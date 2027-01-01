@@ -262,6 +262,11 @@ export function confirmOf (n, { ownPage = false, fullscreen = false, said = [] }
     ].filter(Boolean).join(' ')
   }
 }
+/**
+ * Is that question asked in the devices' own rows, so that no card repeats it? Only on the devices page, with nothing over it, and where
+ * every bridge it is about has its row. q: confirmOf; remotes: of GET /remotes; page: the devices page is what the owner looks at.
+ */
+export const inRows = (q, remotes, page) => !!q && !!page && q.rows.every(r => remotes.some(x => x.id === r.remote))
 /** The POST /nearby/confirm body. c: the row of `confirm`; stream: only where a pair is held, which is what it opens. */
 export const confirmBody = ({ pid, remote }, yes, stream) => pid ? { pid, yes: !!yes, ...(yes && stream && { stream: true }) } : { remote, yes: !!yes }
 /**
