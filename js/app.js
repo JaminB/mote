@@ -2213,6 +2213,8 @@ const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
 // target, since it leaves the app.
 // k: a focus key, needed where two links on a screen that redraws itself lead to one address (focusKeyOf)
 const docsLink = (text, page, anchor, k) => h('a', { class: 'link', href: docsHref(page, anchor), target: '_blank', rel: 'noopener', data: { pad: 'no', ...(k && { k }) } }, text)
+// Beside every sentence that a VPN may block devices at home: where its setting is, app by app.
+const vpnHelp = () => docsLink('how to allow them', 'vpn', undefined, 'vpn-help')
 
 // The build for one system: install steps, the download, and every other build because the
 // user-agent guess can be wrong. repick: { pick(id): switches, got: its download has just been started (guideFor) }.
@@ -12130,7 +12132,7 @@ function rowBody (x) {
       t.retry && h('button', { class: 'link', type: 'button', data: { k: 'retry:' + x.rid }, onclick: () => askListing(x.rid) }, 'try again'),
       t.askAgain && h('button', { class: 'link', type: 'button', data: { k: 'again:' + x.rid }, onclick: () => askAgain(x.remote) }, 'ask again'),
       t.state === 'revoked' && t.steps.map(stepLine)),
-    t?.vpn && h('p', { class: 'small', data: { k: 'vpn-may' } }, t.vpn),
+    t?.vpn && h('p', { class: 'small', data: { k: 'vpn-may' } }, t.vpn, ' ', vpnHelp()),
     t?.hint && h('p', { class: 'small' }, t.hint, t.state !== 'revoked' && t.steps.map(stepLine)),
     // the question stays here after "later" (and stands at the top until then)
     x.unsaid && h('div', { class: 'dask-row' }, h('span', {}, DEVICES.oldAsk(x.name)), h('span', { class: 'dask-acts' }, oldAnswers(x, 'r')), h('p', { class: 'small' }, DEVICES.oldNote)),
@@ -13122,8 +13124,9 @@ function drawScreen (box, s, on, extra = {}) {
 }
 const ldIcon = (name = 'device') => h('span', { class: 'ld-icon', 'aria-hidden': 'true' }, icon(name))
 const saysLine = ([word, rest]) => h('p', { class: 'small ld-says' }, h('b', {}, word), ': ', rest)
+const VPN_SAID = [BTEXT.vpnMay, CTEXT.unreachVpn, CTEXT.unreach, CTEXT.checkVpn[1]]
 function screenBlock ([kind, x, y], on, extra) {
-  if (kind === 'p') return h('p', { class: y === 'warn' ? 'notice' : y || null }, x)
+  if (kind === 'p') return h('p', { class: y === 'warn' ? 'notice' : y || null }, x, VPN_SAID.includes(x) && [' ', vpnHelp()])
   if (kind === 'says') return saysLine(x)
   if (kind === 'step') return stepLine(x)
   if (kind === 'status') return h('p', { role: 'status' }, x)
@@ -13823,7 +13826,7 @@ function showRemote ({ quiet = false } = {}) {
       st === 'revoked' && x.via === 'nearby' && [h('button', { class: 'link', type: 'button', data: { k: 'again' }, onclick: () => askAgain(x) }, 'ask again'), ' · '],
       st === 'revoked' && h('button', { class: 'link danger', type: 'button', onclick: () => askRemove(x) }, 'unlink'),
       st === 'revoked' && words.steps?.map(stepLine)))
-    if (words.vpn) body.push(h('p', { class: 'small', data: { k: 'vpn-may' } }, words.vpn))
+    if (words.vpn) body.push(h('p', { class: 'small', data: { k: 'vpn-may' } }, words.vpn, ' ', vpnHelp()))
     if (words.hint) body.push(h('p', { class: 'small' }, words.hint, st !== 'revoked' && words.steps?.map(stepLine)))
   } else if (!l) body.push(empty(words.view))
   const askedThere = thereList(x.id)

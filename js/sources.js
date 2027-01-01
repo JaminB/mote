@@ -2,7 +2,7 @@
 // merged into one set of entries the catalog is built from, with a filter to see one source alone. Pure:
 // app.js hands in what it holds in memory and renders the result.
 //
-// Nothing from another bridge is ever stored (CLAUDE.md rule 5): a remote entry lives only in what this
+// Nothing from another bridge is ever stored (AGENTS.md rule 5): a remote entry lives only in what this
 // returns, is never passed to library.js, and becomes part of the library only when the user opens or
 // adds it (app.js openFromRemote). The filter itself is not remembered either: a reload starts at ALL.
 import { shortName } from './remotes.js'

@@ -132,7 +132,7 @@ describe.each([['GitHub Pages', PAGES], ['local root', LOCAL]])('decide under %s
   })
 
   it('leaves files outside the shell alone: the workers, data URLs, odd paths, queries', () => {
-    for (const p of ['sw.js', 'sw.min.js', 'vendor/README.md', 'README.md', 'CLAUDE.md', 'bridge/src/main.rs', 'js/', 'js/sub/x.js', 'icons/x.ico']) {
+    for (const p of ['sw.js', 'sw.min.js', 'vendor/README.md', 'README.md', 'CLAUDE.md', 'AGENTS.md', 'agents/page.md', 'agents/gaps-page.md', 'bridge/AGENTS.md', 'bridge/CLAUDE.md', 'android/AGENTS.md', 'bridge/src/main.rs', 'js/', 'js/sub/x.js', 'icons/x.ico']) {
       expect(decide(get(at(p)), scope)).toMatchObject({ handle: false })
     }
     expect(decide(get(at('js/app.js?v=2')), scope)).toEqual({ handle: false, why: 'query' })

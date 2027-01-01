@@ -40,6 +40,7 @@ The app talks to the bridge on your computer, and your library and what you watc
 - [Connect your devices](connect.md): what you can ask for, how to link another Mote or a phone, and what Mote cannot do.
 - [Other devices and sharing](devices.md): sharing a bridge's list, linking another Mote's library with a link or nearby, and what each side learns.
 - [Streaming between your Motes](motes.md): playing a torrent from what another of your bridges already downloaded, and what each side learns.
+- [VPNs and your home network](vpn.md): the setting that lets your devices reach each other while a VPN is on, app by app.
 - [Privacy](privacy.md): what is stored where, and what is sent to which host and when.
 - [Troubleshooting](troubleshooting.md): no peers, buffering, a bridge that is not found, firewall prompts, VPNs and Tailscale, going back a version, the log.
 - [For developers](developer.md): how the code is laid out, running and testing it, and where the contracts are.
