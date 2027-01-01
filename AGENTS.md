@@ -56,8 +56,8 @@ Where a rule is given below in short form, the whole rule in the area's file is 
 8. **The bridge is loopback-only by default and the page cannot name a path.** Short form; the whole rule is
    in `bridge/AGENTS.md`, and it must be read before any change to the bridge. Every route needs the token, a
    loopback `Host` and the site's `Origin`; the exceptions (the ticket route, the share listener with exactly
-   seven routes, the UDP responder and the meeting point on its port, the door) are listed there with every
-   condition, and so is every file the bridge may write and where it may read. Never add another tokenless route, an eighth route to the share listener, a third UDP
+   eight routes, the UDP responder and the meeting point on its port, the door) are listed there with every
+   condition, and so is every file the bridge may write and where it may read. Never add another tokenless route, a ninth route to the share listener, a third UDP
    message, another endpoint that writes page-supplied bytes to disk, or one that takes a path, runs a
    command, opens or reveals files, or reads outside those directories. The HTTP contract is `bridge/API.md`;
    change it with the code.
