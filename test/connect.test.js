@@ -364,7 +364,13 @@ describe('the dialog before a link exists', () => {
     expect(textOf(at({ path: 'computer', ask: { name: 'Attic', code: '' } }))).toContain('Asking Attic')
     expect(ways(at({ path: 'other', ask: { name: 'Attic', words: { text: 'Attic said no.', act: 'ask' } } }))).toEqual(['stop', 'ask'])
     expect(ways(at({ path: 'other', ask: { name: 'Attic', words: { text: 'x', act: null, steps: [] } } }))).toEqual(['stop'])
-    expect(ways(at({ path: 'computer', confirm: { name: 'Attic' } }))).toEqual(['no', 'yes'])
+    // the last press: the digits in its title and in a row, and nothing else on the screen to press
+    const rows = [{ pid: 'p0000001', name: 'Attic', ip: '192.168.1.33', code: '4827' }]
+    const held = at({ path: 'computer', confirm: { id: 'p0000001', title: 'Does Attic say “linked with Desk, 4827”?', text: 'x', rows } })
+    expect(held.title).toContain('4827')
+    expect(held.blocks.at(-1)).toEqual(['held', rows])
+    expect(ways(held)).toEqual(['close'])
+    expect(held.key).toBe('p0000001')
   })
   it('a phone that became the remote is the end of that path', () => {
     const s = at({ path: 'remote', remote: 'Pocket' })
