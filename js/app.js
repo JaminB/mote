@@ -13151,7 +13151,9 @@ async function askConnectLink (link, how) {
   const asRemote = link.pair && remote && { label: CTEXT.asRemote, quiet: true, padNo: true, later: 500, run: pairNow }
   const setup = label => !HOST && { label, run: () => { keepLink({ connect: link }); bridgeHelp() } }
   const phone = ['ios', 'android'].includes(detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }))
-  const box = (body, ...buttons) => confirmBox(moteAsk({ name: link.name }).title, [body], buttons.filter(Boolean))
+  // whatever this device can do with it, a code another app sent says so (the app's bridge may still be on its way)
+  const from = link.sent ? h('p', {}, CTEXT.sent) : null
+  const box = (body, ...buttons) => confirmBox(moteAsk({ name: link.name }).title, [from, body].filter(Boolean), buttons.filter(Boolean))
   if (half === 'lan') return box(h('p', {}, LTEXT.notOwn), asRemote)
   if (half === 'old') return box(h('p', {}, LTEXT.tooOld), asRemote, { label: 'the bridge’s page', run: () => { location.hash = href.bridge() } })
   if (half === 'none') return box(h('p', {}, remote ? BTEXT.needsBridge : PAD_TEXT.insecure), copy, !phone && setup('get the bridge'))
@@ -13165,7 +13167,7 @@ async function askConnectLink (link, how) {
   // a link, not a button that closes the question: where no app takes it nothing happens, and the words stay
   const inApp = w.app && [h('p', {}, h('a', { class: 'btn sm sec', href: appLink(link), data: { k: 'cl-app' } }, CTEXT.openApp)),
     small(docsLink(CTEXT.getApp, 'getting-started', 'the-android-app', 'cl-get'))]
-  confirmBox(w.title, [...w.lines.map(t => h('p', {}, t)), small(w.more), ...(inApp || [])], [android ? copy : !phone && { ...setup('get the bridge'), quiet: true }, { label: 'pair', padNo: true, later: 500, run: pairNow }].filter(x => x?.label))
+  confirmBox(w.title, [from, ...w.lines.map(t => h('p', {}, t)), small(w.more), ...(inApp || [])].filter(Boolean), [android ? copy : !phone && { ...setup('get the bridge'), quiet: true }, { label: 'pair', padNo: true, later: 500, run: pairNow }].filter(x => x?.label))
 }
 // In the Android app a code's remote is taken as well as its library, by the one press.
 const takesRemote = link => !!HOST && !!link.pair && remoteAble(window) && !ownRooms().includes(link.pair.room)
