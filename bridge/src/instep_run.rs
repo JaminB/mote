@@ -1266,10 +1266,13 @@ mod with_two {
             save_at_exit(x);
         }
         let again = Steps::load(&db.join("index"), 1);
-        let k = again.kept.lock().unwrap();
-        assert!(k.ledger.as_ref().unwrap().is_on(PID2) && !k.ledger.as_ref().unwrap().is_on("h1"));
-        assert_eq!(k.back.count(PID2), 1);
-        drop(k);
+        {
+            let k = again.kept.lock().unwrap();
+            assert!(
+                k.ledger.as_ref().unwrap().is_on(PID2) && !k.ledger.as_ref().unwrap().is_on("h1")
+            );
+            assert_eq!(k.back.count(PID2), 1);
+        }
         assert_eq!((asks(&b).await, asks(&a).await), ("ok".into(), "ok".into()));
         assert_eq!((live(&a), live(&b)), (3, 3));
         assert_eq!(row(&b)["removed"], 1);
