@@ -1049,7 +1049,8 @@ mod with_two {
         assert!(rb["last"].as_u64().unwrap() > 0 && ra["last"].as_u64().unwrap() > 0);
 
         // removed on one: gone on the other without a question, and it can be put back on both
-        let x = |n| json!({ "h": id(n), "u": now_ms() + 1, "x": 1 });
+        // ahead: the library stamps it with its own now, after what `page` waited for
+        let x = |n| json!({ "h": id(n), "u": now_ms() + 1000, "x": 1 });
         page(&a, &[x(1), x(2), x(3), x(4)]);
         assert_eq!(row(&a)["waits"], 4);
         assert_eq!(asks(&b).await, "ok");
