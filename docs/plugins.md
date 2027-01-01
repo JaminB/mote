@@ -28,7 +28,7 @@ Mote's own repository has five plugins:
 
 ## Plugins on your other Motes
 
-A bridge names its plugins to the bridges it allowed only while its owner has turned on **tell your other Motes your plugins** (under **settings**, then **network**; off by default, bridge 0.10.1). It tells the id, the version and a checksum. While none does, the section says so; an older bridge and one that keeps it to itself look the same from here.
+A bridge names its plugins to the bridges it allowed only while its owner has turned on **show each other’s plugins** (on the other one's row under **devices**; with a bridge before 0.12 under **settings**, then **network**; off by default). It tells the id, the version and a checksum. While none does, the section says so; an older bridge and one that keeps it to itself look the same from here.
 
 This is a hint, not a source. The plugin never comes from the other Mote: **review** fetches it from a repository you added, and only then does anything leave this page. When several have it, the first in your list is meant, and the others are named with **review that one**. Many come from Mote's own repository: while you have not added it, **add it** stands above the list. When none of your repositories has a plugin, add the one it comes from, or on the other computer save it in a [library file](files.md#back-up-your-library) and import that here. Updates are never offered from such a hint.
 

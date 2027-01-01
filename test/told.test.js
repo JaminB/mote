@@ -36,7 +36,7 @@ describe('what the bridge says of other Motes', () => {
 describe('the card', () => {
   const card = (more, o) => cardOf(read([news(more)]), { own: true, ...o })
   it('says what ended and what stays', () => {
-    expect(card()).toEqual({ n: 1, title: 'Laptop stopped keeping in step with Desk.', text: 'Both libraries stay as they are.', off: { what: 'sync', pair: 'p0000001' }, count: '' })
+    expect(card()).toEqual({ n: 1, title: 'Laptop turned off sync with Desk.', text: 'Both libraries stay as they are.', off: { what: 'sync', pair: 'p0000001' }, count: '' })
     expect(card({ what: 'stream' }).title).toBe('Laptop stopped Desk from playing its files.')
     expect(card({ what: 'fetch' }).title).toBe('Laptop stopped downloads from Desk.')
     expect(card({ what: 'plugins' }).title).toBe('Laptop no longer shows its plugins.')

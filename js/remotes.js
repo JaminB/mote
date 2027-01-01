@@ -329,61 +329,58 @@ export const PIVOT_OFF = new Set(['offline', 'revoked', 'bad', 'gone', 'nobridge
 
 export const TEXT = {
   title: 'devices',
-  thisBridge: 'this bridge',
-  others: 'other bridges',
-  sharing: 'sharing',
-  shareOff: 'Off. No other computer can reach this bridge.',
-  shareButton: 'share this bridge’s list',
-  shareAsk: 'share this bridge’s list?',
+  others: 'linked',
+  shareOff: 'Off. No other computer can reach this Mote.',
+  shareAsk: 'share the library?',
   shareBody: [
-    'Bridges you give a link to can see the torrents this bridge knows: their names, file lists and magnet links, trackers included. Never the files themselves: a bridge that opens one fetches it from peers on its own.',
-    'They cannot add, change or delete anything, cannot see your library or what you watched, and cannot make this bridge download.',
-    'The bridge starts listening on your home network. Your system may ask to allow it: allow it on private networks.'
+    'A Mote you give a link to can see the torrents this Mote knows: their names, file lists and magnet links, trackers included. Never the files themselves: a Mote that opens one fetches it from peers on its own.',
+    'They cannot add, change or delete anything, cannot see your library or what you watched, and cannot make this Mote download.',
+    'The bridge starts listening on your home network. Your system may ask about it: allow it on private networks.'
   ],
   // with a bridge that knows nearby (0.7): links are one way in, the other is asking
   shareBodyNearby: [
-    'Other bridges can see the torrents this bridge knows: names, file lists and magnet links, trackers included. Never the files: a bridge that opens one fetches it from peers itself.',
-    'Bridges on this network can find this computer by name and ask. Nothing is shown to one until you allow it here.',
+    'Other Motes can see the torrents this Mote knows: names, file lists and magnet links, trackers included. Never the files: a Mote that opens one fetches it from peers itself.',
+    'Motes on your home network can find this one by name and ask. Nothing is shown to one until you link it here.',
     'Your system may ask to let the bridge use the network: allow it on private networks.'
   ],
   // 0.9: a bridge allowed here may also play what this computer has downloaded, when its owner ticks it
   shareBodyLends: [
-    'Other bridges can see the torrents this bridge knows: names, file lists and magnet links, trackers included. Not the files, unless you let a bridge you allowed play from here.',
-    'Bridges on this network can find this computer by name and ask. Nothing is shown to one until you allow it here.',
+    'Other Motes can see the torrents this Mote knows: names, file lists and magnet links, trackers included. Not the files, unless you let a linked Mote play from here.',
+    'Motes on your home network can find this one by name and ask. Nothing is shown to one until you link it here.',
     'Your system may ask to let the bridge use the network: allow it on private networks.'
   ],
-  linkNote: 'A link works on your home network (or Tailscale) only. Anyone who has it can see this bridge’s list until you revoke it.',
+  linkNote: 'A link works on your home network (or Tailscale) only. Anyone who has it can see this Mote’s library until you revoke it.',
   revokeAsk: 'revoke this link?',
-  revokeBody: 'The bridge that uses it loses access at once. Other links keep working.',
-  connectPlaceholder: 'Link from the other bridge',
+  revokeBody: 'The Mote that uses it loses access at once. Other links keep working.',
+  connectPlaceholder: 'Link from the other Mote',
+  withLink: 'A link another Mote made: paste it here to see its library.',
   noneYet: 'None yet.',
-  noneStep: onStep('', 'devices, sharing', 'press “share this bridge’s list”, then “copy link”', 'the other computer'),
-  connectAsk: 'connect to this bridge?',
-  connectBody: 'You will be able to browse the torrents it knows. Opening one adds it to your library and this computer fetches it from peers itself; no files come from the other bridge. It sees this computer’s address and when it asks.',
+  noneStep: onStep('', 'devices, Advanced', 'press “copy link”', 'the other computer'),
+  connectAsk: 'link with this Mote?',
+  connectBody: 'You will be able to browse the torrents it knows. Opening one adds it to your library and this computer fetches it from peers itself; no files come from the other Mote. It sees this computer’s address and when it asks.',
   namePlaceholder: 'name, e.g. desk-pc',
-  needsBridge: 'Connecting to another bridge goes through the bridge on this computer: a web page cannot reach other computers on your network itself.',
+  needsBridge: 'Linking another Mote goes through the bridge on this computer: a web page cannot reach other computers on your network itself.',
   phoneAsk: 'this code is for another device',
   phoneBody: 'It is for another device that runs the bridge. To use this phone with the computer that showed the code, make the phone its remote.',
   phoneSteps: [
-    onStep('', 'devices, remotes', 'press “pair a remote”', 'that computer'),
+    onStep('', 'devices, Advanced', 'press “link a remote”', 'that computer'),
     onStep('', '', 'scan that code with the camera', 'this phone')
   ],
   phoneRemote: 'A remote moves around and plays things on that computer. It does not show its library here.',
   phoneAndroid: 'This phone can run the bridge too, in Termux. With it running, open this link again.',
-  tooOld: 'Sharing and connecting need bridge 0.6.0 or newer.',
+  tooOld: 'Sharing and linking need bridge 0.6.0 or newer.',
   shareUnread: 'The bridge did not say how sharing stands. Asking again…',
-  noData: 'This bridge runs without its data directory (--no-cache), so it cannot share its list or remember links or other bridges.',
-  unknown: 'That bridge is not connected here.',
+  noData: 'This bridge runs without its data directory (--no-cache), so it cannot share its library or remember links or other Motes.',
+  unknown: 'That Mote is not linked here.',
   vpnMay: 'Your VPN may block devices at home. Allow local devices (LAN) in its settings, on both sides.',
-  footerLends: name => `Opening one adds it to your library, and this computer fetches it. What ${name} has downloaded can come from there while “play from your other Motes” is on; the rest comes from peers.`,
+  footerLends: name => `Opening one adds it to your library, and this computer fetches it. What ${name} has downloaded can come from there while “play from each other” is on; the rest comes from peers.`,
   footer: name => `Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from ${name}.`,
-  removeAsk: name => `remove ${name}?`,
-  removeBody: 'This computer forgets the link. Things you opened from it stay in your library.',
-  removeBodyNearby: 'This computer forgets it. Things you opened from it stay in your library.',
-  sharingOn: 'Sharing on',
+  removeAsk: name => `unlink ${name}?`,
+  removeBody: 'This Mote forgets the link. Things you opened from it stay in your library.',
+  removeBodyNearby: 'This Mote forgets it. Things you opened from it stay in your library.',
+  sharingOn: 'Sharing',
   sharingLater: 'Sharing starts once this computer is on a network',
   sharingWaits: 'Sharing is on, but has not started yet',
-  shareCancel: 'turn sharing off',
   noAddress: 'This computer has no address on a home network right now.',
   vpnOnly: 'No link can be copied now: this computer’s only address is on a VPN, and a link would send its key to whoever has that address on another network. If the VPN is your own, tick the box above.',
   sharingStopped: 'Sharing stopped',
@@ -408,13 +405,13 @@ export function stateWords (state, { vpn = false, ...facts } = {}) {
   return vpn && state === 'offline' ? { ...words, vpn: TEXT.vpnMay } : words
 }
 function wordsOf (state, { name = '', addr = '', count = 0, via = 'link' }) {
-  if (via === 'nearby' && state === 'offline') return { row: 'not answering', view: `${name} is not answering. It may be off or on another network.`, hint: 'If it has a new address on this network, open devices, then nearby: it is found again by itself.' }
-  if (via === 'nearby' && state === 'revoked') return { row: 'no longer allowed', view: `${name} no longer allows this computer.` }
+  if (via === 'nearby' && state === 'offline') return { row: 'not here now', view: `${name} is not answering. It may be off or on another network.`, hint: 'If it has a new address on this network, it is found again by itself while the devices page is open.' }
+  if (via === 'nearby' && state === 'revoked') return { row: name === 'this Mote' || !name ? 'unlinked' : `unlinked on ${name}`, view: `${name} no longer lets this Mote in.` }
   switch (state) {
     case 'asking': return { row: 'asking…', view: `Asking ${name}…` }
     case 'online': return { row: count ? plural(count, 'torrent') : 'no torrents yet', view: count ? '' : `${name} has no torrents yet.` }
-    case 'offline': return { row: 'not answering', view: `${name} is not answering at ${addr}. It may be off, on another network, or have a new address.`, hint: 'If its address changed, open a new link here.', steps: [onStep(name, 'devices, sharing', 'press “new link”, then “copy link”')] }
-    case 'revoked': return { row: 'link revoked', view: `${name} no longer accepts this link.`, steps: [onStep(name, 'devices, sharing', 'press “new link”, then “copy link”')] }
+    case 'offline': return { row: 'not here now', view: `${name} is not answering at ${addr}. It may be off, on another network, or have a new address.`, hint: 'If its address changed, open a new link here.', steps: [onStep(name, 'devices, Advanced', 'press “new link”, then “copy link”')] }
+    case 'revoked': return { row: 'link revoked', view: `${name} no longer accepts this link.`, steps: [onStep(name, 'devices, Advanced', 'press “new link”, then “copy link”')] }
     case 'gone': return { row: 'not connected', view: TEXT.unknown }
     case 'nobridge': return { row: 'no bridge here', view: TEXT.needsBridge }
     default: return { row: 'unexpected answer', view: `${name} sent an answer this page cannot read.` }
@@ -425,14 +422,14 @@ function wordsOf (state, { name = '', addr = '', count = 0, via = 'link' }) {
 export function joinError (status, error = '', addr = '') {
   const e = String(error || '')
   if (status === 0) return { tone: 'bad', text: TEXT.needsBridge }
-  if (status === 403 && /refused/.test(e)) return { tone: 'bad', text: 'That bridge does not accept this link. It may have been revoked.' }
-  if (status === 403) return { tone: 'bad', text: 'That address is not on a home network. Bridges connect on a home network or Tailscale only.' }
-  if (status === 409 && /remembers|at most 8/.test(e)) return { tone: 'bad', text: 'This bridge already remembers 8 others. Remove one first.' }
+  if (status === 403 && /refused/.test(e)) return { tone: 'bad', text: 'That Mote does not accept this link. It may have been revoked.' }
+  if (status === 403) return { tone: 'bad', text: 'That address is not on a home network. Motes link on a home network or Tailscale only.' }
+  if (status === 409 && /remembers|at most 8/.test(e)) return { tone: 'bad', text: 'This Mote already remembers 8 others. Unlink one first.' }
   if (status === 409) return { tone: 'bad', text: TEXT.noData }
   if (status === 404) return { tone: 'bad', text: TEXT.tooOld }
-  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Both need one home network, or Tailscale on both.`, steps: [onStep('', 'devices, sharing', 'turn sharing on if off, and copy a new link', 'the other computer')] }
-  if (status === 400) return { tone: 'bad', text: 'That is not a link from a bridge.' }
-  return { tone: 'bad', text: `That bridge sent an answer this page cannot read${e ? ' (' + e + ')' : ''}.` }
+  if (status === 502 && /unreachable/.test(e)) return { tone: 'bad', text: `No bridge answered at ${addr}. Both need one home network, or Tailscale on both.`, steps: [onStep('', 'devices, Advanced', 'turn sharing on if off, and copy a new link', 'the other computer')] }
+  if (status === 400) return { tone: 'bad', text: 'That is not a link from a Mote.' }
+  return { tone: 'bad', text: `That Mote sent an answer this page cannot read${e ? ' (' + e + ')' : ''}.` }
 }
 
 /** The connect toast: ok or "address updated". */
@@ -487,13 +484,13 @@ export function shareLine (share, nearby = false, lends = false) {
   if (st === 'off') return TEXT.shareOff
   if (st === 'waiting') return waitLine(share)
   const files = nearby && lends ? 'Not the files, unless you let one play from here.' : 'Never the files.'
-  return `On. Bridges ${nearby ? 'you allow' : 'with a link'} can see the ${plural(share.torrents || 0, 'torrent')} this bridge knows: names, file lists, magnet links. ${files}`
+  return `On. Motes ${nearby ? 'you linked' : 'with a link'} can see the ${plural(share.torrents || 0, 'torrent')} this Mote knows: names, file lists, magnet links. ${files}`
 }
 
 /** Who can use a link, said where the links are, or why there is none. ticked: as in shareLink. */
 export function linkNote (share, ticked = null) {
   if (!share || !('tailscale' in share)) return TEXT.linkNote // a bridge before 0.7
-  const until = 'Anyone who has it can see the list until you revoke it.'
+  const until = 'Anyone who has it can see the library until you revoke it.'
   const who = 'for people on your tailnet or who you shared this computer with'
   const vpn = !!vpnAt(share) && ticked === vpnAt(share)
   if (share.addrVpn === true && !share.tailscale) return vpn ? `A link works without asking, for devices on the same VPN only. ${until}` : TEXT.vpnOnly
@@ -508,7 +505,7 @@ export function diskShareLine (state, share = null) {
   const s = state?.share
   if (!s?.available) return null
   if (shareState(share) === 'waiting') return { text: `sharing: on, waiting${{ network: ' for a network', port: ' for its port' }[share.waiting] || ''} · `, link: 'manage' }
-  if (!s.on) return { text: 'sharing: off · ', link: 'share this bridge’s list' }
+  if (!s.on) return { text: 'sharing: off · ', link: 'share this library' }
   return { text: `sharing: on · ${plural(s.links || 0, 'link')} · `, link: 'manage' }
 }
 

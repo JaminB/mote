@@ -24,7 +24,7 @@ export const PAD_TARGETS = [
   '.actions > .btn', // an item's play, resume, mark watched; the up-next card's buttons
   '.diskline:not(.diskbar) > .dacts > .link', // an item's disk line: warm, keep and the way back (its files link says data-pad="skip"); a torrent page's bar is for a pointer
   'button.hline', // an item's stream-health line: it opens why (its glyphs, on tiles and rows, are never targets)
-  '.place .pmain', // a library on the devices view
+  '.drow .dacts > .btn', // a row of the devices page: open its library, show its switches (those are data-pad="no")
   '.scope-item', // the scope menu, when it is open
   '.row > .more', '#row-menu .di', // a song's menu, and what is in it
   '.qact > .ib', // the queue's own buttons: up, down, remove
@@ -59,7 +59,7 @@ export const PAD_GROUPS = [
   ['.list', 'memory'],
   ['.actions', 'memory'],
   ['.diskline', 'memory'],
-  ['.places', 'memory'],
+  ['.drows', 'memory'],
   ['.cands', 'memory'],
   ['#dock .ctl', 'memory']
 ]

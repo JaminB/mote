@@ -124,7 +124,7 @@ describe('statusLine / failState', () => {
     expect(statusLine('offline', 'Den').text).toBe('This phone is offline.')
     expect(statusLine('unmet', 'Den').text).toBe('This phone cannot reach the service that introduces it to Den.')
     expect(statusLine('asleep', 'Den').text).toBe('Den is not answering.')
-    expect(statusLine('asleep', 'Den').steps.map(stepText)).toEqual(['On Den: open Mote, in a tab you can see.', 'On Den: devices, remotes, read why, if Mote is open.'])
+    expect(statusLine('asleep', 'Den').steps.map(stepText)).toEqual(['On Den: open Mote, in a tab you can see.', 'On Den: devices, Advanced, read why, if Mote is open.'])
     expect(statusLine('cut', 'Den').text).toBe('The connection to Den broke off while it was being set up.')
     expect(statusLine('apart', 'Den', { saw })).toMatchObject({ text: 'Den answered, but this phone cannot reach it directly.', detail: '3 ways tried. Offered by this phone: an address of its own and the one the internet sees; by Den: only an address of its own.' })
   })
@@ -145,7 +145,7 @@ describe('statusLine / failState', () => {
   })
   it('says a link may have run out only while it never connected', () => {
     expect(statusLine('asleep', '', { fresh: true }).note).toBe('The link may also have run out: it works for 10 minutes.')
-    expect(statusLine('asleep', '', { fresh: true }).steps.map(stepText)).toEqual(['On the TV: open Mote, in a tab you can see.', 'On the TV: devices, remotes, press “pair a remote”.'])
+    expect(statusLine('asleep', '', { fresh: true }).steps.map(stepText)).toEqual(['On the TV: open Mote, in a tab you can see.', 'On the TV: devices, Advanced, press “link a remote”.'])
     expect(statusLine('asleep', 'Den').note).not.toContain('run out')
     expect(statusLine('gone', '', { fresh: true })).toMatchObject({ text: 'That link no longer works: it ran out or was removed.', forget: true })
     expect(statusLine('gone', 'Den').text).toBe('Removed on Den.')
@@ -472,7 +472,7 @@ describe('the remote\'s words inside Mote', () => {
     for (const s of STATES) for (const fresh of [true, false]) said.push(...(lineWords(statusLine(s, '', { fresh, gesture: true }), app.w, 'Mote').steps || []).map(stepText))
     said.push(stepText(app.TEXT.pairStep))
     for (const t of said.filter(t => typeof t === 'string')) expect(t).not.toMatch(/phone|\bTV\b/i)
-    expect(app.TEXT.pairedHere).toBe('paired with this device')
+    expect(app.TEXT.pairedHere).toBe('linked with this device')
   })
   it('stay a phone\'s at remote/', () => {
     expect(page.TEXT).toBe(RT)

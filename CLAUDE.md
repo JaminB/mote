@@ -614,7 +614,7 @@ js/search.js    in-memory search index + grouping results like the catalog (test
 js/sync.js      library sync with the bridge: when to push, pull, adopt (tested against a fake bridge)
 js/format.js    sizes, times, counts, tile colour, the cover of a tile without a picture, sideways scroll edges, where a tab scrolls into sight, where a redrawn tab strip stands (tested)
 js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), shared text and app launches -> fragment (tested)
-js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
+js/nav.js       navigation: the bounded pivot row, apps / settings sub-pivots, a library's scope actions, the scope switch (tested)
 js/topbar.js    the header's marks and words: which are shown, what each says, their order, wide or narrow (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
@@ -662,13 +662,15 @@ js/playlink.js  play links: a code's row and time, the notice of a new device, t
 js/uses.js      what this Mote is for: the use cases, how each stands (worked out from the bridge's answers, never stored), what turning
                 one on or off sends and says; only the ticks are stored, the pref `uses`; also the tab `#/settings/mote`,
                 who gets the first run or the line on home, and every word of them; app.js draws it (`UC`, `showMote`, `greetHome`) (tested)
-js/connect.js   connect a device: the link `#c=` that holds a play code and a remote's pairing, what the screen turns on and takes back,
+js/connect.js   link a device: the four sentences and what each screen of the dialog shows (`pathScreen`, `afterScreen`), whose a linked device is (`ownIds`), the link `#c=` that holds a play code and a remote's pairing, what the screen turns on and takes back,
                 which half a device takes, what each press gives (its words), the other way round after four digits (also what is
                 said when the other Mote is not found, and that a yes whose bridge was removed does not count), the answer; app.js draws
                 it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
 js/wants.js     what other Motes ask this one to download, for its owner: the pair's box with its sentence, the notice, the question, the list, every word of it (tested)
 js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, what can be put back, the message after a removal (tested)
 js/there.js     asking another Mote to download there: which can be asked, the requests, its book and every word for the device that asks (tested)
+js/devicespage.js the one devices page (`#/devices`) as data: one row for each device (a pair and its library only where the bridge says `pair`),
+                its status, facts and switches (none for what an older bridge does not send), the switch "your home network can find this Mote"; app.js draws it (`DP`, `showBridges`) (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows (also the
                 linked ones no search found), whether others can find this computer and the press for it (`seenLine`), when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)

@@ -61,7 +61,7 @@ describe('plugins on your other Motes', () => {
     expect(hintsEmpty([den], l(null))).toBe(HINT_TEXT.silent)
     expect(hintsEmpty([den], l([]))).toBe(HINT_TEXT.none)
     expect(hintsEmpty([den], l([p('org.example.one')]))).toBe(HINT_TEXT.nothing)
-    expect(hintsSteps([den], l(null)).map(stepText)).toEqual([`On ${den.name}: settings, network, tick “tell your other Motes your plugins”.`])
+    expect(hintsSteps([den], l(null)).map(stepText)).toEqual([`On ${den.name}: devices, turn on “Show each other’s plugins”.`])
     expect(hintsSteps([den], l([]))).toEqual([])
     expect(hintsSteps([], null)).toEqual([])
   })

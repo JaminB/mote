@@ -1404,7 +1404,7 @@ fn lan_line(quiet: bool, link: &str) -> String {
 
 /// The way to turn it off is named as the page names it (js/nav.js).
 fn sharing_line(at: &str, links: usize) -> String {
-    format!("\nSharing this bridge's list (names, file lists and magnet links; the files only to a bridge nearby you let play from here) at {at} ({links} links). To turn it off, open devices, then sharing, in the page.")
+    format!("\nSharing this bridge's list (names, file lists and magnet links; the files only to a bridge nearby you let play from here) at {at} ({links} links). To turn it off, open devices in the page and press pause sharing.")
 }
 
 /// Sharing is on and could not be opened: the only line until it is.
@@ -2530,10 +2530,10 @@ mod tests {
     fn the_sharing_line_names_the_page_section_that_turns_it_off() {
         let l = sharing_line("192.168.1.5:6683", 2);
         assert!(l.contains("at 192.168.1.5:6683 (2 links)"));
-        assert!(l.contains("open devices, then sharing"));
+        assert!(l.contains("open devices in the page and press pause sharing"));
         // the page's own labels
-        let nav = include_str!("../../js/nav.js");
-        assert!(nav.contains("devices: 'devices'") && nav.contains("sharing: 'sharing'"));
+        let page = include_str!("../../js/devicespage.js");
+        assert!(page.contains("title: 'devices'") && page.contains("pause: 'pause sharing'"));
     }
 
     #[test]

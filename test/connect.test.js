@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import { describe, it, expect } from 'vitest'
 import {
   TEXT, RETURN_MS, answer, canBoth, comesBack, connectLink, givesOf, halfFor, isPin, askNow, returning, untouched, linkOf, moteAsk, motesHere, openPlan,
-  appLink, APP_ID, PAD_LINGER_MS, otherWayOf, seekOther, parseConnect, remoteAsk, takesOf, turnsOn, undo
+  appLink, APP_ID, PAD_LINGER_MS, otherWayOf, seekOther, parseConnect, remoteAsk, takesOf, turnsOn, undo, pathScreen, afterScreen, claimScreen, unreachScreen, chooseScreen, ownIds
 } from '../js/connect.js'
 import { parsePair, newRoom, newPad } from '../js/pad-pair.js'
 import { encode } from '../js/qr.js'
@@ -118,7 +118,7 @@ describe('the computer that shows the code', () => {
     expect(askNow({ now: waits, from: help })).toBe('tell')
   })
   it('names the address beside the name', () => {
-    expect(stepText(TEXT.typeThis('Desk', '192.168.1.20'))).toBe('On Desk: type this code (192.168.1.20).')
+    expect(stepText(TEXT.typeThis('Desk'))).toBe('On Desk: type this code on the card that asks for it.')
   })
 })
 
@@ -143,44 +143,44 @@ describe('the device that opens it', () => {
   const plays = { available: true, on: false, locked: false }
   it('the press names what is given, to whom and where, with the tick beside it', () => {
     const w = moteAsk({ name: 'Desk', at: '192.168.1.20', both: true, tick: true, plays, sharing: false })
-    expect(w.title).toBe('connect to Desk?')
-    expect(w.lines[0]).toBe('Desk at 192.168.1.20 can then see this Mote’s whole list and play what is downloaded here, and this one can do the same there.')
+    expect(w.title).toBe('link with Desk?')
+    expect(w.lines[0]).toBe('Desk at 192.168.1.20 can then see this Mote’s whole library and play what is downloaded here, and this one can do the same there.')
     expect(w.lines[1]).toBe('Only for a device of your own: a code from somebody else gives them the same.')
     expect(w.box).toBe(TEXT.box)
-    expect(w.small.join(' ')).toContain('turns on sharing on this device')
-    expect(w.small).toContain(TEXT.turnsOn)
+    expect(w.small.join(' ')).toContain('turns on sharing, for linked Motes only')
+    expect(w.small).toEqual(['This also turns on sharing, for linked Motes only, and “play from each other”.'])
   })
   it('without the tick, or with an older bridge, it says that nothing is given', () => {
     const off = moteAsk({ name: 'Desk', both: true, tick: false, plays, sharing: false })
-    expect(off.lines[0]).toContain('nothing else of this device'); expect(off.small).toEqual([TEXT.turnsOn])
+    expect(off.lines[0]).toContain('nothing else of this Mote'); expect(off.small).toEqual([TEXT.turnsOn])
     const old = moteAsk({ name: '', both: false, tick: false, plays: { ...plays, on: true }, sharing: true })
-    expect(old.box).toBe(''); expect(old.title).toBe('connect to that Mote?'); expect(old.small).toHaveLength(1); expect(old.small[0]).toContain('needs bridge 0.11')
-    expect(moteAsk({ name: 'Desk', both: true, tick: true, plays: { available: false }, sharing: true }).small).toEqual(['This device can see the list, but cannot play from other Motes yet.'])
+    expect(old.box).toBe(''); expect(old.title).toBe('link with that Mote?'); expect(old.small).toHaveLength(1); expect(old.small[0]).toContain('needs bridge 0.11')
+    expect(moteAsk({ name: 'Desk', both: true, tick: true, plays: { available: false }, sharing: true }).small).toEqual(['This Mote can see the library, but cannot play from other Motes yet.'])
   })
   it('names who comes back when sharing goes on again', () => {
     const off = share({ on: false, wanted: false, listening: false })
     expect(comesBack(off, near())).toBe('')
     expect(comesBack(share({ links: [{}] }), near())).toBe('')
-    expect(comesBack({ ...off, links: [{}] }, near())).toBe('This turns sharing on again, also for the link you made for the list.')
+    expect(comesBack({ ...off, links: [{}] }, near())).toBe('This turns sharing on again, also for the link you made for the library.')
     const back = comesBack({ ...off, links: [{}, {}] }, near({ pairs: [{ name: 'Attic' }, { name: 'Attic' }, { name: 'Den' }] }))
-    expect(back).toBe('This turns sharing on again, also for the 2 links you made for the list, Attic and Den.')
+    expect(back).toBe('This turns sharing on again, also for the 2 links you made for the library, Attic and Den.')
     expect(moteAsk({ name: 'Desk', both: true, tick: true, plays, sharing: false, back }).small[0]).toBe(back)
     expect(moteAsk({ name: 'Desk', both: true, tick: false, plays, sharing: false, back }).small).toEqual([TEXT.turnsOn])
   })
   it('offers one direction only when its own lists could not be read', () => {
     const w = moteAsk({ name: 'Desk', both: false, tick: false, plays: { ...plays, on: true }, sharing: false, back: 'x', unread: true })
     expect(w.box).toBe('')
-    expect(w.small).toEqual(['The bridge did not say who else can read the list, so this goes only this way round. For both, open the link again.'])
+    expect(w.small).toEqual(['The bridge did not say who else can read the library, so this goes only this way round. For both, open the link again.'])
   })
   it('names what playing from others tells them', () => {
-    expect(TEXT.askTurnsOn).toContain('Those Motes can then see what this one fetches from them.')
+    expect(TEXT.askTurnsOn).toContain('they see what this one fetches')
   })
   it('turns playing from others on only with the tick, where it can', () => {
     expect(turnsOn({ tick: true, plays })).toBe(true)
     for (const x of [{ tick: false, plays }, { tick: true, plays: { ...plays, on: true } }, { tick: true, plays: { ...plays, on: null } }, { tick: true, plays: { ...plays, locked: true } }, { tick: true, plays: { ...plays, available: null } }]) expect(turnsOn(x)).toBe(false)
   })
   it('without a bridge it becomes a remote, and each kind hears what else it needs', () => {
-    expect(remoteAsk({ name: 'Desk', phone: true, android: false })).toMatchObject({ title: 'use this phone as the remote for Desk?', more: expect.stringContaining('iPhone') })
+    expect(remoteAsk({ name: 'Desk', phone: true, android: false })).toMatchObject({ title: 'use this phone as a remote for Desk?', more: expect.stringContaining('iPhone') })
     const android = remoteAsk({ name: 'Desk', phone: true, android: true })
     expect(android.app).toBe(true)
     expect(android.more).toContain('To play Desk’s library on this phone too')
@@ -188,7 +188,7 @@ describe('the device that opens it', () => {
     expect(remoteAsk({ name: '', phone: true, android: true }).more).toContain('its library')
     expect(remoteAsk({ name: 'Desk', phone: true, android: false }).app).toBe(false)
     expect(remoteAsk({ name: 'Desk', phone: false, android: true }).app).toBe(false)
-    expect(remoteAsk({ name: '', phone: false }).title).toBe('use this device as the remote for that Mote?')
+    expect(remoteAsk({ name: '', phone: false }).title).toBe('use this device as a remote for that Mote?')
   })
 })
 
@@ -209,7 +209,7 @@ describe('the other way round after four digits', () => {
     for (const found of [[], null, [{ ...f, name: 'Den' }], [f, { ...f, bid: 'b' }]]) {
       const { missed } = seekOther(found, p)
       expect(missed.text).toBe('Laptop can play from this Mote. This Mote does not find Laptop, so it cannot play from it yet.')
-      expect(missed.steps.map(stepText)).toEqual(['On Laptop: devices, nearby, press “make visible for 10 minutes”.'])
+      expect(missed.steps.map(stepText)).toEqual(['On Laptop: link a device, press “Link another computer of mine”.'])
     }
     expect(seekOther([], p, [{ id: '00000001', addr: '192.168.1.99:6683' }]).missed).toBeTruthy()
   })
@@ -253,18 +253,18 @@ describe('the other way round after four digits', () => {
 describe('the answer', () => {
   const say = (takes, gives, reached) => answer({ name: 'Desk', takes, gives, reached })
   it('works only when what was meant works', () => {
-    expect(say('plays', 'plays')).toMatchObject({ state: 'works', title: 'it works', lines: ['Desk and this Mote see each other’s lists and play from each other.'] })
+    expect(say('plays', 'plays')).toMatchObject({ state: 'works', lines: ['Desk and this Mote see and play each other’s library.'] })
     expect(say('plays', null).state).toBe('works')
     expect(say('list', 'list').lines).toHaveLength(2)
     expect(say(null, 'plays').state).toBe('works')
   })
   it('says the one press or thing that is missing', () => {
-    expect(say('asking', 'mine')).toMatchObject({ state: 'asking', title: 'connecting…' })
-    expect(say('plays', 'mine')).toMatchObject({ state: 'waits', title: 'connected. one press is left' })
+    expect(say('asking', 'mine')).toMatchObject({ state: 'asking', lines: [] })
+    expect(say('plays', 'mine')).toMatchObject({ state: 'waits' })
     expect(say('plays', 'mine').lines.filter(l => typeof l !== 'string').map(stepText)).toEqual(['On Desk: on the card about this computer, press “it is mine”.'])
-    expect(say('plays', 'card').title).toBe('connected. one step is left')
-    expect(say('plays', 'quiet').title).toBe('connected')
-    for (const gives of ['sharing', 'allowed', 'full']) expect(say('plays', gives)).toMatchObject({ state: 'missing', title: TEXT.missing })
+    expect(say('plays', 'card').state).toBe('waits')
+    expect(say('plays', 'quiet').state).toBe('waits')
+    for (const gives of ['sharing', 'allowed', 'full']) expect(say('plays', gives)).toMatchObject({ state: 'missing' })
     for (const takes of ['off', 'offline']) expect(say(takes, 'mine').state).toBe('missing')
     const vpn = 'Your VPN may block devices at home. Allow local devices (LAN) in its settings, on both sides.'
     const lines = (takes, vpn) => answer({ name: 'Desk', takes, gives: null, vpn }).lines
@@ -277,17 +277,14 @@ describe('the answer', () => {
     expect(at([{ pid: 'p0000abc' }])).toMatchObject({ share: false, later: true })
     expect(at([])).toMatchObject({ share: true, later: false })
   })
-  it('says the last press after four digits for both directions, on either side', () => {
-    const there = answer({ name: 'Desk', code: '4827', takes: 'press', gives: 'quiet' })
+  it('says the last press after four digits for both directions, on the side that typed them', () => {
+    const at = returning => afterScreen({ name: 'Desk', mine: 'Laptop', knows: true, returning })
     // these very words are what the other owner is asked to look for
-    expect(there).toMatchObject({ state: 'waits', title: 'linked with Desk, 4827' })
-    expect(say('press', 'quiet').title).toBe('linked with Desk')
-    expect(there.lines.slice(1).map(stepText)).toEqual(['On Desk: press “yes, it says 4827”.'])
-    expect(say('noroom', 'plays')).toMatchObject({ state: 'missing', lines: [expect.stringContaining('remembers 8 others already'), 'Desk plays from this Mote.'] })
+    expect(at({ code: '4827', full: false }).title).toBe('linked with Desk, 4827')
+    expect(at({ full: false }).title).toBe('linked with Desk')
+    expect(at({ code: '4827' }).blocks.filter(b => b[0] === 'step').map(b => stepText(b[1]))).toEqual(['On Desk: press “yes, it says 4827”.'])
+    expect(at({ code: '4827', full: true }).blocks[0][1]).toContain('remembers 8 others already')
     expect(TEXT.oldRefuses('Desk')).toContain('“Desk”')
-    expect(say('unpressed', 'plays')).toMatchObject({ state: 'missing', lines: ['This Mote cannot play from Desk: “yes” was not pressed there in time.', 'Desk plays from this Mote.'] })
-    expect(say('plays', 'confirm')).toMatchObject({ state: 'waits', title: 'connected. one press is left' })
-    expect([takesOf({ press: 'press' }), takesOf({ press: 'unpressed', status: 'online' })]).toEqual(['press', 'unpressed'])
   })
   it('claims nothing about being away before it was seen', () => {
     expect(say('plays', 'plays').away).toBe('Away from home: not known.')
@@ -342,4 +339,157 @@ describe('the code in the Android app', () => {
   })
 
   it('leaves the remote long enough for the second half', () => expect(PAD_LINGER_MS).toBeGreaterThanOrEqual(60e3))
+})
+
+// every state of the dialog has a screen: a title, and a way on or out
+const ways = s => [
+  ...s.buttons.map(b => b.k),
+  ...s.blocks.flatMap(([kind, x]) => kind === 'choices' || kind === 'two' ? x.map(r => r.k) : kind === 'rows' ? x.map(r => r.k).filter(Boolean) : [])
+]
+const textOf = s => JSON.stringify(s)
+const ok = s => {
+  expect(s.id).toBeTruthy()
+  expect(s.title).toBeTruthy()
+  expect(ways(s).length).toBeGreaterThan(0)
+  return s
+}
+
+describe('the dialog before a link exists', () => {
+  const base = { path: null, knows: true, motes: 'yes', url: 'https://example.org/#c=1', plays: true, pad: true, mine: 'Desk', tick: true, searches: 0, rows: [] }
+  const at = over => ok(pathScreen({ ...base, ...over }))
+  it('starts with four sentences, the link that only shows the library, and close', () => {
+    const s = at({})
+    expect(ways(s)).toEqual(['list', 'close', 'remote', 'phone', 'computer', 'other'])
+    expect(textOf(s)).toContain('keep in sync')
+    // an older bridge shares nothing more with "mine", so it is not promised
+    expect(textOf(chooseScreen(false))).not.toContain('sync')
+  })
+  it('shows a code for the phone paths, and for computers only when asked', () => {
+    for (const path of ['remote', 'phone']) expect(at({ path })).toMatchObject({ id: 'code', title: 'scan this with your phone' })
+    expect(at({ path: 'computer' }).id).toBe('found')
+    expect(at({ path: 'computer', useCode: true }).id).toBe('code')
+    expect(textOf(at({ path: 'other', useCode: true }))).toContain('box')
+    expect(textOf(at({ path: 'remote', plays: false }))).toContain(TEXT.onlyRemote)
+    expect(textOf(at({ path: 'phone', pad: false }))).toContain(TEXT.remoteNo)
+    expect(textOf(at({ path: 'phone', remoteNote: true }))).toContain(TEXT.remoteAlso)
+    // what linking turns on is said at the answer, not under the code
+    const code = textOf(at({ path: 'computer', useCode: true, note: 'x-note', turnsOn: true }))
+    expect(code).toContain('x-note')
+    expect(code).not.toContain(TEXT.askTurnsOn)
+  })
+  it('lists the Motes found, each by its address, and offers the ways on', () => {
+    const rows = [{ bid: 'a', name: 'Attic', addr: '192.168.1.5', act: 'ask', state: 'found', text: '' }, { bid: 'b', name: 'Den', addr: '192.168.1.6', act: null, state: 'known', text: 'x' }]
+    const s = at({ path: 'computer', rows })
+    expect(ways(s)).toEqual(['lost', 'back', 'link:a'])
+    expect(textOf(s)).toContain('linked already')
+    const o = at({ path: 'other', rows, turnsOn: true })
+    expect(ways(o)).toContain('code')
+    expect(textOf(o)).toContain('Neither downloads on the other')
+    expect(textOf(at({ path: 'computer', rows: [] }))).toContain(TEXT.looking)
+    expect(textOf(s)).toContain(TEXT.findable('Desk'))
+    expect(ways(at({ path: 'computer', rows, noAsks: true }))).toContain('asks')
+    expect(textOf(at({ path: 'computer', rows, noAsks: true, mine: '' }))).toContain(TEXT.noAsks)
+  })
+  it('has one next step at every dead end', () => {
+    expect(at({ path: 'computer', searches: 2, myAddr: '192.168.1.2' })).toMatchObject({ id: 'notfound' })
+    expect(textOf(at({ path: 'other', lost: true }))).toContain('Link with someone else’s Mote')
+    expect(textOf(at({ path: 'computer', lost: true }))).toContain('on no network')
+    expect(at({ path: 'computer', searchOff: true }).id).toBe('searchoff')
+    expect(at({ path: 'computer', lan: true }).id).toBe('lan')
+    expect(at({ path: 'computer', motes: 'lan' }).id).toBe('lan')
+    expect(ways(at({ path: 'phone', motes: 'old' }))).toEqual(['back', 'sharing', 'nearby'])
+    expect(at({ path: 'other', motes: 'none' }).id).toBe('noshare')
+    expect(at({ path: 'remote', motes: 'old' }).id).toBe('code') // a remote needs no more than the code
+    expect(at({ path: 'remote', url: null, trouble: { kind: 'full', text: 'full' } })).toMatchObject({ id: 'nocode' })
+    expect(ways(at({ path: 'remote', url: null, trouble: { kind: 'full', text: 'full' } }))).toContain('codes')
+    expect(ways(at({ path: 'remote', url: null }))).toEqual(['back'])
+    expect(ways(at({ path: 'remote', trouble: { kind: 'other', text: 'x' } }))).toContain('again')
+    expect(ways(at({ path: 'remote', over: true }))).toEqual(['back', 'again'])
+    expect(at({ path: 'phone', busy: true }).id).toBe('starting')
+    expect(at({ path: 'phone', unread: true }).id).toBe('unread')
+    expect(ways(at({ path: 'computer', back: 'This turns sharing on again.' }))).toEqual(['back', 'agree'])
+  })
+  it('leads through the code to type, and how it ended', () => {
+    const typing = at({ path: 'computer', ask: { name: 'Attic', code: '4827' } })
+    expect(textOf(typing)).toContain('4 8 2 7')
+    expect(textOf(typing)).toContain('No card? Open Mote on Attic.')
+    expect(textOf(at({ path: 'computer', ask: { name: 'Attic', code: '' } }))).toContain('Asking Attic')
+    expect(ways(at({ path: 'other', ask: { name: 'Attic', words: { text: 'Attic said no.', act: 'ask' } } }))).toEqual(['stop', 'ask'])
+    expect(ways(at({ path: 'other', ask: { name: 'Attic', words: { text: 'x', act: null, steps: [] } } }))).toEqual(['stop'])
+    // the last press: the digits in its title and in a row, and nothing else on the screen to press
+    const rows = [{ pid: 'p0000001', name: 'Attic', ip: '192.168.1.33', code: '4827' }]
+    const held = at({ path: 'computer', confirm: { id: 'p0000001', title: 'Does Attic say “linked with Desk, 4827”?', text: 'x', rows } })
+    expect(held.title).toContain('4827')
+    expect(held.blocks.at(-1)).toEqual(['held', rows])
+    expect(ways(held)).toEqual(['close'])
+    expect(held.key).toBe('p0000001')
+  })
+  it('a phone that became the remote is the end of that path', () => {
+    const s = at({ path: 'remote', remote: 'Pocket' })
+    expect(s.title).toBe('Pocket is a remote for Desk')
+    expect(ways(s)).toEqual(['more', 'close'])
+  })
+})
+
+describe('the dialog once there is a link', () => {
+  const works = { state: 'works', lines: ['Attic and this Mote see and play each other’s library.'], away: 'x', isAway: false, oneWay: false }
+  const base = { name: 'Attic', mine: 'Desk', path: 'computer', knows: true, whose: 'mine', answer: works }
+  const at = over => ok(afterScreen({ ...base, ...over }))
+  it('asks whose it is, on both sides, before it says done', () => {
+    const s = at({ whose: 'ask', byCode: true, ip: '192.168.1.5', path: 'phone' })
+    expect(ways(s)).toEqual(['unlink', 'mine', 'other'])
+    expect(textOf(s)).toContain(TEXT.mineLine[1])
+    expect(textOf(s)).toContain(TEXT.otherLine[1])
+    expect(ways(at({ whose: 'ask', trouble: 'no' }))).toEqual(['close', 'mine', 'other'])
+    expect(ways(at({ whose: null, newCode: true, byCode: true }))).toEqual(['unlink', 'ismine'])
+  })
+  it('leads to the other computer first, whose card runs out', () => {
+    expect(at({ typing: { name: 'Attic', code: '1234' }, whose: 'ask' })).toMatchObject({ id: 'typing' })
+    expect(at({ returning: true })).toMatchObject({ id: 'returning', title: 'linked with Attic' })
+  })
+  it('never says done while only one direction works', () => {
+    const not = s => expect([s.id, ways(s).includes('more'), s.buttons.some(b => b.label === 'done')]).toEqual([s.id, false, false])
+    not(at({ missed: { text: 'Attic can play from this Mote.', steps: [] } }))
+    not(at({ trouble: 'could not be saved' }))
+    not(at({ answer: { ...works, state: 'asking', lines: [] } }))
+    not(at({ answer: { ...works, state: 'waits' } }))
+    not(at({ answer: { ...works, state: 'missing', oneWay: true } }))
+    // what was meant for both and stands one way only is not "works"
+    expect(answer({ name: 'Attic', takes: 'plays', gives: null, both: true })).toMatchObject({ state: 'missing', oneWay: true })
+    expect(answer({ name: 'Attic', takes: null, gives: 'plays', both: true })).toMatchObject({ state: 'missing', oneWay: true })
+    expect(answer({ name: 'Attic', takes: null, gives: 'plays', both: true, listOnly: true }).state).toBe('works')
+    expect(answer({ name: 'Attic', takes: 'list', gives: 'plays', both: true }).state).toBe('missing')
+  })
+  it('says what the answer turned on once it works', () => {
+    expect(textOf(at({}))).toContain('kept in sync')
+    expect(textOf(at({ path: 'phone' }))).toContain('phone is also a remote')
+    expect(textOf(at({ whose: 'other' }))).toContain('Neither downloads')
+    expect(textOf(at({ whose: null, old: ['attic'] }))).toContain('old')
+    expect(at({}).title).toBe('Desk and Attic are linked')
+  })
+  it('every answer has a screen', () => {
+    for (const takes of ['asking', 'plays', 'list', 'off', 'offline', null]) {
+      for (const gives of ['plays', 'list', 'quiet', 'mine', 'card', 'sharing', 'allowed', 'full', null]) {
+        for (const both of [true, false]) ok(afterScreen({ ...base, answer: answer({ name: 'Attic', takes, gives, both }) }))
+      }
+    }
+  })
+  it('asks the other side’s question, and says what to do when it cannot be reached', () => {
+    const c = ok(claimScreen({ small: ['x-small'] }, { name: 'Desk', at: '192.168.1.2' }))
+    expect(ways(c)).toEqual(['only', 'close', 'mine', 'other'])
+    ok(claimScreen({ small: [] }, { name: '' }))
+    expect(ways(ok(unreachScreen({ name: 'Desk', vpn: true, remote: true })))).toEqual(['remote', 'again'])
+    expect(textOf(ok(unreachScreen({ name: '' })))).toContain('may block it')
+  })
+  it('sends the answer only for a press, once for each direction', () => {
+    expect(ownIds({ whose: 'ask', pid: 'p1' })).toEqual([])
+    expect(ownIds({ whose: null, pid: 'p1', rid: 'r1' })).toEqual([])
+    expect(ownIds({ whose: 'mine', pid: 'p1', rid: 'r1' })).toEqual(['p1', 'r1'])
+    expect(ownIds({ whose: 'mine', pid: 'p1' })).toEqual(['p1'])
+    expect(ownIds({ whose: 'mine', pid: 'p1', needBoth: true })).toEqual([])
+    expect(ownIds({ whose: 'other', pid: 'p1', rid: 'r1', own: { p1: 'other' }, sent: { r1: 1 } })).toEqual([])
+    // the bridge forgot it (two entries turned out to be one device): again, not for ever
+    expect(ownIds({ whose: 'mine', pid: 'p1', own: { p1: null }, sent: { p1: 1 } })).toEqual(['p1'])
+    expect(ownIds({ whose: 'mine', pid: 'p1', own: { p1: null }, sent: { p1: 3 } })).toEqual([])
+  })
 })
