@@ -7200,7 +7200,7 @@ mod tests {
                 ("0000000b", [8; 32], "p0000abd"),
             ] {
                 n.data.hosts.push(host(id, secret));
-                n.hold(back(pid), id, play_now(&app));
+                n.hold(back(pid), (id, "4827"), play_now(&app));
             }
         }
         let post = |own, body: &'static str| {
@@ -7222,6 +7222,13 @@ mod tests {
             Some(2),
             "every page of this bridge hears of it"
         );
+        for own in [true, false] {
+            let res = nearby_get(State(app.clone()), Own(own)).await;
+            let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+            let v: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+            let code = v["confirm"][0].get("code").and_then(Value::as_str);
+            assert_eq!(code, own.then_some("4827"));
+        }
         for body in [yes, no] {
             assert_eq!(post(false, body).await.status(), StatusCode::FORBIDDEN);
         }
@@ -7240,60 +7247,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// A bridge that offered the other direction is stored when its list opened, and takes the place only of an entry that
-    /// lets this one in no more.
+    /// A bridge that offered the other direction is stored when its list opened, and takes no other entry's place, whatever
+    /// that one answers now: an unsealed `404` at its address anybody can bring about.
     #[cfg(not(windows))]
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_other_direction_replaces_only_an_entry_that_is_refused() {
-        use crate::remotes::Scope;
+    async fn the_other_direction_replaces_no_entry() {
         let key = format!("p{}", "6f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
         let (d, app) = lending_app("returns", &key).await;
+        // an address where every request is an empty 404
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let refuses = l.local_addr().unwrap().port();
+        let port = l.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(l, Router::new()).await.unwrap() });
-        // one that nobody answers at: bound and let go
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let silent = l.local_addr().unwrap().port();
-        drop(l);
         let cell = app.nearby.as_ref().unwrap();
-        let list = br#"{"v":1,"name":"Laptop","torrents":[]}"#;
         let offer = crate::playlink::Back {
             pid: "p0000abc".into(),
             port: 6683,
         };
-        for (port, ids) in [
-            (silent, vec!["0000000a", "new"]),
-            (refuses, vec!["0000000a"]),
-        ] {
-            let h = {
-                let mut n = cell.lock().unwrap();
-                let p = n.data.pairs[0].clone();
-                let who = (p.name.as_str(), p.bid.as_str(), Ipv4Addr::LOCALHOST);
-                let r =
-                    crate::bothways::Return::new(&offer, &p.pid, &p.secret, who, play_now(&app));
-                n.returns = vec![r];
-                let h = n.returning(&p.pid, play_now(&app)).unwrap();
-                n.data.hosts = vec![crate::nearby::Host {
-                    id: "0000000a".into(),
-                    secret: [9; 32],
-                    port,
-                    pair: None,
-                    sync: true,
-                    ..h.clone()
-                }];
-                h
+        let old = {
+            let mut n = cell.lock().unwrap();
+            let p = n.data.pairs[0].clone();
+            let who = (p.name.as_str(), p.bid.as_str(), Ipv4Addr::LOCALHOST, "4827");
+            let r = crate::bothways::Return::new(&offer, &p.pid, &p.secret, who, play_now(&app));
+            n.returns = vec![r];
+            let old = crate::nearby::Host {
+                id: "0000000a".into(),
+                pid: "p0000005".into(),
+                secret: [9; 32],
+                bid: p.bid.clone(),
+                ip: Ipv4Addr::LOCALHOST,
+                port,
+                alt: None,
+                name: "attic".into(),
+                added: 1,
+                pair: None,
+                sync: true,
             };
-            let got = (&list[..], Ipv4Addr::LOCALHOST, app.pull.generation());
-            assert!(keep_return(&app, Scope::TestLoopback, "p0000001", &h, got).await);
+            n.data.hosts = vec![old.clone()];
+            old
+        };
+        let list = br#"{"v":1,"name":"Laptop","torrents":[]}"#;
+        let got = (&list[..], Ipv4Addr::LOCALHOST, app.pull.generation());
+        assert!(keep_return(&app, "p0000001", "phone", got).await);
+        {
             let n = cell.lock().unwrap();
             let hosts = &n.data.hosts;
-            assert_eq!(hosts.len(), ids.len());
-            assert_eq!(hosts[0].id, "0000000a");
-            let new = hosts.last().unwrap();
-            assert!(new.secret == h.secret && !new.sync && new.name == "Laptop");
-            assert_eq!(new.pair.as_deref(), Some("p0000001"));
+            assert!(hosts.len() == 2 && hosts[0] == old);
+            assert!(hosts[1].name == "Laptop" && !hosts[1].sync);
+            assert_eq!(hosts[1].pair.as_deref(), Some("p0000001"));
             assert!(n.returns.is_empty());
         }
+        // it is over: nothing more is stored
+        assert!(keep_return(&app, "p0000001", "phone", got).await);
+        assert_eq!(cell.lock().unwrap().data.hosts.len(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 
