@@ -23,6 +23,7 @@
 //! over them. No secret is ever printed or sent to the page.
 
 use crate::{
+    home::{self, Home, Mac, Router},
     netguard::v4_private,
     playlink::{Back, Now, SKEW_S},
     remotes::{etag_ok, ipv4_strict, Scope, MAX_REMOTES},
@@ -189,7 +190,7 @@ impl Net {
         (self.base() | !self.bits()).into()
     }
     /// Another machine's address on this network: not this one's, the network's or the broadcast's.
-    fn holds(&self, ip: Ipv4Addr) -> bool {
+    pub fn holds(&self, ip: Ipv4Addr) -> bool {
         u32::from(ip) & self.bits() == self.base()
             && ip != self.ip
             && u32::from(ip) != self.base()
@@ -1399,6 +1400,11 @@ pub struct Data {
     pub visible: bool,
     pub asks: bool,
     pub nets: Vec<String>,
+    /// Networks to be found on without an end that are known by their router too (`home.rs`). Apart from `visible` and `nets`:
+    /// a bridge that does not know of them is not visible by them.
+    pub homes: Vec<Home>,
+    /// The owner hid this bridge, and has not made it visible without an end since: linking a device keeps no network.
+    pub homes_off: bool,
     pub brief: Option<Brief>,
     pub pairs: Vec<Pair>,
     pub blocked: Vec<Blocked>,
@@ -1412,6 +1418,8 @@ impl Default for Data {
             visible: false,
             asks: true,
             nets: vec![],
+            homes: vec![],
+            homes_off: false,
             brief: None,
             pairs: vec![],
             blocked: vec![],
@@ -1473,8 +1481,13 @@ impl Data {
             .brief
             .as_ref()
             .map(|b| json!({ "net": b.net, "from": b.from, "until": b.until }));
+        let homes: Vec<Value> = self
+            .homes
+            .iter()
+            .map(|h| json!({ "net": h.net, "router": h.router.digits() }))
+            .collect();
         let v = json!({ "v": VERSION, "bid": self.bid, "visible": self.visible, "asks": self.asks,
-                        "nets": self.nets, "brief": brief, "pairs": pairs, "blocked": blocked, "hosts": hosts });
+                        "nets": self.nets, "homes": homes, "homesOff": self.homes_off, "brief": brief, "pairs": pairs, "blocked": blocked, "hosts": hosts });
         serde_json::to_vec_pretty(&v).unwrap_or_default()
     }
 
@@ -1502,6 +1515,9 @@ impl Data {
                 .map(|n| n.as_str().filter(|n| cidr_ok(n)).map(str::to_string))
                 .collect::<Option<_>>()
                 .ok_or("bad network")?,
+            // none in a file from before; one that cannot be read is none: silent there, and no reason to lose the pairs
+            homes: parse_homes(&m),
+            homes_off: m.get("homesOff").is_some_and(|v| *v != Value::Bool(false)),
             // none in a file from before 0.11; one that cannot be read is none: hidden, and no reason to lose the pairs
             brief: m.get("brief").and_then(parse_brief),
             pairs: list("pairs")?
@@ -1536,10 +1552,43 @@ impl Data {
     pub fn show_on(&mut self, net: &str) {
         self.visible = true;
         self.brief = None;
+        self.homes_off = false;
         self.nets.retain(|n| n != net);
         self.nets.push(net.to_string());
         if self.nets.len() > MAX_NETS {
             self.nets.remove(0);
+        }
+    }
+
+    /// The owner makes this bridge findable on the network `h` without an end. It takes the place of the same numbers without
+    /// a router.
+    pub fn show_at_home(&mut self, h: Home) {
+        self.brief = None;
+        self.homes_off = false;
+        self.keep_home(h);
+    }
+
+    /// The owner links a device on the network `h`: this bridge stays findable there. Not where it is so already, by its
+    /// numbers alone: that is the owner's own choice, and only a press changes it. Nor while the owner has it hidden.
+    /// -> was anything changed?
+    pub fn linked_at(&mut self, h: Home) -> bool {
+        let by_numbers = self.visible && self.nets.contains(&h.net);
+        if self.homes_off || by_numbers || self.homes.contains(&h) {
+            return false;
+        }
+        self.brief.take_if(|b| b.net == h.net);
+        self.keep_home(h);
+        true
+    }
+
+    /// The 4 chosen last are kept.
+    fn keep_home(&mut self, h: Home) {
+        self.nets.retain(|n| *n != h.net);
+        self.visible &= !self.nets.is_empty();
+        self.homes.retain(|x| *x != h);
+        self.homes.push(h);
+        if self.homes.len() > MAX_NETS {
+            self.homes.remove(0);
         }
     }
 
@@ -1580,6 +1629,8 @@ impl Data {
     pub fn hide(&mut self, now: &[String]) {
         self.visible = false;
         self.brief = None;
+        self.homes.clear();
+        self.homes_off = true;
         self.nets.retain(|n| !now.contains(n));
     }
 
@@ -1627,6 +1678,19 @@ fn stored_bid(e: &Value) -> Option<String> {
 fn stored_pid(e: &Value) -> Option<String> {
     let p = e.get("pid")?.as_str()?;
     pid_ok(p).then(|| p.to_string())
+}
+
+fn parse_homes(m: &Map<String, Value>) -> Vec<Home> {
+    let one = |e: &Value| {
+        let m = e.as_object()?;
+        Some(Home {
+            net: text(m, "net").filter(|n| cidr_ok(n))?.to_string(),
+            router: Mac::parse(text(m, "router")?)?,
+        })
+    };
+    let all = m.get("homes").and_then(Value::as_array);
+    let all = all.into_iter().flatten().filter_map(one);
+    all.take(MAX_NETS).collect()
 }
 
 fn parse_brief(e: &Value) -> Option<Brief> {
@@ -2330,6 +2394,11 @@ pub struct Nearby {
     listed: HashMap<String, u64>,
     used: HashMap<String, (u64, IpAddr)>,
     seen: Vec<Found>,
+    /// The routers of the networks this machine is on, as last read (`neighbours::routers`): each look at who can find
+    /// this bridge reads them first.
+    pub routers: Vec<Router>,
+    /// Where a play link's claims came from in this run, until the owner acknowledges the pair they made.
+    met: HashMap<String, Home>,
     pub out: Vec<Out>,
     /// A time to be visible for is over, and the file does not say so yet.
     pub unsaved: bool,
@@ -2356,6 +2425,8 @@ impl Nearby {
             listed: HashMap::new(),
             used: HashMap::new(),
             seen: vec![],
+            routers: vec![],
+            met: HashMap::new(),
             out: vec![],
             unsaved: false,
         };
@@ -2407,7 +2478,34 @@ impl Nearby {
 
     /// May a bridge at `src` find this one now, and start to ask?
     fn findable(&self, now: u64, nets: &[Net], src: Ipv4Addr) -> bool {
-        (self.data.visible && self.shown_on(nets, src)) || self.shown_briefly(now, nets, src)
+        (self.data.visible && self.shown_on(nets, src))
+            || self.shown_briefly(now, nets, src)
+            || on_link(nets, src).is_some_and(|n| self.at_home(&n.cidr()))
+    }
+
+    /// Is `net`, which this machine is on now, one this bridge is found on for good?
+    pub fn at_home(&self, net: &str) -> bool {
+        home::is_home(&self.data.homes, &self.routers, net)
+    }
+
+    /// The pair `pid` was made by a claim from the network `h`.
+    pub fn met(&mut self, pid: &str, h: Home) {
+        let pairs = &self.data.pairs;
+        self.met.retain(|k, _| pairs.iter().any(|p| p.pid == *k));
+        if pairs.iter().any(|p| p.pid == pid) {
+            self.met.insert(pid.to_string(), h);
+        }
+    }
+
+    /// Where the pair `pid`, which the owner acknowledges now, was made. Once; not known after a restart.
+    pub fn take_met(&mut self, pid: &str) -> Option<Home> {
+        self.met.remove(pid)
+    }
+
+    /// The address a request the owner sees came from.
+    pub fn asked_from(&self, rid: &str) -> Option<Ipv4Addr> {
+        let a = self.asks.iter().find(|a| a.rid == rid)?;
+        a.shown().map(|_| a.ip)
     }
 
     /// The answer to a search, or silence. `nets`: this machine's home networks; `asked`: those of them
@@ -2445,7 +2543,9 @@ impl Nearby {
         let brief = self.brief_net(now);
         let shown = |n: &&Net| {
             let c = n.cidr();
-            (self.data.visible && self.data.nets.contains(&c)) || brief.is_some_and(|b| b.net == c)
+            (self.data.visible && self.data.nets.contains(&c))
+                || brief.is_some_and(|b| b.net == c)
+                || self.at_home(&c)
         };
         let mut out: Vec<Ipv4Addr> = Vec::new();
         for n in asked.iter().filter(shown) {
@@ -3385,17 +3485,24 @@ impl Nearby {
         let out: Vec<Value> = self.out.iter().map(|o| o.to_json(now)).collect();
         // for a time, on a network this machine is on now
         let brief = self.brief_net(now).filter(|b| f.nets.contains(&b.net));
-        let visible = d.visible || brief.is_some();
+        let visible = d.visible || brief.is_some() || !d.homes.is_empty();
         // networks remembered while hidden count only for a bridge that is not visible at all
         let on = |n: &String| {
-            brief.is_some_and(|b| b.net == *n) || ((d.visible || !visible) && d.nets.contains(n))
+            brief.is_some_and(|b| b.net == *n)
+                || ((d.visible || !visible) && d.nets.contains(n))
+                || self.at_home(n)
         };
         let left = brief.map(|b| (b.end - now).div_ceil(1000));
         let allowed = f.here.as_ref().is_some_and(on);
+        let kept = f.here.as_ref().is_some_and(|n| self.at_home(n));
+        // whether it is known, never what it is
+        let router = f.here.as_ref();
+        let router = router.is_some_and(|n| home::home_on(&self.routers, n).is_some());
         // whom `shown_on` answers beside: those on a VPN, for one
         let elsewhere = f.nets.iter().any(|n| Some(n) != f.here.as_ref() && on(n));
         json!({ "available": true, "name": f.name, "visible": visible, "left": left, "asks": d.asks,
-                "net": { "here": f.here, "allowed": allowed, "elsewhere": elsewhere }, "port": f.port, "pairs": pairs,
+                "net": { "here": f.here, "allowed": allowed, "elsewhere": elsewhere,
+                         "kept": kept, "router": router }, "port": f.port, "pairs": pairs,
                 "blocked": blocked, "asking": asking, "out": out, "held": self.held.len(),
                 "lends": true })
     }
@@ -3510,6 +3617,181 @@ mod tests {
             nets: vec!["192.168.1.0/24".into()],
             port: true,
         }
+    }
+
+    fn kept(last: u8) -> Home {
+        let here = [home::tests::router("192.168.1.20", last)];
+        home::home_on(&here, "192.168.1.0/24").unwrap()
+    }
+
+    /// Made visible by nobody, at home behind the router 1, and a device was linked there.
+    fn linked_at_home() -> Nearby {
+        let mut n = host();
+        n.data = Data {
+            bid: BID.into(),
+            ..Data::default()
+        };
+        n.routers = vec![home::tests::router("192.168.1.20", 1)];
+        assert!(n.data.linked_at(kept(1)));
+        n
+    }
+
+    #[test]
+    fn a_home_is_found_behind_its_own_router_only() {
+        let ask = |n: &mut Nearby, now: u64, from: &str| {
+            n.discovery(now, &query(NONCE), ip(from), (&home(), &home()), "x", 6683)
+                .is_some()
+        };
+        let knocks = |n: &mut Nearby, now: u64| {
+            let mut a = asker(n);
+            turn(n, &mut a, now, "192.168.1.33") == Step::Reveal
+        };
+        let mut n = linked_at_home();
+        assert!(ask(&mut n, 0, "192.168.1.33") && knocks(&mut n, 0));
+        assert!(!ask(&mut n, 2000, "192.168.2.33"), "another network");
+        assert!(!ask(&mut n, 4000, "100.101.102.103"));
+        for (now, routers) in [
+            (10_000, vec![home::tests::router("192.168.1.20", 2)]),
+            (20_000, vec![]), // it cannot be read
+        ] {
+            let mut n = linked_at_home();
+            n.routers = routers;
+            assert!(!ask(&mut n, now, "192.168.1.33") && !knocks(&mut n, now));
+            assert!(n.shown_addresses(now, &home()).is_empty());
+            let v = n.view(now, &facts());
+            assert_eq!(
+                (&v["net"]["allowed"], &v["net"]["kept"]),
+                (&json!(false), &json!(false))
+            );
+        }
+        assert_eq!(n.shown_addresses(0, &home()), [ip("192.168.1.20")]);
+        // a VPN's network inside the home's numbers: who asks from there is not at home
+        let nets = [
+            net("192.168.1.20", "255.255.255.0"),
+            net("192.168.1.130", "255.255.255.128"),
+        ];
+        assert!(!n.findable(0, &nets, ip("192.168.1.133")));
+        assert!(n.findable(0, &nets, ip("192.168.1.33")));
+        // nothing was linked and nothing pressed: a known router alone opens nothing
+        let mut n = linked_at_home();
+        n.data.homes.clear();
+        assert!(!ask(&mut n, 0, "192.168.1.33"));
+    }
+
+    #[test]
+    fn linking_keeps_a_network_once_and_never_against_the_owner() {
+        let mut n = linked_at_home();
+        assert!(!n.data.linked_at(kept(1)), "it is there");
+        assert!(!n.data.visible && n.data.nets.is_empty());
+        // hidden: linking brings nothing back, only the owner's press
+        n.data.hide(&[HOME.into()]);
+        assert!(n.data.homes.is_empty() && !n.data.linked_at(kept(1)));
+        assert!(Data::parse_file(&n.data.file_bytes()).unwrap() == n.data);
+        n.data.show_at_home(kept(1));
+        assert!(n.data.homes == [kept(1)] && n.data.linked_at(kept(2)));
+        n.data.hide(&[]);
+        n.data.show_on("10.1.0.0/16");
+        assert!(!n.data.homes_off);
+        // visible by the numbers alone, from before: linking changes nothing, a press does
+        let mut n = host();
+        let was = n.data.clone();
+        assert!(!n.data.linked_at(kept(1)) && n.data == was);
+        n.data.show_at_home(kept(1));
+        assert!(n.data.homes == [kept(1)] && n.data.nets.is_empty() && !n.data.visible);
+        // another network it was made visible on stays as it is, and one remembered while hidden stays hidden
+        let mut n = host();
+        n.data.nets.insert(0, "10.1.0.0/16".into());
+        n.data.show_at_home(kept(1));
+        assert!(n.data.visible && n.data.nets == ["10.1.0.0/16"]);
+        n.data.visible = false;
+        assert!(n.data.linked_at(kept(2)) && !n.data.visible);
+        assert!(!n
+            .shown_addresses(0, &[net("10.1.0.7", "255.255.0.0")])
+            .contains(&ip("10.1.0.7")));
+        // four at most, the last ones
+        (3..9).for_each(|i| assert!(n.data.linked_at(kept(i))));
+        assert!(n.data.homes == [kept(5), kept(6), kept(7), kept(8)]);
+    }
+
+    #[test]
+    fn a_kept_network_has_no_end_and_the_page_learns_no_address() {
+        let mut n = linked_at_home();
+        n.data.homes.clear();
+        let v = n.view(0, &facts());
+        assert_eq!(
+            (&v["visible"], &v["net"]["router"]),
+            (&json!(false), &json!(true))
+        );
+        n.data.show_for(HOME, 600, (0, NOW));
+        assert_eq!(n.view(0, &facts())["left"], 600);
+        assert!(n.data.linked_at(kept(1)));
+        let v = n.view(0, &facts());
+        assert_eq!((&v["visible"], &v["left"]), (&json!(true), &Value::Null));
+        assert_eq!(
+            v["net"],
+            json!({ "here": HOME, "allowed": true, "elsewhere": false, "kept": true, "router": true })
+        );
+        let digits = kept(1).router.digits();
+        assert!(!v.to_string().contains(&digits));
+        assert!(String::from_utf8(n.data.file_bytes())
+            .unwrap()
+            .contains(&digits));
+        // remembered from before, while hidden: not shown as visible because there is a home
+        n.data.nets = vec!["10.2.0.0/16".into()];
+        let f = Facts {
+            here: Some("10.2.0.0/16".into()),
+            ..facts()
+        };
+        assert_eq!(n.view(0, &f)["net"]["allowed"], false);
+    }
+
+    /// A claim's network is kept at the owner's word, as it was when the claim came.
+    #[test]
+    fn a_claims_network_waits_for_the_owner_and_goes_with_its_pair() {
+        let mut n = host();
+        n.data = full_data();
+        n.met("p3f9c0a6", kept(1));
+        n.met("p0000000", kept(1));
+        assert!(n.take_met("p0000000").is_none(), "no such pair");
+        assert!(n.data.homes.is_empty());
+        assert!(n.take_met("p3f9c0a6") == Some(kept(1)));
+        assert!(n.take_met("p3f9c0a6").is_none(), "once");
+    }
+
+    #[test]
+    fn homes_in_the_file_are_read_strictly_and_cost_no_pair() {
+        let mut d = full_data();
+        d.homes = vec![kept(1), kept(2)];
+        let ok = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(Data::parse_file(ok.as_bytes()).unwrap() == d);
+        let (one, two) = (kept(1).router.digits(), kept(2).router.digits());
+        for bad in ["", "3c:01:02:03:04:01", "ffffffffffff", "000000000000"] {
+            let got = Data::parse_file(ok.replace(&one, bad).as_bytes()).unwrap();
+            assert!(got.homes == [kept(2)] && got.pairs == d.pairs, "{bad}");
+        }
+        assert!(ok.contains(&two));
+        // a file from before, and one whose switch cannot be read
+        let mut v: Value = serde_json::from_str(&ok).unwrap();
+        let m = v.as_object_mut().unwrap();
+        assert!(m.remove("homes").is_some() && m.remove("homesOff").is_some());
+        let old = Data::parse_file(v.to_string().as_bytes()).unwrap();
+        assert!(old.homes.is_empty() && !old.homes_off);
+        assert!(old.visible && old.nets == d.nets, "visible as it was");
+        v["homes"] = json!("x");
+        v["homesOff"] = json!(1);
+        let odd = Data::parse_file(v.to_string().as_bytes()).unwrap();
+        assert!(odd.homes.is_empty() && odd.homes_off);
+        let many: Vec<Value> = (1..9)
+            .map(|i| json!({ "net": HOME, "router": kept(i).router.digits() }))
+            .collect();
+        v["homes"] = many.into();
+        assert_eq!(
+            Data::parse_file(v.to_string().as_bytes())
+                .unwrap()
+                .homes
+                .len(),
+            MAX_NETS
+        );
     }
 
     /// The one request the owner sees.
@@ -7286,7 +7568,7 @@ mod tests {
         let v = n.view(1000, &facts());
         assert_eq!(
             v["net"],
-            json!({ "here": "192.168.1.0/24", "allowed": true, "elsewhere": false })
+            json!({ "here": "192.168.1.0/24", "allowed": true, "elsewhere": false, "kept": false, "router": false })
         );
         assert_eq!(v["pairs"][0]["used"], 99);
         assert_eq!(v["pairs"][0]["from"], "192.168.1.34");
