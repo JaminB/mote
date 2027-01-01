@@ -14,5 +14,6 @@
 # Both raised with networks and the first driver in them (#440): 1,162,542 and 1,428,625 bytes over in that pull request's run; its size + 1 %.
 # x86_64 raised with lending pieces of up to 64 MiB (#450): 6,905 bytes over in that pull request's run; its size + 1 %.
 # Both raised with linked Motes that keep in step (#446): 207,935 and 270,905 bytes over in that pull request's run; its size + 1 %.
-libmote_bridge_jni-arm64-v8a.so 9618667
-libmote_bridge_jni-x86_64.so 11307694
+# Both raised with telling linked Motes at once of a change (#461): 58,077 and 87,642 bytes over in that pull request's run; its size + 1 %.
+libmote_bridge_jni-arm64-v8a.so 9773512
+libmote_bridge_jni-x86_64.so 11509290

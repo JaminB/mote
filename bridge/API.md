@@ -28,7 +28,7 @@ opens the running bridge's link and exits. `POST /pairing/rotate` makes a new to
   renderer on the LAN. See [Stream tickets](#stream-tickets).
 - One listener beside the API gives the port and token to a page of https://mote.watch in a browser of the same user on
   this computer (0.10.2, Windows and Linux). See [The door](#the-door-post-hello).
-- A second listener, off by default, serves other bridges; it has its own seven routes and its own
+- A second listener, off by default, serves other bridges; it has its own eight routes and its own
   rules, and a UDP responder that lets bridges on the same home network find this one. See
   [Other bridges](#other-bridges) and [Bridges nearby](#bridges-nearby).
 - librqbit itself listens for BitTorrent peers only when the owner turns incoming connections on
@@ -784,6 +784,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `_ask` | Top-level (0.7): how many bridges nearby wait for the owner's answer (`GET /nearby` has them). Missing without a data directory. |
 | `_gate` | Top-level (0.11): the short form of [the gate](#the-gate). |
 | `_wants` | Top-level (0.11): `{"wait", "new"}`: how many requests of other Motes wait for the owner's answer, and how many have started since `POST /wants/seen`. Missing where nothing can be asked (`wants.can` in `GET /bridge`). |
+| `_told` | Top-level (0.12): `{"run", "rev", "news"}`: `run` is another text after each start, `rev` goes up with everything `GET /told` may say anew in this run, `news` is how many things linked Motes ended that the owner has not read. Missing without a data directory. See [Ask me now](#ask-me-now-0120). |
 | `_new` | Top-level (0.10): how many pairs a play link made that the owner has not acknowledged (`new` in `GET /nearby`). Missing without a data directory. |
 | `_net` | Top-level (0.11): the [networks](#networks), as `GET /net` answers them. Always present; missing on a bridge built without them. |
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
@@ -2294,11 +2295,12 @@ on their way to that device are cut. `500` when a file could not be written: ask
 
 ### The share listener (guests)
 
-The share listener serves exactly seven routes and nothing else: no token routes, no CORS, no
+The share listener serves exactly eight routes and nothing else: no token routes, no CORS, no
 tickets, and no torrent data for a guest. `GET /guest/{key}/list` is described here; `POST /knock` and
 `GET /pair/{pid}/list` are in [Bridges nearby](#the-share-listeners-other-two-routes), and the two that
 lend pieces to a pair in [Lending pieces to a pair](#lending-pieces-to-a-pair-09), the one a pair asks for a download through in
-[Downloading for another Mote](#downloading-for-another-mote-011), and the one that keeps two libraries the same in [Keeping in step](#keeping-in-step-0113). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
+[Downloading for another Mote](#downloading-for-another-mote-011), the one that keeps two libraries the same in [Keeping in step](#keeping-in-step-0113), and the one that says that something changed in
+[Ask me now](#ask-me-now-0120). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
 `Host` and the share port (else `403`), from a private (RFC 1918), CGNAT/Tailscale
 (`100.64.0.0/10`) or loopback peer (else `403`), with no
 `Origin` header (else `403`: no page can read an answer; a tag's no-cors `GET` carries no
@@ -2609,6 +2611,9 @@ Two bridges that allowed each other have a pair each way, with a secret of its o
 whether there is one. The asking bridge tries its own pairs: a tag that fits makes that pair and this link one device, for good (`pair` in `GET /remotes`), as if one claim had made both. It is looked for
 when `GET /remotes/{id}/list` is asked. Without such a tag, as from an older bridge, the two stay apart.
 
+`"gives": {"stream", "fetch", "sync", "plugins"}` (0.12, beside `addrs` too, also on the short `same` answer): four booleans, what the owner lets this pair do now: play from here,
+ask for downloads, keep in step, see which plugins are here. It says and allows nothing more: each door checks for itself. Missing from an older bridge.
+
 `plugins` (0.10.1), only while the owner has `sharePlugins` on, and only here, never in `/guest/{key}/list`:
 
 ```json
@@ -2737,7 +2742,7 @@ turns it on). The bridge that plays from them is described below ("Playing from 
   being read is `404`, one being sent is cut at its next chunk (what the system already took to send still goes).
 - The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
   reading included; keep-alive does not outlive it), and takes at most 8 connections from one address at once: another
-  is closed as it is accepted. This holds for all seven routes. The asking side should open a fresh connection for
+  is closed as it is accepted. This holds for all eight routes. The asking side should open a fresh connection for
   each request: one kept alive may be cut at its 90 s whatever it is in the middle of.
 - Plain HTTP on the home network: the bodies are sealed, but someone who sees the traffic sees the pair's id, the piece
   numbers, sizes and timing, not which torrent it is.
@@ -2914,6 +2919,50 @@ got. `kept`: torrents it is not told of. `full`: things from there that did not 
 `{"on": bool}` for one device, both directions of it. `back` (no body) puts back what that device removed here, with its marks and places, as a change made now, so that every bridge in step gets
 it too; `409` when the library has no room for all of it. Its thumbnails are gone, the page makes them anew. Both answer as `GET`, only for a page on the computer the bridge runs on (else `403`). `409` for a new device that was not acknowledged, `404` for an unknown one.
 Turned off, or with the device removed, an exchange under way is cut, what was known of that device is forgotten, and both libraries stay as they are.
+
+### Ask me now (0.12.0)
+
+When the owner changes what a pair is given, pauses sharing or removes the pair, that Mote is told at once to read its list again. The message says nothing else: what is so
+stands in the list alone (`gives`). Code: `nudge.rs` (the door, who is told, whose list is read), `told.rs` (what is kept for the owner).
+
+#### `POST /pair/{pid}/nudge?e=&c=&n=&m=`
+
+As `/pair/{pid}/want` above, with `"nudge"` for `"want"` in both places of `m`, and **no body** (one of any length is the same empty `404`). Any pair that is not waiting for its owner may send it, whatever it may
+do here. `405` for another method, `403` for a wrong `Host`, peer or an `Origin`, an empty `404` for everything else that is wrong: nothing is looked up before the MAC but
+the pair's key. Only a counter above the highest one seen in this run is taken, else a sealed `409` with `{"epoch","next"}`; 60 a minute for a pair, else an empty `429`. The
+sealed answer is `{"v":1}`, whatever comes of it. An older bridge answers `405`.
+
+It changes nothing. The bridge then reads the list of the bridge that is the same device the other way round (`pair` in `GET /remotes`), once, and at most every 5 s however many
+messages came. Where this one has no link to that device, nothing is read.
+
+- **Who sends.** Only a change made by the owner here: a pair's `stream`, `fetch` or `sync`, `sharePlugins`, sharing on or off, a pair removed or blocked, a play link revoked.
+  Never a message that came nor a list that was read, so two bridges cannot keep each other busy. A pair this bridge has no address for (linked in one direction only), and an older bridge, learn it with
+  their next question, as before. Without an answer it is sent again after 5 s, 30 s and 2 minutes, then no more.
+- **Who was off** reads the list of each linked bridge once at its start, and when sharing is turned on again; without an answer again after 30 s, then twice as long each time up to 15 minutes, until it was heard once.
+- **What is kept.** Something that bridge gave before and gives no more, once, until the owner has read it. Given again before that, it is taken back. The first list ever read is where it begins. What is not
+  used here (`fromMotes` off, `sync` off here) is no news.
+- **Paused** is not said anywhere: that bridge's message came, and two questions 5 s apart find nobody. **Unlinked** is its `404`, which has no seal: right after its own message
+  it counts, else only when it is still so at least a minute later.
+
+#### `GET /{token}/told`
+
+```json
+{
+  "rev": 4, "name": "Desk",
+  "news": [ { "n": 7, "id": "5e6f7a8b", "pair": "p3f9c0a6", "name": "Laptop", "what": "sync", "at": 1800000000, "missed": false, "here": true } ],
+  "there": [ { "id": "5e6f7a8b", "stands": "on", "gives": { "stream": true, "fetch": true, "sync": false, "plugins": true }, "since": { "sync": 1800000000 } } ],
+  "told": [ { "pair": "p3f9c0a6", "name": "Laptop", "state": "told", "at": 1800000000, "change": 3 } ]
+}
+```
+
+`name`: this bridge's own. `news`: what linked Motes ended, the oldest first. `what`: `stream`, `fetch`, `sync`, `plugins`, `sharing` (it paused) or `link` (it removed this one). `id`: as in `GET /remotes`; `pair`: that device in
+`GET /nearby`, or `null`. `missed`: it happened while this bridge was off. `here`: the same switch is still on here. `there`: how each linked Mote stood when it was last heard: `stands` is `on`, `paused` or
+`unlinked`, `gives` is `null` for an older bridge, `since` has the time for what it ended. `told`: the last change here for each pair: `asking`, `told`, or `later` (no answer, no address, or an older
+bridge: it learns it with its next question); `change` is a number that goes up with each, within one run. In memory only. Names come from other bridges: a page cleans them. `409` without a data directory, `404` from an older bridge.
+
+#### `POST /{token}/told/seen`
+
+`{"n": [7]}`, 1 to 64 numbers: the owner has read these. Answers as `GET`. An unknown number does nothing. `400` for another body, `500` when it could not be saved.
 
 ### Playing from a pair (0.9)
 
@@ -3230,6 +3279,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/nearby.json             this install's id, where it is visible and until when (0.11), allowed and blocked bridges (and whether each
                                may stream from this one, 0.9), and those that allowed this one, with the pairs'
                                secrets (owner-only like pairing.json)
+<data>/told.json               how each linked bridge stood when its list was last read, and what it ended that the owner has not read (0.12): owner-only; one that cannot be
+                               read is renamed told.json.unusable-<time>, and the next lists are taken as they are
 <data>/sync.json               keeping in step (0.11.3), only while it is on with somebody: when each entry of the library and each mark of a file changed, and how far each
                                linked bridge is with it; owner-only; one that cannot be read is renamed sync.json.unusable-<time>, and the bridges begin anew
 <data>/sync-back.json          what linked bridges removed from the library here in the last 30 days, to be put back (0.11.3); owner-only, only while there is something
