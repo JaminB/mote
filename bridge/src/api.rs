@@ -1830,11 +1830,11 @@ async fn settings_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         *cur = next;
         apply_live(&app, &cur);
     }
+    crate::nudge::changed(&app);
     {
         let _g = app.share_op.lock().await;
         answer_udp(&app).await;
     }
-    crate::nudge::changed(&app);
     Json(info_json(&app, own)).into_response()
 }
 
@@ -3230,7 +3230,7 @@ fn name_self(app: &App, v: &mut Value) {
 
 /// The installed plugins, while the owner tells allowed bridges (`sharePlugins`): for `pair_list` only.
 fn told_plugins(app: &App) -> Option<Value> {
-    let on = crate::nudge::tells_plugins(app);
+    let on = app.running.lock().unwrap().share_plugins;
     app.plugins.as_ref().filter(|_| on).map(|p| p.list())
 }
 
