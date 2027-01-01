@@ -3496,9 +3496,10 @@ fn change_nearby<R>(
 /// The sealed `list` of a bridge that let this one in may show that it is one of the pairs: then they are one device.
 pub(crate) fn join_device(app: &App, h: &crate::nearby::Host, list: &[u8]) {
     let Some(cell) = &app.nearby else { return };
-    let done = cell.lock().unwrap().join(h, list, |d| save_nearby(app, d));
+    let (fetch, save) = (wants_can(app).is_none(), |d: &_| save_nearby(app, d));
+    let done = cell.lock().unwrap().join(h, list, fetch, save);
     if matches!(done, Ok(true)) {
-        crate::instep_run::follow(app);
+        crate::want_host::pairs_changed(app);
     }
 }
 

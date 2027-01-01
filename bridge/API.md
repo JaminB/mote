@@ -3112,9 +3112,10 @@ Exactly `{"own": "mine"}` or `{"own": "other"}` (else `400`): the owner says who
 - `fetchAsk` and `fetchRoom` stay as they are. Each switch can be changed by itself afterwards, and the same answer again changes none.
 - What `other` turns off ends as with the switch itself: what waits or runs for that device is cut, and both libraries stay as they are.
 - A `new` pair is acknowledged by either answer, and its `back` taken up, as by `{"seen": true, "back": true}` (`409` when 8 bridges are remembered). That older request says nothing of whose it is.
-- Two entries that turn out to be one device (`ties`) keep the answer when it was the same for both; else `own` is `null` again, and no switch changes but
-  keeping in step, as under `GET /sync`.
-- Linked anew, a device has no answer. `404` for an unknown `id`. Answers like `GET /nearby`.
+- Two entries that turn out to be one device (`ties`) have one answer. What the owner said of one of them holds for the other, in the same write and as if he had said
+  it there; a switch he turned off by itself stays off for both. Only where he said different things `own` is `null` again and nothing opens: keeping in step then
+  stays on only if it was on for both. A `new` pair is not joined before it is acknowledged. The answer is the one stored here, never anything the other bridge sent.
+- Linked anew, an entry has no answer, unless it turns out to be a device that has one. `404` for an unknown `id`. Answers like `GET /nearby`.
 
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 
