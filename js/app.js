@@ -67,7 +67,7 @@ import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary, marks as bridg
 import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
 import { handedCode, handedText, handedTorrent } from './handed.js'
-import { claimRemote } from './claimremote.js'
+import { claimRemote, takesHalf } from './claimremote.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
 import { MANIFEST } from './db.js'
 import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
@@ -13277,7 +13277,7 @@ async function askConnectLink (link, how) {
   confirmBox(w.title, [from, ...w.lines.map(t => h('p', {}, t)), small(w.more), ...(inApp || [])].filter(Boolean), [android ? copy : !phone && { ...setup('get the bridge'), quiet: true }, { label: 'pair', padNo: true, later: 500, run: pairNow }].filter(x => x?.label))
 }
 // In the Android app a code's remote is taken as well as its library, by the one press.
-const takesRemote = link => !!HOST && !!link.pair && remoteAble(window) && !ownRooms().includes(link.pair.room)
+const takesRemote = link => takesHalf({ app: HOST, able: remoteAble(window), pair: link.pair, rooms: ownRooms(), whose: link.whose })
 async function takeRemote (link) {
   const name = phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile, other: 'phone' })
   const got = await claimRemote({

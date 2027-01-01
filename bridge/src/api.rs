@@ -49,6 +49,7 @@
 //!   PUT    /{token}/nearby/pairs/{pid}    let it stream from this one, or not: {"stream": bool};
 //!                                         a new pair was seen: {"seen": true}
 //!   PUT    /{token}/nearby/own/{id}      whose a linked device is, and what that opens: {"own": "mine" or "other"}
+//!   DELETE /{token}/nearby/homes/{id}     forget a network this bridge is found on without an end
 //!   GET    /{token}/sync                  linked Motes that keep in step (instep_run.rs); PUT /sync/{id} turns it
 //!                                         on or off, POST /sync/{id}/back puts back what it removed here
 //!   GET    /{token}/told                  what linked Motes ended, and who was told of changes here (nudge.rs);
@@ -306,6 +307,7 @@ pub fn router(app: Arc<App>) -> Router {
             "/{token}/nearby/own/{id}",
             put(nearby_own).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
+        .route("/{token}/nearby/homes/{id}", delete(nearby_home_forget))
         .route("/{token}/nearby/blocked/{bid}", delete(nearby_unblock))
         .route("/{token}/sync", get(sync_get))
         .route(
@@ -3394,9 +3396,9 @@ fn claim_play(
     let r = n.play_knock(at, src, (&plays, linked), k, spend, |d| save_nearby(app, d));
     let made = n.data.pairs.get(before).map(|p| p.pid.clone());
     drop((n, s));
-    // kept when the owner says that it is known (`linked_pair`), which may be later and elsewhere
-    if let Some((pid, h)) = made.and_then(|pid| Some((pid, home_of(src)?))) {
-        cell.lock().unwrap().met(&pid, h);
+    // it counts when the owner says that the device is his own, which may be later and elsewhere
+    if let Some(pid) = made {
+        linked_at(app, &pid, home_of(src));
     }
     r
 }
@@ -3588,23 +3590,18 @@ fn home_of(ip: Ipv4Addr) -> Option<crate::home::Home> {
     crate::home::home_on(&crate::neighbours::routers(&ifs), &net.cidr())
 }
 
-/// The owner linked a device on the network `home`: this bridge stays findable there (`Data::linked_at`). One that could not
-/// be saved is not kept; the link is made all the same.
-fn linked_at(app: &App, home: Option<crate::home::Home>) {
+/// The device `who` (a pair or a bridge that let this one in) was linked on the network `home`. This bridge stays findable there
+/// only while the owner calls that device his own (`Data::found_at`). One that could not be saved is not noted; the link is
+/// made all the same.
+fn linked_at(app: &App, who: &str, home: Option<crate::home::Home>) {
     let (Some(cell), Some(h)) = (&app.nearby, home) else {
         return;
     };
     let mut n = cell.lock().unwrap();
-    if n.data.clone().linked_at(h.clone()) {
-        let keep = |d: &mut crate::nearby::Data| Ok(d.linked_at(h));
-        let _ = crate::share::commit(&mut n.data, keep, |d| save_nearby(app, d));
+    if n.data.clone().linked_at(who, h.clone()) {
+        let note = |d: &mut crate::nearby::Data| Ok(d.linked_at(who, h));
+        let _ = crate::share::commit(&mut n.data, note, |d| save_nearby(app, d));
     }
-}
-
-/// The owner acknowledged the pair `pid`, which a play link's claim made.
-fn linked_pair(app: &App, pid: &str) {
-    let met = app.nearby.as_ref().map(|n| n.lock().unwrap().take_met(pid));
-    linked_at(app, met.flatten());
 }
 
 /// `own`: for a page on this bridge's own computer (`Own`).
@@ -3695,7 +3692,7 @@ async fn nearby_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         let home = here.as_ref();
         let home = home.and_then(|n| crate::home::home_on(&routers, n));
         let is_home =
-            |d: &crate::nearby::Data, n: &str| crate::home::is_home(&d.homes, &routers, n);
+            |d: &crate::nearby::Data, n: &str| crate::home::is_home(&d.found_at(), &routers, n);
         match (&c, here) {
             (Change::Visible(false), _) => d.hide(&on),
             (Change::Asks(take), _) => d.asks = *take,
@@ -3726,6 +3723,27 @@ async fn nearby_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         }
     }
     nearby_json(&app, own)
+}
+
+/// The owner takes back one of the networks this bridge is found on without an end (`homes` in `GET /nearby`).
+async fn nearby_home_forget(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+) -> Response {
+    let cell = match nearby(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let gone = cell
+        .lock()
+        .unwrap()
+        .forget_home(&id, |d| save_nearby(&app, d));
+    match gone {
+        Ok(true) => nearby_json(&app, own),
+        Ok(false) => jerr(StatusCode::NOT_FOUND, "no such network"),
+        Err(r) => r,
+    }
 }
 
 /// Ask on this machine's own home networks and list what answers: by broadcast, and directly the
@@ -4099,7 +4117,7 @@ async fn keep_host(
     let _g = app.remote_op.lock().await;
     let links = links_kept(app);
     let mut n = cell.lock().unwrap();
-    let (ip, pid) = (h.ip, h.pid.clone());
+    let ip = h.ip;
     // the digits the other owner typed: the card shows them again
     let code = n
         .out
@@ -4107,16 +4125,16 @@ async fn keep_host(
         .find(|o| o.id == id)
         .and_then(|o| o.code.clone());
     n.keep(id, h, links, |d| save_nearby(app, d));
-    let stored = n.data.hosts.iter().any(|x| x.pid == pid);
     let kept = n.out.iter().find(|o| o.id == id);
-    let kept = kept.and_then(|o| o.remote.clone()).zip(code);
+    let kept = kept.and_then(|o| o.remote.clone());
     // stopped meanwhile: nothing that would wait for sharing to start again
-    if let (Some(b), Some((host, code)), Some(_)) = (back, kept, share_port(app)) {
+    if let (Some(b), Some((host, code)), Some(_)) = (back, kept.clone().zip(code), share_port(app))
+    {
         n.hold(b, (&host, &code), play_now(app));
     }
     drop(n);
-    if stored {
-        linked_at(app, home_of(ip));
+    if let Some(host) = kept {
+        linked_at(app, &host, home_of(ip));
     }
     crate::instep_run::follow(app); // connected anew, its switch is off
 }
@@ -4126,6 +4144,7 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
         Ok(c) => c,
         Err(r) => return r,
     };
+    crate::nudge::remember(&app);
     let mut n = cell.lock().unwrap();
     let before: Vec<String> = n.data.hosts.iter().map(|h| h.id.clone()).collect();
     let done = n.cancel(&id, |d| save_nearby(&app, d));
@@ -4138,7 +4157,7 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
         app.pull.forget_host(gone);
     }
     drop(n);
-    crate::instep_run::follow(&app);
+    crate::want_host::pairs_changed(&app);
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
@@ -4154,24 +4173,25 @@ async fn nearby_answer(State(app): S, Own(own): Own, body: Bytes) -> Response {
             r#"body must be {"rid": "<8 hex>", "allow": bool, "block": bool}, with an allow optionally "stream": bool and "both": bool"#,
         );
     };
-    let from = cell.lock().unwrap().asked_from(&v.rid).filter(|_| v.allow);
     let links = links_kept(&app);
     crate::nudge::remember(&app);
-    let done = {
+    let (done, made) = {
         let mut n = cell.lock().unwrap();
         n.settle(play_now(&app));
         v.back = v.back && n.room_to_return(links);
         let before = n.returns.len();
         let done = n.answer(mono(&app), now(), &v, |d| save_nearby(&app, d));
-        // the pair made just now, if it offered the other direction and that was taken up
-        let pair = n.data.pairs.last().map(|p| p.pid.clone());
-        if let (true, Some(pid)) = (n.returns.len() > before, pair) {
-            tokio::spawn(seek_return(app.clone(), pid));
+        // the pair made just now
+        let pair = n.data.pairs.last().filter(|_| done.is_ok() && v.allow);
+        let pair = pair.map(|p| (p.pid.clone(), p.ip));
+        // it offered the other direction, and that was taken up
+        if let (true, Some((pid, _))) = (n.returns.len() > before, &pair) {
+            tokio::spawn(seek_return(app.clone(), pid.clone()));
         }
-        done
+        (done, pair)
     };
-    if done.is_ok() {
-        linked_at(&app, from.and_then(home_of));
+    if let Some((pid, ip)) = made {
+        linked_at(&app, &pid, home_of(ip));
     }
     // a block, or the same bridge allowed again, may have taken a pair away
     let live = cell.lock().unwrap().streaming();
@@ -4179,7 +4199,9 @@ async fn nearby_answer(State(app): S, Own(own): Own, body: Bytes) -> Response {
     crate::want_host::pairs_changed(&app);
     match done {
         Ok(_) => nearby_json(&app, own),
-        Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, "that request is gone"),
+        Err(AnswerErr::Gone | AnswerErr::Held) => {
+            jerr(StatusCode::NOT_FOUND, "that request is gone")
+        }
         Err(AnswerErr::Full) => jerr(
             StatusCode::CONFLICT,
             "at most 16 bridges can be allowed; remove one first",
@@ -4245,6 +4267,7 @@ async fn keep_return(
         Ok(Returned::Stored) => {
             app.reached.lock().unwrap().insert(id.clone(), at);
             app.pull.note_list_since(&id, list, since);
+            crate::instep_run::follow(app); // the owner may have said already that it is his own
             true
         }
         Ok(Returned::Gone) => true,
@@ -4269,6 +4292,7 @@ async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
             r#"body must be {"pid": "<p and 7 hex>", "yes": bool}, with a yes optionally "stream": bool"#,
         );
     };
+    crate::nudge::remember(&app);
     let at = play_now(&app);
     let save = |d: &crate::nearby::Data| save_nearby(&app, d);
     const OVER: &str = "that is over; ask again";
@@ -4276,7 +4300,7 @@ async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
         let gone = cell.lock().unwrap().refuse(at, &c.pid, save);
         return match gone {
             Ok(Some(id)) => {
-                crate::instep_run::follow(&app);
+                crate::want_host::pairs_changed(&app);
                 app.asker.forget(&id);
                 app.pull.forget_host(&id);
                 app.reached.lock().unwrap().remove(&id);
@@ -4286,14 +4310,22 @@ async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
             Err(r) => r,
         };
     }
-    let done = cell.lock().unwrap().confirm(at, &c, save);
+    let (done, ip) = {
+        let mut n = cell.lock().unwrap();
+        let done = n.confirm(at, &c, save);
+        let pair = n.data.pairs.iter().find(|p| p.pid == c.pid);
+        let ip = pair.map(|p| p.ip).filter(|_| matches!(done, Ok(true)));
+        (done, ip)
+    };
+    // noted with the bridge itself already, unless the network's router was not known then
+    linked_at(&app, &c.pid, ip.and_then(home_of));
     // the same bridge linked anew may have taken a pair away
     let live = cell.lock().unwrap().streaming();
     app.lender.only(&live);
     crate::want_host::pairs_changed(&app);
     match done {
         Ok(true) => nearby_json(&app, own),
-        Ok(false) | Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, OVER),
+        Ok(false) | Err(AnswerErr::Gone | AnswerErr::Held) => jerr(StatusCode::NOT_FOUND, OVER),
         Err(AnswerErr::Full) => jerr(
             StatusCode::CONFLICT,
             "at most 16 bridges can be allowed; remove one first",
@@ -4366,12 +4398,10 @@ async fn pair_mine(
     let links = links_kept(app);
     let save = |d: &crate::nearby::Data| save_nearby(app, d);
     let done = cell.lock().unwrap().mine(pid, id, links, now(), save);
-    if matches!(done, Ok(true)) {
-        linked_pair(app, pid);
-    }
+    crate::want_host::pairs_changed(app);
     match done {
         Ok(true) => nearby_json(app, own),
-        Ok(false) | Err(AnswerErr::Gone) => {
+        Ok(false) | Err(AnswerErr::Gone | AnswerErr::Held) => {
             jerr(StatusCode::NOT_FOUND, "that bridge is not allowed")
         }
         Err(AnswerErr::Full) => too_many_bridges(),
@@ -4395,9 +4425,7 @@ async fn nearby_pair_put(
             return pair_mine(&app, cell, &pid, own).await;
         }
         let done = cell.lock().unwrap().seen(&pid, |d| save_nearby(&app, d));
-        if matches!(done, Ok(true)) {
-            linked_pair(&app, &pid);
-        }
+        crate::want_host::pairs_changed(&app);
         return match done {
             Ok(true) => nearby_json(&app, own),
             Ok(false) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
@@ -4413,6 +4441,7 @@ async fn nearby_pair_put(
     if let Some(P::Plugins(on)) = crate::nearby::parse_pair_change(&body) {
         let save = |d: &crate::nearby::Data| save_nearby(&app, d);
         let done = cell.lock().unwrap().set_plugins(Some(&pid), on, save);
+        crate::nudge::changed(&app);
         return match done {
             Ok(true) => nearby_json(&app, own),
             Ok(false) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
@@ -4463,12 +4492,21 @@ async fn nearby_own(
     let _g = app.remote_op.lock().await; // as in `pair_mine`
     let at = (new, links_kept(&app), now());
     let fetch = wants_can(&app).is_none();
+    crate::nudge::remember(&app);
     let save = |d: &crate::nearby::Data| save_nearby(&app, d);
-    let done = cell.lock().unwrap().set_own(&id, whose, fetch, at, save);
+    let done = {
+        let mut n = cell.lock().unwrap();
+        n.settle(play_now(&app)); // a wait for the press that is over keeps nobody
+        n.set_own(&id, whose, fetch, at, save)
+    };
     crate::want_host::pairs_changed(&app);
     match done {
         Ok(true) => nearby_json(&app, own),
         Ok(false) | Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, "no such device"),
+        Err(AnswerErr::Held) => jerr(
+            StatusCode::CONFLICT,
+            "say first whether its screen says that you are linked",
+        ),
         Err(AnswerErr::Full) => too_many_bridges(),
         Err(AnswerErr::Save(r)) => r,
     }
@@ -4535,10 +4573,11 @@ async fn sync_put(
     let (Ok(cell), true) = (nearby(&app), app.instep.is_some()) else {
         return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
     };
-    let done = cell
-        .lock()
-        .unwrap()
-        .set_sync(&id, on, |d| save_nearby(&app, d));
+    let done = {
+        let mut n = cell.lock().unwrap();
+        n.settle(play_now(&app));
+        n.set_sync(&id, on, |d| save_nearby(&app, d))
+    };
     crate::instep_run::follow(&app);
     crate::nudge::changed(&app);
     match done {
@@ -4972,7 +5011,11 @@ async fn open_play(app: Arc<App>, play: crate::remotes::NewPlay) -> Response {
         return claim_failed(StatusCode::INTERNAL_SERVER_ERROR, &Fail::Lost);
     }
     app.reached.lock().unwrap().insert(h.id.clone(), at);
-    linked_at(&app, home_of(at));
+    linked_at(&app, &h.id, home_of(at));
+    if let Some(pid) = &h.pair {
+        linked_at(&app, pid, home_of(at));
+    }
+    crate::want_host::pairs_changed(&app);
     // its first list, sealed: what it calls itself, and that it lends
     let list = rm::fetch_sealed(Scope::Lan, &h, on_tailscale(), None, rm::ADD_TIMEOUT).await;
     if let Ok((bytes, _)) = &list {
@@ -5584,7 +5627,7 @@ mod tests {
             "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(true)=>nearby_json(&app,own),",
             // a pair held until the owner's press is no wish that outlives sharing, and is made only while that is on
             "n.drop_requests();n.holds.clear();",
-            "iflet(Some(b),Some((host,code)),Some(_))=(back,kept,share_port(app)){n.hold(b,(&host,&code),play_now(app));}",
+            "iflet(Some(b),Some((host,code)),Some(_))=(back,kept.clone().zip(code),share_port(app)){n.hold(b,(&host,&code),play_now(app));}",
             // the other direction is looked for the usual way only, at the address that is not stored yet
             "letOk((list,at))=fetch_usual(Scope::Lan,&h,RETURN_WITHIN).awaitelse{continue;};",
             "drop((s,pairs));crate::want_host::pairs_changed(app);",
@@ -5809,6 +5852,7 @@ mod tests {
                 delete(|| async { "" }).put(|| async { "{}" }),
             )
             .route("/{token}/nearby/own/{id}", put(|| async { "{}" }))
+            .route("/{token}/nearby/homes/{id}", delete(|| async { "{}" }))
             .route("/{token}/nearby/blocked/{bid}", delete(|| async { "" }))
             .route("/{token}/remotes/play", post(|| async { "{}" }))
             .route(
@@ -5869,6 +5913,7 @@ mod tests {
             (Method::DELETE, "nearby/pairs/p3f9c0a6"),
             (Method::PUT, "nearby/pairs/p3f9c0a6"),
             (Method::PUT, "nearby/own/p3f9c0a6"),
+            (Method::DELETE, "nearby/homes/0a1b2c3d"),
             (Method::DELETE, "nearby/blocked/0123456789abcdef"),
             (Method::POST, "remotes/play"),
         ] {
@@ -7133,26 +7178,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// The router is read before anybody is answered, and a network is kept only where the owner links a device: an answer that
-    /// allows, a claimed pair acknowledged, an ask that was allowed there, and a code opened here.
+    /// The router is read before anybody is answered, and every way to link a device notes where: an answer that allows, a
+    /// claim, an ask that was allowed there, the press after it, and a code opened here. What counts of it is in `Data::found_at`.
     #[test]
-    fn a_network_is_kept_by_the_owners_presses_only() {
+    fn every_way_to_link_a_device_notes_its_network() {
         let code = include_str!("api.rs");
         let code = &code[..code.find("#[cfg(test)]").unwrap()];
         let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         for want in [
             "n.routers.clone_from(routers);n.settle(play_now(app));n.discovery(",
             "n.routers=routers;n.settle(play_now(&app));n.knock(",
-            "asked_from(&v.rid).filter(|_|v.allow);",
-            "ifdone.is_ok(){linked_at(&app,from.and_then(home_of));}",
-            "ifstored{linked_at(app,home_of(ip));}",
-            "insert(h.id.clone(),at);linked_at(&app,home_of(at));",
-            "linked_pair(app,pid);}",
-            "linked_pair(&app,&pid);}",
+            "filter(|_|done.is_ok()&&v.allow);",
+            "ifletSome((pid,ip))=made{linked_at(&app,&pid,home_of(ip));}",
+            "ifletSome(pid)=made{linked_at(app,&pid,home_of(src));}",
+            "ifletSome(host)=kept{linked_at(app,&host,home_of(ip));}",
+            "linked_at(&app,&c.pid,ip.and_then(home_of));",
+            "insert(h.id.clone(),at);linked_at(&app,&h.id,home_of(at));",
+            "linked_at(&app,pid,home_of(at));",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
         }
-        assert_eq!(code.matches("linked_at(").count(), 7); // with itself, and the two in it and the one in `linked_pair`
+        assert_eq!(code.matches("linked_at(").count(), 9); // with itself and the two in it
                                                            // no address of a router in what the page gets, nor in the log
         for file in [
             code.as_str(),
@@ -7161,6 +7207,79 @@ mod tests {
         ] {
             let file = file.split("#[cfg(test)]").next().unwrap();
             assert!(!file.contains("digits()") && !file.contains("logln!(\"router"));
+        }
+    }
+
+    /// Whatever writes `nearby.json` is here: a linked Mote is told of each change to what it is given (`nudge::changed`), and
+    /// before a device may go it is noted how that one is reached (`nudge::remember`). A new route fails until it does both or
+    /// is named below with its reason.
+    #[test]
+    fn every_route_that_changes_a_pair_tells_the_linked_mote() {
+        // changes nothing that a pair is given by this owner
+        const NO_CHANGE: [&str; 14] = [
+            "save_nearby", // the two ways to write
+            "change_nearby",
+            "save_settled",       // what ended by itself
+            "claim_play",         // another Mote's claim
+            "join_device",        // a list that was read: never a reason to send
+            "linked_at",          // where a device was linked
+            "nearby_put",         // who finds this bridge
+            "nearby_home_forget", // the same
+            "follow_host",        // a new address
+            "keep_host",          // a bridge that let this one in
+            "keep_return",        // the same
+            "nearby_unblock",
+            "remotes_rename",
+            "remotes_relay_list", // an address it said itself
+        ];
+        // it may add a pair or move a switch, and takes none away
+        const NONE_GOES: [&str; 6] = [
+            "settings_put",
+            "pair_mine",
+            "nearby_pair_put",
+            "pair_fetch",
+            "sync_put",
+            "open_play",
+        ];
+        let code = include_str!("api.rs").replace("\r\n", "\n");
+        let code = &code[..code.find("#[cfg(test)]\nmod tests").unwrap()];
+        let mut seen = Vec::new();
+        for part in code.split("\n}\n") {
+            let writes = ["save_nearby(", "change_nearby("];
+            let Some(at) = writes.iter().filter_map(|w| part.find(w)).min() else {
+                continue;
+            };
+            let head = part.lines().find(|l| {
+                let l = l
+                    .trim_start_matches("pub(crate) ")
+                    .trim_start_matches("pub ");
+                l.starts_with("fn ") || l.starts_with("async fn ")
+            });
+            let name = head.unwrap().split("fn ").nth(1).unwrap();
+            let name = name.split(['(', '<']).next().unwrap();
+            seen.push(name);
+            if NO_CHANGE.contains(&name) {
+                continue;
+            }
+            assert!(
+                part.contains("nudge::changed(") || part.contains("want_host::pairs_changed("),
+                "{name} tells nobody"
+            );
+            if !NONE_GOES.contains(&name) {
+                let noted = part.find("nudge::remember(");
+                assert!(noted.is_some_and(|r| r < at), "{name} notes nobody before");
+            }
+        }
+        for name in NO_CHANGE.iter().chain(&NONE_GOES) {
+            assert!(seen.contains(name), "{name} is not there any more");
+        }
+        for name in [
+            "nearby_own",
+            "nearby_confirm",
+            "nearby_answer",
+            "unpair_now",
+        ] {
+            assert!(seen.contains(&name), "{name}");
         }
     }
 
@@ -7572,6 +7691,11 @@ mod tests {
         }
         let bad = post(true, r#"{"pid":"p0000abc"}"#).await;
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        // whose it is, is a question for after the press
+        let at = Path((String::new(), "0000000a".to_string()));
+        let mine = Bytes::from_static(br#"{"own":"mine"}"#);
+        let early = nearby_own(State(app.clone()), Own(true), at, mine).await;
+        assert_eq!(early.status(), StatusCode::CONFLICT);
         let other = post(true, r#"{"pid":"p0000abe","yes":true}"#).await;
         assert_eq!(other.status(), StatusCode::NOT_FOUND);
         assert_eq!(pids(), (vec!["p0000001".to_string()], 2));
@@ -7858,20 +7982,53 @@ mod tests {
             )
         };
         assert!(hosts().is_empty());
-        // where it was claimed is kept at the owner's word, not before (this computer's own networks play no part here)
+        // where it was claimed counts at the word "mine", not before (this computer's own networks play no part here)
         let home = crate::home::Home {
             net: "192.168.1.0/24".into(),
             router: crate::home::Mac::parse("3c0102030401").unwrap(),
         };
-        let homes = || cell.lock().unwrap().data.homes.clone();
-        cell.lock().unwrap().met(&got.pid, home.clone());
-        assert!(homes().is_empty());
+        let homes = || cell.lock().unwrap().data.found_at();
+        cell.lock().unwrap().data.met.clear();
+        linked_at(&app, &got.pid, Some(home.clone()));
         assert_eq!(put(r#"{"seen":true}"#).await.status(), StatusCode::OK);
-        assert!(homes() == [home], "kept");
         assert!(hosts().is_empty(), "an older page's word is not that word");
         let r = put(r#"{"seen":true,"back":true}"#).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert!(hosts().len() == 1 && hosts()[0].pair.as_ref() == Some(&got.pid));
+        assert!(homes().is_empty(), "nor does it keep a network");
+        let say = |body: &'static str| {
+            let at = Path((String::new(), got.pid.clone()));
+            nearby_own(
+                State(app.clone()),
+                Own(true),
+                at,
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+        assert_eq!(say(r#"{"own":"mine"}"#).await.status(), StatusCode::OK);
+        assert!(homes() == [home], "kept");
+        let row = || {
+            let n = cell.lock().unwrap().view(
+                mono(&app),
+                &crate::nearby::Facts {
+                    name: "x",
+                    here: None,
+                    nets: vec![],
+                    port: true,
+                    own: true,
+                },
+            );
+            n["homes"][0]["id"].as_str().unwrap_or("").to_string()
+        };
+        let forget = |id: String| {
+            nearby_home_forget(State(app.clone()), Own(true), Path((String::new(), id)))
+        };
+        assert_eq!(
+            forget("00000000".into()).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(forget(row()).await.status(), StatusCode::OK);
+        assert!(homes().is_empty() && row().is_empty());
         let shown = String::from_utf8(
             axum::body::to_bytes(r.into_body(), 1 << 20)
                 .await

@@ -2991,7 +2991,7 @@ sealed answer is `{"v":1}`, whatever comes of it. An older bridge answers `405`.
 It changes nothing. The bridge then reads the list of the bridge that is the same device the other way round (`pair` in `GET /remotes`), once, and at most every 5 s however many
 messages came. Where this one has no link to that device, nothing is read.
 
-- **Who sends.** Only a change made by the owner here: a pair's `stream`, `fetch` or `sync`, `sharePlugins`, sharing on or off, a pair removed or blocked, a play link revoked.
+- **Who sends.** Only a change made by the owner here: a pair's `stream`, `fetch`, `sync` or `plugins`, `sharePlugins` (for every pair), whose a device is, a press that opens or refuses a held pair, sharing on or off, a pair removed or blocked, a play link revoked.
   Never a message that came nor a list that was read, so two bridges cannot keep each other busy. A pair this bridge has no address for (linked in one direction only), and an older bridge, learn it with
   their next question, as before. Without an answer it is sent again after 5 s, 30 s and 2 minutes, then no more.
 - **Who was off** reads the list of each linked bridge once at its start, and when sharing is turned on again; without an answer again after 30 s, then twice as long each time up to 15 minutes, until it was heard once.
@@ -3094,6 +3094,7 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   "net": { "here": "192.168.1.0/24", "allowed": true, "elsewhere": false, "kept": true, "router": true },
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false, "both": true } ],
   "held": 0,
+  "homes": [ { "id": "7d3e01ab", "net": "192.168.1.0/24", "here": true, "with": ["anna-laptop"], "pressed": false, "router": true } ],
   "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
                "stream": false, "via": null, "new": false, "back": false,
                "own": null, "fetch": false, "fetchAsk": false, "fetchRoom": null, "plugins": false } ],
@@ -3125,9 +3126,13 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   another network with the same numbers, and while the router cannot be read (always on Android; beside a VPN that takes the
   card's own route away), it is `false` and the bridge is silent, but for what else makes it visible. `net.router` (0.12): the
   router of `here` is known now, so `{"here": true}` keeps it this way. Neither says the router's address; no answer does.
-  A network is kept by that request, or when the owner links a device on it: an answer that allows, `{"seen": true}` for a pair whose
-  code was claimed from there in this run, an ask that was allowed, a code opened here. Linking changes nothing where the bridge is
-  visible without an end already, and keeps nothing after `{"visible": false}` until the owner makes it visible without an end again.
+  A network is kept by that request, or as long as a device that was linked there is the owner's own: he [said](#put-tokennearbyownid-012) `"mine"`, and it is
+  still linked. Linking alone keeps none, nor does an older page's `{"seen": true}`. When the last such device is unlinked or becomes `"other"`, the network goes with it, at once, and a later `"mine"`
+  does not bring it back; one the owner made the bridge visible on himself stays. Where a device was linked is noted in `nearby.json` with the pair or the bridge, so the answer may come later.
+  Nothing is noted where the bridge is visible by the numbers alone already, nor after `{"visible": false}` until the owner makes it visible without an end again.
+- `homes` (0.12): every network this bridge is found on without an end. `with`: the owner's own devices that were linked there, by name: how he knows which network it is. `here`: this machine is on it
+  now. `pressed`: he made the bridge visible there himself. `router`: known by its router too; `false`: by its numbers alone, from before 0.12 or where the router could not be read.
+  `id`: for `DELETE /nearby/homes/{id}`, another one in each run; the router's address cannot be worked out from it.
 - `asking`: requests for the owner, oldest first. `clash`: an allowed bridge or another request has the same name.
   `held`: addresses turned away by the limits in the last 2 minutes.
 - `out`: asks of this bridge. `state` is `wait`, `yes` (then `remote` is the new bridge's id), `no` (denied or blocked), `off` (it takes no requests now: `404` to the first knock), `timeout`, `silent` (three polls without
@@ -3156,6 +3161,11 @@ network with the same addresses counts as the same one. If the computer's clock 
 are left. A bridge before 0.11 answers `400`.
 
 After an update from 0.6 a bridge is not visible until its owner says so. After one to 0.12 it is visible where it was, as it was.
+
+#### `DELETE /{token}/nearby/homes/{id}` (0.12)
+
+The owner takes back one network of `homes`: the bridge is silent there from now on, unless it is visible there in another way. No body; answers like `GET /nearby`, `404` for an unknown `id`. The devices
+linked there stay linked and do not bring it back, whatever is said of them later; `here`, or another device linked there, does.
 
 #### `POST /{token}/nearby/search`
 
@@ -3245,6 +3255,9 @@ Exactly `{"own": "mine"}` or `{"own": "other"}` (else `400`): the owner says who
   it there; a switch he turned off by itself stays off for both. Only where he said different things `own` is `null` again and nothing opens: keeping in step then
   stays on only if it was on for both. A `new` pair is not joined before it is acknowledged. The answer is the one stored here, never anything the other bridge sent.
 - Linked anew, an entry has no answer, unless it turns out to be a device that has one. `404` for an unknown `id`. Answers like `GET /nearby`.
+- `409` for a bridge whose pair is held in `confirm`: first its owner looks at the other screen. Until then `PUT /sync/{id}` does not turn keeping in step on for it either (`409`), since this bridge would send its library to
+  whoever said yes. After the press both directions are one device without an answer.
+- `mine` also keeps the network the device was linked on, and `other` lets it go (`homes`).
 
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 

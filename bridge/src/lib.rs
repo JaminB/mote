@@ -3740,6 +3740,88 @@ mod tests {
         assert!(at("running.from_motes=saved.from_motes;") < at("running:Mutex::new(running)"));
     }
 
+    /// `nearby.json` as 0.11.2 wrote it: a device of both directions that may do everything, one that waits for its owner, and a
+    /// bridge that only let this one in; visible at home without an end.
+    pub(crate) const OF_0_11_2: &str = r#"{"v":1,"bid":"aaaaaaaaaaaaaaaa","visible":true,"asks":true,"nets":["192.168.1.0/24"],"brief":null,
+        "blocked":[{"bid":"dddddddddddddddd","name":"x","at":1}],
+        "pairs":[{"pid":"p0000001","secret":"0707070707070707070707070707070707070707070707070707070707070707","name":"Attic","bid":"bbbbbbbbbbbbbbbb",
+            "ip":"192.168.1.9","made":1,"stream":true,"via":null,"new":false,"fetch":true,"fetchAsk":true,"fetchRoom":null,"back":null},
+           {"pid":"p0000002","secret":"0808080808080808080808080808080808080808080808080808080808080808","name":"Robin","bid":"cccccccccccccccc",
+            "ip":"192.168.1.8","made":1,"stream":true,"via":"k0000001","new":true,"fetch":false,"fetchAsk":false,"fetchRoom":null,
+            "back":{"pid":"p0000003","port":6683}}],
+        "hosts":[{"id":"0000000a","pid":"p0000004","secret":"0909090909090909090909090909090909090909090909090909090909090909","bid":"bbbbbbbbbbbbbbbb",
+            "ip":"192.168.1.9","port":6683,"alt":null,"name":"Attic","added":1,"pair":"p0000001"},
+           {"id":"0000000b","pid":"p0000005","secret":"0606060606060606060606060606060606060606060606060606060606060606","bid":"eeeeeeeeeeeeeeee",
+            "ip":"192.168.1.7","port":6683,"alt":null,"name":"Cellar","added":1,"pair":null}]}"#;
+
+    /// An update from 0.11.2, all parts of the new linking together: until the owner answers, no link gives or asks more than it
+    /// did, and this bridge is found where it was and nowhere else. `nudge.rs` has the same over the whole `App`.
+    #[test]
+    fn an_update_from_0_11_2_opens_nothing_until_the_owner_answers() {
+        use nearby::Whose;
+        let dir = std::env::temp_dir().join(format!("mote-from-0-11-2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(nearby::FILE), OF_0_11_2).unwrap();
+        std::fs::write(
+            dir.join(settings::FILE),
+            r#"{"v":1,"dht":false,"discover":true}"#,
+        )
+        .unwrap();
+        let play = r#"{"v":1,"on":true,"port":6683,"links":[],"noLink":true,"plays":[]}"#;
+        assert!(share::Shares::parse_file(play.as_bytes()).unwrap().on);
+        let start = || {
+            let mut s = settings::load(&dir, 2).unwrap();
+            let mut n = load_nearby(&dir).unwrap();
+            settle_links(&dir, &mut s, Some(&mut n));
+            (s, n)
+        };
+        let old: serde_json::Value = serde_json::from_str(OF_0_11_2).unwrap();
+        for _ in 0..2 {
+            let (s, mut n) = start();
+            assert!(!s.plays_from_motes() && !s.share_plugins);
+            // what the old file said is what the new one says, and everything new is off
+            let bytes = n.data.file_bytes();
+            let now: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            for list in ["pairs", "hosts"] {
+                for (o, e) in old[list]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .zip(now[list].as_array().unwrap())
+                {
+                    for (k, v) in e.as_object().unwrap() {
+                        match o.get(k) {
+                            Some(was) => assert_eq!(was, v, "{list} {k}"),
+                            None => assert!(v.is_null() || v == false, "{list} {k}"),
+                        }
+                    }
+                }
+            }
+            for k in ["bid", "visible", "asks", "nets", "blocked"] {
+                assert_eq!(old[k], now[k], "{k}");
+            }
+            assert!(n.data.found_at().is_empty() && n.data.met.is_empty());
+            n.routers = vec![home::tests::router("192.168.1.20", 1)];
+            assert!(!n.at_home("192.168.1.0/24"), "by its numbers, as before");
+            assert!(!n.tells_plugins(None) && n.fetching() == ["p0000001"]);
+            assert!(pairing::save_private(&dir, nearby::FILE, &bytes).is_ok());
+        }
+        // the answer opens what it says, for that device alone; the press for one that waits is a separate one
+        let (_, mut n) = start();
+        let was = n.data.clone();
+        let as_host = ("000000ff".to_string(), 0, 5);
+        let save = |d: &nearby::Data| pairing::save_private(&dir, nearby::FILE, &d.file_bytes());
+        let done = n.set_own("0000000a", Whose::Mine, true, as_host, save);
+        assert!(matches!(done, Ok(true)));
+        let d = start().1.data;
+        assert!(d == n.data && d.pairs[1] == was.pairs[1] && d.hosts[1] == was.hosts[1]);
+        assert!(d.pairs[0].sync && d.pairs[0].plugins && d.hosts[0].sync && d.pairs[0].fetch_ask);
+        // nobody knows at which network an old link was made: none is kept by the answer
+        assert!(d.found_at().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The engine's options and its handle come from the gate, in one place.
     #[test]
     fn session_options_is_the_only_maker() {

@@ -1256,6 +1256,49 @@ mod with_two {
         }
     }
 
+    /// The links of 0.11.2 at the first start after the update: each is given what it was, nobody is told anything, and nothing is news.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_update_from_0_11_2_is_no_change_to_anybody() {
+        let old = Data::parse_file(crate::tests::OF_0_11_2.as_bytes()).unwrap();
+        let m = Mote::new("old", old).await;
+        let of = |pid: &str| given(&m.app)[pid].gives;
+        let wants = m.app.wants.is_some();
+        let (attic, robin) = (of("p0000001"), of("p0000002"));
+        assert!(attic.stream && attic.fetch == wants && !attic.sync && !attic.plugins);
+        assert!(robin.stream && !robin.fetch && !robin.sync && !robin.plugins);
+        changed(&m.app);
+        assert!(m.told().out.lock().unwrap().tells.is_empty() && m.news().is_empty());
+        // the answer is the owner's change: that one is told, and nobody else
+        let own = |n: &mut Nearby| {
+            let as_host = ("000000ff".to_string(), 0, 5);
+            let save = |_: &Data| Ok::<(), ()>(());
+            n.set_own("p0000001", crate::nearby::Whose::Mine, true, as_host, save)
+        };
+        assert!(matches!(own(&mut cell(&m.app)), Ok(true)));
+        changed(&m.app);
+        let out = m.told().out.lock().unwrap();
+        assert_eq!(out.tells.keys().collect::<Vec<_>>(), ["p0000001"]);
+        drop(out);
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// The plugins of a pair are its own switch, in the list and in what a change of it tells.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn plugins_are_told_by_the_pairs_own_switch() {
+        let m = Mote::new("plugins", data(B_AT_A)).await;
+        let of = || given(&m.app)[B_AT_A.0].gives.plugins;
+        assert!(!of());
+        m.app.running.lock().unwrap().share_plugins = true;
+        assert!(!of(), "the old setting for all says nothing any more");
+        m.set(|p| p.plugins = true);
+        assert_eq!(
+            of(),
+            m.app.plugins.is_some(),
+            "only where there are any to tell of"
+        );
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn what_changed_while_it_was_off_is_told_once_at_its_next_start() {
         let (mut a, b, _door) = two("off").await;

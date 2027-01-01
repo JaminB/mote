@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { claimRemote } from '../js/claimremote.js'
+import { claimRemote, takesHalf } from '../js/claimremote.js'
 import { addTv, checkPhone, newRoom, newPad, readPhone, usedTv } from '../js/pad-pair.js'
 
 const KEY = 'mote:pad'
@@ -45,5 +45,17 @@ describe('the remote half of a code, taken by the app', () => {
     const store = memory('not a record')
     expect(await claimRemote({ pair: pairing(), store, key: KEY, connect: async () => ({ name: 'Desk', close () {} }) })).toBe(true)
     expect(store.now().tvs).toHaveLength(1)
+  })
+})
+
+describe('whether that half is taken', () => {
+  const pair = pairing(); const all = { app: {}, able: true, pair, rooms: [] }
+  it('with the library, in the app only, and not for a code of this device itself', () => {
+    expect(takesHalf(all)).toBe(true)
+    expect(takesHalf({ ...all, whose: 'mine' })).toBe(true)
+    for (const no of [{ app: null }, { able: false }, { pair: null }, { rooms: [pair.room] }]) expect(takesHalf({ ...all, ...no })).toBe(false)
+  })
+  it('never where the owner said that the device is someone else’s', () => {
+    expect(takesHalf({ ...all, whose: 'other' })).toBe(false)
   })
 })

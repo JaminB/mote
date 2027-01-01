@@ -4,6 +4,13 @@
 import { addTv, addedTv, checkPhone, readPhone, usedTv, withoutAdded } from './pad-pair.js'
 
 /**
+ * Is the remote's half of a code taken with its library? Only by the app, which can be a remote, and not where the code is of this
+ * device itself. whose: what the owner said of the device the code is from ('mine', 'other', or nothing yet): with somebody else's the
+ * half is left alone, since a remote controls that Mote.
+ */
+export const takesHalf = ({ app, able, pair, rooms = [], whose }) => !!app && !!able && !!pair && whose !== 'other' && !rooms.includes(pair.room)
+
+/**
  * pair: the code's { room, id, key, h? }; store: localStorage; key: the remote's record; connect({ tv, inst, name }) ->
  * a session { name, close() } (pad-client.js connectPad). -> does this phone control that Mote now? Where it does not,
  * the record is what it was: a link that did not connect is of no use later.

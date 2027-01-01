@@ -203,6 +203,12 @@ impl Nearby {
         self.holds.push(hold);
     }
 
+    /// Does the device `who` (named as for `set_own`) wait for that press? Until then nobody knows that it is the one the owner
+    /// thinks of, so it is neither "mine" nor kept in step: this bridge sends nothing to it on its own.
+    pub(crate) fn waits(&self, who: &str) -> bool {
+        self.holds.iter().any(|h| h.host == who || h.pid == who)
+    }
+
     /// How many wait for the owner's press here.
     pub fn held_pairs(&self, mono: u64) -> usize {
         self.holds.iter().filter(|h| h.until.left(mono) > 0).count()
@@ -251,10 +257,13 @@ impl Nearby {
             if d.pairs.iter().any(|p| p.pid == pair.pid) {
                 return Err(AnswerErr::Gone); // another one got that id meanwhile
             }
+            // whose it is, is asked of the two as of one new device
             for x in d.hosts.iter_mut().filter(|x| x.id == host) {
-                x.pair = Some(pair.pid.clone());
+                (x.pair, x.own, x.sync) = (Some(pair.pid.clone()), None, false);
             }
+            let pid = pair.pid.clone();
             d.pairs.push(pair);
+            d.met_too(&host, &pid);
             Ok(())
         };
         crate::share::commit(&mut self.data, add, |d| save(d).map_err(AnswerErr::Save))?;
@@ -319,14 +328,21 @@ impl Nearby {
         if r.full {
             return Ok(Returned::Full);
         }
+        // what the owner said of its pair meanwhile holds for this direction too: they are one device
+        let said = self.data.pairs.iter().find(|p| p.pid == pid);
+        let (own, sync) = said.map_or((None, false), |p| (p.own, p.sync));
         let new = Host {
             id,
             name,
             added: now.1,
+            own,
+            sync,
             ..r.host.clone()
         };
         let put = |d: &mut crate::nearby::Data| {
+            let id = new.id.clone();
             d.hosts.push(new);
+            d.met_too(pid, &id);
             Ok(())
         };
         crate::share::commit(&mut self.data, put, save)?;
@@ -567,6 +583,13 @@ mod tests {
         if n.check_sync(&r, &m).is_ok() {
             out.push("sync");
         }
+        let (r, m) = sealed(Door::Nudge, pid, secret);
+        if n.check_nudge(&r, &m).is_ok() {
+            out.push("nudge");
+        }
+        if n.tells_plugins(Some(pid)) {
+            out.push("plugins");
+        }
         if n.streams(pid) || n.asks(pid).is_some() || !n.fetching().is_empty() {
             out.push("switches");
         }
@@ -638,12 +661,107 @@ mod tests {
         assert!(Data::parse_file(&file).unwrap() == desk.data);
     }
 
+    fn said(n: &mut Nearby, who: &str, own: Whose) -> Result<bool, AnswerErr<()>> {
+        n.set_own(who, own, true, ("000000ff".into(), 0, 5), saved)
+    }
+
+    fn here(last: u8) -> (crate::home::Router, crate::home::Home) {
+        let r = crate::home::tests::router("192.168.1.20", last);
+        (r, crate::home::home_on(&[r], "192.168.1.0/24").unwrap())
+    }
+
+    /// The other parts beside a hold: an answer for the bridge that is waited for, the switch of every pair, a network kept.
+    #[test]
+    fn nothing_else_opens_what_waits_for_the_press() {
+        let (desk, mut laptop) = linked();
+        let secret = desk.returns[0].host.secret;
+        let (router, home) = here(1);
+        laptop.data.hide(&[]);
+        laptop.data.homes_off = false;
+        laptop.routers = vec![router];
+        // where it was linked, as the bridge notes it with the yes
+        assert!(laptop.data.linked_at("0000000a", home));
+        let was = laptop.data.clone();
+        for own in [Whose::Mine, Whose::Other] {
+            assert_eq!(said(&mut laptop, "0000000a", own), Err(AnswerErr::Held));
+            assert_eq!(said(&mut laptop, OFFER, own), Ok(false));
+        }
+        // whoever said yes would be sent this library
+        assert_eq!(laptop.set_sync("0000000a", true, saved), Ok(FetchSet::New));
+        assert_eq!(
+            laptop.set_sync("0000000a", false, saved),
+            Ok(FetchSet::Done)
+        );
+        assert_eq!(
+            laptop.set_plugins(None, true, saved),
+            Ok(false),
+            "an older page's switch"
+        );
+        assert!(laptop.data == was && !laptop.at_home("192.168.1.0/24"));
+        assert!(let_in(&mut laptop, 5000, OFFER, &secret).is_empty());
+        // pressed: still nothing but what the press says, until the owner says whose it is
+        assert_eq!(laptop.confirm(at(6000), &yes(false), saved), Ok(true));
+        assert_eq!(let_in(&mut laptop, 7000, OFFER, &secret), ["list", "nudge"]);
+        assert!(!laptop.at_home("192.168.1.0/24"));
+        assert_eq!(said(&mut laptop, OFFER, Whose::Mine), Ok(true));
+        assert_eq!(
+            let_in(&mut laptop, 9000, OFFER, &secret),
+            ["list", "pieces", "want", "sync", "nudge", "plugins", "switches"]
+        );
+        assert!(laptop.data.hosts[0].sync && laptop.at_home("192.168.1.0/24"));
+        // it holds by either direction
+        laptop.data.hosts.clear();
+        assert!(laptop.at_home("192.168.1.0/24"));
+        // over without a press: one direction, as from a bridge that offers nothing
+        let (_, mut laptop) = linked();
+        laptop.settle(at(2000 + HOLD_S * 1000));
+        assert_eq!(said(&mut laptop, "0000000a", Whose::Mine), Ok(true));
+    }
+
+    /// The owner of the side that typed may say whose it is before the other one pressed.
+    #[test]
+    fn what_was_said_of_the_pair_holds_for_the_direction_that_comes_later() {
+        for (own, sync) in [
+            (Some(Whose::Mine), true),
+            (Some(Whose::Other), false),
+            (None, false),
+        ] {
+            let (mut desk, mut laptop) = linked();
+            let pid = desk.data.pairs[0].pid.clone();
+            let (_, home) = here(1);
+            desk.data.hide(&[]);
+            desk.data.homes_off = false;
+            assert!(desk.data.linked_at(&pid, home.clone()));
+            if let Some(own) = own {
+                assert_eq!(said(&mut desk, &pid, own), Ok(true));
+            }
+            assert!(
+                desk.data.hosts.is_empty(),
+                "nothing to ask before the press there"
+            );
+            assert_eq!(laptop.confirm(at(3000), &yes(true), saved), Ok(true));
+            assert!(desk_reads(&mut desk, &mut laptop, 4000).is_ok());
+            let done = desk.returned(&pid, named("0000000b"), 0, at(4000), saved);
+            assert_eq!(done, Ok(Returned::Stored));
+            let h = &desk.data.hosts[0];
+            assert!(h.own == own && h.sync == sync);
+            assert_eq!(
+                desk.data.found_at().len(),
+                usize::from(own == Some(Whose::Mine))
+            );
+            assert_eq!(
+                desk.data.met.len(),
+                if own == Some(Whose::Other) { 0 } else { 2 }
+            );
+        }
+    }
+
     #[test]
     fn the_press_without_the_tick_gives_the_list_only() {
         let (desk, mut laptop) = linked();
         let secret = desk.returns[0].host.secret;
         assert_eq!(laptop.confirm(at(3000), &yes(false), saved), Ok(true));
-        assert_eq!(let_in(&mut laptop, 5000, OFFER, &secret), ["list"]);
+        assert_eq!(let_in(&mut laptop, 5000, OFFER, &secret), ["list", "nudge"]);
         assert_eq!(
             laptop.confirm(at(6000), &yes(true), saved),
             Ok(false),
