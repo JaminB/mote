@@ -86,7 +86,7 @@ import {
   TEXT as BTEXT, stateWords, joinError, joinOnPhone, joinDone, shareLine, shareState, shareChange, shareDone, shareDue, shareUnread, keepsWish, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeHeard, typeDigits, outWords, TRIES, TEXT as NTEXT
+  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, seenLine, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, mergeHeard, typeDigits, outWords, TRIES, TEXT as NTEXT
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
@@ -94,7 +94,7 @@ import { codeSteps, howSteps, playsOf, isPlayKey, madeNow, leftWords, playRow, p
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
 import { linkIn, addressLink, BAD_LINK } from './motelink.js'
-import { answer as connectAnswer, canBoth, comesBack, connectLink, askNow, givesOf, halfFor, isPin, returning, linkOf, moteAsk, motesHere, openPlan, remoteAsk, takesOf, turnsOn, undo as undoConnect, untouched, RETURN_MS, otherWayOf, TEXT as CTEXT } from './connect.js'
+import { answer as connectAnswer, canBoth, comesBack, connectLink, askNow, givesOf, halfFor, isPin, returning, linkOf, moteAsk, motesHere, openPlan, remoteAsk, takesOf, turnsOn, undo as undoConnect, untouched, RETURN_MS, seekOther, TEXT as CTEXT } from './connect.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, remoteBase, roomHash, CLAIM_MS, MAX_PADS, MAX_NAME as PAD_MAX_NAME, checkPhone, readPhone, forgetTv, parsePair } from './pad-pair.js'
 import { overPage, layerExit, putAddress, controlled, controlMark, rowFocus, remoteAble } from './pad-mount.js'
 import { createPadHost } from './pad-host.js'
@@ -11928,7 +11928,7 @@ function librariesPane () {
 function nearbyPane () {
   if (!nearbyKnown()) return [h('p', { class: 'quietline' }, NTEXT.tooOld, ' ', h('a', { class: 'link', href: href.bridge(), onclick: pressUpdate }, 'update'))]
   if (!nearbyOn()) return [h('p', { class: 'quietline' }, BTEXT.noData)]
-  return [h('section', { class: 'dsec' }, h('h2', {}, NTEXT.nearby), ...nearbyList())]
+  return [h('section', { class: 'dsec' }, h('h2', {}, NTEXT.nearby), seenParts(), ...nearbyList().filter(Boolean))]
 }
 
 function sharingPane () {
@@ -12214,18 +12214,20 @@ const N = {
   sig: '', prompt: '', rid: null, shownAt: 0, answering: false,
   boxed: null, // { rid, on }: "share files with it" on the card, as it stands
   ticked: null, // the request whose box is ticked, on the card of a bridge before 0.11 (never by default)
+  remotes: null, // GET /remotes as read for the card that asks (connect.js returning); null: not known
   typed: null // the digits typed so far (typeDigits)
 }
 const nearbyKnown = () => engine.mode === 'bridge' && !!C.state && 'nearby' in C.state
 const nearbyOn = () => nearbyKnown() && !!C.state.nearby.available
 const askbar = $('#askbar')
 
+const revokedIds = () => new Set(R.list.filter(x => R.status.get(x.id) === 'revoked').map(x => x.id))
 const nearbyModel = () => nearbyRows({
-  found: N.found, out: N.data?.out, remotes: R.list, starting: N.starting, timed: !!N.data?.timed,
-  revoked: new Set(R.list.filter(x => R.status.get(x.id) === 'revoked').map(x => x.id))
+  found: N.found, off: N.off, out: N.data?.out, remotes: R.list, starting: N.starting, timed: !!N.data?.timed, revoked: revokedIds()
 })
+const seenNow = () => seenLine(N.data, { share: R.share, back: comesBack(R.share, N.data), lan: overLan(location) })
 // what the view shows of it: redrawn only when that changes, so a press never lands on a replaced button
-const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream, p.isNew, W.can && fetchRow(p)]), N.data.lends, N.data.blocked]])
+const nearbySig = () => JSON.stringify([nearbyModel(), seenNow(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream, p.isNew, W.can && fetchRow(p)]), N.data.lends, N.data.blocked]])
 function drawNearby () {
   drawAsk()
   const typing = view.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]), select')
@@ -12299,8 +12301,9 @@ async function searchNearby () {
 async function askNearby (bid, name) {
   if (N.starting) return
   N.starting = bid; drawNearby()
+  let o = null
   try {
-    const o = checkOut(await N.reads.after(engine.nearby.ask(bid)))
+    o = checkOut(await N.reads.after(engine.nearby.ask(bid)))
     if (o?.state === 'wait') N.mine.add(o.id)
     if (o && N.data) N.data.out = [...N.data.out.filter(x => x.bid !== bid), o]
   } catch (e) {
@@ -12310,6 +12313,7 @@ async function askNearby (bid, name) {
   }
   N.starting = null
   await loadNearby()
+  return o
 }
 async function cancelAsk (id) {
   N.mine.delete(id)
@@ -12318,7 +12322,7 @@ async function cancelAsk (id) {
 }
 async function askAllowed (o) {
   // nothing was said about files when it was asked, so its card for the other way round starts unticked
-  if (N.data?.timed) CN.back.push({ name: o.name, ip: o.addr.split(':')[0], at: Date.now(), tick: false })
+  if (N.data?.timed) CN.back.push({ name: o.name, ip: o.addr.split(':')[0], at: Date.now(), tick: false, rid: o.remote })
   toast(NTEXT.connected(o.name))
   R.last.delete(o.remote); R.listings.delete(o.remote); R.status.delete(o.remote)
   await refreshCache(); await loadRemotes()
@@ -12334,12 +12338,28 @@ async function askAgain (x) {
   if (f) askNearby(f.bid, f.name); else toast(`${x.name} is not on this network right now.`, 'bad')
 }
 
+// Can others find this computer, and the press that changes it (data-pad="no": the owner's own, never a remote's)
+function seenParts () {
+  const l = seenNow()
+  return l && h('div', { class: 'seen' },
+    h('p', {}, l.text, l.acts.map((a, i) => [i ? ' · ' : ' ', h('button', { class: 'link', type: 'button', data: { k: 'seen:' + (a.id || a.label), pad: 'no' }, onclick: () => a.id === 'share' ? shareHere() : changeNearby(a.change) }, a.label)])),
+    l.note && h('p', { class: 'small' }, l.note))
+}
+// sharing on, where the line says that it is off; no link for the list is made (connect.js openPlan does the same)
+async function shareHere () {
+  try { R.share = await R.shares.after(engine.share.set({ ...shareChange(true, R.share), link: false })) } catch (e) { toast(e.message, 'bad'); await loadShare({ changed: true }) }
+  await Promise.all([refreshCache(), loadNearby()])
+  showBridges({ quiet: true })
+}
+
 function nearbyList () {
-  if (N.off) return [h('p', { class: 'quietline' }, NTEXT.off, ' ', fieldLink('discover', 'settings', { k: 'near-settings' }))]
   const rows = nearbyModel()
-  const none = emptyLine(rows.length, N.searches)
-  if (none) return [h('p', { class: 'quietline', role: 'status' }, none, none === NTEXT.nothing && stepLine(NTEXT.nothingStep)), h('p', { class: 'quietline' }, NTEXT.onlyBridges, ' ', h('a', { class: 'link', href: href.devices('remotes') }, 'remotes'), '.')]
-  return [h('div', { class: 'list' }, rows.map(x => h('div', { class: 'row', data: { near: x.state } },
+  const none = N.off ? '' : emptyLine(rows.filter(x => !x.linked).length, N.searches)
+  return [
+    N.off && h('p', { class: 'quietline' }, NTEXT.off, ' ', fieldLink('discover', 'settings', { k: 'near-settings' })),
+    none && h('p', { class: 'quietline', role: 'status' }, none, none === NTEXT.nothing && stepLine(NTEXT.nothingStep)),
+    none && h('p', { class: 'quietline' }, NTEXT.onlyBridges, ' ', h('a', { class: 'link', href: href.devices('remotes') }, 'remotes'), '.'),
+    rows.length > 0 && h('div', { class: 'list' }, rows.map(x => h('div', { class: 'row', data: { near: x.state } },
     h('div', { class: 'ficon' }, h('span', { class: 'dot ' + (x.state === 'wait' ? 'wait' : x.state === 'known' ? 'live' : ''), 'aria-hidden': 'true' })),
     h('div', { class: 'rmain' }, h('span', { class: 'rt' }, x.name),
       h('div', { class: 'rs' }, h('span', x.text ? { role: 'status' } : { class: 'mono addr' }, x.text || x.addr)),
@@ -12348,7 +12368,7 @@ function nearbyList () {
     h('div', { class: 'ract' },
       x.act === 'ask' && h('button', { class: 'btn sm' + (x.state === 'found' ? '' : ' sec'), type: 'button', data: { k: 'nb:' + x.bid }, 'aria-label': `Ask ${x.name} for access`, onclick: () => askNearby(x.bid, x.name) }, x.state === 'found' ? 'ask' : 'ask again'),
       x.act === 'cancel' && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'nb:' + x.bid }, 'aria-label': `Stop asking ${x.name}`, onclick: () => cancelAsk(x.id) }, 'cancel'),
-      x.act === 'open' && h('a', { class: 'btn sec sm', href: href.on(x.id), data: { k: 'nb:' + x.bid }, 'aria-label': 'Open ' + x.name }, 'open')))))]
+      x.act === 'open' && h('a', { class: 'btn sec sm', href: href.on(x.id), data: { k: 'nb:' + (x.bid || x.id) }, 'aria-label': 'Open ' + x.name }, 'open')))))]
 }
 
 async function changeNearby (change) {
@@ -12629,7 +12649,9 @@ function drawAsk () {
   if (sig === N.prompt) return
   N.prompt = sig
   if (p?.rid !== N.rid) {
-    N.rid = p?.rid ?? null; N.shownAt = performance.now(); N.typed = N.ticked = null
+    N.rid = p?.rid ?? null; N.shownAt = performance.now(); N.typed = N.ticked = N.remotes = null
+    // which of the earlier yeses still stand (returning): read for this card, and it is drawn anew
+    if (p?.typed) freshRemotes().then(list => { if (list && N.rid === p.rid) { N.remotes = list; if (!N.boxed?.touched) N.boxed = null; N.prompt = ''; drawAsk() } })
     if (p?.typed && !BR.info) loadBridgeInfo().then(() => { N.prompt = ''; drawAsk() }, () => {}) // what the tick turns on is said
   }
   $('#asksay').textContent = p ? `${p.title}. ${p.typed ? p.check : `Code ${[...p.code].join(' ')}.`}` : ''
@@ -12638,7 +12660,7 @@ function drawAsk () {
   had?.remove()
   if (!p) { if (fk) askedFocus(); return }
   const say = (allow, block) => () => answerAsk(p, allow, block)
-  const back = p.typed ? returning(p, CN.back, Date.now(), N.data?.out) : null
+  const back = p.typed ? returning(p, CN.back, Date.now(), N.data?.out, N.remotes) : null
   if (N.boxed?.rid !== p.rid) N.boxed = { rid: p.rid, on: back ? back.tick : true } // as the owner left it when asking
   // data-pad="no": letting another bridge in is the owner's own press, never a remote's
   askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': NTEXT.region, data: { pad: 'no' } },
@@ -12650,7 +12672,7 @@ function drawAsk () {
       h('input', { type: 'checkbox', checked: N.ticked === p.rid || null, data: { k: 'ask-stream' }, onchange: ev => { N.ticked = ev.target.checked ? p.rid : null } }),
       h('span', {}, p.ask, h('small', {}, NTEXT.streamMore))),
     p.stream && p.typed && h('label', { class: 'opt askstream' },
-      h('input', { type: 'checkbox', checked: N.boxed.on || null, data: { k: 'ask-stream' }, onchange: ev => { N.boxed = { rid: p.rid, on: ev.target.checked } } }),
+      h('input', { type: 'checkbox', checked: N.boxed.on || null, data: { k: 'ask-stream' }, onchange: ev => { N.boxed = { rid: p.rid, on: ev.target.checked, touched: true } } }),
       h('span', {}, NTEXT.streamBox, h('small', {}, NTEXT.streamNote, !back && ' ' + NTEXT.streamBack, !back && turnsOn({ tick: true, plays: playFacts() }) && ' ' + CTEXT.turnsOn))),
     h('div', { class: 'askacts' },
       !p.typed && h('button', { class: 'btn', type: 'button', data: { k: 'ask-yes' }, 'aria-label': 'Allow ' + p.name, onclick: say(true, false) }, 'allow'),
@@ -12694,7 +12716,7 @@ async function answerAsk (p, allow, block, wrong = false) {
     toast(allow ? NTEXT.allowedToast(p.name) : block ? NTEXT.blockedToast(p.name) : wrong ? NTEXT.threeWrong : NTEXT.denied)
     drawNearby()
     // the other way round is asked for once: never in return for what this Mote asked itself
-    const back = p.typed && returning(p, CN.back, Date.now(), out)
+    const back = p.typed && returning(p, CN.back, Date.now(), out, await freshRemotes())
     // after a no it may ask again, and its box then stands as before
     if (back && allow) CN.back = CN.back.filter(a => a.ip !== p.ip)
     if (back) { for (const o of [CN.screen, CN.owed]) if (o) o.asks = [] }
@@ -12709,6 +12731,7 @@ async function answerAsk (p, allow, block, wrong = false) {
 // screen: the open one; asks: what was asked for by name from there, by the ask's id; back: who let this one in just now; claiming: this page opens a code; shown: the pair its answer is about
 const CN = { owed: null, screen: null, opening: false, asks: new Map(), back: [], claiming: false, shown: null }
 const knowsConnect = () => isPin(R.share?.pin) && !!N.data?.timed
+const freshRemotes = () => engine.remotes.list().catch(() => null)
 const playFacts = () => ({ available: motesAvailable(BR.info), on: BR.info?.settings?.fromMotes ?? null, locked: !!BR.info?.locked?.includes?.('fromMotes') })
 // "play from your other Motes" goes on where the screen said so. -> did this turn it on?
 async function playHere (tick) {
@@ -12878,16 +12901,16 @@ function connectUrl (c) {
 function drawConnect (c) {
   if (!connectLive(c) || c.busy) return
   const out = c.ask && N.data?.out.find(o => o.id === c.ask.id)
-  const rows = c.motes === 'yes' && nearbyOn() ? nearbyModel().filter(x => x.state === 'known' || x.act === 'ask') : []
+  const rows = c.motes === 'yes' && nearbyOn() ? nearbyModel().filter(x => !x.linked && (x.state === 'known' || x.act === 'ask')) : []
   const url = c.second ? null : connectUrl(c)
   const visible = !!N.data?.visible && !!N.data.allowed
-  const sig = JSON.stringify([c.ask, out && { ...out, left: 0 }, rows, url, c.over, c.trouble, c.tick, c.motes, visible, N.data?.asks, N.starting, playFacts(), c.back, c.note, c.unread])
+  const sig = JSON.stringify([c.ask, c.missed, c.again, out && { ...out, left: 0 }, rows, url, c.over, c.trouble, c.tick, c.motes, visible, N.data?.asks, N.starting, playFacts(), c.back, c.note, c.unread])
   const left = c.body.querySelector('.codeleft')
   if (left) setText(left, connectLeft(c))
   if (sig === c.sig) return
   c.sig = sig
   const had = c.body.contains(document.activeElement); const fk = had ? document.activeElement.dataset.k : null
-  c.body.replaceChildren(...[c.ask ? askingParts(c, out) : codeParts(c, { url, rows, visible })].flat(4).filter(x => x || x === 0))
+  c.body.replaceChildren(...[c.ask ? askingParts(c, out) : c.second ? missedParts(c) : codeParts(c, { url, rows, visible })].flat(4).filter(x => x || x === 0))
   if (had) (fk && inDlg(c.body, fk) || c.body.querySelector('button:not([disabled])'))?.focus({ preventScroll: true })
 }
 const small = (...kids) => h('p', { class: 'small' }, kids)
@@ -12962,14 +12985,15 @@ function askingParts (c, o) {
       ? [h('p', { class: 'lead' }, stepLine(CTEXT.typeThis(name, o.addr.split(':')[0]))), h('p', { class: 'askcode' }, digits), !c.second && small(CTEXT.typeOld(name), stepLine(CTEXT.typeOldStep(name)))]
       : said(o ? outWords(o) : outWords({ state: 'gone', name })),
     h('div', { class: 'foot' }, h('span', {}, waits && CTEXT.waiting(name)), h('span', { class: 'acts' },
-      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'cn-stop' }, onclick: () => { if (waits) cancelAsk(id); c.ask = null; if (c.second) c.close(); else drawConnect(c) } }, waits ? 'cancel' : c.second ? 'close' : CTEXT.back)))
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'cn-stop' }, onclick: () => { if (waits) cancelAsk(id); c.ask = null; if (c.second) c.close(); else drawConnect(c) } }, waits ? 'cancel' : c.second ? 'close' : CTEXT.back),
+      !waits && c.second && againButton(c)))
   ]
 }
 // The other one's owner typed the digits.
 async function connectedBy (o, how) {
   CN.asks.delete(o.id)
   const ip = o.addr.split(':')[0]; const first = !how.second && how.tick
-  if (!how.second) CN.back.push({ name: o.name, ip, at: Date.now(), tick: how.tick })
+  if (!how.second) CN.back.push({ name: o.name, ip, at: Date.now(), tick: how.tick, rid: o.remote })
   await playHere(true) // the tick was about what this Mote gives
   R.last.delete(o.remote); R.listings.delete(o.remote); R.status.delete(o.remote)
   await refreshCache(); await loadRemotes()
@@ -12977,22 +13001,54 @@ async function connectedBy (o, how) {
   if (!$('#modal').hidden || !theater.hidden) { toast(NTEXT.connected(o.name)); if (o.remote) askListing(o.remote); return }
   showAnswer({ name: o.name, rid: o.remote, pid: how.pid, ip, otherwise: first ? 'card' : null })
 }
-// The owner typed the digits of `p` here, with the box ticked: this Mote asks that one for the same, where it is found.
+// The owner typed the digits of `p` here, with the box ticked: this Mote asks that one for the same. Where it cannot,
+// that is said, with what is left to do and "try again": else the two stay linked one way and nobody knows.
 async function otherWay (p) {
   const pid = N.data?.pairs.filter(x => x.ip === p.ip && x.name === p.name).sort((a, b) => b.made - a.made)[0]?.pid
   if (CN.screen) { CN.screen.used = true; CN.screen.close() }
-  await searchNearby()
-  const f = otherWayOf(N.found, p)
-  if (!f) return
-  await askNearby(f.bid, f.name)
-  const o = asked(f.bid)
-  if (!o) return
-  CN.asks.set(o.id, { tick: true, second: true, pid })
-  if (!$('#modal').hidden || !theater.hidden) return toast(outWords(o).text, '', { stay: true })
-  const c = { body: h('div', { data: { pad: 'no' } }), ask: { id: o.id, name: o.name }, second: true, motes: 'none', sig: '' }
+  const got = await askBack(p, pid)
+  if (!got) return
+  if (!$('#modal').hidden || !theater.hidden) {
+    if (got.ask) return toast(outWords(got.out).text, '', { stay: true })
+    return toast([got.missed.text, got.missed.steps?.map(stepLine)], '', { stay: true, label: CTEXT.tryAgain, run: () => otherWay(p) })
+  }
+  const c = { body: h('div', { data: { pad: 'no' } }), ask: got.ask || null, missed: got.missed || null, again: false, p, pid, second: true, motes: 'none', sig: '' }
   openScreen(c)
   c.timer = setInterval(() => drawConnect(c), 1000)
   drawConnect(c)
+}
+// -> { ask, out } (asked, waiting), { missed: { text, steps } }, or null: there is nothing to say
+async function askBack (p, pid) {
+  await Promise.all([searchNearby(), loadRemotes()])
+  const seek = seekOther(N.found, p, R.list, revokedIds())
+  if (!seek) return null
+  if (seek.missed) return N.off ? { missed: { text: `${CTEXT.oneDone(p.name)} ${NTEXT.off}` } } : seek
+  const o = await askNearby(seek.ask.bid, seek.ask.name)
+  if (o?.state === 'yes') return null
+  if (o?.state !== 'wait') {
+    const w = o && outWords(o)
+    return { missed: w ? { ...w, text: `${CTEXT.oneDone(p.name)} ${w.text}` } : { text: CTEXT.unasked(p.name), steps: [] } }
+  }
+  CN.asks.set(o.id, { tick: true, second: true, pid })
+  return { ask: { id: o.id, name: o.name }, out: o }
+}
+const againButton = c => h('button', { class: 'btn sm', type: 'button', disabled: c.again || null, data: { k: 'cn-retry' }, onclick: () => tryBack(c) }, CTEXT.tryAgain)
+async function tryBack (c) {
+  if (c.again) return
+  c.again = true; drawConnect(c)
+  const got = await askBack(c.p, c.pid)
+  c.again = false
+  if (CN.screen !== c) return
+  if (!got) return c.close()
+  c.ask = got.ask || null; c.missed = got.missed || null
+  drawConnect(c)
+}
+function missedParts (c) {
+  return [
+    said(c.missed || outWords({ state: 'gone', name: c.p.name })),
+    h('div', { class: 'foot' }, h('span', { role: 'status' }, c.again && NTEXT.looking), h('span', { class: 'acts' },
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'cn-stop' }, onclick: () => c.close() }, 'close'), againButton(c)))
+  ]
 }
 
 /* the device that opens the link: one question, for the half it can take */

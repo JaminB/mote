@@ -36,6 +36,8 @@ A phone or a browser without the bridge becomes a remote with the same code (see
 3. On the other, a card appears: "… wants to connect". Type the four digits there. The fourth is the yes; there is nothing else to press. If the other computer shows no code, press **deny**.
 4. If the box was ticked there, that computer now asks the other way round by itself and shows four digits of its own. Type them on the first one. Now both can play from each other. The box on that second card stands as you left it when you connected: unticked, the other one only sees the list.
 
+If the computer on which you typed the digits cannot find the other one to ask it back, it says so, with **try again**: the two are then linked one way only. On the other computer, open **devices**, then **nearby**, press **make visible for 10 minutes**, and then press **try again**.
+
 Three wrong tries deny the request. The card never shows the digits: whoever types them has seen the other screen, which keeps a stranger on your network from passing for your computer. A phone used as a remote cannot type them.
 
 ### With an older bridge
@@ -69,10 +71,12 @@ The code is for another device that runs the bridge. Opened on a phone where no 
 
 ### Nearby
 
-1. On the computer that shares, sharing must be on, and the computer visible on this network: under **sharing**, the line under "on this network" says "Visible as" and its name. **hide** stops it being found.
+1. On the computer that shares, open **devices**, then **nearby**. The line at the top says whether others can find this computer. If it says that they cannot, press **make visible for 10 minutes**; while it is visible, the line says how long is left, with **hide**. If sharing is off, the line says so, with **turn sharing on**; turning it on also lets the Motes and links you had before read the list again, and the line says that before you press. On a page that is not on the computer the bridge runs on, the line has no button. (Under **sharing**, "on this network" shows the same for a computer you made visible without an end.)
 2. On the other computer, open **devices**, then **nearby**. Bridges that share on the same network appear after a few seconds. Press **ask** beside the one you want.
 3. This computer shows four digits. On the computer that shares, a card appears over whatever is open: "… wants to connect". Type the digits there. **deny** refuses this once; **always deny** blocks that computer. (With an older bridge the card shows the digits itself: [press **allow** only when they match](#with-an-older-bridge).)
 4. The asking computer opens that library.
+
+A computer you are connected with that the search does not find is listed under **nearby** too, as "already connected", with **open** for its library.
 
 With bridge 0.11, **share files with it** on the card is ticked: that computer can then play what this one has downloaded, and this one asks for the same in return if the other shares too. Untick it to share the list only. The card waits 10 minutes for an answer. Finding bridges nearby needs the bridge's **find devices** setting on, on the computer that looks. Only devices running the bridge on this network appear there: never a phone without the bridge, which is paired under **remotes**, and never a computer that only has Mote's page open. With one bridge at home the list stays empty. Bridges are never found over Tailscale, though an allowed one keeps working over it. A bridge on Android can look and ask, but cannot be found.
 

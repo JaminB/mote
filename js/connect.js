@@ -156,6 +156,10 @@ export const TEXT = {
   missing: 'connected. one thing is missing',
   waits: 'connected. one press is left',
   tryAgain: 'try again',
+  oneDone: name => `${name} can play from this Mote.`,
+  unasked: name => `${name} can play from this Mote. This Mote could not ask ${name} for the same.`,
+  oneWay: name => `${name} can play from this Mote. This Mote does not find ${name}, so it cannot play from it yet.`,
+  oneWayStep: name => onStep(name, 'devices, nearby', 'press “make visible for 10 minutes”'),
   leave: 'leave it so',
   another: 'connect another',
   done: 'done'
@@ -241,17 +245,34 @@ export function otherWayOf (found, p) {
   return fits.length === 1 && !fits[0].known ? fits[0] : null
 }
 
+/**
+ * After the digits: ask the one found ({ ask }), say nothing where it is linked already (null: by the search's word, or
+ * `remotes` has one at that address), else what is left to do ({ missed: { text, steps } }): the other Mote is found only
+ * while it is visible, and without a word the two would stay linked one way. revoked: ids whose link no longer lets this
+ * Mote in.
+ */
+export function seekOther (found, p, remotes = [], revoked = new Set()) {
+  const open = (found || []).map(f => revoked.has(f.known) ? { ...f, known: null } : f)
+  const ask = otherWayOf(open, p)
+  if (ask) return { ask: found.find(f => f.bid === ask.bid) }
+  const at = a => a.split(':')[0] === p.ip
+  if (open.some(f => f.known && f.name === p.name && at(f.addr)) || (remotes || []).some(r => at(r.addr) && !revoked.has(r.id))) return null
+  return { missed: { text: TEXT.oneWay(p.name), steps: [TEXT.oneWayStep(p.name)] } }
+}
+
 export const RETURN_MS = 10 * 60e3
 /**
- * Is this request the other direction of a Mote that let this one in a moment ago? asked: [{ name, ip, at, tick }], every ask that
- * was answered with yes. -> the newest that fits, or null. tick: "share files with it" as the owner left it when asking: the
+ * Is this request the other direction of a Mote that let this one in a moment ago? asked: [{ name, ip, at, tick, rid }], every ask
+ * that was answered with yes (rid: the bridge it stored). remotes: GET /remotes, or null when that is not known: a yes whose
+ * bridge was removed since does not count. -> the newest that fits, or null. tick: "share files with it" as the owner left it when asking: the
  * card's box stands like that, so four digits give nothing that was declined a moment before. out: checkNearby's: after a reload
  * or in another tab only the bridge still knows that this Mote asked, and not with which tick, so it counts as unticked.
  */
-export function returning (p, asked, now, out = []) {
+export function returning (p, asked, now, out = [], remotes = null) {
   if (!p) return null
-  const note = (asked || []).filter(a => a.ip === p.ip && a.name === p.name && now - a.at < RETURN_MS).at(-1)
-  return note ?? (out.some(o => o.state === 'yes' && (o.addr.split(':')[0] === p.ip || o.name === p.name)) ? { name: p.name, ip: p.ip, at: now, tick: false } : null)
+  const stays = id => !remotes || remotes.some(r => r.id === id)
+  const note = (asked || []).filter(a => a.ip === p.ip && a.name === p.name && now - a.at < RETURN_MS && (!a.rid || stays(a.rid))).at(-1)
+  return note ?? (out.some(o => o.state === 'yes' && stays(o.remote) && (o.addr.split(':')[0] === p.ip || o.name === p.name)) ? { name: p.name, ip: p.ip, at: now, tick: false } : null)
 }
 
 /* ---- the answer ---- */

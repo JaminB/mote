@@ -3,7 +3,7 @@ import { stepText } from '../js/otherstep.js'
 import { describe, it, expect } from 'vitest'
 import {
   TEXT, RETURN_MS, answer, canBoth, comesBack, connectLink, givesOf, halfFor, isPin, askNow, returning, untouched, linkOf, moteAsk, motesHere, openPlan,
-  otherWayOf, parseConnect, remoteAsk, takesOf, turnsOn, undo
+  otherWayOf, seekOther, parseConnect, remoteAsk, takesOf, turnsOn, undo
 } from '../js/connect.js'
 import { parsePair, newRoom, newPad } from '../js/pad-pair.js'
 import { encode } from '../js/qr.js'
@@ -193,6 +193,26 @@ describe('the other way round after four digits', () => {
     expect(otherWayOf([f, { ...f, bid: 'b', addr: '192.168.1.34:6683' }], p)).toBe(f)
     for (const all of [[], null, [{ ...f, name: 'Den' }], [f, { ...f, bid: 'b' }], [{ ...f, known: '00000001' }]]) expect(otherWayOf(all, p)).toBe(null)
   })
+  it('asks where the other one is found, and says nothing where it is known already', () => {
+    expect(seekOther([f], p)).toEqual({ ask: f })
+    expect(seekOther([{ ...f, known: '00000001' }], p)).toBe(null)
+    // not visible just now, but linked: fine as it is
+    expect(seekOther([], p, [{ id: '00000001', addr: '192.168.1.33:6683' }])).toBe(null)
+  })
+  it('says what is left to do, and where, when the other one is not found', () => {
+    for (const found of [[], null, [{ ...f, name: 'Den' }], [f, { ...f, bid: 'b' }]]) {
+      const { missed } = seekOther(found, p)
+      expect(missed.text).toBe('Laptop can play from this Mote. This Mote does not find Laptop, so it cannot play from it yet.')
+      expect(missed.steps.map(stepText)).toEqual(['On Laptop: devices, nearby, press “make visible for 10 minutes”.'])
+    }
+    expect(seekOther([], p, [{ id: '00000001', addr: '192.168.1.99:6683' }]).missed).toBeTruthy()
+  })
+  it('asks again a link that no longer lets this Mote in', () => {
+    const remotes = [{ id: '00000001', addr: '192.168.1.33:6683' }]; const gone = new Set(['00000001'])
+    const k = { ...f, known: '00000001' }
+    expect(seekOther([k], p, remotes, gone)).toEqual({ ask: k })
+    expect(seekOther([], p, remotes, gone).missed).toBeTruthy()
+  })
   it('knows a card as that for a while', () => {
     const asked = [{ ...p, at: 500, tick: true }, { ...p, at: 1000, tick: false }]
     expect(returning(p, asked, 2000)).toBe(asked[1]) // the newest: its tick is what the card shows
@@ -208,6 +228,19 @@ describe('the other way round after four digits', () => {
     expect(returning(p, [], 5, out({ state: 'no' }))).toBe(null)
     expect(returning(p, [], 5, out({ name: 'Den', addr: '192.168.1.99:6683' }))).toBe(null)
     expect(returning(p, [{ ...p, at: 1, tick: true }], 5, out()).tick).toBe(true)
+  })
+  it('does not count a yes whose bridge was removed since', () => {
+    const yes = [{ state: 'yes', name: 'Laptop', addr: '192.168.1.33:6683', remote: '00000001' }]
+    const remotes = [{ id: '00000001' }]
+    expect(returning(p, [], 5, yes, remotes)).toMatchObject({ tick: false })
+    for (const now of [[], [{ id: '00000002' }]]) expect(returning(p, [], 5, yes, now)).toBe(null)
+    expect(returning(p, [], 5, [{ ...yes[0], remote: null }], remotes)).toBe(null)
+    // the same within a page, by its own note
+    const note = [{ ...p, at: 1, tick: true, rid: '00000001' }]
+    expect(returning(p, note, 5, yes, remotes).tick).toBe(true)
+    expect(returning(p, note, 5, yes, [])).toBe(null)
+    // a list that could not be read takes nothing back: a true return is never asked back
+    expect(returning(p, note, 5, yes, null).tick).toBe(true)
   })
 })
 
