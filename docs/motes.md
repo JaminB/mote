@@ -65,6 +65,7 @@ A private torrent cannot be asked for. A Mote you only have a link to cannot be 
 
 With bridge 0.11.3 on both, two of your Motes can keep one library: what you add, remove and watch, your places in films and books, and your playlists. Open **devices** on each of the two computers, and tick **keep in step with** the other one. Nothing is sent until both are ticked. It can be changed only on the computer Mote runs on.
 
+- Two Motes that allowed each other under **nearby** may be in the list twice at first. Once **devices** has been open for a moment while both run, they are one line, ticked if one of the two was.
 - The first time, both libraries are put together. Nothing is taken away by that.
 - After that a change is on the other one within about a minute while both run, else once they see each other again. Under the tick Mote says when both were last in step and how many changes wait.
 - **Files are not sent.** A film that comes from the other library plays as any other does. See above for playing it from the other Mote.

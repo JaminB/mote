@@ -737,7 +737,14 @@ impl Ledger {
             return any;
         };
         let p = match self.peers.remove(to) {
-            Some(b) => a.with(b),
+            Some(b) => {
+                let apart = a.given != b.given;
+                let mut p = a.with(b);
+                if apart {
+                    p.all = self.rev; // the lower one may be that of a Mote that lost what it had said
+                }
+                p
+            }
             None => a,
         };
         self.peers.insert(to.into(), p);
@@ -2392,6 +2399,14 @@ mod tests {
             assert_eq!(m.doc(&id(1))["w"], json!({ "0": T / 1000 }));
         }
         assert_eq!(talk(&mut a, &mut b, T + 3 * MIN), 0);
+        // it lost all, is here under a new name too, and is joined before it was told anything
+        let (mut a, mut b) = two(&[], &[item(1, T)]);
+        talk(&mut a, &mut b, T);
+        b = mote("a", &[]);
+        a.l.only(&["b".to_string(), "h".to_string()].into(), T);
+        assert!(a.l.join("h", "b"));
+        talk(&mut a, &mut b, T + MIN);
+        assert_eq!((a.live(), b.live()), (1, 1));
         // one that was never asked under its first name
         let mut c = mote("b", &[item(1, T)]);
         c.l.only(&["h".to_string()].into(), T);
