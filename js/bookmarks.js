@@ -41,11 +41,13 @@
 //   after seeing another is the newer one on every device, also when that other carries a time far ahead.
 //   What does not: a time far ahead wins over changes made WITHOUT having seen it, until the next change of the same thing; and a
 //   clearing with such a time takes what other browsers made before they saw it. A time may be ahead of the clock: shown, that is "just now".
-//   THE HORIZON: a time more than 20 years past now, and past MARK_LIMITS.since, is nobody's. What carries it is kept and read as
-//   the oldest there is (a clearing: as none), so that anything said later wins. The horizon moves on with the clock and no change
-//   is stamped past it, so nobody can write a time that later changes run into: within the second in which a stranger's time is
-//   the horizon itself a change may lose to it, and the next one does not. Two devices can differ only about such times, by as much
-//   as their clocks do; another browser's document is stored as it came, so a clock that is behind takes nothing out of it.
+//   THE HORIZON: a time counts only up to 20 years after its document's own `u`, or after MARK_LIMITS.since where `u` is earlier
+//   than that or more than a day ahead of this clock. One that does not count is replaced for good where the document is taken in
+//   or written: by the oldest there is, and a clearing by none.
+//   So the answer does not change as years go by, and is the same on every device: the bridge lowers `u` to when it got the document,
+//   and a browser that is told of it holds its own copy to that as well (markstore.js). No change is stamped past the horizon of
+//   now, so nobody can write a time that later changes run into, but for the one second in which it is the horizon itself. Left
+//   over: where the bridge's clock was as far ahead as the writer's, a device that first sees the document when that date has come.
 //
 // A LATER FORM (another `k`) belongs in a document of its own beside the one of this form, both noted in `_mine` (markstore.js):
 // then going back and forth between two versions goes on in the same two.
@@ -75,8 +77,9 @@ export const MARK_LIMITS = {
   shown: 200, // places of one recording
   more: 4096, // all keys together that this page does not know
   keep: 180 * 86400, // seconds an entry of `g` is kept at least
-  since: 1798761600, // seconds: 2027, for a computer that starts with its clock at 1970
+  since: 1798761600, // seconds: 2027, for a clock that starts at 1970. Never raised: refused times would count
   horizon: 20 * 31557600, // seconds
+  ahead: 86400000, // ms: a stamp further ahead of this clock than this was made by a wrong one
   extra: 200, // what a later version added to one row
   bytes: 240 * 1024 // the whole document as the bridge counts it, in UTF-8 and with `g`: below `refuse`, for whatever a change makes
 }
@@ -150,13 +153,13 @@ const SECOND = r => r[1]
 const FIRST = r => r[0]
 const byPlace = (a, b) => a[2] - b[2] || (a[0] < b[0] ? -1 : 1)
 
-/** A document as this page reads it, or null when it is none of this form. now: only for the horizon. */
+/** A document as this page reads it, or null when it is none of this form. now: only for whether `u` can be right. */
 export function cleanMarks (d, now = Date.now()) {
   if (!isObj(d) || !isMarksId(d.h) || d.k !== 1 || d.x || !isItemId(d.b) || !index(d.i)) return null
   if (bytesOf(d) > L.refuse) return null
   const u = Number.isSafeInteger(d.u) && d.u > 0 ? d.u : 0
   const out = { h: d.h, u, k: 1, b: d.b, i: d.i, f: PRINT.test(d.f) ? d.f : '', ti: plainText(d.ti, L.name), au: plainText(d.au, L.name) }
-  const end = horizon(now)
+  const end = horizon(u <= now + L.ahead ? u : 0)
   if (time(d.c) && d.c <= end) out.c = d.c
   const at = v => v <= end ? v : (out.c ?? 0) + 1
   if (time(d.e)) out.e = at(d.e)
@@ -273,7 +276,7 @@ export function readTogether (docs, mine = null) {
   const own = sorted.filter(d => d.h === mine)
   const all = rows(d => d.m ?? [], MARK_AT).sort(byPlace)
   const named = sorted.filter(d => !c || (d.e ?? 0) > c).sort((x, y) => (x.e ?? 0) - (y.e ?? 0))
-  const name = k => named.findLast(d => d[k])?.[k] ?? ''
+  const name = k => (named.find(d => d.h === mine && d[k]) ?? named.findLast(d => d[k]))?.[k] ?? '' // what this browser read in the book itself goes first
   return {
     c,
     f: name('f'),
@@ -430,7 +433,7 @@ export function fromFile (rows, now = Date.now()) {
   const out = new Map()
   for (const r of list(rows).slice(0, 50000)) {
     if (!isObj(r)) continue
-    const d = cleanMarks({ h: '_bmaaaaaaaaaaaa', u: 0, k: 1, b: r.b, i: r.i, f: r.f, ti: r.ti, au: r.au, pos: r.pos, w: r.w, j: r.j, a: r.a, s: r.s }, now)
+    const d = cleanMarks({ h: '_bmaaaaaaaaaaaa', u: Math.floor(now), k: 1, b: r.b, i: r.i, f: r.f, ti: r.ti, au: r.au, pos: r.pos, w: r.w, j: r.j, a: r.a, s: r.s }, now)
     if (!d || !(d.pos || d.w || d.j || d.a || d.s) || out.has(fileOf(d))) continue
     for (const k of ['h', 'u', 'k']) delete d[k]
     out.set(fileOf(d), d)

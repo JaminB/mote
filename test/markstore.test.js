@@ -476,11 +476,11 @@ describe('this browser\'s own documents', () => {
       expect(s.syncDocs()).toHaveLength(2)
     }
   })
-  it('another browser\'s document with a time beyond the horizon is stored as it came', async () => {
+  it('another browser\'s document with a time beyond the horizon is stored without it', async () => {
     const db = database(); const { s } = await opened({ backend: db })
     const far = other('phone', SEC, { pos: [70, 1000, 9999999999] })
     s.applyRemote([far]); place(s, 5); await s.settled()
-    expect([db.stores.get(MARKS).get(far.h), s.read(FILE).place[0]]).toEqual([far, 5])
+    expect([db.stores.get(MARKS).get(far.h), s.read(FILE).place[0]]).toEqual([{ ...far, pos: [70, 1000, 1] }, 5])
   })
 })
 
@@ -518,6 +518,77 @@ describe('stamps of a wrong clock', () => {
     const right = other('phone', SEC, { pos: [2, 9, SEC + 1] })
     expect(s.applyRemote([right]).applied).toEqual([right.h]); await s.settled()
     expect(db.stores.get(MARKS).get(right.h)).toEqual(right)
+  })
+})
+
+describe('a clock 21 years ahead, put right later', () => {
+  const DAY = 86400000; const FAR = NOW + 21 * 365.25 * DAY
+  const stored = db => db.stores.get(MARKS).get(db.stores.get(MARKS).get(MINE).m[KEY])
+  const right = (day, o) => other('phone', SEC + day * 86400, { pos: [70, 1000, SEC + day * 86400], m: [['p0000000', 1, 5, 5, SEC + 50, '']], ...o })
+  /** A browser that cleared the book and read on while its clock was ahead. */
+  async function ahead (o = {}) {
+    const db = database(); const c = clock(); c.t = FAR
+    const a = await opened({ backend: db, clock: c, ...o })
+    a.s.change(FILE, d => clearAll(d, c.t)); await a.s.settled()
+    return { db, c, a: a.s }
+  }
+  const holds = (s, day) => { s.applyRemote([right(day)]); expect([day, s.read(FILE).c, s.read(FILE).place[0], ids(s)]).toEqual([day, 0, 70, ['p']]) }
+  it('its own document loses the time at the next start, and nothing wakes up, whenever that is', async () => {
+    for (const first of [0, 1, 370]) {
+      const { db, c } = await ahead()
+      for (const day of [first, 380, 400]) {
+        c.t = NOW + day * DAY
+        const { s } = await opened({ backend: db, clock: c })
+        await s.settled()
+        expect(stored(db).c).toBe(undefined)
+        holds(s, day); await s.settled()
+      }
+    }
+  })
+  it('a page that stayed open, a second tab, and the note of one that closed', async () => {
+    const { db, c, a } = await ahead()
+    const storage = new MemStorage()
+    c.t = NOW
+    const { s } = await opened({ backend: db, clock: c }); mark(s, 'b', NOW); await s.settled()
+    await a.heard({ ids: [stored(db).h] })
+    expect([a.read(FILE).c, ids(a)]).toEqual([0, ['b']])
+    place(a, 9, NOW + 1000); await a.settled()
+    expect([stored(db).c, stored(db).m.length, stored(db).pos[0]]).toEqual([undefined, 1, 9])
+    storage.setItem('mote:marks-late:a', JSON.stringify([{ ...stored(db), u: FAR, c: FAR / 1000, pos: undefined, m: undefined }]))
+    c.t = NOW + 370 * DAY
+    const late = (await opened({ backend: db, clock: c, storage })).s
+    expect([late.read(FILE).c, ids(late), stored(db).c]).toEqual([0, ['b'], undefined])
+  })
+  it('while it is still wrong: the bridge\'s answer settles it, in the store and in the other tab too', async () => {
+    const ends = []
+    const channel = () => { const me = { postMessage: m => ends.filter(e => e !== me).forEach(e => e.heard?.(structuredClone(m))) }; ends.push(me); return me }
+    const one = channel(); const two = channel()
+    const { db, c, a } = await ahead({ channel: one }); one.heard = m => a.heard(m)
+    const b = (await opened({ backend: db, clock: c, channel: two })).s; two.heard = m => b.heard(m)
+    const d = a.syncDocs()[0]
+    expect(b.read(FILE).c).toBe(FAR / 1000)
+    a.applyRemote([{ ...d, u: NOW }], new Map([[d.h, d.u]])); await a.settled(); await b.settled()
+    expect([a.read(FILE).c, stored(db).c, b.read(FILE).c]).toEqual([0, undefined, 0])
+    c.t = FAR + 370 * DAY
+    place(b, 3, c.t); await b.settled(); await a.settled()
+    const phone = (await opened({ clock: { now: () => NOW + 370 * DAY } })).s // what the bridge then has of it
+    phone.applyRemote([{ ...b.syncDocs()[0], u: NOW + 370 * DAY }])
+    holds(phone, 370)
+  })
+  it('another device that took it in, and a new one a year later', async () => {
+    const db = database(); const c = clock()
+    for (const u of [NOW, FAR]) {
+      const raw = { ...other('broken', SEC, { c: FAR / 1000 }), u }
+      for (const day of [1, 100, 300, 370, 400]) {
+        c.t = NOW + day * DAY
+        for (const backend of [db, database()]) {
+          const { s } = await opened({ backend, clock: c })
+          s.applyRemote([raw]); mark(s, 'a', c.t); holds2(s, day); await s.settled()
+          expect(backend.stores.get(MARKS).get(raw.h).c).toBe(undefined)
+        }
+      }
+    }
+    function holds2 (s, day) { expect([day, s.read(FILE).c, ids(s)]).toEqual([day, 0, ['a']]) }
   })
 })
 

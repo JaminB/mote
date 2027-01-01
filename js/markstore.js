@@ -24,7 +24,7 @@ export const MINE = '_mine'
 const NOTE = 'mote:marks-late:' // localStorage: what a page that is going still had to write; gone at the next start
 const SYNCED_EVERY = 600000
 const KEPT = 8
-const AHEAD = 86400000 // ms: a stamp further ahead than this was made by a wrong clock
+const AHEAD = MARK_LIMITS.ahead
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const same = (a, b) => D.canon({ ...a, u: 0 }) === D.canon({ ...b, u: 0 })
 const keyOf = ({ b, i }) => b + ':' + i
@@ -42,6 +42,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
   const left = new Set() // ids this browser wrote under and does no more (moveOn)
   const former = new Map() // file -> ids this browser wrote under before (`o`)
   const begun = new Set() // own ids that are not in `_mine` yet
+  const lowered = new Map() // own id -> the stamp the bridge held it to. Its times are held to that here too
   let syncedAt = 0
   let ready = false
   let durable = !!backend
@@ -52,8 +53,14 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
 
   const isMine = id => fileOfMine.has(id)
   const goes = id => !begun.has(id)
-  const ownOf = file => docs.get(mine.get(keyOf(file)))
-  const ofFile = key => Array.from(files.get(key) ?? [], id => docs.get(id))
+  // A document as it reads now: the clock may have been put right, or the bridge heard from, since it was taken in
+  function current (d) {
+    const u = Math.min(d.u, lowered.get(d.h) ?? d.u)
+    return u < d.u || u > now() + AHEAD ? { ...(cleanMarks({ ...d, u }, now()) ?? d), u: d.u } : d
+  }
+  const join = (a, b) => joinSame(current(a), current(b))
+  const ownOf = file => { const d = docs.get(mine.get(keyOf(file))); return d && current(d) }
+  const ofFile = key => Array.from(files.get(key) ?? [], id => current(docs.get(id)))
   const isLater = d => isObj(d) && D.isMarksId(d.h) && Number.isInteger(d.k) && d.k > 1 && !d.x && bytesOf(d) <= MARK_LIMITS.refuse
   function forget (id) {
     const ids = docs.has(id) && files.get(fileOf(docs.get(id)))
@@ -61,12 +68,14 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     ids.delete(id)
     docs.delete(id)
   }
-  function hold (d) {
+  function hold (got) {
+    const d = cleanMarks(got, now()) ?? got
     forget(d.h)
     later.delete(d.h)
     docs.set(d.h, d)
     if (!files.has(fileOf(d))) files.set(fileOf(d), new Set())
     files.get(fileOf(d)).add(d.h)
+    return d
   }
   function claim (key, id) { fileOfMine.delete(mine.get(key)); mine.set(key, id); fileOfMine.set(id, key) }
   // Another browser writes its own document alone, so the bridge's word on it holds over a stamp of a wrong clock
@@ -74,7 +83,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
 
   /** This browser's own document goes on under a new id, and the old one stays where it is, as if another browser had made it. */
   function moveOn (was) {
-    const d = { ...was, h: marksId() }
+    const d = { ...current(was), h: marksId() }
     begun.add(d.h)
     claim(fileOf(d), d.h)
     left.add(was.h)
@@ -97,7 +106,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     return { ...out, m: { ...out.m, [key]: id }, o: { ...(isObj(was?.o) ? was.o : {}), [key]: [...new Set(old), id].slice(-KEPT) } }
   }
   const formerIn = (r, key) => { const l = isObj(r?.o) ? r.o[key] : null; return Array.isArray(l) ? l.filter(D.isMarksId) : [] }
-  const tell = ids => { try { channel?.postMessage({ ids }) } catch { /* closed */ } }
+  const tell = ids => { try { channel?.postMessage({ ids, held: Object.fromEntries(ids.filter(h => lowered.has(h)).map(h => [h, lowered.get(h)])) }) } catch { /* closed */ } }
   const failed = err => { durable = false; onFail(err) }
 
   function takeMine (r) {
@@ -126,7 +135,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     }
     if (later.has(d.h) && !D.wins(d, later.get(d.h))) return false
     const had = docs.get(d.h)
-    const next = had && isMine(d.h) ? joinSame(had, d) : takes(d, had ?? null) ? d : had
+    const next = had && isMine(d.h) ? join(had, d) : takes(d, had ?? null) ? d : had
     if (had && D.canon(had) === D.canon(next)) return false
     hold(next)
     return true
@@ -144,20 +153,21 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
       out = await backend.tx([MARKS], 'readwrite', async t => {
         const record = await t.get(MARKS, MINE)
         let kept = null; let was = null
-        const current = isObj(record?.m) ? record.m[key] : null
+        const named = isObj(record?.m) ? record.m[key] : null
         // the first that is free, or holds what this page can read
-        for (const h of [current, ...(begun.has(id) ? formerIn(record, key).reverse() : []), id, marksId()]) {
+        for (const h of [named, ...(begun.has(id) ? formerIn(record, key).reverse() : []), id, marksId()]) {
           if (!D.isMarksId(h) || left.has(h) || later.has(h)) continue
           const there = await t.get(MARKS, h)
           was = cleanMarks(there, now())
-          if (was && h !== current && h !== id && !sane(was)) continue
+          if (was && h !== named && h !== id && !sane(was)) continue
           if (was ? fileOf(was) === key : there === undefined) { kept = h; break }
           if (isLater(there)) found.push(there)
         }
-        const ours = { ...before, h: kept }
+        const ours = { ...current(before), h: kept }
         // what others took away, and entries past keeping, are still in the stored one
-        let next = was ? afterOthers(joinSame(was, ours), ofFile(key).filter(d => d.h !== id && d.h !== kept), { now: now(), synced: syncedAt }) : ours
+        let next = was ? afterOthers(join(was, ours), ofFile(key).filter(d => d.h !== id && d.h !== kept), { now: now(), synced: syncedAt }) : ours
         if (was && !same(next, ours)) next = { ...next, u: D.stamp(Math.max(was.u, ours.u), now()) }
+        next = cleanMarks(next, now()) ?? next
         await t.put(MARKS, kept, next)
         await t.put(MARKS, MINE, mineRecord(record, key, kept))
         return next
@@ -169,7 +179,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     claim(key, out.h)
     const fresh = begun.delete(out.h)
     if (out.h !== id) { forget(id); unsaved.delete(id) }
-    const next = here === before ? out : joinSame(out, { ...here, h: out.h })
+    const next = here === before ? out : join(out, { ...current(here), h: out.h })
     hold(next)
     for (const d of found) { forget(d.h); later.set(d.h, d) }
     if (here === before) unsaved.delete(out.h); else { unsaved.add(out.h); serial(() => store(out.h)) }
@@ -193,8 +203,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
   }
 
   function settle (doc, was, { stamped = false } = {}) {
-    const next = stamped ? doc : { ...doc, u: D.stamp(was?.u, now()) }
-    hold(next)
+    const next = hold(stamped ? doc : { ...doc, u: D.stamp(was?.u, now()) })
     unsaved.add(next.h)
     serial(() => store(next.h))
     if (!stamped && goes(next.h)) onStamp(next.h, D.changeKind(was ?? null, next) ?? 'normal')
@@ -205,7 +214,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
   // what others took away goes out of this browser's own documents too
   function follow (keys) {
     for (const key of [...keys]) {
-      const own = docs.get(mine.get(key))
+      const own = docs.has(mine.get(key)) ? current(docs.get(mine.get(key))) : null
       if (!own) continue
       const next = afterOthers(own, ofFile(key), { now: now(), synced: syncedAt })
       if (!same(next, own)) settle(next, own)
@@ -233,6 +242,8 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
           takeMine(all.find(([k]) => k === MINE)?.[1])
           for (const [k, v] of all) if (v?.h === k) take(v)
           goOn()
+          // a time that does not count is taken out of what is stored, before a year makes it look right
+          for (const [k, v] of all) if (isMine(k) && docs.has(k) && v?.h === k && !same(v, docs.get(k))) { unsaved.add(k); serial(() => store(k)) }
         } catch (err) { failed(err) }
       }
       ready = true
@@ -250,7 +261,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
           if (!docs.has(id)) begun.add(id)
           claim(fileOf(d), id)
           const was = docs.get(id)
-          const next = was ? joinSame(was, { ...d, h: id }) : { ...d, h: id }
+          const next = was ? join(was, { ...d, h: id }) : { ...d, h: id }
           if (!was || !same(was, next)) settle(next, was)
         }
         if (!foreign) serial(() => { if (!unsaved.size && storage.getItem(key) === raw) storage.removeItem(key) })
@@ -263,7 +274,8 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     },
 
     /** What a BroadcastChannel brought: another tab wrote these. */
-    async heard ({ ids } = {}) {
+    async heard ({ ids, held } = {}) {
+      if (isObj(held)) for (const [h, u] of Object.entries(held)) if (D.isMarksId(h) && Number.isFinite(u)) lowered.set(h, u)
       if (!ready || !backend || !Array.isArray(ids)) return
       await serial(async () => {
         try {
@@ -306,7 +318,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     /** The page goes away: what is not stored yet is written down at once. */
     leave () {
       if (!unsaved.size || !storage) return
-      try { storage.setItem(note, JSON.stringify([...unsaved].map(id => docs.get(id)).filter(Boolean))); noted = true } catch { /* full */ }
+      try { storage.setItem(note, JSON.stringify([...unsaved].map(id => docs.get(id)).filter(Boolean).map(current))); noted = true } catch { /* full */ }
     },
     /** All that waits is stored. */
     settled: async () => { let w; do { w = work; await w } while (w !== work) },
@@ -324,12 +336,13 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
         const answer = !!sent?.has(got.h) && (had?.u ?? null) === sent.get(got.h)
         if (isLater(got) && (docs.get(got.h)?.k === 1 && isMine(got.h))) { holdLater(got); others.push(got); applied.push(got.h); continue }
         if (isMine(got.h) && docs.has(got.h)) {
+          if (sent?.get(got.h) > got.u) lowered.set(got.h, got.u); else if (answer) lowered.delete(got.h)
           // the same again, perhaps with a stamp the bridge held to its clock
           if (same(got, had)) { if (answer || got.u > had.u) settle({ ...had, u: got.u }, had, { stamped: true }); continue }
           const d = cleanMarks(got, now())
-          const next = d && joinSame(had, d)
+          const next = d && join(had, d)
           // It was sent a newer one and keeps its own: its clock is behind a stamp of that document, and it takes nothing more under this id
-          if (d && sent?.get(got.h) > got.u && got.u > now() + AHEAD) { hold(d); others.push(got); applied.push(d.h); about.add(fileOf(d)); moveOn(next); continue }
+          if (d && sent?.get(got.h) > got.u && got.u > now() + AHEAD) { hold(d); others.push(d); applied.push(d.h); about.add(fileOf(d)); moveOn(next); continue }
           if (!next || same(next, had)) { // what is here has all of it, and more: it goes out again
             refused.push(got.h)
             if (!(had.u > got.u)) settle({ ...had, u: D.stamp(got.u, now()) }, had, { stamped: true })
@@ -345,7 +358,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
         if (!answer && had && !takes(d, had)) { if (had && !same(had, d)) refused.push(got.h); continue }
         if (had && D.canon(had) === D.canon(d)) continue
         if (d.k === 1) { hold(d); about.add(fileOf(d)) } else holdLater(d)
-        others.push(got); applied.push(d.h) // stored as it came: see the horizon in bookmarks.js
+        others.push(d); applied.push(d.h)
       }
       storeOthers(others)
       follow(about)

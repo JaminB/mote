@@ -398,7 +398,7 @@ describe('the horizon: times nobody can have written', () => {
       for (const o of [{ g: [['a0000000', t]] }, { m: [mark('a', t, 10, 'theirs')] }]) fifty((d, i, now, seen) => putMark(d, { id: 'a0000000', kind: 2, c0: 1, note: 'n' + i }, now, seen).doc ?? d, (r, i) => expect([t, r.m[0]?.[6]]).toEqual([t, 'n' + i]), [doc('z', T, o)])
       const theirs = at(doc('z', T, { m: [mark('a', t)] }), T + 5)
       const gone = takeAway(mine(), [{ id: 'a0000000', at: theirs.m[0][4] }], ms(T + 5)).doc
-      expect(ids(readTogether([at(gone, T + 6), at(doc('z', T, { m: [mark('a', t)] }), T + 6)]))).toEqual([])
+      expect(ids(readTogether([at({ ...gone, u: ms(T + 5) }, T + 6), at(doc('z', T, { m: [mark('a', t)] }), T + 6)]))).toEqual([])
     }
   })
   it('a library file: the place comes, and the next page turned is the newer one', () => {
@@ -449,5 +449,34 @@ describe('room for what a later version writes', () => {
     expect(clean(all)).toEqual(all)
     const tails = joinSame(clean(doc('me', T, { m: m.slice(0, 150).map(r => [...r.slice(0, 5), '灯'.repeat(280), '', '灯'.repeat(190)]) })), clean(doc('me', T, { m: m.slice(150).map(r => [...r.slice(0, 5), 'q', '', '灯'.repeat(190)]) })))
     expect([tails.m.length, tails.m[0].length, clean(tails)]).toEqual([300, 6, tails])
+  })
+})
+
+describe('a time that does not count never will', () => {
+  const DAY = 86400; const FAR = T + 21 * 365.25 * DAY
+  const at = (d, day) => cleanMarks(structuredClone(d), ms(T + day * DAY))
+  const bad = { clearing: { c: FAR }, place: { pos: [99, 100, FAR] }, finished: { w: [1, FAR] }, removal: { g: [['a0000000', FAR]] }, mark: { m: [mark('a', FAR, 10, 'theirs')] } }
+  it('over 400 days, whether the bridge lowered the stamp or its clock was ahead as well', () => {
+    for (const [what, o] of Object.entries(bad)) {
+      for (const u of [ms(T), ms(FAR)]) {
+        const raw = { ...doc('z', T, o), u }
+        for (const day of [0, 1, 100, 300, 360, 370, 400]) {
+          const now = ms(T + day * DAY)
+          const d = at({ ...doc('me', T + day * DAY, { pos: [5, 100, T + 9], w: [0, T + 9], m: [mark('a', T + 9, 10, 'mine')] }), u: now }, day)
+          const r = readTogether([d, at(raw, day)], d.h)
+          expect([what, day, r.c, r.place[0], r.w[0], r.m[0]?.[6]]).toEqual([what, day, 0, 5, 0, 'mine'])
+          expect(afterOthers(d, [d, at(raw, day)], { now })).toEqual(d)
+        }
+      }
+    }
+  })
+  it('in a library file neither, and a right clearing always counts', () => {
+    const [e] = fromFile([{ b: B, i: 2, f: F, ti: '', au: '', pos: [40, 900, FAR] }], ms(T))
+    expect(e.pos[2]).toBe(1)
+    for (const now of [0, ms(T), ms(T + 400 * DAY)]) for (const u of [1, ms(T), ms(FAR)]) expect(cleanMarks({ ...doc('z', T, { c: T - 5 }), u }, now).c).toBe(T - 5)
+  })
+  it('a title from elsewhere, however late its time, does not replace the one this browser read in the book', () => {
+    for (const e of [T + 9, T + 9 * 365 * DAY, FAR, 9999999999]) expect(readTogether([at(doc('me', T), 0), at(doc('z', T, { e, ti: 'Bought' }), 0)], id('me')).ti).toBe('The Paper Lighthouse')
+    expect(readTogether([at(doc('a', T), 0), at(doc('z', T, { e: FAR, ti: 'Bought' }), 0)], id('me')).ti).toBe('The Paper Lighthouse')
   })
 })
