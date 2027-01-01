@@ -189,7 +189,7 @@ export function thereError ({ status = 0, message = '', why = '' } = {}, name = 
   if (status === 403) return `${name} no longer takes requests from this device.`
   if (status === 409 && message === 'private') return 'Private torrents are not downloaded for others.'
   if (status === 409 && message === 'maybe private') return 'This torrent may be private, so nobody was asked.'
-  if (status === 404) return `${name} is no longer connected.`
+  if (status === 404) return `${name} is no longer linked.`
   if (status === 502 && message === 'unreachable') return `${name} is not reachable now.`
   return `${name} did not take the request.`
 }

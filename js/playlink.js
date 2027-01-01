@@ -10,9 +10,9 @@ import { cleanName } from './remotes.js'
 export const TEXT = {
   newLink: 'new link',
   make: 'make the link',
-  box: 'can play from here',
-  boxNote: 'One device of yours that opens this code within 10 minutes may also fetch what this computer has already downloaded, on your home network and over Tailscale. It can do so until you remove it, under sharing. It can see which parts of which films this computer has.',
-  listOnly: 'A link shows this bridge’s list to whoever has it, until you revoke it.',
+  box: 'a code for an older Mote',
+  boxNote: 'One device of yours that opens this code within 10 minutes may also fetch what this computer has already downloaded, on your home network and over Tailscale. It can do so until you unlink it, under devices. It can see which parts of which films this computer has.',
+  listOnly: 'A link shows this library to whoever has it, until you revoke it.',
   notHere: 'Only Mote opened on this computer itself can make a code that may also play from here.',
   codes: 'codes that play from here',
   full: '8 codes are open or belong to a device that can still play from here. Revoke one to make room.',
@@ -26,16 +26,16 @@ export const TEXT = {
   revokeOpen: 'Nobody can use it after this.',
   revoked: 'Code revoked',
   connectAsk: 'connect and play from it?',
-  consent: 'This device will be able to see that computer’s list and play from what it has downloaded, until that computer removes this device. That computer can see which parts of which films this device fetches from it; this device can see which parts of which films it has.',
+  consent: 'This Mote will be able to see that Mote’s library and play from what it has downloaded, until that Mote unlinks this one. That Mote can see which parts of which films this one fetches from it; this one can see which parts of which films it has.',
   once: 'The code works for one device, once.',
-  turnsOn: 'This also turns on “play from your other Motes” on this device.',
-  cannotHere: 'This device can see the list, but cannot play from other Motes yet.',
+  turnsOn: 'This also turns on “play from each other” on this Mote.',
+  cannotHere: 'This Mote can see the library, but cannot play from other Motes yet.',
   busy: 'Connecting… This can take up to half a minute.',
   tooOld: 'This code needs bridge 0.10 or newer on this device too.',
   notOwn: 'Only Mote opened on the device that runs the bridge can use this code.',
-  unsaved: 'Connected, but “play from your other Motes” could not be turned on. Turn it on under settings, network.',
-  staysOn: '“play from your other Motes” is on now on this device. You can turn it off under settings, network.',
-  sameAsk: 'remove the old entry?',
+  unsaved: 'Linked, but “play from each other” could not be turned on. Turn it on under devices, in that device’s row.',
+  staysOn: '“play from each other” is on now on this Mote. You can turn it off under devices, on this Mote’s row.',
+  sameAsk: 'unlink the old entry?',
   howAsk: 'how to allow it'
 }
 
@@ -46,7 +46,7 @@ const STATES = new Set(['open', 'used', 'expired', 'void'])
 
 // on the computer a code came from. name: its name, '' where unknown
 const there = (name, press, path = 'devices') => onStep(name, path, press, 'the other computer')
-const newCode = name => there(name, 'press “new link” and tick “can play from here”', 'devices, Advanced')
+const newCode = name => there(name, 'press “new link” and tick “a code for an older Mote”', 'devices, Advanced')
 
 /** Is this a play link's key? */
 export const isPlayKey = key => typeof key === 'string' && KEY.test(key)
@@ -118,7 +118,7 @@ export function revokeWords (row, links = false) {
 /** Why a code or link could not be revoked. status: null when nothing answered. */
 export function revokeError (status) {
   if (status === 404) return 'It is gone already.'
-  return `${status == null ? 'The bridge did not answer' : 'The bridge could not do it'}, so it may still work. Look at the list, and try again.`
+  return `${status == null ? 'The bridge did not answer' : 'The bridge could not do it'}, so it may still work. Look under devices, and try again.`
 }
 
 /** What "it is mine" starts, for a pair that offered the other direction (`back`): said wherever that button is. */
@@ -134,7 +134,7 @@ export function newPairNotice (n) {
     name: p.name,
     ip: p.ip,
     // no code of this Mote made it: this one opened the other's, and the page that did was closed before it said how it went
-    title: p.via === null ? `${p.name} can play from here` : `${p.name} used your code`,
+    title: p.via === null ? `${p.name} can play from this Mote` : `${p.name} used your code`,
     // a bridge that keeps whose a device is (0.12) asks that, in place of "it is mine"
     ask: p.knows === true,
     text: p.knows
@@ -148,23 +148,23 @@ export function newPairNotice (n) {
   }
 }
 
-const ADDRESS = 'That computer is on no network this device is on.'
+const ADDRESS = 'That Mote is on no network this one is on.'
 
 /**
  * What is to be done after codeError's words -> steps, at most two. name: of the computer the code came from; mine: this one's.
  */
 export function codeSteps (status, why = '', error = '', { name = '', mine = '' } = {}) {
-  const me = thisMote(mine, 'this device')
+  const me = thisMote(mine, 'this Mote')
   switch (why) {
-    case 'used': return [there(name, 'remove devices you do not know, then make a new link')]
+    case 'used': return [there(name, 'unlink devices you do not know, then make a new link')]
     case 'expired': case 'void': case 'refused': case 'bad': return [newCode(name)]
     case 'full': return [there(name, 'press “unlink” on one device')]
     case 'no': return [there(name, ['under “hidden devices”, press “unblock” beside ', me])]
     case 'unreachable': return [there(name, 'press “share” if sharing is off')]
-    case 'lost': return [there(name, ['remove ', me, ' if listed, then make a new link'])]
+    case 'lost': return [there(name, ['unlink ', me, ' if listed, then make a new link'])]
   }
   return status === 403 && /address/.test(String(error || ''))
-    ? [onStep('', '', 'join its home network, or turn on Tailscale', 'this device'), there(name, 'turn on Tailscale, if this device is away', '')]
+    ? [onStep('', '', 'join its home network, or turn on Tailscale', 'this Mote'), there(name, 'turn on Tailscale, if this device is away', '')]
     : []
 }
 
@@ -175,22 +175,22 @@ export function codeError (status, why = '', error = '', addr = '') {
     case 'expired': return 'That code ran out: it works for 10 minutes.'
     case 'void': return 'That code was ended: the bridge that made it was started again, or its key was sent over the network unprotected.'
     case 'full': return 'The other computer allows 16 devices already. Open this code again once one is unlinked.'
-    case 'no': return 'The other computer does not let this device in: this device is blocked, or the code is from this very device.'
+    case 'no': return 'The other computer does not let this Mote in: this Mote is blocked, or the code is its own.'
     case 'refused': return 'The other computer does not know that code. It may have been revoked, or its bridge is older than 0.10.'
     case 'busy': return 'Too many wrong codes came from here. Try again in a few minutes.'
     case 'unreachable': return `No answer${addr ? ` at ${addr}` : ''}. Both need one home network, or Tailscale on both.`
     case 'bad': return 'What answered is not the bridge that made this code.'
-    case 'lost': return 'The last step did not finish, and the other computer may have let this device in.'
+    case 'lost': return 'The last step did not finish, and the other computer may have let this Mote in.'
   }
   const e = String(error || '')
   if (status === 0) return 'This needs the bridge on this device.'
-  if (status == null) return 'The bridge on this device stopped answering. Look under devices before you open the code again: it may have connected.'
+  if (status == null) return 'The bridge on this device stopped answering. Look under devices before you open the code again: it may have linked.'
   if (status === 403 && /address/.test(e)) return ADDRESS
   if (status === 403) return TEXT.notOwn
   if (status === 404 || status === 405) return TEXT.tooOld
-  if (status === 409) return 'This bridge already remembers 8 others. Remove one first, then open this code again.'
-  if (status === 400) return 'That is not a code from a bridge.'
-  return 'This bridge could not begin to connect. The code was not used: open it again.'
+  if (status === 409) return 'This Mote already remembers 8 others. Unlink one first, then open this code again.'
+  if (status === 400) return 'That is not a code from a Mote.'
+  return 'This Mote could not begin to link. The code was not used: open it again.'
 }
 
 /** The dialog for a play link: what the press agrees to. available, on: play from your other Motes on this device (null: not known). */
@@ -199,7 +199,7 @@ export function consentLines ({ available, on }) {
 }
 
 /** After connecting: entries this device had for the same computer already. names: theirs. */
-export const sameWords = names => `That computer says it is the one this device already knows as ${names.map(n => `“${n}”`).join(' and ')}. ${names.length > 1 ? 'Those entries still show' : 'That entry still shows'} its list, but only the new one can play from it. Remove nothing you are not sure about.`
+export const sameWords = names => `That computer says it is the one this Mote already knows as ${names.map(n => `“${n}”`).join(' and ')}. ${names.length > 1 ? 'Those entries still show' : 'That entry still shows'} its library, but only the new one can play from it. Unlink nothing you are not sure about.`
 
 /**
  * Whose list names this torrent, from the listings the page already holds: null when nobody's does, its name when
@@ -220,12 +220,12 @@ export function listerOf (remotes, listings, hash) {
 export function whyNot (fromMotes, name, here = false) {
   if (here || !plain(fromMotes) || fromMotes.attached === true) return null
   // the one reason that holds for a torrent no list names: a list is what is missing
-  if (fromMotes.why === 'no-list') return { text: 'One of your other Motes did not answer, so this device cannot tell whether it has this one.', act: { id: 'again', label: 'try again' } }
+  if (fromMotes.why === 'no-list') return { text: 'One of your other Motes did not answer, so this Mote cannot tell whether it has this one.', act: { id: 'again', label: 'try again' } }
   if (name == null) return null
   const who = name || 'your other Mote'; const Who = name || 'Your other Mote'
   switch (fromMotes.why) {
-    case 'not-allowed': return { text: `${Who} shares its list with this device but does not let this device play.`, act: { id: 'how', label: 'how to allow it' } }
-    case 'off-here': return { text: 'Playing from your other Motes is switched off on this device.', act: { id: 'on', label: 'turn on' } }
+    case 'not-allowed': return { text: `${Who} shares its library with this Mote but does not let it play.`, act: { id: 'how', label: 'how to allow it' } }
+    case 'off-here': return { text: '“Play from each other” is off on this Mote.', act: { id: 'on', label: 'turn on' } }
     case 'too-big': return { text: 'This torrent is too big to play from another Mote. Playing from peers.', act: null }
     case 'not-held': return { text: `${Who} has not downloaded this one. Playing from peers.`, act: null }
     case 'unreachable': return { text: `${Who} is not answering. Playing from peers.`, act: { id: 'again', label: 'try again' } }
@@ -242,8 +242,8 @@ export function whyNot (fromMotes, name, here = false) {
  * mine: this bridge's name.
  */
 export function howSteps (name, { paired = false, mine = '' } = {}) {
-  if (paired) return [there(name, ['tick ', thisMote(mine, 'this device'), ' under “My Motes share with each other”'], 'settings, this mote')]
-  return [newCode(name), onStep('', '', 'open its code within 10 minutes', 'this device')]
+  if (paired) return [there(name, ['tick ', thisMote(mine, 'this Mote'), ' under “My devices share with each other”'], 'settings, this mote')]
+  return [newCode(name), onStep('', '', 'open its code within 10 minutes', 'this Mote')]
 }
 
 /**

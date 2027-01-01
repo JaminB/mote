@@ -235,3 +235,41 @@ describe('your home network can find this Mote', () => {
     expect(find({ port: false }).notes[0]).toMatch(/discovery port/)
   })
 })
+
+describe('after the update: is it yours?', () => {
+  const old = (over = {}, p = {}) => devicesModel(both(over, { own: null, knows: true, ...p }, { own: null }))
+  it('asks about a link with no answer, and claims nothing until there is one', () => {
+    const m = old()
+    expect(m.asks.map(x => x.name)).toEqual(['Laptop'])
+    expect(m.linked[0].status).toBe('here now')
+  })
+  it('asks about a library of its own where the bridge keeps an answer for it', () => {
+    expect(devicesModel(facts({ remotes: [remote('Attic', 1, { own: null })] })).asks).toHaveLength(1)
+    expect(devicesModel(facts({ remotes: [remote('Attic', 1, { via: 'link', own: null })] })).asks).toEqual([])
+    expect(devicesModel(facts({ remotes: [remote('Attic')] })).asks).toEqual([]) // an older bridge
+  })
+  it('asks nothing once answered, of an older bridge, of a new pair, or on a page that may not answer', () => {
+    expect(old({}, { own: 'mine' }).asks).toEqual([])
+    expect(old({}, { own: 'other' }).asks).toEqual([])
+    expect(old({}, { knows: false }).asks).toEqual([])
+    expect(old({}, { isNew: true }).asks).toEqual([])
+    expect(old({ own: false }).asks).toEqual([])
+    expect(old({ lan: true }).asks).toEqual([])
+  })
+  it('"later" ends the asking at the top, and the row still offers it', () => {
+    const m = old({ later: key => key === 'p0000001' })
+    expect(m.asks).toEqual([])
+    expect(m.linked[0].unsaid).toBe(true)
+  })
+})
+
+describe('playing from the others, on this Mote’s row', () => {
+  const self = over => devicesModel(facts(over)).self
+  it('is a switch where this Mote can, as the setting stands', () => {
+    expect(self({ motes: { available: true, on: false } }).motes).toMatchObject({ on: false, disabled: false })
+    expect(self({ motes: { available: true, on: true, locked: true } }).motes).toMatchObject({ on: true, disabled: true })
+  })
+  it('is no switch where it cannot or the bridge does not say', () => {
+    for (const motes of [undefined, null, { available: false }, { available: null }]) expect(self({ motes }).motes).toBeNull()
+  })
+})

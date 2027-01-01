@@ -318,7 +318,7 @@ export const RETRIED = new Set(['unmet', 'asleep', 'apart', 'cut'])
 const RAN_OUT = 'The link may also have run out: it works for 10 minutes.'
 // a step on the Mote being controlled, or on the phone itself
 const onTv = (tv, path, press) => onStep(tv === 'Mote' ? '' : tv, path, press, 'the TV')
-const newPair = tv => onTv(tv, 'devices, Advanced', 'press “pair a remote”')
+const newPair = tv => onTv(tv, 'devices, Advanced', 'press “link a remote”')
 
 /**
  * What to say under the header, and on the card when it is not connected. tv: the page's name; gesture: the TV
@@ -400,22 +400,22 @@ export const REMOTE_TEXT = {
   phones: 'remotes of this Mote',
   check: 'what to check',
   title: 'mote remote',
-  pairHead: 'pair a mote',
+  pairHead: 'link a Mote',
   pairHow: 'Then scan the code, or paste the link here.',
-  pairStep: onStep('', 'devices, Advanced', 'press “pair a remote”', 'the TV'),
+  pairStep: onStep('', 'devices, Advanced', 'press “link a remote”', 'the TV'),
   pairPlaceholder: 'link from the TV',
   pairBad: 'That is not a remote link from Mote.',
-  pairAsk: 'Pair with this Mote?',
+  pairAsk: 'Link with this Mote?',
   namePlaceholder: 'name for this phone',
-  noPair: 'Not paired with any Mote yet.',
+  noPair: 'Not linked with any Mote yet.',
   forgetAsk: name => `Forget ${name}?`,
   volNote: 'Volume here is Mote’s own.',
-  iosInstall: 'To install, choose Share, then Add to Home Screen. Then pair again from the TV.',
+  iosInstall: 'To install, choose Share, then Add to Home Screen. Then link again from the TV.',
   secret: 'Type this on the TV.',
   typing: name => `Typing on ${name}.`,
   nothing: 'Nothing playing.',
   insecure: 'The remote needs https.',
-  unsaved: 'This phone could not save the pairing, so it did not use the link. Free some storage and try again.',
+  unsaved: 'This phone could not save the link, so it did not use the link. Free some storage and try again.',
   notForgotten: 'This phone could not save that. Nothing changed.',
   refused: 'Do that on the TV itself.',
   goRefused: 'Close what is open on the TV first.',
@@ -426,7 +426,7 @@ export const REMOTE_TEXT = {
   subs: 'subtitles',
   subsOff: 'off',
   speed: 'speed',
-  pairedHere: 'paired with this phone',
+  pairedHere: 'linked with this phone',
   surfPad: 'touchpad',
   surfRing: 'ring'
 }
@@ -445,7 +445,7 @@ export function deviceWords (text, ...names) {
 export function wordsFor (shell) {
   if (shell !== 'app') return { TEXT: REMOTE_TEXT, w: text => text }
   const w = (text, ...names) => typeof text === 'string' ? deviceWords(text, ...names) : text
-  return { w, TEXT: { ...Object.fromEntries(Object.entries(REMOTE_TEXT).map(([k, v]) => [k, w(v)])), search: 'search that Mote', pairHow: 'Then copy the link and paste it here.', pairStep: onStep('', 'devices, Advanced', 'press “pair a remote”', 'the Mote to control'), pairPlaceholder: 'link from the other Mote' } }
+  return { w, TEXT: { ...Object.fromEntries(Object.entries(REMOTE_TEXT).map(([k, v]) => [k, w(v)])), search: 'search that Mote', pairHow: 'Then copy the link and paste it here.', pairStep: onStep('', 'devices, Advanced', 'press “link a remote”', 'the Mote to control'), pairPlaceholder: 'link from the other Mote' } }
 }
 /** What statusLine says, in the shell's words. While connected it names other people's devices: left alone. */
 export const lineWords = (line, w, name) => {

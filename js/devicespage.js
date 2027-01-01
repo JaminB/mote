@@ -52,12 +52,20 @@ export const TEXT = {
   unwait: 'turn sharing off',
   askLink: 'link',
   notHere: 'This can be changed only on the computer Mote runs on.',
-  motesOff: 'Playing from your other Motes is off on this Mote.',
+  motesOff: '“Play from each other” is off on this Mote.',
   turnOn: 'turn it on',
   keepOn: 'keep it on for this network',
   here: 'find it on this network too',
   takeAsks: 'take requests',
-  padNote: 'A remote moves around and plays things here. It shows no library.'
+  padNote: 'A remote moves around and plays things here. It shows no library.',
+  motesNote: 'This Mote plays what your linked Motes have downloaded, where they let it. Never private torrents.',
+  motesLocked: 'Set when the bridge was started.',
+  // a link from before 0.12: nothing about it changes until one of the two answers is pressed
+  oldLead: 'New: your own devices can share everything.',
+  oldAsk: name => `Is ${name} yours?`,
+  oldNote: 'Yours: play, sync and download both ways. Someone else’s: nothing new opens, and sync and downloads stop.',
+  someone: 'someone else’s',
+  later: 'later'
 }
 
 const plural = (n, one) => `${n} ${n === 1 ? one : one + 's'}`
@@ -184,12 +192,17 @@ function switchesOf (f, { pair, remote, listing, step, name }) {
 function footOf (f, pair, remote) {
   if (pair) {
     const used = pair.used ? `last asked ${ago(Math.max(0, f.now - pair.used))}${pair.from && pair.from !== pair.ip ? ' from ' + pair.from : ''}` : ''
-    return [pair.ip, `${pair.via ? 'came with a code' : 'linked'} ${day(pair.made)}`, used].filter(Boolean).join(' · ')
+    return [pair.ip, `${pair.via ? 'linked by a code' : 'linked'} ${day(pair.made)}`, used].filter(Boolean).join(' · ')
   }
   const at = remoteAddr(remote)
   const ip = isPrivate(at.ip) ? at.label ? `${at.ip} (${at.label})` : at.ip : ''
   return [ip, remote.added ? `linked ${day(remote.added)}` : ''].filter(Boolean).join(' · ')
 }
+
+// Is this a link the owner has not said whose it is, that this bridge can keep an answer for, on a page that may give one?
+// An older bridge sends no `own`; a library that came by a link is no device.
+const unsaid = (f, pair, remote) => !!f.own && !f.lan && !pair?.isNew && whoseOf(pair, remote) === null &&
+  (pair ? pair.knows === true : remote.via === 'nearby' && Object.hasOwn(remote, 'own'))
 
 function moteRow (f, { pair, remote }) {
   const name = (pair ?? remote).name
@@ -209,6 +222,8 @@ function moteRow (f, { pair, remote }) {
     dot: where.dot,
     facts: factsOf(f, pair, remote, listing, step),
     whose,
+    canSay: !!f.own && !f.lan && (pair ? pair.knows === true : remote.via === 'nearby' && Object.hasOwn(remote, 'own')),
+    unsaid: unsaid(f, pair, remote),
     pid: pair?.pid ?? null,
     rid: remote?.id ?? null,
     pair: pair ?? null,
@@ -262,7 +277,7 @@ export function findSwitch ({ nearby: n, share, lan = false, back = '' }) {
     if (n.left) {
       notes.push(`For ${Math.ceil(n.left / 60)} more min.`)
       more = { label: TEXT.keepOn, change: { here: true } }
-    } else notes.push('Until you turn it off. A device there can ask; you allow or deny.')
+    } else notes.push('Until you turn it off. A device there can ask; you link or deny.')
     if (n.elsewhere) notes.push('Also visible on another network, which may be a VPN’s.')
   } else if (n.router) notes.push(TEXT.forGood)
   else if (n.timed) notes.push('Turned on, it lasts 10 minutes.')
@@ -294,6 +309,9 @@ function selfRow (f) {
   const pairs = list(n?.pairs).length
   const links = list(f.share?.links).length
   const st = f.share?.available === true ? shareState(f.share) : null
+  const motes = f.motes?.available === true
+    ? { on: f.motes.on === true, disabled: !!f.motes.locked, notes: [TEXT.motesNote, f.motes.figures, f.motes.locked && TEXT.motesLocked].filter(Boolean) }
+    : null
   return {
     key: 'self',
     kind: 'self',
@@ -302,6 +320,7 @@ function selfRow (f) {
     dot: 'live',
     facts: [find && fact(find.on, find.on ? 'your devices find it here' : 'your devices cannot find it'), sharingFact(f.share, pairs, links)].filter(Boolean),
     find,
+    motes,
     share: st && { state: st, button: st === 'off' ? (pairs || links ? TEXT.again : TEXT.share) : st === 'waiting' && !f.share.on ? TEXT.unwait : TEXT.pause, on: st !== 'off' }
   }
 }
@@ -309,8 +328,9 @@ function selfRow (f) {
 /**
  * f: { bridge, nearby: checkNearby() | null, share: GET /share | null, remotes, states, listings, vpn: Set, sync: checkSync().devices,
  *      found: nearbyRows(), pads: [{ id, inst, name, line }], controls: [{ room, id, name, line }], fromMotes: bool | null, wants: bool,
+ *      motes: { available, on, locked, figures } | null (playing from the others), later: key -> was "later" pressed,
  *      way, own: this page is on the bridge's computer, lan, back, now: Unix seconds }
- * -> { self, found, linked }
+ * -> { notice, asks: the rows to ask "is it yours?", self, found, linked }
  */
 export function devicesModel (f) {
   const motes = f.bridge ? joinDevices(f.nearby?.pairs, f.remotes).map(x => moteRow(f, x)) : []
@@ -318,6 +338,7 @@ export function devicesModel (f) {
   const elsewhere = f.bridge && (f.lan || (!f.own && (f.wants || list(f.sync).length > 0)))
   return {
     notice: elsewhere ? TEXT.notHere : '',
+    asks: motes.filter(x => x.unsaid && !f.later?.(x.pid ?? x.rid)),
     self: selfRow(f),
     found: f.bridge ? foundRows(f.found, f.nearby?.pairs) : [],
     linked: [...motes, ...list(f.pads).map(padRow), ...list(f.controls).map(controlRow)]

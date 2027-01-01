@@ -453,7 +453,7 @@ describe('playing from your other Motes (0.9 `fromMotes`)', () => {
   })
   it('a switch where it works, among the other devices, with what came from them', () => {
     const f = field(with0_9(motes({ on: true, bytes: 2.5e9, attached: 2, failed: 1 }), true))
-    expect(f).toMatchObject({ kind: 'toggle', label: 'play from your other Motes', input: true, running: true, locked: false })
+    expect(f).toMatchObject({ kind: 'toggle', label: 'play from each other', input: true, running: true, locked: false })
     expect(f.figures, 'a line of its own').toBe('2.5 GB from them since the bridge started · 2 torrents they can give now · 1 request not answered')
     expect(f.note).toBe('')
     expect(f.help).toMatch(/Peers may learn that a Mote is here\./)
@@ -465,7 +465,7 @@ describe('playing from your other Motes (0.9 `fromMotes`)', () => {
   })
   it('where it cannot work: one line saying why, no switch', () => {
     const f = field(with0_9(motes({ available: false, why: 'owner-unknown' }), false, { locked: ['fromMotes'] }))
-    expect(f).toEqual({ key: 'fromMotes', label: 'play from your other Motes', kind: 'line', note: expect.stringContaining('cannot tell which program connects') })
+    expect(f).toEqual({ key: 'fromMotes', label: 'play from each other', kind: 'line', note: expect.stringContaining('cannot tell which program connects') })
     expect(field(with0_9(motes({ available: false, why: 'something-new' })))).toMatchObject({ kind: 'line', note: 'Playing from your other Motes is not available on this computer.' })
     for (const why of ['constructor', '__proto__', 'toString', 'hasOwnProperty', null, 7, ['owner-unknown']]) {
       expect(motesWhy(why), String(why)).toBe('Playing from your other Motes is not available on this computer.')

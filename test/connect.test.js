@@ -148,14 +148,14 @@ describe('the device that opens it', () => {
     expect(w.lines[1]).toBe('Only for a device of your own: a code from somebody else gives them the same.')
     expect(w.box).toBe(TEXT.box)
     expect(w.small.join(' ')).toContain('turns on sharing, for linked Motes only')
-    expect(w.small).toEqual(['This also turns on sharing, for linked Motes only, and “play from your other Motes”.'])
+    expect(w.small).toEqual(['This also turns on sharing, for linked Motes only, and “play from each other”.'])
   })
   it('without the tick, or with an older bridge, it says that nothing is given', () => {
     const off = moteAsk({ name: 'Desk', both: true, tick: false, plays, sharing: false })
-    expect(off.lines[0]).toContain('nothing else of this device'); expect(off.small).toEqual([TEXT.turnsOn])
+    expect(off.lines[0]).toContain('nothing else of this Mote'); expect(off.small).toEqual([TEXT.turnsOn])
     const old = moteAsk({ name: '', both: false, tick: false, plays: { ...plays, on: true }, sharing: true })
     expect(old.box).toBe(''); expect(old.title).toBe('link with that Mote?'); expect(old.small).toHaveLength(1); expect(old.small[0]).toContain('needs bridge 0.11')
-    expect(moteAsk({ name: 'Desk', both: true, tick: true, plays: { available: false }, sharing: true }).small).toEqual(['This device can see the library, but cannot play from other Motes yet.'])
+    expect(moteAsk({ name: 'Desk', both: true, tick: true, plays: { available: false }, sharing: true }).small).toEqual(['This Mote can see the library, but cannot play from other Motes yet.'])
   })
   it('names who comes back when sharing goes on again', () => {
     const off = share({ on: false, wanted: false, listening: false })

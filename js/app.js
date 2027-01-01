@@ -33,7 +33,7 @@ import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, guideFor, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { frontModel, appFrontModel, pluginIn, FRONT_TEXT, FRONT_COLS, BOX_ONLY } from './front.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updatePress, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable, doorModel, pairingPlan, pairingFailed, DOOR_LABEL, CLOSE_OUT } from './bridgeinfo.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, fieldTab, overLan, installLine, updateModel, updatePress, updateConfirm, quitPlan, ownedByApp, stillQuit, meetNote, motesAvailable, motesNote, doorModel, pairingPlan, pairingFailed, DOOR_LABEL, CLOSE_OUT } from './bridgeinfo.js'
 import { newClientId, leaseFor, dockFile, pausedFor, playerState, toldOf, createLeaseSender, streamingIncomplete, songNear } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, mediaFailed, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
@@ -11190,11 +11190,15 @@ function networkPage () {
   const info = BR.info
   const { lanLink } = bridgeSummary(info)
   const lan = lanLink && h('p', { class: 'small' }, 'Phones on this network open ', h('span', { class: 'mono' }, lanLink), ' and then pair with the bridge’s link.')
-  const groups = (settingsModel(info) || []).filter(g => g.tab === 'network')
+  // what moved to the devices page: playing from the others (this Mote's row), and, where the bridge keeps it for each
+  // device, showing plugins (each row). A bridge that keeps neither for one device has its switch here still.
+  if (!CN.asked && nearbyOn()) { CN.asked = true; knowsWhose().then(() => showBridge({ quiet: true })) }
+  const moved = f => f.kind === 'toggle' && (f.key === 'fromMotes' || (f.key === 'sharePlugins' && CN.knows))
+  const groups = (settingsModel(info) || []).map(g => ({ ...g, fields: g.fields.filter(f => !moved(f)) })).filter(g => g.tab === 'network' && g.fields.length)
   const door = doorField(info)
   const draw = g => h('fieldset', { class: 'bgroup' },
     h('legend', {}, g.label),
-    g.id === 'devices' && h('p', { class: 'small' }, 'Who is connected is under ', h('a', { class: 'link', href: href.devices(), data: { k: 'bn-devices' } }, 'devices'), '.'),
+    g.id === 'devices' && h('p', { class: 'small' }, 'Who is linked, and what each may do, is under ', h('a', { class: 'link', href: href.devices(), data: { k: 'bn-devices' } }, 'devices'), '.'),
     g.fields.map(f => bridgeField(f, f.key === 'lan' ? lan : null)),
     g.id === 'devices' && door)
   const [left, right] = [['speed', 'devices'], ['peers', 'inout']].map(ids => groups.filter(g => ids.includes(g.id)).map(draw))
@@ -11218,7 +11222,7 @@ function useFacts () {
   if (padOk()) padLoad()
   return {
     info: BR.info, share: R.share, nearby: N.data, remotes: R.list, states: R.status, listings: R.listings,
-    pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost, proxy: !!gateRow('proxy'), gate: gateHere()
+    perDevice: CN.knows, pads: PAD.rec?.pads || [], live: new Set((PAD.host?.sessions() || []).map(s => s.id)), wishes: usesAsked().on, now: Math.floor(Date.now() / 1000), lost: UC.lost, proxy: !!gateRow('proxy'), gate: gateHere()
   }
 }
 // Throws when one of the answers did not come: the loaders themselves keep what they had, without a word.
@@ -11228,6 +11232,7 @@ async function readUsesNow () {
   await loadBridgeInfo()
   const [share, near, remotes] = [R.share, N.data, R.list]
   await Promise.all([loadShare(), nearbyOn() && loadNearby(), loadRemotes()])
+  await knowsWhose()
   if (R.share === share || R.share?.unread || (nearbyOn() && N.data === near) || R.list === remotes) throw new Error('The bridge did not answer.')
   for (const x of R.list) if (!R.last.has(x.id)) askListing(x.id)
   UC.read = true
@@ -11845,6 +11850,8 @@ function devicesNow () {
     pads: (PAD.rec?.pads || []).map(p => ({ id: p.id, name: p.name || PAD_TEXT.unnamed, line: padLine(p, live.has(p.id), now), rec: p })),
     controls: motesControlled().map(t => ({ id: t.id, room: t.room, name: t.name || 'Mote', line: controlLine(t, now), rec: t })),
     fromMotes: BR.info?.settings?.fromMotes ?? null,
+    motes: { ...playFacts(), figures: motesNote(BR.info) },
+    later: key => !!lib.pref(LATER_PREF + key),
     wants: W.can,
     way: wayOf(gateHere()),
     own: ownPage(),
@@ -11904,6 +11911,7 @@ function devicesParts (m) {
   const known = bridge && remotesKnown()
   return [
     m.notice && h('p', { class: 'notice' }, m.notice),
+    known && oldPart(m),
     h('section', { class: 'dsec' }, h('h2', {}, DEVICES.self), deviceRow(m.self, selfActs(m.self), () => selfBody(m.self))),
     !bridge && noBridge(BTEXT.needsBridge),
     bridge && !known && h('p', { class: 'notice' }, BTEXT.tooOld, ' ', setupLink()),
@@ -11914,6 +11922,37 @@ function devicesParts (m) {
     known && askedPart(),
     advancedPart()
   ]
+}
+
+// Links from before a device could be called one's own: asked here, once each. "later" stops the asking up here; the row
+// still has the two answers.
+const LATER_PREF = 'ownlater:'
+function oldPart (m) {
+  if (!m.asks.length) return null
+  return h('section', { class: 'dsec dask' },
+    h('p', {}, DEVICES.oldLead),
+    h('div', { class: 'drows' }, m.asks.map(x => h('div', { class: 'drow', data: { row: 'old' } },
+      deviceSign('computer'),
+      h('div', { class: 'dwho' }, h('b', { dir: 'auto' }, DEVICES.oldAsk(x.name)), h('span', {}, h('span', { class: 'dot ' + x.dot, 'aria-hidden': 'true' }), x.status)),
+      h('div', { class: 'dacts' }, ...oldAnswers(x, 'q'),
+        h('button', { class: 'link', type: 'button', data: { k: 'ol:' + (x.pid ?? x.rid) }, 'aria-label': `${DEVICES.later}: ${x.name}`, onclick: () => { lib.setPref(LATER_PREF + (x.pid ?? x.rid), 1); showBridges({ quiet: true }) } }, DEVICES.later))))),
+    h('p', { class: 'small' }, DEVICES.oldNote))
+}
+const oldAnswers = (x, where) => [
+  dbutton(DEVICES.mineButton, `om${where}:${x.pid ?? x.rid}`, () => answerOld(x, 'mine'), { primary: true, aria: `${x.name} is mine`, pad: 'no' }),
+  dbutton(DEVICES.someone, `oo${where}:${x.pid ?? x.rid}`, () => answerOld(x, 'other'), { aria: `${x.name} is someone else’s`, pad: 'no' })
+]
+// The press is the answer, for both directions of that device (PUT /nearby/own). The other side is asked on its own.
+async function answerOld (x, whose) {
+  const played = !!x.pair?.stream
+  try {
+    N.data = checkNearby(await N.reads.after(engine.nearby.own(x.pid ?? x.rid, whose)))
+    // "someone else's" opens nothing that was shut: the bridge turns playing from here on with that answer
+    if (whose === 'other' && x.pair && !played) N.data = checkNearby(await N.reads.after(engine.nearby.stream(x.pid, false)))
+  } catch (e) { toast(answerError(e.status ?? 0, e.message), 'bad'); await loadNearby() }
+  if (whose === 'mine' && x.rid) await playHere(true)
+  await refreshCache(); await Promise.all([loadRemotes(), loadSteps()])
+  showBridges({ quiet: true })
 }
 
 const toggleOpen = key => { if (!DP.open.delete(key)) DP.open.add(key); showBridges({ quiet: true }) }
@@ -11978,6 +12017,7 @@ function selfBody (x) {
   const bridge = engine.mode === 'bridge'
   return [
     findPart(x.find),
+    x.motes && switchRow({ id: 'motes', label: DEVICES.play, on: x.motes.on, disabled: x.motes.disabled, side: x.motes.on ? 'on' : 'off', notes: x.motes.notes, name: '' }, on => setMotes(on)),
     bridge && s && (!s.available || shareState(s) === 'waiting') && h('p', { class: 'small' }, shareLine(s, nearbyOn(), !!N.data?.lends)),
     s?.on && addrLines(s).length > 0 && h('p', { class: 'addrs' }, addrLines(s).map(a => h('span', { class: 'addrline' }, h('span', { class: 'mono addr' }, a.addr), ' ', h('span', { class: 'addrkind' }, a.label)))),
     s?.on && vpnNote(s) && h('p', { class: 'small' }, vpnNote(s)),
@@ -11988,6 +12028,11 @@ function selfBody (x) {
       bridge && h('a', { class: 'link', href: href.bridge() }, 'settings'),
       scopeButtons('here'))
   ]
+}
+
+async function setMotes (on) {
+  try { BR.info = await engine.saveBridgeSettings({ fromMotes: on }); healthInfo(BR.info); repaintHealth() } catch (e) { toast(e.message || LTEXT.unsaved, 'bad') }
+  showBridges({ quiet: true })
 }
 
 function foundPart (m) {
@@ -12017,7 +12062,8 @@ function rowActs (x) {
       h('button', { class: 'link danger', type: 'button', data: { k: 'cf:' + x.control.id, pad: 'no' }, 'aria-label': `Forget ${x.name}`, onclick: () => askForgetMote(x.control.rec) }, PAD_TEXT.forget)]
   }
   return [
-    x.isNew && dbutton(DEVICES.mineButton, 'pn:' + x.pid, () => sawPair(x.pair), { primary: true, aria: `${x.name} is mine`, pad: 'no' }),
+    x.isNew && dbutton(DEVICES.mineButton, 'pn:' + x.pid, () => x.canSay ? answerNew(x.pair, 'mine') : sawPair(x.pair), { primary: true, aria: `${x.name} is mine`, pad: 'no' }),
+    x.isNew && x.canSay && dbutton(DEVICES.someone, 'po:' + x.pid, () => answerNew(x.pair, 'other'), { aria: `${x.name} is someone else’s`, pad: 'no' }),
     x.isNew && h('button', { class: 'link danger', type: 'button', data: { k: 'pr:' + x.pid, pad: 'no' }, 'aria-label': `Unlink ${x.name}`, onclick: () => askUnpair(x.pair) }, DEVICES.unlink),
     x.rid && h('a', { class: 'btn sm sec', href: href.on(x.rid), data: { k: 'op:' + x.rid }, 'aria-label': `${DEVICES.open}: ${x.name}` }, DEVICES.open),
     changeButton(x)
@@ -12285,7 +12331,7 @@ function askJoin (j) {
     const copy = { label: 'copy link', run: () => copyText(url, BTEXT.linkCopied) }
     const phone = joinOnPhone(detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }))
     if (phone && !LOOK.on) {
-      confirmBox(phone.title, [phone.lines.map(t => h('p', {}, asStep(t))), h('p', {}, docsLink('how to pair a phone', 'remotes', 'pair-a-phone'))].flat(), send ? [{ ...copy, quiet: true }, send] : [copy])
+      confirmBox(phone.title, [phone.lines.map(t => h('p', {}, asStep(t))), h('p', {}, docsLink('how to link a phone', 'remotes', 'pair-a-phone'))].flat(), send ? [{ ...copy, quiet: true }, send] : [copy])
       return
     }
     const el = LOOK.on ? h('p', {}, h('span', { class: 'looking', role: 'status' }, lookText()), ' ', LOOK_TEXT.join) : h('p', {}, BTEXT.needsBridge)
@@ -12299,7 +12345,7 @@ function askJoin (j) {
     h('p', { class: 'mono' }, joinAddrs(j).flatMap((t, i) => i ? [h('br'), t] : [t])),
     h('p', {}, BTEXT.connectBody),
     h('label', { class: 'field', for: 'join-name' }, 'name ', name)
-  ], [{ label: 'connect', padNo: true, run: () => doJoin(j, cleanName(name.value)) }])
+  ], [{ label: 'link', padNo: true, run: () => doJoin(j, cleanName(name.value)) }])
   name.focus()
 }
 
@@ -12317,12 +12363,12 @@ async function askPlay (j) {
     h('p', { class: 'mono' }, joinAddrs(j).flatMap((t, i) => i ? [h('br'), t] : [t])),
     ...consentLines({ available, on }).map((t, i) => h('p', { class: i ? 'small' : null }, t)),
     h('label', { class: 'field', for: 'join-name' }, 'name ', name)
-  ], [{ label: 'connect', padNo: true, run: () => doPlay(j, cleanName(name.value), available === true && on === false) }])
+  ], [{ label: 'link', padNo: true, run: () => doPlay(j, cleanName(name.value), available === true && on === false) }])
   name.focus()
 }
 async function doPlay (j, name, turnOn) {
   const said = h('p', { role: 'status' }, LTEXT.busy)
-  const close = modal(h('h3', {}, 'connect'), said, h('div', { class: 'foot' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'))))
+  const close = modal(h('h3', {}, 'link'), said, h('div', { class: 'foot' }, h('span', {}), h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'))))
   let r
   // First the setting the dialog named: a page reloaded during the claim would leave the bridge connected without it.
   // A claim that fails does not take it back: another one, here or in another tab, may count on it by then.
@@ -12526,7 +12572,7 @@ async function askAllowed (o) {
 async function askAgain (x) {
   if (!N.found.some(f => f.known === x.id)) await searchNearby()
   const f = N.found.find(e => e.known === x.id)
-  if (f) askNearby(f.bid, f.name); else toast(`${x.name} is not on this network right now.`, 'bad')
+  if (f) askNearby(f.bid, f.name); else toast(`${x.name} is not on your home network right now.`, 'bad')
 }
 
 async function changeNearby (change) {
@@ -12871,7 +12917,7 @@ function drawAsk () {
       h('input', { type: 'checkbox', checked: N.boxed.on || null, data: { k: 'ask-stream' }, onchange: ev => { N.boxed = { rid: p.rid, on: ev.target.checked, touched: true } } }),
       h('span', {}, NTEXT.streamBox, h('small', {}, NTEXT.cardNote))),
     h('div', { class: 'askacts' },
-      !p.typed && h('button', { class: 'btn', type: 'button', data: { k: 'ask-yes' }, 'aria-label': 'Allow ' + p.name, onclick: say(true, false) }, 'allow'),
+      !p.typed && h('button', { class: 'btn', type: 'button', data: { k: 'ask-yes' }, 'aria-label': 'Link ' + p.name, onclick: say(true, false) }, 'allow'),
       h('button', { class: 'btn sec', type: 'button', data: { k: 'ask-no' }, 'aria-label': 'Deny ' + p.name, onclick: say(false, false) }, 'deny'),
       h('button', { class: 'link', type: 'button', data: { k: 'ask-never' }, 'aria-label': 'Always deny ' + p.name, onclick: say(false, true) }, 'always deny')),
     p.held && stopAsksLine()))
@@ -12939,7 +12985,7 @@ async function returned (p, back) {
 // screen: the dialog while nothing is linked yet; answer: the one once something is; asks: what was asked for by name from here,
 // by the ask's id; back: who let this one in just now; claiming: this page opens a code; shown: the pair the answer is about;
 // knows: does this bridge keep whose a device is (0.12)
-const CN = { owed: null, screen: null, answer: null, opening: false, asks: new Map(), back: [], claiming: false, shown: null, knows: false }
+const CN = { asked: false, owed: null, screen: null, answer: null, opening: false, asks: new Map(), back: [], claiming: false, shown: null, knows: false }
 const knowsConnect = () => isPin(R.share?.pin) && !!N.data?.timed
 const freshRemotes = () => engine.remotes.list().catch(() => null)
 const playFacts = () => ({ available: motesAvailable(BR.info), on: BR.info?.settings?.fromMotes ?? null, locked: !!BR.info?.locked?.includes?.('fromMotes') })
@@ -14573,7 +14619,7 @@ function meetRow () {
   const on = BR.meet.settings.meet; const note = meetNote(BR.meet)
   return h('div', { class: 'meetrow' },
     h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: on || null, disabled: BR.meet.locked?.includes('meet') || null, data: { k: 'pad-meet' }, 'aria-describedby': 'meet-what', onchange: ev => setMeet(ev.target.checked) }), PAD_TEXT.meet),
-    h('p', { class: 'small', id: 'meet-what' }, PAD_TEXT.meetWhat, ' ', docsLink('more', 'remotes', 'the-meeting-point')),
+    h('p', { class: 'small', id: 'meet-what' }, PAD_TEXT.meetWhat, ' ', docsLink('more', 'remotes', 'phones-find-this-mote')),
     note && h('p', { class: 'small' }, note))
 }
 

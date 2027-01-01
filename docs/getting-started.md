@@ -67,7 +67,7 @@ Films, shows, albums and audiobooks also appear in their own sections, named and
 | Playing again without peers | no: data is kept only while the page is open | yes, from the bridge's cache |
 | Keeping a file on disk under its own name | no | yes (**keep**) |
 | A phone on your home network over plain http | no | yes, in LAN mode |
-| Linking other bridges' libraries, sharing your list | no | yes |
+| Linking other Motes' libraries, sharing yours | no | yes |
 | Plugins that search sites without CORS | no | yes (**plugin requests**) |
 
 Without the bridge the page also needs a secure context: https (the hosted site) or `localhost`. On a plain http address only the bridge works.

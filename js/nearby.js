@@ -122,13 +122,13 @@ export function mergeHeard (shown, search, { asked, now, busy }) {
 }
 
 export const TEXT = {
-  here: 'on this network',
+  here: 'found on your home network',
   allowed: 'allowed',
   withLink: 'with a link',
-  looking: 'Looking on this network…',
-  nothing: 'No Mote found on this network.',
-  off: 'Looking for bridges is turned off in this bridge’s settings.',
-  tooOld: 'Finding bridges nearby needs bridge 0.7.0.',
+  looking: 'Looking on your home network…',
+  nothing: 'No Mote found on your home network.',
+  off: 'Looking for Motes is turned off in this Mote’s settings.',
+  tooOld: 'Finding Motes on your home network needs bridge 0.7.0.',
   held: 'More requests are waiting.',
   stopAsks: 'stop taking requests',
   stopped: 'Not taking requests',
@@ -143,19 +143,19 @@ export const TEXT = {
   removeAsk: name => `unlink ${name}?`,
   removeBody: 'It loses access at once. It can ask again.',
   removeBoth: 'It loses access at once, and this Mote forgets it too. Things you opened from it stay in your library.',
-  allowedToast: name => `${name} can see this Mote’s list`,
+  allowedToast: name => `${name} can see this Mote’s library`,
   streamBox: 'Play from each other',
-  streamAsk: name => `let ${name} play what this computer has downloaded`,
-  streamNote: 'It can play what this computer has downloaded, and so learns what that is. Never private torrents.',
-  streamMore: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
+  streamAsk: name => `let ${name} play what this Mote has downloaded`,
+  streamNote: 'It can play what this Mote has downloaded, and so learns what that is. Never private torrents.',
+  streamMore: 'It can then fetch the parts this Mote has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
   streamBack: 'If it shares too, this Mote then asks it for the same.',
   cardNote: 'Each plays what the other has. Never private ones.',
-  streamOn: name => `${name} can play what this computer has downloaded`,
+  streamOn: name => `${name} can play what this Mote has downloaded`,
   streamOff: name => `${name} no longer plays from here`,
   blockedToast: name => `${name} is blocked`,
-  connected: name => `Connected to ${name}`,
-  linked: 'already connected',
-  qr: 'For another device that runs the bridge: a computer, or Android with Termux. A phone without the bridge cannot use this code: pair it here, under devices, Advanced.'
+  connected: name => `Linked with ${name}`,
+  linked: 'linked already',
+  qr: 'For another Mote: a computer, or Android with Termux. A phone without the bridge cannot use this code: link it here, under devices, Advanced.'
 }
 
 /** Has it asked at a time worth saying? A count near zero is no time (it read "20819 days ago"). */
@@ -204,7 +204,7 @@ export function typeDigits (was, p, text, ready) {
 }
 
 /** The card beside a bridge before 0.11: as it was, both compare the code and the owner presses "allow". */
-const comparing = (p, name) => ({ ...p, typed: false, both: false, title: `${name} wants to see this bridge’s list`, check: 'check that it shows the same code', ask: p.stream ? `also ${TEXT.streamAsk(name)}` : '' })
+const comparing = (p, name) => ({ ...p, typed: false, both: false, title: `${name} wants to link`, check: 'check that it shows the same code', ask: p.stream ? `also ${TEXT.streamAsk(name)}` : '' })
 
 /** The POST /nearby/answer body. `stream` only with an allow, and only to a bridge that knows it (older ones refuse the key). */
 export function answerBody (rid, allow, block, stream, lends, both = false) {
@@ -220,14 +220,14 @@ export const pressOk = (shownAt, now) => now - shownAt >= PRESS_AFTER
 /** Why the bridge did not take the owner's answer. */
 export const answerError = (status, error = '') => status === 404 ? TEXT.gone : status === 409 && /16/.test(error) ? TEXT.allowFull : error || 'The bridge did not answer.'
 
-const FULL = 'This bridge already remembers 8 others. Remove one first.'
+const FULL = 'This Mote already remembers 8 others. Unlink one first.'
 /** One ask's words. -> { text, note, act } where act: 'cancel' | 'ask' | null */
 export function outWords ({ state, name, code }, timed = true) {
   const again = text => ({ text, note: '', act: 'ask' })
   switch (state) {
     case 'wait': return code && !timed
-      ? { text: `Waiting for ${name} to allow it · code ${code}`, note: '', act: 'cancel', steps: [onStep(name, '', 'check that the code matches and press “allow”')] }
-      : code ? { text: `Type ${code} on ${name}`, note: '', act: 'cancel', steps: [onStep(name, 'if a code shows', 'check it matches and press “allow”')] }
+      ? { text: `Waiting for ${name} to link · code ${code}`, note: '', act: 'cancel', steps: [onStep(name, '', 'check that the code matches and press “link”')] }
+      : code ? { text: `Type ${code} on ${name}`, note: '', act: 'cancel', steps: [onStep(name, 'if a code shows', 'check it matches and press “link”')] }
       : { text: `Asking ${name}…`, note: '', act: 'cancel' }
     case 'no': return { text: `${name} said no.`, note: '', act: null }
     case 'off': return { ...again(`${name} isn’t taking requests right now.`), steps: [onStep(name, 'devices', 'press “change”, then “take requests”')] }
@@ -236,7 +236,7 @@ export function outWords ({ state, name, code }, timed = true) {
     case 'gone': return again(`${name} restarted.`)
     case 'busy': return again(`${name} has too many requests right now. Try again in a few minutes.`)
     case 'full': return again(FULL)
-    case 'error': return again('This bridge could not save the connection.')
+    case 'error': return again('This Mote could not save the link.')
     default: return again(`${name} sent an answer this page cannot read.`)
   }
 }
@@ -305,7 +305,7 @@ export function askError (status, error = '', name = '') {
   const e = String(error)
   if (status === 409 && /remembers/.test(e)) return { text: FULL }
   if (status === 409 && /turned off/.test(e)) return { text: TEXT.off }
-  if (status === 429) return { text: 'Two bridges are being asked already. Wait for one or cancel it.' }
-  if (status === 404) return { text: `${name} is not on this network any more.`, again: true }
+  if (status === 429) return { text: 'Two Motes are being asked already. Wait for one or cancel it.' }
+  if (status === 404) return { text: `${name} is not on your home network any more.`, again: true }
   return { text: e || 'The bridge did not answer.' }
 }

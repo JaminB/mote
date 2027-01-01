@@ -77,7 +77,7 @@ An item's page has a line such as **stream health 82 · streams well · 140 shar
 - When the torrent's pieces are 4 MiB or bigger, the sheet says the first seconds can take a while to arrive, even with a high score.
 - When the forecast is poor and **incoming connections** are off, the sheet links to that setting.
 - **check again** asks the trackers again, and also the peer network (DHT) for 2 seconds.
-- When one of your other Motes has the torrent and **play from your other Motes** is on, the sheet says it can play from there, whatever the score. The score itself only counts strangers: what your other Motes lend never counts toward it. See [Streaming between your Motes](motes.md).
+- When one of your other Motes has the torrent and **play from each other** is on, the sheet says it can play from there, whatever the score. The score itself only counts strangers: what your other Motes lend never counts toward it. See [Streaming between your Motes](motes.md).
 
 ### How the score is made
 

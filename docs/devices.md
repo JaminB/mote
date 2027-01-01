@@ -14,9 +14,19 @@ When you run the bridge on more than one device, each Mote can show what the oth
 - The switches are **Play from each other**, **Keep in sync**, **Download on each other** (for a device that is not yours: **Let it download here**) and **Show each other’s plugins**. A switch the other bridge or yours is too old for is not shown. They are described below.
 - On this Mote's row: **pause sharing** or **share again**, and under **change** the switch **Your home network can find this Mote**, this computer's addresses, **on disk** and **settings**.
 - **take requests** is shown under that switch only while this Mote takes none.
-- Under **Advanced** at the bottom: **a link that only shows this library** (links, codes, **new link**, and the field for another Mote's link), **hidden devices** (the ones you said **always deny** to, each with **unblock**), **remotes** (pair a phone, and control another Mote by its link) and **away from home** (**phones find this Mote**).
+- Under **Advanced** at the bottom: **a link that only shows this library** (links, codes, **new link**, and the field for another Mote's link), **hidden devices** (the ones you said **always deny** to, each with **unblock**), **remotes** (link a phone, and control another Mote by its link) and **away from home** (**phones find this Mote**).
 
 Addresses of the former tabs, such as `#/devices/nearby`, open this page.
+
+## After an update: is it yours?
+
+A link from before bridge 0.12 keeps exactly what it had. The page asks once for each: **New: your own devices can share everything.** **Is Attic yours?**
+
+- **it is mine**: the two play from each other, keep in sync, download on each other and show plugin names, on this side. The other computer is asked on its own.
+- **someone else’s**: nothing new opens. Keeping in sync and downloads with it stop.
+- **later**: it is not asked here again. The two buttons stay in its row, under **change**.
+
+Nothing changes until you press one. The question is shown only in Mote opened on the computer the bridge runs on.
 
 ## Link a device
 
@@ -34,7 +44,7 @@ Both screens then say what works, or the one thing that is missing.
 What the press turns on is said beside it:
 
 - On the computer that shows the code: sharing, for the Motes you link, and its name on this home network for 10 minutes. If you had links or linked Motes before, they could read the library again too: then the screen says so first, and nothing happens until you press **go on**. Close the dialog before anyone linked, and the code ends and sharing goes off again; if somebody is asking at that moment, the page says so, and it goes off once you denied that or it is over, while that page stays open. Sharing that you turned on in another tab meanwhile, or a link you made there, is left alone; turned off and on again there, it is not noticed. If you copied the link, both stay, so that it still works. Sharing then stays on until you turn it off.
-- On the device that opens it: sharing, for the Motes you link, and **play from your other Motes**. If linking fails, sharing goes off again; **play from your other Motes** stays on, and the page says so. If the device cannot reach the computer, the page says what to check, with **try again**.
+- On the device that opens it: sharing, for the Motes you link, and **play from each other**. If linking fails, sharing goes off again; **play from each other** stays on, and the page says so. If the device cannot reach the computer, the page says what to check, with **try again**.
 
 Your computer's name shows on your home network only while you link, for 10 minutes at most, and it never starts again by itself. If you made it visible yourself with **Your home network can find this Mote**, that stays.
 
@@ -57,7 +67,7 @@ Three wrong tries deny the request. The card never shows the digits: whoever typ
 
 ### With an older bridge
 
-On a computer with bridge 0.10, **Use my phone as a remote** opens the pairing code for a remote. The other paths say that the bridge is older, with a way to the **devices** page, where codes and requests are made one by one. It can open the code of a newer one: then it plays from there, and not the other way round. Its card for a computer nearby still shows the digits and has **allow**: press it only when they match the other screen.
+On a computer with bridge 0.10, **Use my phone as a remote** opens the pairing code for a remote. The other paths say that the bridge is older, with a way to the **devices** page, where codes and requests are made one by one. It can open the code of a newer one: then it plays from there, and not the other way round. Its card for a computer nearby still shows the digits and has **link**: press it only when they match the other screen.
 
 ## Share this Mote's list
 
@@ -88,7 +98,7 @@ The code is for another device that runs the bridge. Opened on a phone where no 
 
 1. On the computer that shares, open **devices**, press **change** on this Mote's row and turn on **Your home network can find this Mote**. With bridge 0.11 it stays on for 10 minutes and the line says how long is left (with bridge 0.12, where it can read your router, it stays on at home until you turn it off); **find it on this network too** is offered where you moved to another network. If sharing is off, turning it on turns sharing on too, which lets the Motes and links you had before read the list again, and the line says that before you press. On a page that is not on the computer the bridge runs on, the switch cannot be pressed.
 2. On the other computer, open **devices**. Motes that share on the same network appear under **found on your home network** after a few seconds. Press **link** beside the one you want.
-3. This computer shows four digits. On the computer that shares, a card appears over whatever is open: "… wants to connect". Type the digits there. **deny** refuses this once; **always deny** blocks that computer. (With an older bridge the card shows the digits itself: [press **allow** only when they match](#with-an-older-bridge).)
+3. This computer shows four digits. On the computer that shares, a card appears over whatever is open: "… wants to link". Type the digits there. **deny** refuses this once; **always deny** blocks that computer. (With an older bridge the card shows the digits itself: [press **link** only when they match](#with-an-older-bridge).)
 4. The asking computer opens that library.
 
 With bridge 0.11, **play from each other** on the card is ticked: that computer can then play what this one has downloaded, and this one asks for the same in return if the other shares too. Untick it to share the list only. The card waits 10 minutes for an answer. Finding bridges nearby needs the bridge's **find devices** setting on, on the computer that looks. Only devices running the bridge on this network appear there: never a phone without the bridge, which is linked as a remote, and never a computer that only has Mote's page open. With one bridge at home the list stays empty. Bridges are never found over Tailscale, though an allowed one keeps working over it. A bridge on Android can look and ask, but cannot be found.
@@ -105,10 +115,10 @@ Every device you linked has its row, with **unlink** under **change**; blocked o
 
 ### A code that may also play from here
 
-This is the older code, in one direction only. With bridge 0.10 or newer, **new link** (under **a link that only shows this library**) asks what the link is for. Tick **can play from here** for a device of yours that should also play what this computer has already downloaded. The tick is off unless you set it, and only Mote opened on the computer that shares can make such a code.
+This is the older code, in one direction only. With bridge 0.10 or newer, **new link** (under **a link that only shows this library**) asks what the link is for. Tick **a code for an older Mote** for a device of yours that should also play what this computer has already downloaded. The tick is off unless you set it, and only Mote opened on the computer that shares can make such a code.
 
-1. Press **new link**, tick **can play from here**, and press **make the link**. The code appears with the time it has left.
-2. Within 10 minutes, open it on the other device, which needs bridge 0.10 or newer too. It says what you agree to: that device can see which parts of which films this computer has, and this computer can see which parts that device fetches. Press **connect**. This also turns on **play from your other Motes** there.
+1. Press **new link**, tick **a code for an older Mote**, and press **make the link**. The code appears with the time it has left.
+2. Within 10 minutes, open it on the other device, which needs bridge 0.10 or newer too. It says what you agree to: that device can see which parts of which films this computer has, and this computer can see which parts that device fetches. Press **link**. This also turns on **play from each other** there.
 3. The computer that shares shows that a device used your code. Press **it is mine** (or **someone else’s**, where asked), or **unlink** if it is not. The notice stays until you do.
 
 The code works for one device, once: the first that opens it gets in, so show it only to your own. You can also paste its link into Mote's search box or the open box; it opens the same question and is never searched for. It works on your home network and over Tailscale. The device keeps the one address that answered: connected over Tailscale, it goes on using Tailscale, also at home. Under **a link that only shows this library** each code says how long it has left, which device used it, or that it ran out. **revoke** ends an open code, or takes the access of the device that used it away at once. With 8 codes open or in use, revoke one to make room. An ordinary link never becomes such a code.
@@ -130,7 +140,7 @@ A bridge can also give another of your bridges the parts of a torrent it has alr
 - **With [link a device](#link-a-device)** (bridge 0.11): both directions at once.
 - **With a code** (bridge 0.10): [one code](#a-code-that-may-also-play-from-here) does both sides at once.
 - **On the computer that has the files:** on the **devices** page, press **change** on the other Mote's row and turn on **Play from each other**. On the card where you type the digits, **play from each other** is ticked.
-- **On the computer that plays:** open **settings**, then **network**, and turn on **play from your other Motes** (under **other devices**), or press **turn it on** on the other Mote's row.
+- **On the computer that plays:** on the **devices** page, press **change** on this Mote's row and turn on **Play from each other**, or press **turn it on** on the other Mote's row.
 
 While pieces come from your other Mote, the player says so where it names peers: "from Desk", or "from Desk and 3 peers". This works with a bridge 0.9 or newer; with 0.9 on Windows and Linux only, where on macOS and Android a line says it is not available on that computer. It is never used for a private torrent. [Streaming between your Motes](motes.md) says exactly what happens, and when it falls back to the swarm.
 
@@ -145,10 +155,10 @@ With bridge 0.11.3 on both, turn on **Keep in sync** on a device's row on the **
 ## What each side learns
 
 - A computer with a link, or one you allowed: the names, file lists and magnet links of every torrent this bridge knows, this computer's name and addresses, and when it asks.
-- A computer you allowed, only while you let it know (bridge 0.10.1, **tell your other Motes your plugins**, off by default; **Show each other’s plugins** on its row from 0.12): also which plugins are installed here, by id, version and checksum. Never the plugins themselves, their settings or their data, or where you got them. A computer with a link never learns this.
+- A computer you allowed, only while you let it know (**Show each other’s plugins** on its row; with a bridge before 0.12 the setting under **settings**, then **network**; off by default): also which plugins are installed here, by id, version and checksum. Never the plugins themselves, their settings or their data, or where you got them. A computer with a link never learns this.
 - The computer that shares: the address of each computer that asks, and when.
 - Anyone on the home network: that a computer shares, and its name, while it is visible there.
-- The computer that lends, with **can play from here**: which of its torrents you play, change or resume, when, and which parts you fetch.
+- The computer that lends, with **play from each other**: which of its torrents you play, change or resume, when, and which parts you fetch.
 - The computer that plays from it: which torrents of that list the other has downloaded, and how much of each.
 - The computer that downloads for another: what that device asked for, and when. The device learns how far it is, or why it did not start, and nothing about what else is there.
 

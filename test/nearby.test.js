@@ -129,23 +129,23 @@ describe('searches and asks', () => {
     ['silent', 'DESK-PC stopped answering.', 'ask'],
     ['gone', 'DESK-PC restarted.', 'ask'],
     ['busy', 'DESK-PC has too many requests right now. Try again in a few minutes.', 'ask'],
-    ['full', 'This bridge already remembers 8 others. Remove one first.', 'ask'],
-    ['error', 'This bridge could not save the connection.', 'ask'],
+    ['full', 'This Mote already remembers 8 others. Unlink one first.', 'ask'],
+    ['error', 'This Mote could not save the link.', 'ask'],
     ['bad', 'DESK-PC sent an answer this page cannot read.', 'ask']
   ])('%s: %s', (state, text, act) => {
     const w = outWords({ state, name: 'DESK-PC', code: '4827' })
     expect(w).toMatchObject({ text, act })
     expect(w.note).toBe('')
-    const step = { wait: 'if a code shows, check it matches and press “allow”', off: 'devices, press “change”, then “take requests”', timeout: 'open Mote, then ask again from here' }[state]
+    const step = { wait: 'if a code shows, check it matches and press “link”', off: 'devices, press “change”, then “take requests”', timeout: 'open Mote, then ask again from here' }[state]
     expect((w.steps || []).map(stepText)).toEqual(step ? [`On DESK-PC: ${step}.`] : [])
   })
   it('shows no code before there is one', () => expect(outWords({ state: 'wait', name: 'x', code: null })).toEqual({ text: 'Asking x…', note: '', act: 'cancel' }))
 
   it.each([
-    [409, 'this bridge already remembers 8 others; remove one first', 'remembers 8 others. Remove one'],
-    [409, 'turned off in the bridge settings', 'turned off in this bridge’s settings'],
-    [429, 'x', 'Two bridges are being asked already'],
-    [404, 'x', 'DESK-PC is not on this network any more.'],
+    [409, 'this bridge already remembers 8 others; remove one first', 'remembers 8 others. Unlink one'],
+    [409, 'turned off in the bridge settings', 'turned off in this Mote’s settings'],
+    [429, 'x', 'Two Motes are being asked already'],
+    [404, 'x', 'DESK-PC is not on your home network any more.'],
     [500, 'disk full', 'disk full'],
     [0, '', 'did not answer']
   ])('asking failed %s %s', (s, e, words) => expect(askError(s, e, 'DESK-PC').text).toContain(words))
@@ -176,7 +176,7 @@ describe('nearbyRows', () => {
   })
   it('shows a linked Mote that no search found, as already connected', () => {
     const remotes = [{ id: 'a1b2c3d4', name: 'Den', addr: '192.168.1.40:6683' }]
-    expect(nearbyRows({ remotes })).toEqual([{ bid: null, linked: true, name: 'Den', addr: '192.168.1.40', state: 'known', text: 'already connected', note: '', act: 'open', id: 'a1b2c3d4' }])
+    expect(nearbyRows({ remotes })).toEqual([{ bid: null, linked: true, name: 'Den', addr: '192.168.1.40', state: 'known', text: 'linked already', note: '', act: 'open', id: 'a1b2c3d4' }])
     expect(nearbyRows({ remotes, revoked: new Set(['a1b2c3d4']) })).toEqual([])
     const found = [{ bid: A, name: 'Den', addr: '192.168.1.40:6683', known: null }]
     expect(nearbyRows({ remotes, found })).toHaveLength(1)
@@ -192,7 +192,7 @@ describe('nearbyRows', () => {
   })
   it('opens one that is connected, by its id or a link to its address', () => {
     const remotes = [{ id: 'a1b2c3d4', addr: '192.168.1.20:6683' }]
-    expect(row({ remotes })[0]).toMatchObject({ state: 'known', text: 'already connected', act: 'open', id: 'a1b2c3d4' })
+    expect(row({ remotes })[0]).toMatchObject({ state: 'known', text: 'linked already', act: 'open', id: 'a1b2c3d4' })
     const moved = [{ id: 'a1b2c3d4', addr: '192.168.1.9:6683' }]
     expect(row({ remotes: moved })[0].act).toBe('ask')
     expect(nearbyRows({ found: [{ ...found[0], known: 'a1b2c3d4' }], remotes: moved })[0].act).toBe('open')
@@ -218,7 +218,7 @@ describe('nearbyRows', () => {
     }
   })
   it('says where a phone without the app goes', () => {
-    expect(TEXT.qr).toContain('A phone without the bridge cannot use this code: pair it here, under devices, Advanced.')
+    expect(TEXT.qr).toContain('A phone without the bridge cannot use this code: link it here, under devices, Advanced.')
   })
 })
 
@@ -284,9 +284,9 @@ describe('the owner’s side', () => {
     const made = new Date(2026, 11, 21, 12).getTime() / 1000
     expect(blockedLine({ at: made })).toBe('blocked 21 Dec')
     expect(TEXT.removeAsk('anna')).toBe('unlink anna?')
-    expect(TEXT.allowedToast('anna')).toBe('anna can see this Mote’s list')
+    expect(TEXT.allowedToast('anna')).toBe('anna can see this Mote’s library')
     expect(TEXT.blockedToast('anna')).toBe('anna is blocked')
-    expect(TEXT.connected('DESK-PC')).toBe('Connected to DESK-PC')
+    expect(TEXT.connected('DESK-PC')).toBe('Linked with DESK-PC')
   })
 })
 
@@ -298,12 +298,12 @@ describe('promptOf', () => {
   })
   it('beside a bridge before 0.11 it is the card as it was: compare, allow, and a box nobody ticked', () => {
     expect(promptOf(model({ lends: true }))).toEqual({
-      rid: 'a1b2c3d4', typed: false, name: 'anna-laptop', title: 'anna-laptop wants to see this bridge’s list', ip: '192.168.1.33', code: '4827', check: 'check that it shows the same code', ask: 'also let anna-laptop play what this computer has downloaded', clash: '', count: '', held: false, stream: true, both: false
+      rid: 'a1b2c3d4', typed: false, name: 'anna-laptop', title: 'anna-laptop wants to link', ip: '192.168.1.33', code: '4827', check: 'check that it shows the same code', ask: 'also let anna-laptop play what this Mote has downloaded', clash: '', count: '', held: false, stream: true, both: false
     })
     expect(promptOf(model()).ask).toBe('')
     const w = outWords({ state: 'wait', name: 'DESK-PC', code: '4827' }, false)
-    expect(w).toMatchObject({ text: 'Waiting for DESK-PC to allow it · code 4827', note: '', act: 'cancel' })
-    expect(w.steps.map(stepText)).toEqual(['On DESK-PC: check that the code matches and press “allow”.'])
+    expect(w).toMatchObject({ text: 'Waiting for DESK-PC to link · code 4827', note: '', act: 'cancel' })
+    expect(w.steps.map(stepText)).toEqual(['On DESK-PC: check that the code matches and press “link”.'])
   })
   it('counts several, warns of a name used twice and of requests held back', () => {
     const p = promptOf(model({ asking: [request({ clash: true }), request({ rid: 'ffffffff', name: 'b' })], held: 2 }))
@@ -368,10 +368,10 @@ describe('answerBody', () => {
   it('offers the box in the prompt only where the bridge lends, in plain words', () => {
     const on = promptOf(checkNearby(answer({ lends: true })))
     expect(on.stream).toBe(true)
-    expect(TEXT.streamAsk('anna-laptop')).toBe('let anna-laptop play what this computer has downloaded')
+    expect(TEXT.streamAsk('anna-laptop')).toBe('let anna-laptop play what this Mote has downloaded')
     expect(promptOf(checkNearby(answer())).stream).toBe(false)
     // both facts: it plays what is here, and it learns what this computer has
-    expect(TEXT.streamNote).toContain('play what this computer has downloaded')
+    expect(TEXT.streamNote).toContain('play what this Mote has downloaded')
     expect(TEXT.streamNote).toContain('learns what that is')
     expect(TEXT.streamNote).not.toMatch(/instead|Nothing else/)
     expect(TEXT.streamOn('x')).toContain('x')

@@ -140,7 +140,7 @@ export const TEXT = {
   noCamera: 'no camera: copy a link',
   copied: 'Link copied. Keep this open until the other device is linked. Sharing stays on until you turn it off.',
   notConnected: 'not linked',
-  turnsOn: 'This also turns on “play from your other Motes” here.',
+  turnsOn: 'This also turns on “play from each other” here.',
   until: 'Until you unlink it, on either device.',
   returns: name => `The other way round of what you just linked: ${name} then plays from this Mote too.`,
   returnsList: name => `The other way round of what you just linked: ${name} then sees this Mote’s library too.`,
@@ -153,14 +153,14 @@ export const TEXT = {
   lan: 'Another Mote is linked only from Mote opened on the computer that runs the bridge.',
   old: 'This Mote’s bridge is older. Linking both ways with one code needs bridge 0.11.',
   oldStep: onStep('', '', 'update the bridge', 'this computer'),
-  noShare: 'This bridge cannot share, so another Mote cannot be linked here.',
+  noShare: 'This Mote cannot share, so another Mote cannot be linked here.',
   full: '8 codes are open or belong to a device that can still play from here. Revoke one first.',
   seeCodes: 'see the codes',
   noCode: 'The bridge made no code.',
   box: 'Play from each other',
-  boxOn: 'It can play what this computer has downloaded, and this one can play from it. Never private torrents.',
-  boxOff: 'Both see each other’s library, but it cannot play from this computer.',
-  askTurnsOn: 'Linking turns on “play from your other Motes”: they see what this one fetches.',
+  boxOn: 'It can play what this Mote has downloaded, and this one can play from it. Never private torrents.',
+  boxOff: 'Both see each other’s library, but it cannot play from this Mote.',
+  askTurnsOn: 'Linking turns on “play from each other”: they see what this one fetches.',
   found: 'Motes on your home network:',
   link: 'link',
   linked: 'linked already',
@@ -189,7 +189,7 @@ export const TEXT = {
   confirmNo: 'no: undo',
   confirmYes: 'yes, it does',
   undone: name => onStep(name, 'devices', 'unlink this Mote if it is listed'),
-  pressThere: name => `one press is left on ${name}`,
+  pressThere: name => `one step left, on ${name}`,
   pressThereStep: name => onStep(name, '', 'press “yes, it does”'),
   whose: name => `${name} is linked. Whose is it?`,
   used: name => `${name} used your code`,
@@ -201,7 +201,7 @@ export const TEXT = {
   half: 'This can take up to half a minute.',
   bothPlay: name => `${name} and this Mote see and play each other’s library.`,
   linkedWith: name => `linked with ${name}`,
-  onePress: name => `One press is left, on ${name}. Then this Mote plays from it too.`,
+  onePress: name => `One step left, on ${name}. Then this Mote plays from it too.`,
   noPress: name => `${name} can play from this Mote. The press on ${name} did not come, so this Mote cannot play from it.`,
   linkedTitle: (mine, name) => `${mine || 'This Mote'} and ${name} are linked`,
   remoteDone: (phone, mine) => `${phone} is a remote for ${mine || 'this Mote'}`,
@@ -215,10 +215,10 @@ export const TEXT = {
   selfStep: onStep('', '', 'open this link', 'your other device'),
   sawIt: (mine, ip) => `${mine} at ${ip}. Whose is it?`,
   onlySee: 'only see its library, give nothing',
-  unreachTitle: name => `this device cannot reach ${name}`,
-  unreachVpn: 'This device has a VPN on. Most block devices at home.',
-  unreach: 'Both on the same network? A VPN on this device may block it.',
-  unreachStep: onStep('', '', 'in the VPN app, allow local devices (LAN)', 'this device'),
+  unreachTitle: name => `this Mote cannot reach ${name}`,
+  unreachVpn: 'This Mote has a VPN on. Most block devices at home.',
+  unreach: 'Both on the same network? A VPN here may block it.',
+  unreachStep: onStep('', '', 'in the VPN app, allow local devices (LAN)', 'this Mote'),
   unreachKept: 'The code works for 10 minutes from when it was made.',
   gets: {
     mine: ['See and play each other’s library', 'One library on both: kept in sync', 'Download on each other', 'Show each other’s plugin names'],
@@ -461,18 +461,18 @@ export function moteAsk ({ name, at = '', both, tick, plays, sharing, back = '',
     lines: [
       two
         ? `${name || 'The Mote'}${at ? ` at ${at}` : ''} can then see this Mote’s whole library and play what is downloaded here, and this one can do the same there.`
-        : `This Mote will show the library of ${who}${at ? ` at ${at}` : ''}. That one can see what this Mote fetches from it, and nothing else of this device.`,
+        : `This Mote will show the library of ${who}${at ? ` at ${at}` : ''}. That one can see what this Mote fetches from it, and nothing else of this Mote.`,
       two ? 'Only for a device of your own: a code from somebody else gives them the same.' : 'Only for a device of your own.'
     ],
     box: both ? TEXT.box : '',
-    boxNote: tick ? 'Both ways. Never private torrents.' : `${name || 'That Mote'} gets nothing from this device.`,
+    boxNote: tick ? 'Both ways. Never private torrents.' : `${name || 'That Mote'} gets nothing from this Mote.`,
     small: [
       unread ? 'The bridge did not say who else can read the library, so this goes only this way round. For both, open the link again.' : !both && 'Only this way round: for both, each side needs bridge 0.11.',
       // the tick is about what is given; to play from that one is what opening its code is for
       ...(two && !sharing && !back && turnsOn({ tick: true, plays })
-        ? ['This also turns on sharing, for linked Motes only, and “play from your other Motes”.']
-        : [two && !sharing && (back || 'This also turns on sharing on this device, for the Motes you link only.'), turnsOn({ tick: true, plays }) && TEXT.turnsOn]),
-      plays?.available === false && 'This device can see the library, but cannot play from other Motes yet.'
+        ? ['This also turns on sharing, for linked Motes only, and “play from each other”.']
+        : [two && !sharing && (back || 'This also turns on sharing on this Mote, for the Motes you link only.'), turnsOn({ tick: true, plays }) && TEXT.turnsOn]),
+      plays?.available === false && 'This Mote can see the library, but cannot play from other Motes yet.'
     ].filter(Boolean)
   }
 }
@@ -557,7 +557,7 @@ export function answer ({ name, takes, gives, reached = '', mine = '', vpn = fal
       lines.push(`This Mote sees ${name}’s library, but cannot play from ${name}.`)
       if (both) { lines.push(onStep(name, 'devices', 'turn on “play from each other”')); worse('missing') }
     }
-    if (takes === 'off') { lines.push(`This Mote sees ${name}’s library, but “play from your other Motes” is off here, under settings, network.`); worse('missing') }
+    if (takes === 'off') { lines.push(`This Mote sees ${name}’s library, but “play from each other” is off here. Turn it on under devices, in the row of ${name}.`); worse('missing') }
     if (takes === 'offline') { lines.push(`This Mote does not reach ${name} yet.`, ...(vpn ? [BRIDGES.vpnMay] : []), FIREWALL(name), 'Then press “try again”.'); worse('missing') }
     if (gives === 'plays') lines.push(`${name} plays from this Mote.`)
     if (gives === 'list') lines.push(`${name} sees this Mote’s library, and cannot play from it.`)

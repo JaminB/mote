@@ -108,17 +108,17 @@ const FIELDS = {
   trackerList: { label: 'public tracker list', kind: 'toggle', more: 'finding-peers', help: 'Finds more peers. The trackers see this computer’s address and the torrent (never a private one); GitHub, which has the list, the address.' },
   health: { label: 'stream health', kind: 'toggle', more: 'finding-peers', help: 'Shows how well each torrent would stream. It asks a few public trackers, also about one only looked at; they see this computer’s address.' },
   localDiscovery: { label: 'local peer discovery', kind: 'toggle', more: 'finding-peers', help: 'Finds peers on this network. With incoming connections on, it also announces your running torrents to it.' },
-  meet: { label: 'meeting point', kind: 'toggle', more: 'other-devices', help: 'Lets a phone used as a remote find this computer, at home or over Tailscale. Windows may ask once to allow it.' },
+  meet: { label: 'phones find this Mote', kind: 'toggle', more: 'other-devices', help: 'Lets a phone used as a remote find this computer, at home or over Tailscale. Windows may ask once to allow it.' },
   upload: { label: 'send to peers', kind: 'toggle', help: 'Only while a torrent is fetching. Off: some peers then send slower.' },
   peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default (250)', help: 'More finds sources faster; each peer is one connection.' },
   incoming: { label: 'incoming connections', kind: 'toggle', more: 'sending-and-incoming', help: 'Lets peers on the internet connect to this computer; they can learn which torrents run here. Needs the port below forwarded.' },
   peerPort: { label: 'incoming port', kind: 'count', unit: '', empty: `default (${DEFAULT_PEER_PORT})`, help: 'The TCP port your router or VPN forwards to this computer.' },
   lan: { label: 'lan mode', kind: 'toggle', more: 'other-devices', help: 'Any device on this network that has the bridge’s link can use it.' },
   fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge. Most search plugins need it.' },
-  discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
+  discover: { label: 'find devices', kind: 'toggle', help: 'Finds other Motes on your home network. Plugins may look for TVs and speakers on it.' },
   autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' },
-  fromMotes: { label: 'play from your other Motes', kind: 'toggle', more: 'other-devices', help: 'Fetches from your other computers running Mote, where they allow it. Peers may learn that a Mote is here. Never for private torrents.' },
-  sharePlugins: { label: 'tell your other Motes your plugins', kind: 'toggle', more: 'other-devices', help: 'All bridges you allowed so far see which plugins are here (id, version, checksum), never their settings. An id can show which sites you use.' }
+  fromMotes: { label: 'play from each other', kind: 'toggle', more: 'other-devices', help: 'Fetches from your other computers running Mote, where they allow it. Peers may learn that a Mote is here. Never for private torrents.' },
+  sharePlugins: { label: 'show each other’s plugins', kind: 'toggle', more: 'other-devices', help: 'All Motes you linked so far see which plugins are here (id, version, checksum), never their settings. An id can show which sites you use.' }
 }
 /** The settings tab that draws a field, or null: where a link to it leads. */
 export const fieldTab = key => GROUPS.find(g => g.fields.includes(key))?.tab ?? null

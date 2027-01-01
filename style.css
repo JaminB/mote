@@ -1836,3 +1836,6 @@ p.hline { margin-bottom: 0; }
   .row.nrow > .ract { grid-column: -2 / -1; }
   .row.nrow .ract .btn, .nacts .btn { min-height: 44px; }
 }
+
+/* "is it yours?": links from before an update (devicespage.js) */
+.dask > p:first-child { margin: 0 0 var(--s3); font-weight: var(--w-bold); }

@@ -60,7 +60,7 @@ describe('what is asked for on another device', () => {
     expect(steps.length).toBeLessThanOrEqual(2)
     for (const s of steps) {
       expect(stepWho(s)).toBeTruthy()
-      expect(stepText(s)).toMatch(/^On .+: .*(press|tick|open|type|scan|check|remove|install|allow|turn|join|let)/)
+      expect(stepText(s)).toMatch(/^On .+: .*(press|tick|open|type|scan|check|remove|unlink|link|install|allow|turn|join|let)/)
       expect(stepText(s).length).toBeLessThanOrEqual(105)
     }
   })

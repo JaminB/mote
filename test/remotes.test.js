@@ -192,8 +192,8 @@ describe('links with two addresses', () => {
     for (const bad of [undefined, 'http://127.0.0.1:8000', 'javascript:1', 7]) expect(linkBase(loc('http://127.0.0.1:8000/'), bad)).toBe('http://127.0.0.1:8000/')
   })
   it('says where a link works', () => {
-    expect(linkNote({ addr: J.ip, tailscale: TS })).toBe('A link works without asking, on this network and over Tailscale (100.101.102.103) for people on your tailnet or who you shared this computer with. Anyone who has it can see the list until you revoke it.')
-    expect(linkNote({ addr: J.ip, tailscale: null })).toBe('A link works without asking, on this network only. Anyone who has it can see the list until you revoke it.')
+    expect(linkNote({ addr: J.ip, tailscale: TS })).toBe('A link works without asking, on this network and over Tailscale (100.101.102.103) for people on your tailnet or who you shared this computer with. Anyone who has it can see the library until you revoke it.')
+    expect(linkNote({ addr: J.ip, tailscale: null })).toBe('A link works without asking, on this network only. Anyone who has it can see the library until you revoke it.')
     expect(linkNote({ addr: null, tailscale: TS })).toContain('over Tailscale only, for people on your tailnet')
     expect(linkNote({ addr: J.ip })).toBe(TEXT.linkNote)
     expect(linkNote(null)).toBe(TEXT.linkNote)
@@ -403,7 +403,7 @@ describe('states and words', () => {
     [409, 'sharing and other bridges need the bridge\'s data directory', '--no-cache'],
     [404, '', '0.6.0'],
     [502, 'unreachable', 'No bridge answered at 192.168.1.20:6683'],
-    [400, 'ip must be', 'not a link from a bridge'],
+    [400, 'ip must be', 'not a link from a Mote'],
     [502, 'bad answer', 'cannot read (bad answer)'],
     [500, '', 'cannot read.']
   ])('connect error %s %s', (status, error, words) => expect(joinError(status, error, '192.168.1.20:6683').text).toContain(words))
@@ -419,13 +419,13 @@ describe('states and words', () => {
     expect(shareLine({ available: true, on: false })).toBe(TEXT.shareOff)
     expect(shareLine({ available: true, on: true, torrents: 42 })).toContain('the 42 torrents this Mote knows: names, file lists, magnet links. Never the files.')
     expect(shareLine({ available: true, on: true })).toContain('0 torrents')
-    expect(shareLine({ available: true, on: true, torrents: 12 }, true)).toBe('On. Motes you allow can see the 12 torrents this Mote knows: names, file lists, magnet links. Never the files.')
-    expect(shareLine({ available: true, on: true, torrents: 12 }, true, true)).toBe('On. Motes you allow can see the 12 torrents this Mote knows: names, file lists, magnet links. Not the files, unless you let one play from here.')
+    expect(shareLine({ available: true, on: true, torrents: 12 }, true)).toBe('On. Motes you linked can see the 12 torrents this Mote knows: names, file lists, magnet links. Never the files.')
+    expect(shareLine({ available: true, on: true, torrents: 12 }, true, true)).toBe('On. Motes you linked can see the 12 torrents this Mote knows: names, file lists, magnet links. Not the files, unless you let one play from here.')
     expect(shareLine({ available: true, on: true, torrents: 12 }, false, true)).toContain('Never the files.')
     expect(shareLine({ available: true, on: true, torrents: 12 })).toContain('Motes with a link')
     expect(diskShareLine(null)).toBe(null)
     expect(diskShareLine({ share: { available: false } })).toBe(null)
-    expect(diskShareLine({ share: { available: true, on: false } })).toEqual({ text: 'sharing: off · ', link: 'share this bridge’s list' })
+    expect(diskShareLine({ share: { available: true, on: false } })).toEqual({ text: 'sharing: off · ', link: 'share this library' })
     expect(diskShareLine({ share: { available: true, on: true, links: 2 } })).toEqual({ text: 'sharing: on · 2 links · ', link: 'manage' })
     expect(diskShareLine({ share: { available: true, on: true } }).text).toBe('sharing: on · 0 links · ')
   })
@@ -615,7 +615,7 @@ describe('a join link where no bridge runs', () => {
       const { title, lines } = joinOnPhone(p)
       expect(title).toBe('this code is for another device')
       expect(lines[0]).toMatch(/for another device that runs the bridge/)
-      expect(lines.slice(1, 3).map(stepText)).toEqual(['On that computer: devices, Advanced, press “pair a remote”.', 'On this phone: scan that code with the camera.'])
+      expect(lines.slice(1, 3).map(stepText)).toEqual(['On that computer: devices, Advanced, press “link a remote”.', 'On this phone: scan that code with the camera.'])
       expect(lines.join(' ').includes('Termux')).toBe(p === 'android')
     }
   })

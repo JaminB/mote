@@ -761,7 +761,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
         h('div', { class: 'r-acts' },
           line.retry && h('button', { class: 'r-btn', type: 'button', data: { k: 'retry' }, onclick: askNow }, line.again || 'try again'),
           line.check && h('a', { class: 'help', href: at(REMOTE_CHECK), target: '_blank', rel: 'noopener' }, TEXT.check),
-          line.forget && h('button', { class: 'r-btn', type: 'button', onclick: () => pairScreen() }, 'pair again'),
+          line.forget && h('button', { class: 'r-btn', type: 'button', onclick: () => pairScreen() }, 'link again'),
           line.forget && h('button', { class: 'r-btn sec', type: 'button', onclick: () => askForget(S.tv) }, 'forget'))),
       h('h3', {}, TEXT.pairedHere),
       h('ul', { class: 'tvs' },
@@ -875,7 +875,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       h('p', {}, stepLine(TEXT.pairStep), TEXT.pairHow),
       h('p', {}, h('a', { class: 'help', href: at(REMOTE_HELP), target: '_blank', rel: 'noopener' }, TEXT.help)),
       h('form', { onsubmit: e => { e.preventDefault(); const p = parsePair(input.value); if (!p) { toast(TEXT.pairBad, 'bad'); return } askPair(p) } },
-        input, h('button', { class: 'r-btn', type: 'submit' }, 'pair'))))
+        input, h('button', { class: 'r-btn', type: 'submit' }, 'link'))))
   }
 
   // A pairing link opened: nothing is contacted until "pair" is pressed (the same as a bridge's join link).
@@ -891,7 +891,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
       h('h2', {}, w('this phone')), name,
       h('form', { id: 'r-pairing', onsubmit: e => { e.preventDefault(); pairWith(p, name.value) } },
         h('button', { class: 'r-btn sec', type: 'button', onclick: home }, 'cancel'),
-        h('button', { class: 'r-btn', type: 'submit' }, 'pair'))))
+        h('button', { class: 'r-btn', type: 'submit' }, 'link'))))
     name.focus()
   }
 

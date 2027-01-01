@@ -12,7 +12,7 @@ While it is ticked and sharing is on, that bridge can ask which pieces of a torr
 
 ## On the computer that plays
 
-From bridge 0.12 on, playing from your other Motes is on, unless Motes were linked here before that update: then it stays as it was. Before 0.12 it is off until you turn it on. The switch is **play from your other Motes** under **settings**, then **network** (under **other devices**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It needs bridge 0.9 or newer. A 0.9 bridge can do it on Windows and Linux only and says so on macOS and Android; from 0.10 on it works on every system.
+From bridge 0.12 on, playing from your other Motes is on, unless Motes were linked here before that update: then it stays as it was. Before 0.12 it is off until you turn it on. The switch is **Play from each other** on this Mote's row under **devices** (press **change**); turn it off to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It needs bridge 0.9 or newer. A 0.9 bridge can do it on Windows and Linux only and says so on macOS and Android; from 0.10 on it works on every system.
 
 When you play a torrent, change how it is kept, or resume it, the bridge asks each bridge that lets it play from there, and whose list names that torrent, which pieces it holds. Nothing waits for the answer: the torrent starts from its peers as usual, and your other Mote joins them, as one more, as soon as it says it holds pieces, also in the middle of a film. (A 0.9 bridge asks first, and a start may wait up to 3 seconds for it.) From then on each piece is asked of whoever is likely to bring it soonest, so a Mote on your home network usually gives most of them, and one on a slow line only what it can bring in time. The torrent is still announced to its trackers and the DHT.
 
@@ -34,7 +34,7 @@ While one of your other Motes holds pieces of the video, picture or text you ope
 | --- | --- |
 | filled | that Mote is sending pieces now. |
 | hollow | that Mote holds part of this and is not sending now. |
-| not there | none of your other Motes holds any of it, the file is whole on this device, or **play from your other Motes** is off. |
+| not there | none of your other Motes holds any of it, the file is whole on this device, or **play from each other** is off. |
 
 The mark is about the whole torrent, since that is what the bridge counts: when the file you play is only partly on this device and another file of the same torrent is fetched too, **filled** may mean that other file. A file that is whole on this device needs nobody and gets no mark.
 
@@ -67,7 +67,7 @@ With bridge 0.11.3 on both, two of your Motes can keep one library: what you add
 
 - Two Motes that allowed each other on the home network may have two rows at first. Once **devices** has been open for a moment while both run, they are one row, with the switch on if it was on in one of the two.
 - The first time, both libraries are put together. Nothing is taken away by that.
-- After that a change is on the other one within about a minute while both run, else once they see each other again. Under the tick Mote says when both were last in step and how many changes wait.
+- After that a change is on the other one within about a minute while both run, else once they see each other again. Under the tick Mote says when both were last in sync and how many changes wait.
 - **Files are not sent.** A film that comes from the other library plays as any other does. See above for playing it from the other Mote.
 - **What you remove goes there too, but only the entry**, without a question and however much it is. No file is ever deleted by it.
 - **Put back**: what the other Mote removed here is kept for 30 days. The line under its tick says how many, and **put back** brings them back with what you watched and your places, on the other Mote too. Soon after such a removal, a message such as **Desk removed 2 things** also shows wherever you are in Mote, with **put back** in it on the computer Mote runs on. The line stays when you untick the device. Removing the device ends it, so put back first.
@@ -79,7 +79,7 @@ With bridge 0.11.3 on both, two of your Motes can keep one library: what you add
 
 Untick it on either of the two, or remove the device, and it ends at once. Both libraries stay as they are.
 
-With somebody else’s Mote, think first: both of you then get everything of the other’s library, also what comes from a third Mote that one of you keeps in step with.
+With somebody else’s Mote, think first: both of you then get everything of the other’s library, also what comes from a third Mote that one of you keeps in sync with.
 
 This has been run only in tests on one computer, not yet between two real ones.
 

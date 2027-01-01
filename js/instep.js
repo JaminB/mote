@@ -41,7 +41,7 @@ const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
 
 export const TEXT = {
   title: 'keep in sync',
-  intro: 'What you add, remove and watch, your places and your playlists: the same on both, over your own connection. No file is sent, and a removal never deletes one. It must be turned on there too.',
+  intro: 'What you add, remove and watch, your places and your playlists: the same on both, over your own connection. No file is sent, and a removal never deletes one. It must be on there too.',
   passes: 'With somebody else’s Mote, both of you get everything of the other’s library, also what comes from a third Mote.',
   noName: 'a device without a name',
   first: 'Say first that this device is yours.',
@@ -62,10 +62,10 @@ export function linesOf (d, now = Date.now()) {
   const waits = d.waits ? count(d.waits, 'change waits', 'changes wait') : ''
   const say = (...parts) => parts.filter(Boolean).join(' · ')
   const how = {
-    never: () => d.asks ? 'Asking it now' : 'Waits until it is turned on there too',
+    never: () => d.asks ? 'Asking it now' : 'Off on the other one',
     ok: () => d.waits ? say(waits, last) : say('In sync', last),
     silent: () => say('No answer', last, waits),
-    refused: () => say('Not turned on there. It needs Mote 0.11.3 or newer', last, waits),
+    refused: () => say('Off on the other one. It needs Mote 0.11.3 or newer', last, waits),
     clock: () => say('The clocks of the two are more than a day apart: set them right', last),
     bad: () => say('Its answer could not be read. Is Mote up to date there?', last, waits),
     off: () => ''
@@ -116,6 +116,6 @@ export const cannot = status => status === 404 || status === 405 || status === 4
 
 export function switchError (status, message) {
   if (status === 403) return TEXT.notHere
-  if (status === 404) return 'That device is no longer connected.'
+  if (status === 404) return 'That device is no longer linked.'
   return message || 'The bridge did not answer.'
 }

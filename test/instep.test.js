@@ -38,7 +38,7 @@ describe('the lines of a device', () => {
     expect(says({ state: 'clock' })[0]).toContain('clocks')
     expect(says({ state: 'bad' })[0]).toContain('up to date')
     expect(says({ state: 'never' })).toEqual(['Asking it now'])
-    expect(says({ state: 'never', asks: false })).toEqual(['Waits until it is turned on there too'])
+    expect(says({ state: 'never', asks: false })).toEqual(['Off on the other one'])
   })
   it('say what stays here and what did not fit', () => {
     expect(says({ kept: 1, full: 2 }).slice(1)).toEqual(['1 torrent stays here: private, or not known whether it is', '2 things from there did not fit: the library here is full'])
