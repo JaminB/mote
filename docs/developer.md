@@ -1,6 +1,6 @@
 # For developers
 
-This is the one technical page: how the code is laid out, how to run and test it, where the contracts are, and how these documents stay current. The rules for a change are in [CLAUDE.md](../CLAUDE.md); read it before you open a pull request.
+This is the one technical page: how the code is laid out, how to run and test it, where the contracts are, and how these documents stay current. The rules for a change are in [AGENTS.md](../AGENTS.md); read it before you open a pull request. [Where the rules are](#where-the-rules-are) says which other file to read for which part of the code.
 
 ## How the code is laid out
 
@@ -54,16 +54,38 @@ Coverage is a gate, not a report: `vitest.config.js` sets lines and statements a
 
 The bridge has its own checks, run in `bridge/`: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked`.
 
-The bridge builds against a patched copy of its BitTorrent library, librqbit 9.1.0: `bridge/Cargo.toml` names the commit in our fork, [github.com/JaminB/rqbit](https://github.com/JaminB/rqbit), and cargo fetches it. A build needs that commit to be reachable (or already in cargo's cache): there is no fallback to the published librqbit. With the patch, other peers, at most 6 at a time, help fetch the piece a player waits on. The cost: with only two peers a whole file takes longer while someone watches (16 % in one local run). [CLAUDE.md](../CLAUDE.md) says what the patch does and how the fork is made, under "One piece holding a player".
+The bridge builds against a patched copy of its BitTorrent library, librqbit 9.1.0: `bridge/Cargo.toml` names the commit in our fork, [github.com/JaminB/rqbit](https://github.com/JaminB/rqbit), and cargo fetches it. A build needs that commit to be reachable (or already in cargo's cache): there is no fallback to the published librqbit. With the patch, other peers, at most 6 at a time, help fetch the piece a player waits on. The cost: with only two peers a whole file takes longer while someone watches (16 % in one local run). [bridge/GAPS.md](../bridge/GAPS.md) says what the patch does and how the fork is made, under "One piece holding a player".
 
-What needs a real browser (the service worker, the plugin sandbox, playback, this documentation page) is checked by driving headless Chrome with a fresh profile; [CLAUDE.md](../CLAUDE.md) says how, case by case. CI runs the page's and the bridge's checks on every pull request and deploys `dist/` to GitHub Pages from `main`.
+What needs a real browser (the service worker, the plugin sandbox, playback, this documentation page) is checked by driving headless Chrome with a fresh profile; [agents/page.md](../agents/page.md) and [agents/plugins.md](../agents/plugins.md) say how, case by case. CI runs the page's and the bridge's checks on every pull request and deploys `dist/` to GitHub Pages from `main`.
 
 ## Where the contracts are
 
 - [bridge/API.md](../bridge/API.md): the bridge's HTTP interface, every route, who may call it and what it answers.
 - [PLUGINS.md](../PLUGINS.md): how to write a plugin, its package, its permissions and the calls it can make.
 - [SOURCES.md](../SOURCES.md): source definitions, the data format a search plugin can use instead of code.
-- [CLAUDE.md](../CLAUDE.md): the rules that fail the build, what the page may store, the bridge's security rules, and the known gaps.
+- [AGENTS.md](../AGENTS.md): the rules that fail the build, and where the rest is.
+
+## Where the rules are
+
+The rules are written for people and for coding agents alike. They are split so that nobody has to read all of them for a small change.
+
+- [AGENTS.md](../AGENTS.md) is read first, every time. It holds the numbered rules, the commands, the conventions and the git workflow. Rules 5, 8, 9 and 10 are there in short form only.
+- [bridge/AGENTS.md](../bridge/AGENTS.md) holds rules 8 and 9 word for word, the release checks and how to test Rust. Read it before you change the bridge.
+- [android/AGENTS.md](../android/AGENTS.md) holds the rules of the Android app and what was run of it.
+- [agents/page.md](../agents/page.md) holds rule 5 word for word (everything the page may store) and how to test the page.
+- [agents/plugins.md](../agents/plugins.md) holds rule 10 word for word and how to test plugins.
+- [agents/layout.md](../agents/layout.md) and [bridge/LAYOUT.md](../bridge/LAYOUT.md) say what each file is for.
+- [agents/gaps-page.md](../agents/gaps-page.md), [agents/gaps-motes.md](../agents/gaps-motes.md) and [bridge/GAPS.md](../bridge/GAPS.md) list the known gaps: what was never run, what is not supported, what cannot be closed.
+
+Code and older pull requests say "CLAUDE.md rule 8": the numbers are the same, and the rule is now in the files above. Each `CLAUDE.md` holds one line, `@AGENTS.md`, so that Claude Code loads the file beside it. The one at the top is loaded in every session, those in `bridge/` and `android/` when a file there is read. The files in `agents/`, `LAYOUT.md` and `GAPS.md` are loaded by nothing: a reader opens them when the table at the top of `AGENTS.md` says so. `agents/` is not in `js/` because everything in `js/` is copied to the site.
+
+To keep them short:
+
+- `AGENTS.md` at the top gets only what nearly every change needs. Aim to keep it under 25 KB. A rule that needs many words gets a short form there and its whole text in the area's file.
+- What one area needs goes in that area's file. What is already in `bridge/API.md`, `PLUGINS.md`, `SOURCES.md`, a page of these documents or a file's own head comment is a pointer, not a copy.
+- A rule says what must hold, once. Why a thing was built, and what an older version did, belongs in the commit or the pull request.
+- A known gap says what was run, what was never run and what cannot be closed. When it is closed, it is taken out.
+- Rules keep their numbers. A rule's whole text is changed only in the area's file, and the short form is brought in line in the same pull request.
 
 ## How these pages are kept current
 

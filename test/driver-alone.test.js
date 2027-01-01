@@ -10,7 +10,7 @@ const lines = { [REGISTRY]: [made], [MODS]: [cfg, '+pub mod two;'] }
 
 describe('a pull request with a new driver', () => {
   it('may bring its directory, its own lines in the two lists, and anything outside the layer', () => {
-    expect(problems([...own, 'bridge/src/testnet.rs', 'CLAUDE.md'], lines, ['one'])).toEqual([])
+    expect(problems([...own, 'bridge/src/testnet.rs', 'CLAUDE.md', 'AGENTS.md', 'bridge/AGENTS.md', 'bridge/GAPS.md'], lines, ['one'])).toEqual([])
     const real = { [REGISTRY]: [made.replace('test-drivers', 'driver-two')], [MODS]: ['+#[cfg(feature = "driver-two")]', '+pub mod two;'] }
     expect(problems(own, real, ['one'])).toEqual([])
   })

@@ -1,4 +1,4 @@
-// The browser check of the plugin sandbox (CLAUDE.md rule 10, PLUGINS.md). By hand, never in CI:
+// The browser check of the plugin sandbox (AGENTS.md rule 10, agents/plugins.md, PLUGINS.md). By hand, never in CI:
 //
 //   node scripts/plugin-check.mjs [chrome | edge | <path of a Chromium browser>]
 //
