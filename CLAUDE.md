@@ -1080,7 +1080,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   He has since used it in the Android app on a phone (a search), opened a copied link and turned it off.
   Not seen there: somebody fetching from us. Whoever cannot be called is out of reach, both to fetch from and to give to. Not known: how the server refuses a sixth
   program of one address (taken for "no room"). A list of what is shared is packed anew for each who asks.
-  What people write (#429): run against stand-ins only, on the page in headless Chrome with a stand-in bridge; never with a real person's profile or message.
+  What people write (#429): a real person's words about themselves, and an empty answer, were read by hand (2026-12-31, Windows); a message from a real person never.
 * **Networks through a VPN or a proxy** (`egress/stream.rs`, `net/layer.rs`): run in tests only, with a stand-in network, the fake proxy and the loopback adapter. A proxy that a plugin found carries none until the owner decides otherwise (`policy`).
   Nobody can connect in. Whoever runs the owner's proxy reads what a network does not encrypt, a login too, and a typed name can lead to a home address from there.
 * **The search for free proxies** (`egress/finder.rs`): run in tests against fake proxies on 127.0.0.1, and by hand once (2026-12-29, Windows): the plugin listed more than ten, and a film loaded through one of them, too slowly to play.
@@ -2102,15 +2102,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   computer), or did not bring the paired bridge looked for (only on the network of its stored address), each address around this
   computer's own is asked by itself, at most once in 5 minutes on a network. A network is told by its numbers only: a foreign
   Wi-Fi with the same ones as home is asked as home would be.
-  Unit-tested over the pure parts and two sockets on 127.0.0.1; the handlers are checked as source text. Never run: any search on a
-  real network, so not the unicasts, the Windows firewall letting their answers in, the ARP requests a run of 256 causes, the
+  Unit-tested over the pure parts and two sockets on 127.0.0.1; the handlers are checked as source text. By hand once (2026-12-31): Windows found an
+  Android phone with the 0.11.1 app on a home Wi-Fi, and both were linked each way. Which of the questions found it is not known, so not proved: the unicasts, the Windows firewall letting their answers in, the ARP requests a run of 256 causes, the
   `GetIpNetTable2` call, `/proc/net/arp` and the macOS sysctl (parsed from made-up data only; macOS 15's Local Network prompt may
   cover it), and two adapters on one subnet. The broadcast still goes to every home network, a VPN's too; only the single
   questions leave those out. A VPN's adapter is told as in `is_tunnel`, by name and hardware address. The round by address asks
   one network at a time: the page's search the one in use, the search for a paired bridge the one its stored address is on. A man in the middle who passes the pair's sealed list request on can still have its own address stored
   as a paired bridge's: it can read nothing, only stand in the way.
   **Beside a VPN** (0.11.2, #421; `beside.rs`, `vpn_there` in `nearby.rs`): tested over made-up adapters, and on 127.0.0.1 with a usual way that leads nowhere.
-  Never run: any real VPN, so not whether a connection bound to the card gets past one with its kill switch off, on or always; macOS (its Local Network prompt too) and
+  By hand once (2026-12-31, Windows, one VPN program): where that lets local devices through, the usual way works and the card is not needed; where it blocks them, the
+  card's way is blocked as well, and the page says that the VPN may be why. So no VPN is known that it gets past. Never run: macOS (its Local Network prompt too) and
   Linux (before 5.7 no plain user may tie a socket to a card). On Windows only the card's address binds it, as for the gate's HTTP client. Tried only when no connection comes about:
   a stranger inside the VPN who has the same address and answers ends it there. A pair whose home address changed while a VPN holds the way is not followed, and a
   play link is not claimed beside one. Not on Android: `Network.bindSocket` passes a VPN only where the VPN app called `allowBypass`, which is off by default.
