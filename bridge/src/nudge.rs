@@ -117,6 +117,11 @@ struct Look {
     /// It was heard in this run.
     heard: bool,
     refused: Option<Instant>,
+    /// Sharing opened again: it is asked until it answers, though it was heard before.
+    owed: bool,
+    /// Questions for its list, by when they began: the last one, and the latest whose answer counted.
+    asked: u64,
+    took: u64,
     etag: Option<String>,
 }
 
@@ -140,7 +145,7 @@ impl Look {
     fn done(&mut self, nudged: Option<bool>, sure: bool, now: Instant) {
         self.busy = false;
         if sure {
-            self.fails = 0;
+            (self.fails, self.owed) = (0, false);
         }
         // another message that came meanwhile stands
         if sure || self.due.is_some() {
@@ -149,7 +154,9 @@ impl Look {
         self.fails = self.fails.saturating_add(1);
         let after = match nudged {
             Some(_) if self.fails < GONE_AFTER => EVERY,
-            _ if !self.heard => (AGAIN * 2u32.pow(self.fails.saturating_sub(1).min(5))).min(RARELY),
+            _ if !self.heard || self.owed => {
+                (AGAIN * 2u32.pow(self.fails.saturating_sub(1).min(5))).min(RARELY)
+            }
             // one that was heard says by itself when there is something to read
             _ => return,
         };
@@ -216,7 +223,7 @@ impl Nudges {
     /// For the events: the page reads `view` when it changed.
     pub fn short(&self) -> Value {
         let k = self.kept.lock().unwrap();
-        json!({ "rev": k.rev, "news": k.book.news().len() })
+        json!({ "run": hex(&self.epoch), "rev": k.rev, "news": k.book.news().len() })
     }
 
     /// A message whose MAC passed: a counter above all before it under this run's epoch, and not too many.
@@ -355,6 +362,19 @@ pub fn changed(app: &App) {
     }
 }
 
+/// Before the owner takes a device away: one linked since the last change is still told, where it was reached till now.
+pub fn remember(app: &App) {
+    let Some(t) = &app.told else { return };
+    let is = given(app);
+    let mut out = t.out.lock().unwrap();
+    for (pid, g) in is {
+        match out.before.get_mut(&pid) {
+            Some(b) => b.host = g.host,
+            None => drop(out.before.insert(pid, g)),
+        }
+    }
+}
+
 /// The list of every linked Mote is to be read: at a start, and when sharing opens again, since nobody could say
 /// anything to this one until then.
 pub fn look_around(app: &App) {
@@ -366,7 +386,7 @@ pub fn look_around(app: &App) {
     for h in &hosts {
         t.look(h, |l| {
             l.due = Some(l.due.unwrap_or(now).min(now));
-            l.fails = 0;
+            (l.fails, l.owed) = (0, true);
         });
     }
     t.wake.notify_one();
@@ -508,7 +528,7 @@ async fn tell(app: Arc<App>, scope: Scope, pid: String, h: Host, change: u64) {
 async fn read(app: Arc<App>, scope: Scope, h: Host, nudged: Option<bool>) {
     let Some(t) = &app.told else { return };
     let (since, asked) = (app.pull.generation(), app.asker.now());
-    let etag = t.look(&h, |l| l.etag.clone());
+    let (etag, turn) = (t.look(&h, |l| l.etag.clone()), begin(&app, &h));
     let got = fetch_sealed(scope, &h, tailscale(), etag.as_deref(), LIST_TIMEOUT).await;
     match &got {
         Ok((b, from)) => {
@@ -523,7 +543,8 @@ async fn read(app: Arc<App>, scope: Scope, h: Host, nudged: Option<bool>) {
     }
     let silent = matches!(got, Err(RelayErr::Unreachable | RelayErr::Blocked));
     let fails = t.look(&h, |l| l.fails);
-    let sure = note(&app, &h, got.as_ref().map(|(b, _)| b.as_slice()), nudged);
+    let list = got.as_ref().map(|(b, _)| b.as_slice());
+    let sure = note(&app, &h, list, nudged, turn);
     if silent && nudged == Some(true) && fails + 1 >= GONE_AFTER {
         // it spoke a moment ago and is not to be had: it closed
         end(t, &h, Stands::Paused, nudged);
@@ -535,9 +556,24 @@ async fn read(app: Arc<App>, scope: Scope, h: Host, nudged: Option<bool>) {
     t.wake.notify_one();
 }
 
-/// What the question for the list of `h` came to, whoever asked it: this bridge, or the page through it. -> is it known now
-/// how that Mote stands?
-pub fn note(app: &App, h: &Host, got: Result<&[u8], &RelayErr>, nudged: Option<bool>) -> bool {
+/// Before the list of `h` is asked for: the number of that question, for `note`.
+pub fn begin(app: &App, h: &Host) -> u64 {
+    let asked = |l: &mut Look| {
+        l.asked += 1;
+        l.asked
+    };
+    app.told.as_ref().map_or(0, |t| t.look(h, asked))
+}
+
+/// What the question `turn` for the list of `h` came to, whoever asked it: this bridge, or the page through it. An answer that
+/// comes after the one to a later question is from before it and says nothing. -> is it known now how that Mote stands?
+pub fn note(
+    app: &App,
+    h: &Host,
+    got: Result<&[u8], &RelayErr>,
+    nudged: Option<bool>,
+    turn: u64,
+) -> bool {
     let (Some(t), Some(cell)) = (&app.told, &app.nearby) else {
         return true;
     };
@@ -547,12 +583,20 @@ pub fn note(app: &App, h: &Host, got: Result<&[u8], &RelayErr>, nudged: Option<b
     let Some(x) = hosts.iter().find(|x| x.id == h.id && x.pid == h.pid) else {
         return true;
     };
+    let late = |l: &mut Look| {
+        let late = turn < l.took;
+        l.took = l.took.max(turn);
+        late
+    };
+    if matches!(got, Ok(_) | Err(RelayErr::Refused)) && t.look(h, late) {
+        return true;
+    }
     match got {
         Ok(list) => {
             let (etag, gives) = told::read(list);
             let missed = t.look(h, |l| {
                 let first = !std::mem::replace(&mut l.heard, true);
-                (l.etag, l.refused) = (etag, None);
+                (l.etag, l.refused, l.owed) = (etag, None, false);
                 if l.nudged.is_none() {
                     l.due = None;
                 }
@@ -675,7 +719,7 @@ pub fn view(app: &App) -> Option<Value> {
     tells.sort_by_key(|(pid, x)| (x.at, pid.as_str()));
     let told: Vec<Value> = tells
         .iter()
-        .map(|(pid, x)| json!({ "pair": pid, "name": x.given.name, "state": x.state, "at": x.at }))
+        .map(|(pid, x)| json!({ "pair": pid, "name": x.given.name, "state": x.state, "at": x.at, "change": x.change }))
         .collect();
     Some(json!({ "rev": rev, "name": app.name(), "news": news, "there": there, "told": told }))
 }
@@ -914,6 +958,19 @@ mod tests {
         assert_eq!(l.take(at + 2 * EVERY), Some(Some(true)));
         l.done(Some(true), false, at + 2 * EVERY);
         assert_eq!(l.due, None);
+        // sharing was off meanwhile: it may have missed something, so until it answers
+        let mut l = Look {
+            heard: true,
+            owed: true,
+            due: Some(at),
+            ..Look::default()
+        };
+        l.take(at);
+        l.done(None, false, at);
+        assert!(l.due.is_some());
+        l.take(l.due.unwrap());
+        l.done(None, true, at);
+        assert_eq!((l.due, l.owed), (None, false));
     }
 
     #[test]
@@ -1232,6 +1289,46 @@ mod with_two {
         for m in [a, b] {
             let _ = std::fs::remove_dir_all(&m.dir);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_from_before_a_later_one_takes_nothing_back() {
+        let b = Mote::new("late", data(A_AT_B)).await;
+        link(&b.app, "0000000a", 9, B_AT_A, A_AT_B.0);
+        let h = cell(&b.app).data.hosts[0].clone();
+        let list = |stream: bool| {
+            let mut v = json!({ "v": 1, "etag": "x" });
+            let g = Gives {
+                stream,
+                fetch: false,
+                sync: true,
+                plugins: false,
+            };
+            told::mark_list(&mut v, g);
+            v.to_string().into_bytes()
+        };
+        let first = begin(&b.app, &h);
+        note(&b.app, &h, Ok(&list(true)), Some(true), first);
+        let (old, new) = (begin(&b.app, &h), begin(&b.app, &h));
+        note(&b.app, &h, Ok(&list(false)), Some(true), new);
+        assert_eq!(b.news(), s("stream", false));
+        assert!(note(&b.app, &h, Ok(&list(true)), None, old));
+        assert_eq!(b.news(), s("stream", false));
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Linked after the start, with no change since.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_linked_a_moment_ago_is_told_that_it_was_removed() {
+        let (mut a, _b, _door) = two("new").await;
+        a.told().out.lock().unwrap().before.clear();
+        remember(&a.app);
+        cell(&a.app).data.pairs.clear();
+        cell(&a.app).data.hosts.clear();
+        changed(&a.app);
+        a.run().await;
+        assert_eq!(a.says(), "told");
+        let _ = std::fs::remove_dir_all(&a.dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]

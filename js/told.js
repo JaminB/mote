@@ -43,15 +43,20 @@ export function checkTold (json) {
   }
   const row = x => {
     const pair = id(get(x, 'pair')); const state = get(x, 'state')
-    return pair && STATES.includes(state) ? { pair, name: named(get(x, 'name')), state, at: num(get(x, 'at')) } : null
+    return pair && STATES.includes(state) ? { pair, name: named(get(x, 'name')), state, change: num(get(x, 'change')) } : null
   }
   return { name: cleanName(typeof get(json, 'name') === 'string' ? cleanText(get(json, 'name').slice(0, 256), 256) : ''), news: news.slice(0, MAX.news).map(one).filter(Boolean), told: told.slice(0, MAX.told).map(row).filter(Boolean) }
 }
 
-/** What the events say of it (`_told`), as one word: GET /told is read when it changed. '': this bridge has nothing of it. */
-export const wordOf = v => plain(v) ? `${num(v.rev)}:${num(v.news)}` : ''
-/** Of a bridge that just started, with nothing to say: nothing is asked. */
-export const NOTHING = '0:0'
+/**
+ * What the events say of it (`_told`): { run, word, ask }. GET /told is read when `word` changed and `ask` is set: not of a
+ * bridge that just started and has nothing to say. run: another one after each start of the bridge. word '': it has nothing of it.
+ */
+export function wordOf (v) {
+  if (!plain(v)) return { run: '', word: '', ask: false }
+  const run = typeof v.run === 'string' ? v.run.slice(0, 32) : ''
+  return { run, word: `${run}:${num(v.rev)}:${num(v.news)}`, ask: !!(num(v.rev) || num(v.news)) }
+}
 
 // What can be turned off here in the same way: playing by any page, the other two only on this Mote's own computer. Plugins
 // have one setting for all.
@@ -77,12 +82,29 @@ export function missedLine (data) {
   return { ns: all.map(x => x.n), text: `While ${me} was off: ${inRow(all.map(x => WORDS[x.what].short(x.name, me)))}.` }
 }
 
+// A press that led to no change for anybody (the same switch twice) waits for no answer after this.
+const PRESS = 30000
+/** A press in this page, for the device `pair` (null: for all): what it changed is newer than what is known now. */
+export const toldPress = (data, pair, now) => ({ pair, after: Math.max(0, ...(data?.told || []).map(x => x.change)), at: now })
+
 /**
- * After a press in this page: how it went with the Motes that were to be told. said: what was known before the press or was
- * said since, as `keyOf`; no clock is compared, a phone's may differ from the computer's.
+ * How the presses of this page went with the Motes that were to be told -> { texts, waits }: what to say now, and what is still
+ * waited for. The first newer change a press finds is its own; one made in another tab is not waited for, so nothing is said of it.
  */
-export const keyOf = x => `${x.pair}:${x.at}:${x.state}`
-export function answersOf (data, said) {
-  return (data?.told || []).filter(x => x.state !== 'asking' && !said.has(keyOf(x)))
-    .map(x => ({ key: keyOf(x), text: TEXT[x.state](x.name) }))
+export function answersOf (data, waits, now) {
+  const texts = []; const left = []; const rows = data?.told || []
+  const own = new Set(waits.map(w => w.change))
+  const all = waits.flatMap(w => {
+    if (w.change) return [w]
+    const found = rows.filter(x => x.change > w.after && (!w.pair || x.pair === w.pair) && !own.has(x.change))
+    for (const x of found) own.add(x.change)
+    return found.length ? found.map(x => ({ change: x.change })) : now - w.at < PRESS ? [w] : []
+  })
+  for (const w of all) {
+    const x = w.change && rows.find(r => r.change === w.change)
+    if (!w.change) left.push(w)
+    else if (x?.state === 'asking') left.push(w)
+    else if (x?.state === 'later') { if (!w.later) texts.push(TEXT.later(x.name)); left.push({ ...w, later: true }) } else if (x) texts.push(TEXT.told(x.name))
+  }
+  return { texts, waits: left }
 }

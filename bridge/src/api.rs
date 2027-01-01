@@ -3061,6 +3061,7 @@ async fn share_link_revoke(State(app): S, Path((_t, id)): Path<(String, String)>
 /// The pair first, then the link: when the second save fails, asking again finishes it. `nearby` is held
 /// over both, so a claim comes before them or finds the link gone.
 fn link_revoke(app: &App, cell: &Mutex<crate::share::Shares>, id: &str) -> Response {
+    crate::nudge::remember(app);
     let mut pairs = app.nearby.as_ref().map(|n| n.lock().unwrap());
     // whatever `plays` still holds: a pair this link made goes with it. An ordinary link made none.
     if let Some(n) = &mut pairs {
@@ -4022,6 +4023,7 @@ async fn nearby_answer(State(app): S, body: Bytes) -> Response {
             r#"body must be {"rid": "<8 hex>", "allow": bool, "block": bool}, with an allow optionally "stream": bool"#,
         );
     };
+    crate::nudge::remember(&app);
     let done = cell
         .lock()
         .unwrap()
@@ -4060,6 +4062,7 @@ fn both_ways(q: &HashMap<String, String>) -> bool {
 
 /// The pair `pid` goes, and with `both`, in the same write, the bridge the same claim made.
 fn unpair_now(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str, both: bool) -> Response {
+    crate::nudge::remember(app);
     let mut n = cell.lock().unwrap();
     let hosts = n.data.hosts.iter();
     let same = hosts.filter(|h| both && h.pair.as_deref() == Some(pid));
@@ -4739,6 +4742,7 @@ async fn remotes_remove(
         if let (true, Some(pid), Ok(cell)) = (both_ways(&q), &h.pair, nearby(&app)) {
             return unpair_now(&app, cell, pid, true);
         }
+        crate::nudge::remember(&app);
         let done = change_nearby(&app, |d| {
             d.hosts.retain(|h| h.id != id);
             // the other direction stays, but keeping in step was for both
@@ -4888,6 +4892,7 @@ async fn remotes_relay_list(
     // before the bridge is read: taken away while its list is asked, the list is not kept
     let (since, asked) = (app.pull.generation(), app.asker.now());
     let got = if let Some(h) = paired_host(&app, &id) {
+        let turn = crate::nudge::begin(&app, &h);
         let r = fetch_sealed(Scope::Lan, &h, ts, etag, LIST_TIMEOUT).await;
         // what it lends this bridge (`"relay": 1`) and which torrents: memory only
         if let Ok((b, from)) = &r {
@@ -4895,7 +4900,8 @@ async fn remotes_relay_list(
             app.asker.note_list(&h, b, *from, asked);
             join_device(&app, &h, b);
         }
-        crate::nudge::note(&app, &h, r.as_ref().map(|(b, _)| b.as_slice()), None);
+        let list = r.as_ref().map(|(b, _)| b.as_slice());
+        crate::nudge::note(&app, &h, list, None, turn);
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
         if alt.is_some() && alt != h.alt {

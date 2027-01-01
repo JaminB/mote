@@ -784,7 +784,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `_ask` | Top-level (0.7): how many bridges nearby wait for the owner's answer (`GET /nearby` has them). Missing without a data directory. |
 | `_gate` | Top-level (0.11): the short form of [the gate](#the-gate). |
 | `_wants` | Top-level (0.11): `{"wait", "new"}`: how many requests of other Motes wait for the owner's answer, and how many have started since `POST /wants/seen`. Missing where nothing can be asked (`wants.can` in `GET /bridge`). |
-| `_told` | Top-level (0.12): `{"rev", "news"}`: `rev` goes up with everything `GET /told` may say anew in this run, `news` is how many things linked Motes ended that the owner has not read. Missing without a data directory. See [Ask me now](#ask-me-now-0120). |
+| `_told` | Top-level (0.12): `{"run", "rev", "news"}`: `run` is another text after each start, `rev` goes up with everything `GET /told` may say anew in this run, `news` is how many things linked Motes ended that the owner has not read. Missing without a data directory. See [Ask me now](#ask-me-now-0120). |
 | `_new` | Top-level (0.10): how many pairs a play link made that the owner has not acknowledged (`new` in `GET /nearby`). Missing without a data directory. |
 | `_net` | Top-level (0.11): the [networks](#networks), as `GET /net` answers them. Always present; missing on a bridge built without them. |
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
@@ -2951,14 +2951,14 @@ messages came. Where this one has no link to that device, nothing is read.
   "rev": 4, "name": "Desk",
   "news": [ { "n": 7, "id": "5e6f7a8b", "pair": "p3f9c0a6", "name": "Laptop", "what": "sync", "at": 1800000000, "missed": false, "here": true } ],
   "there": [ { "id": "5e6f7a8b", "stands": "on", "gives": { "stream": true, "fetch": true, "sync": false, "plugins": true }, "since": { "sync": 1800000000 } } ],
-  "told": [ { "pair": "p3f9c0a6", "name": "Laptop", "state": "told", "at": 1800000000 } ]
+  "told": [ { "pair": "p3f9c0a6", "name": "Laptop", "state": "told", "at": 1800000000, "change": 3 } ]
 }
 ```
 
 `name`: this bridge's own. `news`: what linked Motes ended, the oldest first. `what`: `stream`, `fetch`, `sync`, `plugins`, `sharing` (it paused) or `link` (it removed this one). `id`: as in `GET /remotes`; `pair`: that device in
 `GET /nearby`, or `null`. `missed`: it happened while this bridge was off. `here`: the same switch is still on here. `there`: how each linked Mote stood when it was last heard: `stands` is `on`, `paused` or
 `unlinked`, `gives` is `null` for an older bridge, `since` has the time for what it ended. `told`: the last change here for each pair: `asking`, `told`, or `later` (no answer, no address, or an older
-bridge: it learns it with its next question). In memory only. Names come from other bridges: a page cleans them. `409` without a data directory, `404` from an older bridge.
+bridge: it learns it with its next question); `change` is a number that goes up with each, within one run. In memory only. Names come from other bridges: a page cleans them. `409` without a data directory, `404` from an older bridge.
 
 #### `POST /{token}/told/seen`
 
