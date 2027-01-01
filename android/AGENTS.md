@@ -18,7 +18,7 @@ too.
   the bridge would forget its files.
 * The top window opens only the pages in the APK (`Links.decide`); other http and https sites open in the browser when the user
   presses, everything else nowhere (this device's own addresses above all), frames open nothing.
-* What another app hands over is a stranger's: magnet links, shared text, and files by a `content:` address alone, up to 16 MB, known by
+* The app takes `mote:` addresses that hold a connect code, and asks before it uses one. What another app hands over is a stranger's: magnet links, shared text, and files by a `content:` address alone, up to 16 MB, known by
   their first bytes (`Incoming`). It waits in the app until the page takes it (`take.next`, once); no address is ever made of it. The page
   reads the text with `sharedHash`, like a website's share, so no link with a key (`#b=`, `#j=`, `#p=`) opens this way, and asks first (`askHanded`): any app in front can send
   something without a press. Before the answer nothing is added, asked or joined, and a link's `play` never counts.
