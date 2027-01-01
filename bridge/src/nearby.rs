@@ -7048,6 +7048,17 @@ mod tests {
         }
         let p = &n.data.pairs[0];
         assert!(p.fetch && p.fetch_ask && p.fetch_room == Some(ROOMS[2]) && p.stream);
+        // the page shows them as they are: a box that looks off while it is on would hide what the other one may do
+        let facts = Facts {
+            name: "Desk",
+            here: None,
+            nets: vec![],
+            port: true,
+            own: true,
+        };
+        let v = &n.view(0, &facts)["pairs"][0];
+        let shown = (&v["fetch"], &v["fetchAsk"], &v["fetchRoom"]);
+        assert_eq!(shown, (&json!(true), &json!(true), &json!(ROOMS[2])));
         assert_eq!(n.set_fetch("p0000000", on, saved), Ok(FetchSet::Missing));
         for c in [PairChange::Seen, PairChange::Stream(false)] {
             assert_eq!(n.set_fetch(pid, c, saved), Ok(FetchSet::Other));

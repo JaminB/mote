@@ -2212,6 +2212,8 @@ const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
 // target, since it leaves the app.
 // k: a focus key, needed where two links on a screen that redraws itself lead to one address (focusKeyOf)
 const docsLink = (text, page, anchor, k) => h('a', { class: 'link', href: docsHref(page, anchor), target: '_blank', rel: 'noopener', data: { pad: 'no', ...(k && { k }) } }, text)
+// Beside every sentence that a VPN may block devices at home: where its setting is, app by app.
+const vpnHelp = () => docsLink('how to allow them', 'vpn', undefined, 'vpn-help')
 
 // The build for one system: install steps, the download, and every other build because the
 // user-agent guess can be wrong. repick: { pick(id): switches, got: its download has just been started (guideFor) }.
@@ -13385,7 +13387,7 @@ function showAnswer (a) {
     const b = (k, label, run, cls = '') => h('button', { class: 'btn sm' + cls, type: 'button', data: { k }, onclick: run }, label)
     box.replaceChildren(...[
       h('div', { class: 'done' }, h('span', { class: 'dot ' + ({ works: 'live', missing: 'warn' }[m.state] ?? 'wait'), 'aria-hidden': 'true' }),
-        h('div', { role: 'status' }, h('h3', {}, m.title), m.lines.map(t => h('p', {}, asStep(t))), m.away && small(m.away, ' ', !m.isAway && h('button', { class: 'link', type: 'button', data: { k: 'ca-away' }, onclick: showAwayGuide }, 'what to do')))),
+        h('div', { role: 'status' }, h('h3', {}, m.title), m.lines.map(t => h('p', {}, asStep(t), t === BTEXT.vpnMay && [' ', vpnHelp()])), m.away && small(m.away, ' ', !m.isAway && h('button', { class: 'link', type: 'button', data: { k: 'ca-away' }, onclick: showAwayGuide }, 'what to do')))),
       old.length > 0 && m.state !== 'asking' && small(a.asked ? CTEXT.oldRefuses(old[0].name) : sameWords(old.map(o => o.name)), ' ', h('button', { class: 'link', type: 'button', data: { k: 'ca-old' }, onclick: async () => {
         for (const o of old.splice(0)) try { await engine.remotes.remove(o.id) } catch (e) { toast(e.message, 'bad') }
         await refreshCache(); await loadRemotes(); sig = ''; draw()
@@ -13485,7 +13487,7 @@ function showRemote ({ quiet = false } = {}) {
       st === 'revoked' && x.via === 'nearby' && [h('button', { class: 'link', type: 'button', data: { k: 'again' }, onclick: () => askAgain(x) }, 'ask again'), ' · '],
       st === 'revoked' && h('button', { class: 'link danger', type: 'button', onclick: () => askRemove(x) }, 'remove'),
       st === 'revoked' && words.steps?.map(stepLine)))
-    if (words.vpn) body.push(h('p', { class: 'small', data: { k: 'vpn-may' } }, words.vpn))
+    if (words.vpn) body.push(h('p', { class: 'small', data: { k: 'vpn-may' } }, words.vpn, ' ', vpnHelp()))
     if (words.hint) body.push(h('p', { class: 'small' }, words.hint, st !== 'revoked' && words.steps?.map(stepLine)))
   } else if (!l) body.push(empty(words.view))
   const askedThere = thereList(x.id)

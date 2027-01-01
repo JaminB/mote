@@ -567,4 +567,4 @@ retired: it cannot be installed, and a copy already installed is listed as not n
 
 Plugins must follow Mote's content rule: never bundle, link or hard-code copyrighted content or sites
 that exist to distribute it. `plugins/subtitles` is an approved exception, and the sites
-`plugins/xray` may ask for metadata are listed (both in CLAUDE.md, conventions).
+`plugins/xray` may ask for metadata are listed (both in AGENTS.md, conventions).

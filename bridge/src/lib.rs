@@ -1965,7 +1965,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 /// round trip, about 2.6 MB/s at 200 ms, for every torrent, so a torrent with few fast distant
 /// seeds may fetch slower than with 128; fast seeds and 2-16 MiB pieces were never measured. Those
 /// numbers are from stock librqbit. Kept with the patched one (`Cargo.toml`), whose real-swarm runs
-/// all used it; what it costs there is in CLAUDE.md, "One piece holding a player".
+/// all used it; what it costs there is in bridge/GAPS.md, "One piece holding a player".
 pub(crate) const REQUEST_WINDOW: usize = 32;
 /// Peers per torrent without a `peerLimit` setting.
 pub(crate) const PEERS_DEFAULT: u64 = 250;
