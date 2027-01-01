@@ -38,6 +38,7 @@ mod neighbours;
 #[cfg(feature = "networks")]
 mod net;
 mod netguard;
+mod nudge;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // who asks it is not there
 mod owner;
 mod pairing;
@@ -67,6 +68,7 @@ mod store;
 mod streams;
 mod stuck;
 mod tickets;
+mod told;
 mod trackers;
 mod tracklist;
 #[cfg(feature = "self-update")]
@@ -213,6 +215,8 @@ pub(crate) struct App {
     pub wants: Option<Arc<want_host::Host>>,
     /// Keeping in step with linked Motes (`instep_run.rs`); `None` without a data directory.
     pub instep: Option<Arc<instep_run::Steps>>,
+    /// Telling linked Motes that something changed, and what they ended (`nudge.rs`); `None` without a data directory.
+    pub told: Option<Arc<nudge::Nudges>>,
     /// Asking other Motes to download (`want_ask.rs`): what each said in this run.
     pub asker: want_ask::Asker,
     /// Lending to pairs that may stream (`relay_host.rs`): this run's epoch, replay windows, places.
@@ -1028,6 +1032,10 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         .map(Arc::new);
     let instep = (nearby.is_some() && library.is_some())
         .then(|| Arc::new(instep_run::Steps::load(&dirs.data, api::now())));
+    let told = nearby
+        .as_ref()
+        .and_then(|_| nudge::Nudges::load(&dirs.data, api::now()))
+        .map(Arc::new);
     let app = Arc::new(App {
         #[cfg(feature = "networks")]
         net: net::start(net::slots().await, &gate, &dirs, persistent),
@@ -1090,6 +1098,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
         nearby: nearby.map(Mutex::new),
         wants,
         instep,
+        told,
         asker: Default::default(),
         lender: Arc::default(),
         pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
@@ -1231,6 +1240,7 @@ async fn run(start: Start<'_>, held: &mut Held) -> Result<Option<Restart>, Strin
     tokio::spawn(store::housekeeping(app.clone()));
     tokio::spawn(store::asked::run(app.clone()));
     tokio::spawn(instep_run::run(app.clone()));
+    nudge::start(&app);
     let server = axum::serve(
         listener,
         api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>(),

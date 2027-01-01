@@ -667,6 +667,7 @@ js/connect.js   connect a device: the link `#c=` that holds a play code and a re
                 said when the other Mote is not found, and that a yes whose bridge was removed does not count), the answer; app.js draws
                 it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
 js/wants.js     what other Motes ask this one to download, for its owner: the pair's box with its sentence, the notice, the question, the list, every word of it (tested)
+js/told.js      what linked Motes ended, and whether they heard of a change here: the card, the line, the words (tested)
 js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, what can be put back, the message after a removal (tested)
 js/there.js     asking another Mote to download there: which can be asked, the requests, its book and every word for the device that asks (tested)
 js/nearby.js    bridges nearby: what the owner is asked, the four digits typed (`typeDigits`; the card never shows them), the asker's rows (also the
@@ -838,6 +839,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 want_ask.rs asking another Mote to download there: sealed, only where its list said `fetch`, its book checked before the page gets it (tested on 127.0.0.1)
                 instep.rs linked Motes keep in step (#446): the ledger (`sync.json`), the records, the merge and its bounds; pure (tested)
                 instep_back.rs what linked Motes removed here, kept for 30 days to be put back (`sync-back.json`, tested)
+                nudge.rs "ask me now" (`POST /pair/{pid}/nudge`): its door, who is told of a change, whose list is read; told.rs what linked Motes ended, kept for the owner (tested,
+                with two bridges in one process on 127.0.0.1)
                 instep_run.rs its door (`POST /pair/{pid}/sync`), its runner, the owner's routes (tested with two bridges in one process on 127.0.0.1)
                 steady.rs sharing and the UDP port come up by themselves: when to try again, what to log, `waiting` (tested)
                 playlink.rs play links: a code that makes one device a pair that may play; both sides' protocol (tested)
@@ -2743,6 +2746,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never put back for data the bridge itself moved (`Resume::Discard`: a moved cache, a kept file moved back). Data changed
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
+* "Ask me now" (`nudge.rs`, `told.rs`, `js/told.js`, `TD` in `js/app.js`): run in tests with two bridges in one process, never between two real Motes, over Tailscale or on Android; the card was never drawn in a browser. Locks: `nearby` first and let go,
+  then one of its own at a time. `changed` is called after a change of the owner's only, never for what another Mote sent: a new route that changes a pair, sharing or what is shared calls it. That a Mote paused is
+  worked out (its message came, then nobody answers), so one that is switched off seconds after a change is said to have stopped sharing. A `404` for a pair has no seal, so another bridge at the
+  same address can say it; it counts after a minute. Only a device linked in both directions, known to be one, is told.
 * Keeping in step (#446, `instep.rs`, `instep_run.rs`, `js/instep.js`, `Y` in `js/app.js`): run in tests with two bridges in one process and in headless Chrome against a stand-in
   bridge, never between two real Motes, over Tailscale, beside a VPN or on Android. Locks: `nearby`, then the ledger, then the library; the switch is read under the first at every step. On the
   disk the library comes before the ledger. A browser that was behind when it changed the same item (no `seen`, or an older one) cannot clear a mark that came from

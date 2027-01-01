@@ -49,14 +49,16 @@
 //!                                         a new pair was seen: {"seen": true}
 //!   GET    /{token}/sync                  linked Motes that keep in step (instep_run.rs); PUT /sync/{id} turns it
 //!                                         on or off, POST /sync/{id}/back puts back what it removed here
+//!   GET    /{token}/told                  what linked Motes ended, and who was told of changes here (nudge.rs);
+//!                                         POST /told/seen: the owner has read these
 //!   GET|HEAD /s/{ticket}/{name}           the one route without the token: a ticket's file,
 //!                                         --lan only, IPv4-literal Host, private/loopback peer
 //!
-//! The share listener (only while sharing is on) is another router (`share_router`) with exactly seven
+//! The share listener (only while sharing is on) is another router (`share_router`) with exactly eight
 //! routes: GET|HEAD /guest/{key}/list, POST /knock, GET|HEAD /pair/{pid}/list, for a pair the
 //! owner lets stream GET /pair/{pid}/have/{tid} and GET /pair/{pid}/piece/{tid}/{index}
 //! (`relay_host.rs`: whole verified pieces, sealed), and, each with a switch of its own, POST /pair/{pid}/want
-//! (`want_host.rs`) and POST /pair/{pid}/sync (`instep_run.rs`). A link's guest gets the list, never data.
+//! (`want_host.rs`) and POST /pair/{pid}/sync (`instep_run.rs`). POST /pair/{pid}/nudge (`nudge.rs`): "ask me now". A link's guest gets the list, never data.
 
 use crate::{
     cache::Mode,
@@ -303,6 +305,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/{token}/sync/{id}",
             put(sync_put).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route("/{token}/told", get(told_get))
+        .route(
+            "/{token}/told/seen",
+            post(told_seen).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
         .route("/{token}/wants", get(wants_get))
         .route(
@@ -1313,6 +1320,10 @@ async fn events(
             let (wait, new) = w.read(|w| w.counts());
             out.insert("_wants".into(), json!({ "wait": wait, "new": new }));
         }
+        // What linked Motes ended, and who was told: `GET /told` has it.
+        if let Some(t) = &app.told {
+            out.insert("_told".into(), t.short());
+        }
         out.insert("_gate".into(), app.gate.short());
         #[cfg(feature = "networks")]
         out.insert("_net".into(), app.net.json());
@@ -1823,6 +1834,7 @@ async fn settings_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         let _g = app.share_op.lock().await;
         answer_udp(&app).await;
     }
+    crate::nudge::changed(&app);
     Json(info_json(&app, own)).into_response()
 }
 
@@ -2694,6 +2706,11 @@ async fn share_put(
         stop_sharing(&app).await;
         crate::want_host::pairs_changed(&app);
     }
+    if on {
+        // who changed something meanwhile could not say it
+        crate::nudge::changed(&app);
+        crate::nudge::look_around(&app);
+    }
     Json(share_json(&app, crate::share::same_machine(peer))).into_response()
 }
 
@@ -3076,8 +3093,8 @@ fn link_revoke(app: &App, cell: &Mutex<crate::share::Shares>, id: &str) -> Respo
 }
 
 /// The share listener's router: a link's list, a knock, a pair's list, and for a pair the owner lets
-/// stream what this bridge holds of a torrent and its whole pieces, a request to download, and the changes of a pair that
-/// keeps in step; nothing else, ever.
+/// stream what this bridge holds of a torrent and its whole pieces, a request to download, the changes of a pair that
+/// keeps in step, and a pair's "ask me now"; nothing else, ever.
 pub fn share_router(app: Arc<App>) -> Router {
     Router::new()
         .route(crate::share::GUEST_LIST, get(guest_list))
@@ -3087,6 +3104,7 @@ pub fn share_router(app: Arc<App>) -> Router {
         .route(crate::relay_host::PIECE, get(relay_piece))
         .route(crate::want_host::WANT, post(pair_want))
         .route(crate::instep_run::SYNC, post(pair_sync))
+        .route(crate::nudge::NUDGE, post(pair_nudge))
         .layer(from_fn_with_state(app.clone(), share_guard))
         .with_state(app)
 }
@@ -3131,6 +3149,11 @@ async fn share_guard(
     } else if crate::want_host::is_want(path) {
         let kind = h.get(header::CONTENT_TYPE).map(|v| v.as_bytes());
         let ok = crate::want_host::request_ok(req.method(), path, (host, port), peer, origin, kind);
+        if let Err(code) = ok {
+            return code.into_response();
+        }
+    } else if crate::nudge::is_nudge(path) {
+        let ok = crate::nudge::request_ok(req.method(), path, (host, port), peer, origin);
         if let Err(code) = ok {
             return code.into_response();
         }
@@ -3207,7 +3230,7 @@ fn name_self(app: &App, v: &mut Value) {
 
 /// The installed plugins, while the owner tells allowed bridges (`sharePlugins`): for `pair_list` only.
 fn told_plugins(app: &App) -> Option<Value> {
-    let on = app.running.lock().unwrap().share_plugins;
+    let on = crate::nudge::tells_plugins(app);
     app.plugins.as_ref().filter(|_| on).map(|p| p.list())
 }
 
@@ -3355,6 +3378,9 @@ async fn pair_list(
     crate::relay_host::mark_list(&mut v, cell.lock().unwrap().streams(&pid));
     let asks = app.wants.is_some() && cell.lock().unwrap().asks(&pid).is_some();
     crate::want_host::mark_list(&mut v, asks);
+    let plugins = crate::nudge::tells_plugins(&app);
+    let gives = crate::nudge::gives(&app, &cell.lock().unwrap(), &pid, plugins);
+    crate::told::mark_list(&mut v, gives);
     cell.lock().unwrap().mark_ties(&pid, &mut v);
     match crate::nearby::seal(&secret, &pid, n, v.to_string().into_bytes()) {
         Some(b) => (
@@ -3389,6 +3415,17 @@ async fn pair_sync(
     body: axum::body::Body,
 ) -> Response {
     crate::instep_run::answer(app, peer.ip(), pid, q, body).await
+}
+
+/// "Ask me now" from a pair (`nudge::answer`).
+async fn pair_nudge(
+    State(app): S,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(pid): Path<String>,
+    RawQuery(q): RawQuery,
+    body: axum::body::Body,
+) -> Response {
+    crate::nudge::answer(app, peer.ip(), pid, q, body).await
 }
 
 async fn relay_have(
@@ -3770,7 +3807,7 @@ async fn follow_host(app: &App, h: &crate::nearby::Host, ip: Ipv4Addr, port: u16
 /// A paired bridge does not answer where it is stored: one search on the home networks, as the page's
 /// (only while `discover` is on, at most one in 5 minutes), and what answers with a pair's id is
 /// tried. When that does not bring `sought`, `ask_each` on the network of its stored address. Never for a link: its key goes to no address a search found.
-async fn find_hosts_again(app: Arc<App>, sought: crate::nearby::Host) {
+pub(crate) async fn find_hosts_again(app: Arc<App>, sought: crate::nearby::Host) {
     use crate::nearby as nb;
     let Some(cell) = &app.nearby else { return };
     let nets = home_nets();
@@ -4105,6 +4142,7 @@ async fn nearby_pair_put(
         .unwrap()
         .put_pair(&pid, &body, |d| save_nearby(&app, d));
     pair_changed(&app, cell, &pid);
+    crate::nudge::changed(&app);
     match done {
         None => jerr(
             StatusCode::BAD_REQUEST,
@@ -4184,6 +4222,7 @@ async fn sync_put(
         .unwrap()
         .set_sync(&id, on, |d| save_nearby(&app, d));
     crate::instep_run::follow(&app);
+    crate::nudge::changed(&app);
     match done {
         Ok(FetchSet::Done) => sync_json(&app),
         Ok(FetchSet::New) => jerr(StatusCode::CONFLICT, "say first that this device is yours"),
@@ -4221,6 +4260,31 @@ async fn sync_back(
 }
 
 /// Why no other Mote can ask this one to download; `None`: it can be let.
+/// What linked Motes ended, how they stand, and who was told of the last changes here (`nudge::view`).
+async fn told_get(State(app): S) -> Response {
+    match crate::nudge::view(&app) {
+        Some(v) => Json(v).into_response(),
+        None => jerr(StatusCode::CONFLICT, NO_DATA_DIR),
+    }
+}
+
+/// The owner has read these: they are not said again.
+async fn told_seen(State(app): S, body: Bytes) -> Response {
+    let Some(t) = &app.told else {
+        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
+    };
+    let Some(read) = crate::nudge::parse_seen(&body) else {
+        return jerr(StatusCode::BAD_REQUEST, r#"body must be {"n": [numbers]}"#);
+    };
+    match crate::nudge::seen(t, &read) {
+        Ok(()) => told_get(State(app)).await,
+        Err(e) => jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("saving told.json: {e}"),
+        ),
+    }
+}
+
 fn wants_can(app: &App) -> Option<&'static str> {
     crate::want_host::cannot(cfg!(target_os = "android"), app.wants.is_some())
 }
@@ -4688,6 +4752,7 @@ async fn remotes_remove(
             Ok(())
         });
         crate::instep_run::follow(&app);
+        crate::nudge::changed(&app);
         // no piece is asked of it again, and nothing to download there, from now on
         app.asker.forget(&id);
         app.pull.forget_host(&id);
@@ -4830,6 +4895,7 @@ async fn remotes_relay_list(
             app.asker.note_list(&h, b, *from, asked);
             join_device(&app, &h, b);
         }
+        crate::nudge::note(&app, &h, r.as_ref().map(|(b, _)| b.as_slice()), None);
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
         if alt.is_some() && alt != h.alt {
@@ -5153,7 +5219,7 @@ mod tests {
     /// answers those five and nothing else; the owner's paths are not on it, and its paths do not open
     /// the owner's routes (a share key is not a token).
     #[tokio::test]
-    async fn the_share_router_holds_its_seven_routes_only() {
+    async fn the_share_router_holds_its_eight_routes_only() {
         use tower::ServiceExt;
         let share = Router::new()
             .route(crate::share::GUEST_LIST, get(|| async { "list" }))
@@ -5165,7 +5231,7 @@ mod tests {
         let code = include_str!("api.rs");
         let real = &code[code.find("pub fn share_router").unwrap()..];
         let real = &real[..real.find("\n}\n").unwrap()];
-        assert_eq!(real.matches(".route(").count(), 7, "{real}");
+        assert_eq!(real.matches(".route(").count(), 8, "{real}");
         for r in [
             "GUEST_LIST",
             "KNOCK",
@@ -5174,6 +5240,7 @@ mod tests {
             "relay_host::PIECE",
             "want_host::WANT",
             "instep_run::SYNC",
+            "nudge::NUDGE",
         ] {
             assert!(real.contains(r), "{r}");
         }

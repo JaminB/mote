@@ -92,6 +92,8 @@ The bridge answers only on `127.0.0.1`, and only to a page that holds its token,
 
   The bridge writes down when it gave the pairing (the last 8 times, and a line in its log), never to which program.
 
+**When you change what a linked Mote may do**, stop sharing or remove it, the bridge tells that Mote to ask again (bridge 0.12): a sealed message without content, only to that Mote's own private address. At its start it also reads the list of each linked Mote once, so each of them can tell when this one starts. What a linked Mote ended stays in `told.json` on this computer until you have read it.
+
 ### Details looked up online
 
 Films, shows, albums and books are looked up at Cinemeta, TVmaze, Apple and Open Library, sent the title (and an album's artist or a book's author). Pictures come from `images.metahub.space` (Cinemeta's posters, loaded each time they are shown, also on a plugin's shelves of films; that host sees your address, the site's address as the referrer, and which poster it is), `static.tvmaze.com`, `mzstatic.com`, and `covers.openlibrary.org`, which sends the browser on to `archive.org` for the file. [The library](library.md#details-looked-up-online) has the full list, and the switch that turns it off.

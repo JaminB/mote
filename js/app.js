@@ -90,6 +90,7 @@ import {
 } from './nearby.js'
 import { checkBook, partsOf, askBodies, thereOf, toAsk, queuedOf, itemWords, askedWords, namedWords, thereError, sendAgain, askable, thereLines, thereLink, askNote, lookDue, isOpen, TEXT as THERE_TEXT } from './there.js'
 import { checkSync, linesOf, cannot as cannotStep, switchError, checkSeen, removalNews, linked, SEEN_KEY, TEXT as STEP_TEXT } from './instep.js'
+import { checkTold, wordOf, cardOf, missedLine, answersOf, keyOf as toldKey, NOTHING, TEXT as TOLD_TEXT } from './told.js'
 import { countsOf, checkWants, nameWords, wantWords, goesWith, whenLine, noticeOf, questionOf, wayOf, introOf, pairFetchRow, forWhom, changeError, mayError, askedFiles, rowsMoved, TEXT as WANT_TEXT } from './wants.js'
 import { codeSteps, howSteps, playsOf, isPlayKey, madeNow, leftWords, playRow, pairsDue, usedCodes, sinceRead, revokeWords, revokeError, newPairNotice, backLine, codeError, consentLines, sameWords, listerOf, whyNot, againOf, TEXT as LTEXT } from './playlink.js'
 import { encode as encodeQr, svgPath } from './qr.js'
@@ -11876,7 +11877,7 @@ function showBridges ({ quiet = false } = {}) {
   const typed = $('#join-q')?.value // a link being typed or pasted survives a redraw
   N.sig = nearbySig()
   const pane = r.tab === 'nearby' ? nearbyPane() : r.tab === 'sharing' ? sharingPane() : librariesPane()
-  view.replaceChildren(head, ...pane.flat().filter(Boolean))
+  view.replaceChildren(head, ...[toldPart(), ...pane].flat().filter(Boolean))
   if (typed && $('#join-q')) $('#join-q').value = typed
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   if (quiet) scrollTo(0, y)
@@ -12437,6 +12438,7 @@ async function sawPair (p) {
   if (done && p.back) await playsBack(p)
 }
 async function setStream (p, on) {
+  waitTold()
   try {
     N.data = checkNearby(await N.reads.after(engine.nearby.stream(p.pid, on)))
     toast(on ? NTEXT.streamOn(p.name) : NTEXT.streamOff(p.name))
@@ -12445,7 +12447,7 @@ async function setStream (p, on) {
 }
 function askUnpair (p) {
   const both = R.list.some(x => x.pair === p.pid)
-  confirmBox(NTEXT.removeAsk(p.name), [h('p', {}, both ? NTEXT.removeBoth : NTEXT.removeBody)], [{ label: 'remove', danger: true, run: () => afterNearby(engine.nearby.unpair(p.pid, both)).then(() => both && loadRemotes()) }])
+  confirmBox(NTEXT.removeAsk(p.name), [h('p', {}, both ? NTEXT.removeBoth : NTEXT.removeBody)], [{ label: 'remove', danger: true, run: () => { waitTold(); return afterNearby(engine.nearby.unpair(p.pid, both)).then(() => both && loadRemotes()) } }])
 }
 
 /* ---- what other Motes ask this one to download (js/wants.js decides and words) ---- */
@@ -12481,6 +12483,7 @@ function stepsPart () {
 }
 const changeSteps = (ask, said) => { Y.turn = Y.turn.then(() => changeStep(ask, said)); return Y.turn }
 async function changeStep (ask, said) {
+  if (said) waitTold()
   try { Y.data = checkSync(await Y.reads.after(ask())); hearRemoved(); if (said) toast(said) } catch (e) { toast(switchError(e.status ?? 0, e.message), 'bad'); await loadSteps() }
   if (onLibraries() && $('#modal').hidden) showBridges({ quiet: true })
 }
@@ -12524,6 +12527,49 @@ function sayRemoved ({ name, n, ids, text, button }) {
   m.el = toast(text, '', { stay: true, closed: drop, ...(ownPage() && { label: button, run }) })
   m.el.classList.add('over') // style.css: not over a film
   BACK.said.set(name, m)
+}
+
+/* ---- what linked Motes ended, and whether they heard of a change here (js/told.js decides and words) ---- */
+// word: as the events said it last; said: once something was pressed here, what was known before or said since (js/told.js answersOf)
+const TD = { data: null, word: NOTHING, reads: newest(() => engine.toldNews.get()), said: null }
+const hereName = () => N.data?.name || R.share?.name || ''
+engine.onTold(v => {
+  const word = wordOf(v)
+  if (word === TD.word) return
+  TD.word = word
+  TD.reads.changed()
+  if (word) TD.reads.load().then(hearTold, () => { TD.word = '' }) // not read: with the next message again
+  else hearTold(null)
+})
+function hearTold (json) {
+  const line = missedLine(TD.data)?.text
+  TD.data = checkTold(json)
+  if (TD.said) for (const a of answersOf(TD.data, TD.said)) { TD.said.add(a.key); toast(a.text) }
+  drawAsk()
+  if (line !== missedLine(TD.data)?.text && pageRoute().view === 'bridges' && $('#modal').hidden && C.state) showBridges({ quiet: true })
+}
+// a press of this page's own: whether the other Mote heard of it is said here, and in no other tab
+const waitTold = () => { TD.said = new Set([...TD.said || [], ...(TD.data?.told || []).map(toldKey)]) }
+const readTold = ns => TD.reads.after(engine.toldNews.seen(ns)).then(hearTold, e => toast(e.message, 'bad'))
+function toldPart () {
+  const l = missedLine(TD.data, { here: hereName() })
+  return l && h('p', { class: 'notice', role: 'status' }, l.text, ' ', h('button', { class: 'link', type: 'button', data: { k: 'told-ok', pad: 'no' }, onclick: () => readTold(l.ns) }, TOLD_TEXT.ok))
+}
+function drawEnded (c) {
+  askCard('told' + JSON.stringify(c), 'told' + c.n, `${c.title} ${c.text}`, TOLD_TEXT.region, press => [
+    h('p', { class: 'askt' }, c.title, c.count && h('span', { class: 'askn' }, c.count)),
+    c.text && h('p', { class: 'askc' }, h('span', {}, c.text)),
+    h('div', { class: 'askacts' },
+      h('button', { class: 'btn', type: 'button', data: { k: 'told-ok' }, onclick: press(() => readTold([c.n])) }, TOLD_TEXT.ok),
+      c.off && h('button', { class: 'link', type: 'button', data: { k: 'told-off' }, onclick: press(() => offHere(c)) }, TOLD_TEXT.offHere))])
+}
+async function offHere ({ n, off: { what, pair } }) {
+  const p = { ...N.data?.pairs.find(x => x.pid === pair), pid: pair }
+  const name = p.name || TD.data?.news.find(x => x.n === n)?.name || ''
+  if (what === 'sync') await setStep({ id: pair, name }, false)
+  else if (what === 'fetch') await setMay({ ...p, name }, { fetch: false })
+  else await setStream({ ...p, name }, false)
+  await readTold([n])
 }
 
 const onSharing = () => { const r = pageRoute(); return r.view === 'bridges' && r.tab === 'sharing' }
@@ -12586,6 +12632,7 @@ function mayPart (p, streams) {
           m.more.room.choices.map(c => h('option', { value: c.value, selected: c.value === m.more.room.value || null }, c.label))))))
 }
 async function setMay (p, change) {
+  waitTold()
   try {
     N.data = checkNearby(await N.reads.after(engine.nearby.may(p.pid, change)))
     if ('fetch' in change) { toast((change.fetch ? WANT_TEXT.allowed : WANT_TEXT.stopped)(p.name)); W.reads.changed(); loadWants() }
@@ -12720,6 +12767,8 @@ function drawAsk () {
   if (!p && theater.hidden) { const n = newPairNotice(N.data && { pairs: N.data.pairs.filter(x => x.via || !(CN.claiming || CN.shown === x.pid)) }); if (n) return drawNewPair(n) }
   const began = !p && W.can && noticeOf(W.data, { fullscreen, film, seen: W.seen })
   if (began) return drawBegan(began)
+  const ended = !p && !film && cardOf(TD.data, { here: hereName(), own: ownPage() }) // it waits for a film, as a new device does
+  if (ended) return drawEnded(ended)
   const sig = JSON.stringify(p)
   if (sig === N.prompt) return
   N.prompt = sig

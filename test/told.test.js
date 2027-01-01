@@ -1,0 +1,85 @@
+import { describe, it, expect } from 'vitest'
+import { checkTold, wordOf, cardOf, missedLine, answersOf, keyOf, NOTHING, TEXT } from '../js/told.js'
+
+const news = more => ({ n: 1, id: '0000000a', pair: 'p0000001', name: 'Laptop', what: 'sync', at: 1800000000, missed: false, here: true, ...more })
+const told = more => ({ pair: 'p0000001', name: 'Pocket', state: 'told', at: 1800000000, ...more })
+const read = (n = [], t = []) => checkTold({ rev: 3, news: n, there: [], told: t })
+
+describe('what the bridge says of other Motes', () => {
+  it('is read as the bridge sends it', () => {
+    expect(read([news()], [told()])).toEqual({
+      news: [{ n: 1, what: 'sync', pair: 'p0000001', name: 'Laptop', at: 1800000000, missed: false, here: true }],
+      told: [{ pair: 'p0000001', name: 'Pocket', state: 'told', at: 1800000000 }]
+    })
+  })
+  it('is nothing when it is no such answer', () => {
+    for (const bad of [null, undefined, [], {}, { news: [] }, { told: [] }, { news: {}, told: [] }, 'x']) expect(checkTold(bad)).toBe(null)
+  })
+  it('leaves out what it cannot tell, and cleans names', () => {
+    const d = read([null, news({ n: -1 }), news({ n: '1' }), news({ what: 'constructor' }), news({ what: 5 }), news({ pair: '../x', name: 7, here: 'yes', missed: 1, at: 'x' }), news({ name: 'Lap\u202Etop\n' })],
+      [null, told({ state: 'fine' }), told({ pair: 5 })])
+    expect(d.told).toEqual([])
+    expect(d.news).toHaveLength(2)
+    expect(d.news[0]).toMatchObject({ pair: null, name: TEXT.noName, here: false, missed: false, at: 0 })
+    expect(d.news[1].name).toBe('Laptop')
+    expect(read(Array(99).fill(news()), Array(99).fill(told()))).toMatchObject({ news: { length: 48 }, told: { length: 64 } })
+  })
+  it('is asked for when its word changed', () => {
+    expect(wordOf({ rev: 0, news: 0 })).toBe(NOTHING)
+    expect(wordOf({ rev: 0, news: 2 })).toBe('0:2')
+    for (const old of [undefined, null, 4, []]) expect(wordOf(old)).toBe('')
+  })
+})
+
+describe('the card', () => {
+  const card = (more, o) => cardOf(read([news(more)]), { here: 'Desk', own: true, ...o })
+  it('says what ended and what stays', () => {
+    expect(card()).toEqual({ n: 1, title: 'Laptop stopped keeping in step with Desk.', text: 'Both libraries stay as they are.', off: { what: 'sync', pair: 'p0000001' }, count: '' })
+    expect(card({ what: 'stream' }).title).toBe('Laptop stopped Desk from playing its files.')
+    expect(card({ what: 'fetch' }).title).toBe('Laptop stopped downloads from Desk.')
+    expect(card({ what: 'plugins' }).title).toBe('Laptop no longer shows its plugins.')
+    expect(card({ what: 'sharing' }).title).toBe('Laptop stopped sharing.')
+    expect(card({ what: 'link' }).title).toBe('Laptop unlinked itself.')
+    expect(card({}, { here: '' }).title).toContain('with this Mote')
+  })
+  it('offers to turn it off here too only where this page may, and where it is on', () => {
+    expect(card({}, { own: false }).off).toBe(null)
+    expect(card({ what: 'fetch' }, { own: false }).off).toBe(null)
+    expect(card({ what: 'fetch' }).off).toEqual({ what: 'fetch', pair: 'p0000001' })
+    expect(card({ what: 'stream' }, { own: false }).off).toEqual({ what: 'stream', pair: 'p0000001' })
+    expect(card({ here: false }).off).toBe(null)
+    expect(card({ pair: null }).off).toBe(null)
+    for (const what of ['plugins', 'sharing', 'link']) expect(card({ what }).off).toBe(null)
+  })
+  it('comes for what ended while this Mote ran, one at a time', () => {
+    expect(cardOf(null)).toBe(null)
+    expect(card({ missed: true })).toBe(null)
+    expect(cardOf(read([news({ n: 4, missed: true }), news({ n: 5 }), news({ n: 6 })]))).toMatchObject({ n: 5, count: '1 of 2' })
+  })
+})
+
+describe('the line', () => {
+  it('says all that ended while this Mote was off', () => {
+    const all = [news({ n: 1, what: 'link', name: 'Robin’s Mote', missed: true }), news({ n: 2, what: 'fetch', missed: true }), news({ n: 3 })]
+    expect(missedLine(read(all), { here: 'Desk' })).toEqual({ ns: [1, 2], text: 'While Desk was off: Robin’s Mote unlinked itself, and Laptop stopped downloads from Desk.' })
+    const three = [...all.slice(0, 2), news({ n: 3, what: 'plugins', missed: true })]
+    expect(missedLine(read(three)).text).toBe('While this Mote was off: Robin’s Mote unlinked itself, Laptop stopped downloads from this Mote, and Laptop no longer shows its plugins.')
+    expect(missedLine(read(all.slice(1, 2)), { here: 'Desk' }).text).toBe('While Desk was off: Laptop stopped downloads from Desk.')
+  })
+  it('is not there when nothing did', () => {
+    expect(missedLine(null)).toBe(null)
+    expect(missedLine(read([news()]))).toBe(null)
+  })
+})
+
+describe('after a switch was pressed here', () => {
+  it('says once whether the other one heard of it', () => {
+    const d = read([], [told(), told({ pair: 'p0000002', state: 'later', name: 'Attic' }), told({ pair: 'p0000003', state: 'asking' })])
+    const got = answersOf(d, new Set())
+    expect(got.map(x => x.text)).toEqual(['Pocket was told.', 'Attic did not answer. It hears this when it is back.'])
+    expect(answersOf(d, new Set(got.map(x => x.key)))).toEqual([])
+    // it answered at a later try: that is news
+    expect(answersOf(read([], [told({ pair: 'p0000002', name: 'Attic' })]), new Set(got.map(x => x.key)))).toEqual([{ key: keyOf(told({ pair: 'p0000002' })), text: 'Attic was told.' }])
+    expect(answersOf(null, new Set())).toEqual([])
+  })
+})
