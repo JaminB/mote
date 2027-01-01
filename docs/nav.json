@@ -32,6 +32,7 @@
       "title": "Reference",
       "pages": [
         { "file": "privacy.md", "title": "Privacy" },
+        { "file": "vpn.md", "title": "VPNs and your home network" },
         { "file": "troubleshooting.md", "title": "Troubleshooting" },
         { "file": "developer.md", "title": "For developers" }
       ]

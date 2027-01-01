@@ -262,6 +262,21 @@ describe('docs: shipped and kept offline', () => {
   })
 })
 
+describe('docs: VPNs and your home network', () => {
+  it('the app links to it wherever it says that a VPN may block devices at home', () => {
+    const app = read('js/app.js')
+    expect(app).toMatch(/const vpnHelp = \(\) => docsLink\([^)]*, 'vpn', undefined, 'vpn-help'\)/)
+    expect(app).toMatch(/words\.vpn, ' ', vpnHelp\(\)/) // a linked Mote's own page
+    expect(app).toMatch(/t === BTEXT\.vpnMay && \[' ', vpnHelp\(\)\]/) // the answer after connecting a device
+    expect(app.match(/words\.vpn\b/g)).toHaveLength(2)
+  })
+  it('the pages that speak of a VPN in the way link to it', () => {
+    for (const id of ['troubleshooting', 'devices', 'motes', 'remotes', 'README']) {
+      expect(targets(byId.get(id).nodes).some(t => t.link?.kind === 'doc' && t.link.page === 'vpn'), id).toBe(true)
+    }
+  })
+})
+
 describe('docs: connect your devices', () => {
   const page = read('docs/connect.md')
   it('names every use case of the tab as the tab does, and the controls of "connect a device"', () => {

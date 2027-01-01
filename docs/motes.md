@@ -57,7 +57,7 @@ With bridge 0.11 on both, one of your other Motes can download something for you
 - The line then says how far it is, or why it did not start. **take back** ends it. One episode or track of something larger that you asked for has no **take back** of its own: its line leads to that Mote's page. What was asked is also listed under **asked there** on that Mote's own page under **devices**.
 - A season in many torrents goes in many requests, and a Mote takes 30 new ones a minute and 64 at once. The page then says **30 of 33 asked** and sends the rest by itself while it is open.
 - Nothing is downloaded here. Once it is there, that Mote's list shows it.
-- Desk downloads over its own connection. A VPN or a proxy of this device does not cover it, and the page says so.
+- Desk downloads over its own connection. A VPN or a proxy of this device does not cover it, and the page says so. If a VPN keeps your devices apart at home, see [VPNs and your home network](vpn.md).
 
 A private torrent cannot be asked for. A Mote you only have a link to cannot be asked.
 
