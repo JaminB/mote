@@ -50,6 +50,7 @@ Press **a phone as the remote**. It opens **devices**, then **remotes**. Press *
 
 - **Another Mote** shows this Mote’s list. Where you let it play, it also plays what is downloaded here. Never private torrents.
 - **A phone as a remote** moves around and plays things on this Mote. It does not show your library on the phone.
+- **The Mote app on Android** can be both. Scan the code, then press **open in the Mote app** on the page the camera opened. See [Connect a device](devices.md#connect-a-device).
 
 To end it, press **remove** beside the device under **your devices**. [Privacy](privacy.md#the-bridge) says what each side learns.
 

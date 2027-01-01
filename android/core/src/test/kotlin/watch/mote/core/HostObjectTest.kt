@@ -37,6 +37,7 @@ class RedactTest {
     assertEquals("to (address)", Redact.line("to data:text/html,a"))
     assertEquals("token … gone", Redact.line("token $token gone"))
     assertEquals("see #…", Redact.line("see #" + "Ab-_".repeat(7)))
+    for (t in listOf("mote:#c=1.2~ab", "https://mote.watch/#c=1.2~ab", "#c=1.2~ab", "#P=ab.cd", "#j=1.2.3.4.5000.ab")) assertEquals(t, false, Redact.line("took $t").contains("ab"))
     assertEquals(2000, Redact.line("x ".repeat(5000)).length)
   }
 }

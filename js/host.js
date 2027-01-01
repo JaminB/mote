@@ -134,7 +134,7 @@ export function createSaver (channel) {
 }
 /**
  * What another app handed to Mote: a magnet link, shared text, a file. The app keeps it until the page asks, and gives each thing once.
- * Text and bytes are a stranger's. on: { text(string), file(File), failed() }
+ * Text and bytes are a stranger's. on: { text(string), code(string), file(File), failed() }
  */
 export function createTaker (channel, on) {
   let busy = false; let again = false
@@ -155,6 +155,7 @@ export function createTaker (channel, on) {
       try {
         const it = await channel.ask('take.next')
         if (typeof it?.text === 'string') await on.text(it.text)
+        else if (typeof it?.code === 'string') await on.code(it.code)
         else if (it) await on.file(new File([await bytesOf(it)], it.kind === 'library' ? 'shared.mote' : 'shared.torrent'))
       } catch { on.failed() }
     } while (again)

@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { stepText } from '../js/otherstep.js'
 import { describe, it, expect } from 'vitest'
 import {
   TEXT, RETURN_MS, answer, canBoth, comesBack, connectLink, givesOf, halfFor, isPin, askNow, returning, untouched, linkOf, moteAsk, motesHere, openPlan,
-  otherWayOf, seekOther, parseConnect, remoteAsk, takesOf, turnsOn, undo
+  appLink, APP_ID, PAD_LINGER_MS, otherWayOf, seekOther, parseConnect, remoteAsk, takesOf, turnsOn, undo
 } from '../js/connect.js'
 import { parsePair, newRoom, newPad } from '../js/pad-pair.js'
 import { encode } from '../js/qr.js'
@@ -181,7 +181,13 @@ describe('the device that opens it', () => {
   })
   it('without a bridge it becomes a remote, and each kind hears what else it needs', () => {
     expect(remoteAsk({ name: 'Desk', phone: true, android: false })).toMatchObject({ title: 'use this phone as the remote for Desk?', more: expect.stringContaining('iPhone') })
-    expect(remoteAsk({ name: 'Desk', phone: true, android: true }).more).toContain('Mote app for Android')
+    const android = remoteAsk({ name: 'Desk', phone: true, android: true })
+    expect(android.app).toBe(true)
+    expect(android.more).toContain('To play Desk’s library on this phone too')
+    expect(android.more).toContain('Mote is not in the Play Store') // a browser says nothing when no app takes the address
+    expect(remoteAsk({ name: '', phone: true, android: true }).more).toContain('its library')
+    expect(remoteAsk({ name: 'Desk', phone: true, android: false }).app).toBe(false)
+    expect(remoteAsk({ name: 'Desk', phone: false, android: true }).app).toBe(false)
     expect(remoteAsk({ name: '', phone: false }).title).toBe('use this device as the remote for that Mote?')
   })
 })
@@ -266,6 +272,23 @@ describe('the answer', () => {
     expect(lines('offline', false)).not.toContain(vpn)
     expect(lines('plays', true)).not.toContain(vpn)
   })
+  it('leaves sharing on while the last press after four digits is open here', () => {
+    const at = confirm => undo({ turned: true, copied: false, nearby: near({ confirm }) })
+    expect(at([{ pid: 'p0000abc' }])).toMatchObject({ share: false, later: true })
+    expect(at([])).toMatchObject({ share: true, later: false })
+  })
+  it('says the last press after four digits for both directions, on either side', () => {
+    const there = answer({ name: 'Desk', code: '4827', takes: 'press', gives: 'quiet' })
+    // these very words are what the other owner is asked to look for
+    expect(there).toMatchObject({ state: 'waits', title: 'linked with Desk, 4827' })
+    expect(say('press', 'quiet').title).toBe('linked with Desk')
+    expect(there.lines.slice(1).map(stepText)).toEqual(['On Desk: press “yes, it says 4827”.'])
+    expect(say('noroom', 'plays')).toMatchObject({ state: 'missing', lines: [expect.stringContaining('remembers 8 others already'), 'Desk plays from this Mote.'] })
+    expect(TEXT.oldRefuses('Desk')).toContain('“Desk”')
+    expect(say('unpressed', 'plays')).toMatchObject({ state: 'missing', lines: ['This Mote cannot play from Desk: “yes” was not pressed there in time.', 'Desk plays from this Mote.'] })
+    expect(say('plays', 'confirm')).toMatchObject({ state: 'waits', title: 'connected. one press is left' })
+    expect([takesOf({ press: 'press' }), takesOf({ press: 'unpressed', status: 'online' })]).toEqual(['press', 'unpressed'])
+  })
   it('claims nothing about being away before it was seen', () => {
     expect(say('plays', 'plays').away).toBe('Away from home: not known.')
     expect(say('plays', 'plays', '192.168.1.20').away).toContain('not known')
@@ -287,4 +310,36 @@ describe('the dialog with the code', () => {
     const css = readFileSync('style.css', 'utf8')
     for (const line of css.split('\n')) expect(line).not.toMatch(/^\.how\b/)
   })
+})
+
+describe('the code in the Android app', () => {
+  const link = { join: { ip: '192.168.1.20', port: 6683, key: KEY }, pin: PIN, pair: pair(), name: 'Desk' }
+
+  it('goes there as an intent that names the app, and nothing else', () => {
+    const code = linkOf('', link)
+    expect(appLink(link)).toBe(`intent:${code}#Intent;scheme=mote;package=watch.mote.app;end`)
+    expect(code).toMatch(/^#c=[^#;]*$/) // one fragment: Android splits at the last "#"
+    expect(parseConnect('mote:' + code)).toEqual(link)
+    expect(appLink(link)).not.toContain('browser_fallback_url')
+    const gradle = readFileSync(new URL('../android/app/build.gradle.kts', import.meta.url), 'utf8')
+    expect(gradle).toContain(`applicationId = "${APP_ID}"`)
+  })
+
+  it('no page gives the browser a bare mote: address, which any app may claim', () => {
+    const dir = new URL('../js/', import.meta.url)
+    const found = readdirSync(dir).filter(f => f.endsWith('.js')).filter(f => /['"`]mote:#|(?:href|location)\b[^\n]*['"`]mote:/.test(readFileSync(new URL(f, dir), 'utf8')))
+    expect(found).toEqual([])
+  })
+
+  it('is asked about as one another app sent, and says that the phone becomes the remote', () => {
+    const facts = { name: 'Desk', both: false, tick: false, sharing: true }
+    const plain = moteAsk(facts).lines
+    const sent = moteAsk({ ...facts, sent: true, remote: true }).lines
+    expect(sent).toEqual([TEXT.sent, ...plain, TEXT.remoteToo('Desk')])
+    expect(TEXT.remoteToo('')).toContain('that Mote')
+    expect(TEXT.remoteIs('')).toContain('that Mote')
+    expect(TEXT.remoteIs('Desk')).toContain('Desk')
+  })
+
+  it('leaves the remote long enough for the second half', () => expect(PAD_LINGER_MS).toBeGreaterThanOrEqual(60e3))
 })

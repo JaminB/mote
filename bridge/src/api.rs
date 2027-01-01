@@ -44,19 +44,24 @@
 //!   POST   /{token}/nearby/search         look for bridges on this network
 //!   POST   /{token}/nearby/ask            ask one that was found; DELETE /nearby/ask/{id} stops asking
 //!   POST   /{token}/nearby/answer         allow or deny a request
+//!   POST   /{token}/nearby/confirm        the other screen says "linked": the other direction counts, or not
 //!   DELETE /{token}/nearby/pairs/{pid}    take access away; /nearby/blocked/{bid}: unblock
 //!   PUT    /{token}/nearby/pairs/{pid}    let it stream from this one, or not: {"stream": bool};
 //!                                         a new pair was seen: {"seen": true}
+//!   PUT    /{token}/nearby/own/{id}      whose a linked device is, and what that opens: {"own": "mine" or "other"}
+//!   DELETE /{token}/nearby/homes/{id}     forget a network this bridge is found on without an end
 //!   GET    /{token}/sync                  linked Motes that keep in step (instep_run.rs); PUT /sync/{id} turns it
 //!                                         on or off, POST /sync/{id}/back puts back what it removed here
+//!   GET    /{token}/told                  what linked Motes ended, and who was told of changes here (nudge.rs);
+//!                                         POST /told/seen: the owner has read these
 //!   GET|HEAD /s/{ticket}/{name}           the one route without the token: a ticket's file,
 //!                                         --lan only, IPv4-literal Host, private/loopback peer
 //!
-//! The share listener (only while sharing is on) is another router (`share_router`) with exactly seven
+//! The share listener (only while sharing is on) is another router (`share_router`) with exactly eight
 //! routes: GET|HEAD /guest/{key}/list, POST /knock, GET|HEAD /pair/{pid}/list, for a pair the
 //! owner lets stream GET /pair/{pid}/have/{tid} and GET /pair/{pid}/piece/{tid}/{index}
 //! (`relay_host.rs`: whole verified pieces, sealed), and, each with a switch of its own, POST /pair/{pid}/want
-//! (`want_host.rs`) and POST /pair/{pid}/sync (`instep_run.rs`). A link's guest gets the list, never data.
+//! (`want_host.rs`) and POST /pair/{pid}/sync (`instep_run.rs`). POST /pair/{pid}/nudge (`nudge.rs`): "ask me now". A link's guest gets the list, never data.
 
 use crate::{
     cache::Mode,
@@ -291,9 +296,18 @@ pub fn router(app: Arc<App>) -> Router {
             post(nearby_answer).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
         .route(
+            "/{token}/nearby/confirm",
+            post(nearby_confirm).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route(
             "/{token}/nearby/pairs/{pid}",
             delete(nearby_unpair).put(nearby_pair_put),
         )
+        .route(
+            "/{token}/nearby/own/{id}",
+            put(nearby_own).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route("/{token}/nearby/homes/{id}", delete(nearby_home_forget))
         .route("/{token}/nearby/blocked/{bid}", delete(nearby_unblock))
         .route("/{token}/sync", get(sync_get))
         .route(
@@ -303,6 +317,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/{token}/sync/{id}",
             put(sync_put).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route("/{token}/told", get(told_get))
+        .route(
+            "/{token}/told/seen",
+            post(told_seen).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
         .route("/{token}/wants", get(wants_get))
         .route(
@@ -1313,6 +1332,10 @@ async fn events(
             let (wait, new) = w.read(|w| w.counts());
             out.insert("_wants".into(), json!({ "wait": wait, "new": new }));
         }
+        // What linked Motes ended, and who was told: `GET /told` has it.
+        if let Some(t) = &app.told {
+            out.insert("_told".into(), t.short());
+        }
         out.insert("_gate".into(), app.gate.short());
         #[cfg(feature = "networks")]
         out.insert("_net".into(), app.net.json());
@@ -1529,8 +1552,12 @@ fn info_json(app: &App, own: bool) -> Value {
     );
     let known = app.store.index.lock().unwrap().torrents.len();
     let cache_default = cache_default(app);
-    let running = app.running.lock().unwrap().clone();
-    let saved = app.settings.as_ref().map(|s| s.lock().unwrap().clone());
+    let mut running = app.running.lock().unwrap().clone();
+    let mut saved = app.settings.as_ref().map(|s| s.lock().unwrap().clone());
+    running.share_plugins = tells_plugins(app, None);
+    if let Some(s) = &mut saved {
+        s.share_plugins = running.share_plugins;
+    }
     let pending: Vec<&str> = saved
         .as_ref()
         .map(|s| s.pending(&running))
@@ -1797,13 +1824,27 @@ async fn settings_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     // same old settings (or write settings.json.tmp at once). Nothing in here awaits.
     {
         let mut cur = cell.lock().unwrap();
-        let next = match cur.patch(&body, app.locks) {
+        // what an older page knows as one setting for all is each pair's own (`Pair::plugins`)
+        let told = tells_plugins(&app, None);
+        let shown = crate::settings::Settings {
+            share_plugins: told,
+            ..cur.clone()
+        };
+        let mut next = match shown.patch(&body, app.locks) {
             Ok(n) => n,
             Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
         };
         if let Some(m) = crate::settings::save_clash(&cur, &next, app.port, share_port_wanted(&app))
         {
             return jerr(StatusCode::BAD_REQUEST, m);
+        }
+        let all = std::mem::replace(&mut next.share_plugins, cur.share_plugins);
+        if let (true, Some(n)) = (all != told, &app.nearby) {
+            let save = |d: &crate::nearby::Data| save_nearby(&app, d);
+            if let Err(r) = n.lock().unwrap().set_plugins(None, all, save) {
+                return r;
+            }
+            next.share_plugins = false;
         }
         let env = crate::paths::Env::current();
         let mut login = |on: bool| match &app.install_target {
@@ -1819,6 +1860,7 @@ async fn settings_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
         *cur = next;
         apply_live(&app, &cur);
     }
+    crate::nudge::changed(&app);
     {
         let _g = app.share_op.lock().await;
         answer_udp(&app).await;
@@ -1958,7 +2000,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     }
     app.health.on.store(s.health, Ordering::Relaxed);
     crate::tracklist::set_on(app, s.tracker_list);
-    app.pull.set_on(s.from_motes);
+    app.pull.set_on(s.plays_from_motes());
     app.meet.lock().unwrap().set_on(s.meet); // its socket: `answer_udp`
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
@@ -1979,7 +2021,6 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.tracker_list = s.tracker_list;
     r.health = s.health;
     r.meet = s.meet;
-    r.share_plugins = s.share_plugins;
     r.from_motes = s.from_motes;
 }
 
@@ -2694,6 +2735,11 @@ async fn share_put(
         stop_sharing(&app).await;
         crate::want_host::pairs_changed(&app);
     }
+    if on {
+        // who changed something meanwhile could not say it
+        crate::nudge::changed(&app);
+        crate::nudge::look_around(&app);
+    }
     Json(share_json(&app, crate::share::same_machine(peer))).into_response()
 }
 
@@ -2881,13 +2927,20 @@ pub async fn answer_udp(app: &Arc<App>) {
     }
     let a = app.clone();
     // the interfaces are listed at most every 5 s, however many questions arrive
-    let mut seen: Option<(std::time::Instant, crate::meet::Here)> = None;
+    let mut seen: Option<Looked> = None;
     let name = app.name();
     let task = tokio::spawn(crate::nearby::respond(sock, move |b, src| {
         answer_to(&a, b, src, &mut seen, &name)
     }));
     *app.nearby_task.lock().unwrap() = Some(task);
 }
+
+/// When this machine's networks were last read, they, and their routers.
+type Looked = (
+    std::time::Instant,
+    crate::meet::Here,
+    Vec<crate::home::Router>,
+);
 
 /// One datagram: the meeting point's question (`Meet::answer` decides, only while `meet` is on), else
 /// a search (`Nearby::discovery` decides, only while sharing is on, silent unless the owner made this
@@ -2896,7 +2949,7 @@ fn answer_to(
     app: &App,
     b: &[u8],
     src: std::net::SocketAddrV4,
-    seen: &mut Option<(std::time::Instant, crate::meet::Here)>,
+    seen: &mut Option<Looked>,
     name: &str,
 ) -> Option<Vec<u8>> {
     let stun = crate::meet::stun_request_ok(b).is_some();
@@ -2911,17 +2964,22 @@ fn answer_to(
     }
     if seen
         .as_ref()
-        .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(5))
+        .is_none_or(|(at, ..)| at.elapsed() > Duration::from_secs(5))
     {
         let ifs = crate::nearby::ifaces().unwrap_or_default();
-        *seen = Some((std::time::Instant::now(), crate::meet::Here::of(&ifs)));
+        *seen = Some((
+            std::time::Instant::now(),
+            crate::meet::Here::of(&ifs),
+            crate::neighbours::routers(&ifs),
+        ));
     }
-    let here = &seen.as_ref()?.1;
+    let (_, here, routers) = seen.as_ref()?;
     if stun {
         let mut m = app.meet.lock().unwrap();
         return m.answer(mono(app), b, src, here).map(Vec::from);
     }
     let mut n = app.nearby.as_ref()?.lock().unwrap();
+    n.routers.clone_from(routers);
     n.settle(play_now(app));
     n.discovery(
         mono(app),
@@ -2941,7 +2999,9 @@ async fn stop_sharing(app: &Arc<App>) {
     }
     app.lender.only(&[]);
     if let Some(n) = &app.nearby {
-        n.lock().unwrap().drop_requests();
+        let mut n = n.lock().unwrap();
+        n.drop_requests();
+        n.holds.clear(); // what was not confirmed does not wait for sharing to start again
     }
     answer_udp(app).await;
 }
@@ -3044,6 +3104,7 @@ async fn share_link_revoke(State(app): S, Path((_t, id)): Path<(String, String)>
 /// The pair first, then the link: when the second save fails, asking again finishes it. `nearby` is held
 /// over both, so a claim comes before them or finds the link gone.
 fn link_revoke(app: &App, cell: &Mutex<crate::share::Shares>, id: &str) -> Response {
+    crate::nudge::remember(app);
     let mut pairs = app.nearby.as_ref().map(|n| n.lock().unwrap());
     // whatever `plays` still holds: a pair this link made goes with it. An ordinary link made none.
     if let Some(n) = &mut pairs {
@@ -3076,8 +3137,8 @@ fn link_revoke(app: &App, cell: &Mutex<crate::share::Shares>, id: &str) -> Respo
 }
 
 /// The share listener's router: a link's list, a knock, a pair's list, and for a pair the owner lets
-/// stream what this bridge holds of a torrent and its whole pieces, a request to download, and the changes of a pair that
-/// keeps in step; nothing else, ever.
+/// stream what this bridge holds of a torrent and its whole pieces, a request to download, the changes of a pair that
+/// keeps in step, and a pair's "ask me now"; nothing else, ever.
 pub fn share_router(app: Arc<App>) -> Router {
     Router::new()
         .route(crate::share::GUEST_LIST, get(guest_list))
@@ -3087,6 +3148,7 @@ pub fn share_router(app: Arc<App>) -> Router {
         .route(crate::relay_host::PIECE, get(relay_piece))
         .route(crate::want_host::WANT, post(pair_want))
         .route(crate::instep_run::SYNC, post(pair_sync))
+        .route(crate::nudge::NUDGE, post(pair_nudge))
         .layer(from_fn_with_state(app.clone(), share_guard))
         .with_state(app)
 }
@@ -3131,6 +3193,11 @@ async fn share_guard(
     } else if crate::want_host::is_want(path) {
         let kind = h.get(header::CONTENT_TYPE).map(|v| v.as_bytes());
         let ok = crate::want_host::request_ok(req.method(), path, (host, port), peer, origin, kind);
+        if let Err(code) = ok {
+            return code.into_response();
+        }
+    } else if crate::nudge::is_nudge(path) {
+        let ok = crate::nudge::request_ok(req.method(), path, (host, port), peer, origin);
         if let Err(code) = ok {
             return code.into_response();
         }
@@ -3205,9 +3272,15 @@ fn name_self(app: &App, v: &mut Value) {
     }
 }
 
-/// The installed plugins, while the owner tells allowed bridges (`sharePlugins`): for `pair_list` only.
-fn told_plugins(app: &App) -> Option<Value> {
-    let on = app.running.lock().unwrap().share_plugins;
+/// Does the owner tell the pair `pid`, or any, which plugins are here?
+fn tells_plugins(app: &App, pid: Option<&str>) -> bool {
+    let n = app.nearby.as_ref().map(|n| n.lock().unwrap());
+    n.is_some_and(|n| n.tells_plugins(pid))
+}
+
+/// The installed plugins, while the owner tells them to this pair: for `pair_list` only.
+fn told_plugins(app: &App, pid: &str) -> Option<Value> {
+    let on = tells_plugins(app, Some(pid));
     app.plugins.as_ref().filter(|_| on).map(|p| p.list())
 }
 
@@ -3278,7 +3351,9 @@ async fn knock(
     } else if !home {
         return empty(403); // asking a stranger happens at home only
     } else if let Some(k) = crate::nearby::parse_knock(&b) {
+        let routers = routers_now();
         let mut n = cell.lock().unwrap();
+        n.routers = routers;
         n.settle(play_now(&app));
         n.knock(mono(&app), src, &nets, &k)
     } else {
@@ -3317,7 +3392,15 @@ fn claim_play(
             |x| save_shares(app, x),
         )
     };
-    n.play_knock(at, src, (&plays, linked), k, spend, |d| save_nearby(app, d))
+    let before = n.data.pairs.len();
+    let r = n.play_knock(at, src, (&plays, linked), k, spend, |d| save_nearby(app, d));
+    let made = n.data.pairs.get(before).map(|p| p.pid.clone());
+    drop((n, s));
+    // it counts when the owner says that the device is his own, which may be later and elsewhere
+    if let Some(pid) = made {
+        linked_at(app, &pid, home_of(src));
+    }
+    r
 }
 
 /// The list for a bridge the owner allowed, sealed under the pair's key.
@@ -3348,13 +3431,15 @@ async fn pair_list(
         &app.name(),
         share_torrents(&app, Some(&pid)),
         crate::share::LIST_MAX_BYTES,
-        told_plugins(&app).as_ref(),
+        told_plugins(&app, &pid).as_ref(),
     );
     let mut v = crate::share::list_answer(full, Some(etag));
     name_self(&app, &mut v);
     crate::relay_host::mark_list(&mut v, cell.lock().unwrap().streams(&pid));
     let asks = app.wants.is_some() && cell.lock().unwrap().asks(&pid).is_some();
     crate::want_host::mark_list(&mut v, asks);
+    let gives = crate::nudge::gives(&app, &cell.lock().unwrap(), &pid);
+    crate::told::mark_list(&mut v, gives);
     cell.lock().unwrap().mark_ties(&pid, &mut v);
     match crate::nearby::seal(&secret, &pid, n, v.to_string().into_bytes()) {
         Some(b) => (
@@ -3389,6 +3474,17 @@ async fn pair_sync(
     body: axum::body::Body,
 ) -> Response {
     crate::instep_run::answer(app, peer.ip(), pid, q, body).await
+}
+
+/// "Ask me now" from a pair (`nudge::answer`).
+async fn pair_nudge(
+    State(app): S,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(pid): Path<String>,
+    RawQuery(q): RawQuery,
+    body: axum::body::Body,
+) -> Response {
+    crate::nudge::answer(app, peer.ip(), pid, q, body).await
 }
 
 async fn relay_have(
@@ -3432,11 +3528,11 @@ async fn lend(
     crate::relay_host::answer(app.lender.clone(), cell, holder, open, at, asked).await
 }
 
-/// Requests waiting for the owner; `None` without a data directory.
+/// What waits for the owner: requests, and the questions about another screen (`bothways.rs`). `None` without a data directory.
 pub fn asking(app: &App) -> Option<usize> {
-    app.nearby
-        .as_ref()
-        .map(|n| n.lock().unwrap().asking(mono(app)))
+    let mut n = app.nearby.as_ref()?.lock().unwrap();
+    n.settle(play_now(app));
+    Some(n.asking(mono(app)) + n.questions())
 }
 
 fn nearby(app: &App) -> Result<&std::sync::Mutex<crate::nearby::Nearby>, Response> {
@@ -3468,9 +3564,12 @@ fn change_nearby<R>(
 /// The sealed `list` of a bridge that let this one in may show that it is one of the pairs: then they are one device.
 pub(crate) fn join_device(app: &App, h: &crate::nearby::Host, list: &[u8]) {
     let Some(cell) = &app.nearby else { return };
-    let done = cell.lock().unwrap().join(h, list, |d| save_nearby(app, d));
+    let (fetch, save) = (wants_can(app).is_none(), |d: &_| save_nearby(app, d));
+    let done = cell.lock().unwrap().join(h, list, fetch, save);
     if matches!(done, Ok(true)) {
+        // nobody is told: a list that was read never makes this Mote send anything
         crate::instep_run::follow(app);
+        crate::want_host::settle(app, crate::want_host::shared(app));
     }
 }
 
@@ -3479,7 +3578,34 @@ fn here_net() -> Option<String> {
     crate::nearby::home(&crate::nearby::ifaces()?, crate::lan_ip()).map(|n| n.cidr())
 }
 
-fn nearby_json(app: &App) -> Response {
+fn routers_now() -> Vec<crate::home::Router> {
+    crate::neighbours::routers(&crate::nearby::ifaces().unwrap_or_default())
+}
+
+/// The home network the device at `ip` is on beside this machine now, as it would be kept (`home.rs`). `None`: it came
+/// over Tailscale, or the network's router is not known.
+fn home_of(ip: Ipv4Addr) -> Option<crate::home::Home> {
+    let ifs = crate::nearby::ifaces()?;
+    let net = crate::nearby::on_link(&crate::nearby::home_nets(&ifs), ip)?;
+    crate::home::home_on(&crate::neighbours::routers(&ifs), &net.cidr())
+}
+
+/// The device `who` (a pair or a bridge that let this one in) was linked on the network `home`. This bridge stays findable there
+/// only while the owner calls that device his own (`Data::found_at`). One that could not be saved is not noted; the link is
+/// made all the same.
+fn linked_at(app: &App, who: &str, home: Option<crate::home::Home>) {
+    let (Some(cell), Some(h)) = (&app.nearby, home) else {
+        return;
+    };
+    let mut n = cell.lock().unwrap();
+    if n.data.clone().linked_at(who, h.clone()) {
+        let note = |d: &mut crate::nearby::Data| Ok(d.linked_at(who, h));
+        let _ = crate::share::commit(&mut n.data, note, |d| save_nearby(app, d));
+    }
+}
+
+/// `own`: for a page on this bridge's own computer (`Own`).
+fn nearby_json(app: &App, own: bool) -> Response {
     let Some(cell) = &app.nearby else {
         return Json(json!({ "available": false })).into_response();
     };
@@ -3488,9 +3614,11 @@ fn nearby_json(app: &App) -> Response {
         here: here_net(),
         nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
+        own,
     };
-    let search = heard_json(app);
+    let (search, routers) = (heard_json(app), routers_now());
     let mut n = cell.lock().unwrap();
+    n.routers = routers;
     n.settle(play_now(app));
     let mut v = n.view(mono(app), &facts);
     v["search"] = search;
@@ -3545,11 +3673,11 @@ fn found_rows(
         .collect()
 }
 
-async fn nearby_get(State(app): S) -> Response {
-    nearby_json(&app)
+async fn nearby_get(State(app): S, Own(own): Own) -> Response {
+    nearby_json(&app, own)
 }
 
-async fn nearby_put(State(app): S, body: Bytes) -> Response {
+async fn nearby_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     use crate::nearby::Change;
     let Some(c) = crate::nearby::parse_change(&body) else {
         return jerr(
@@ -3559,10 +3687,21 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
     };
     let here = here_net();
     let on: Vec<String> = home_nets().iter().map(|n| n.cidr()).collect();
+    let routers = routers_now();
     let done = change_nearby(&app, |d| {
+        let home = here.as_ref();
+        let home = home.and_then(|n| crate::home::home_on(&routers, n));
+        let is_home =
+            |d: &crate::nearby::Data, n: &str| crate::home::is_home(&d.found_at(), &routers, n);
         match (&c, here) {
             (Change::Visible(false), _) => d.hide(&on),
             (Change::Asks(take), _) => d.asks = *take,
+            // known by its router too, where that can be read
+            (Change::Visible(true) | Change::Here, Some(_)) if home.is_some() => {
+                home.into_iter().for_each(|h| d.show_at_home(h));
+            }
+            // it has no end there already
+            (Change::HereFor(_), Some(net)) if is_home(d, &net) => {}
             // visible means visible somewhere: here
             (Change::Visible(true) | Change::Here, Some(net)) => d.show_on(&net),
             (Change::HereFor(secs), Some(net)) => d.show_for(&net, *secs, play_now(&app)),
@@ -3583,7 +3722,28 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
             n.lock().unwrap().drop_requests();
         }
     }
-    nearby_json(&app)
+    nearby_json(&app, own)
+}
+
+/// The owner takes back one of the networks this bridge is found on without an end (`homes` in `GET /nearby`).
+async fn nearby_home_forget(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+) -> Response {
+    let cell = match nearby(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let gone = cell
+        .lock()
+        .unwrap()
+        .forget_home(&id, |d| save_nearby(&app, d));
+    match gone {
+        Ok(true) => nearby_json(&app, own),
+        Ok(false) => jerr(StatusCode::NOT_FOUND, "no such network"),
+        Err(r) => r,
+    }
 }
 
 /// Ask on this machine's own home networks and list what answers: by broadcast, and directly the
@@ -3770,7 +3930,7 @@ async fn follow_host(app: &App, h: &crate::nearby::Host, ip: Ipv4Addr, port: u16
 /// A paired bridge does not answer where it is stored: one search on the home networks, as the page's
 /// (only while `discover` is on, at most one in 5 minutes), and what answers with a pair's id is
 /// tried. When that does not bring `sought`, `ask_each` on the network of its stored address. Never for a link: its key goes to no address a search found.
-async fn find_hosts_again(app: Arc<App>, sought: crate::nearby::Host) {
+pub(crate) async fn find_hosts_again(app: Arc<App>, sought: crate::nearby::Host) {
     use crate::nearby as nb;
     let Some(cell) = &app.nearby else { return };
     let nets = home_nets();
@@ -3842,12 +4002,14 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
     if !app.discover_on.load(Ordering::Relaxed) {
         return jerr(StatusCode::CONFLICT, TURNED_OFF);
     }
-    let Some(bid) = nb::parse_ask(&body) else {
+    let Some((bid, both)) = nb::parse_ask(&body) else {
         return jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"bid": "<16 hex>"}"#,
+            r#"body must be {"bid": "<16 hex>"}, optionally with "both": bool"#,
         );
     };
+    // what cannot be offered now leaves the ask one way, as before
+    let back = both.then(|| offer_back(&app, cell).ok()).flatten();
     let id = match crate::remotes::new_id() {
         Ok(i) => i,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
@@ -3871,7 +4033,7 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
                 "two bridges are being asked already",
             );
         }
-        let asker = match nb::Asker::new(&f, &n.data.bid, &app.name()) {
+        let asker = match nb::Asker::with_offer(&f, &n.data.bid, &app.name(), back) {
             Ok(a) => a,
             Err(m) => return jerr(StatusCode::BAD_GATEWAY, m),
         };
@@ -3920,14 +4082,21 @@ async fn run_ask(
         every: nb::POLL_EVERY,
         clock: || mono(&app),
     };
-    nb::run_ask(cell, &id, &f, asker, line, shown, |pid, secret| {
-        keep_host(&app, &id, &f, pid, secret)
+    nb::run_ask(cell, &id, &f, asker, line, shown, |pid, secret, back| {
+        keep_host(&app, &id, &f, (pid, secret), back)
     })
     .await
 }
 
-/// Store a bridge that allowed our ask `id`, unless that was cancelled.
-async fn keep_host(app: &App, id: &str, f: &crate::nearby::Found, pid: String, secret: [u8; 32]) {
+/// Store a bridge that allowed our ask `id`, unless that was cancelled. `back`: it took up the other direction, which is
+/// held until the owner's press (`bothways.rs`).
+async fn keep_host(
+    app: &App,
+    id: &str,
+    f: &crate::nearby::Found,
+    (pid, secret): (String, [u8; 32]),
+    back: Option<crate::playlink::Back>,
+) {
     let (Some(cell), Ok(remote)) = (&app.nearby, crate::remotes::new_id()) else {
         return; // `nearby::run_ask` ends the ask
     };
@@ -3943,12 +4112,31 @@ async fn keep_host(app: &App, id: &str, f: &crate::nearby::Found, pid: String, s
         added: now(),
         pair: None,
         sync: false,
+        own: None,
+        look: true,
     };
     let _g = app.remote_op.lock().await;
     let links = links_kept(app);
     let mut n = cell.lock().unwrap();
+    let ip = h.ip;
+    // the digits the other owner typed: the card shows them again
+    let code = n
+        .out
+        .iter()
+        .find(|o| o.id == id)
+        .and_then(|o| o.code.clone());
     n.keep(id, h, links, |d| save_nearby(app, d));
+    let kept = n.out.iter().find(|o| o.id == id);
+    let kept = kept.and_then(|o| o.remote.clone());
+    // stopped meanwhile: no pair that would wait for sharing to start again
+    let back = back.filter(|_| share_port(app).is_some());
+    if let Some((host, code)) = kept.clone().zip(code) {
+        n.ask_look((&host, &code), back, play_now(app));
+    }
     drop(n);
+    if let Some(host) = kept {
+        linked_at(app, &host, home_of(ip));
+    }
     crate::instep_run::follow(app); // connected anew, its switch is off
 }
 
@@ -3957,6 +4145,7 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
         Ok(c) => c,
         Err(r) => return r,
     };
+    crate::nudge::remember(&app);
     let mut n = cell.lock().unwrap();
     let before: Vec<String> = n.data.hosts.iter().map(|h| h.id.clone()).collect();
     let done = n.cancel(&id, |d| save_nearby(&app, d));
@@ -3969,33 +4158,175 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
         app.pull.forget_host(gone);
     }
     drop(n);
-    crate::instep_run::follow(&app);
+    crate::want_host::pairs_changed(&app);
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
-async fn nearby_answer(State(app): S, body: Bytes) -> Response {
+async fn nearby_answer(State(app): S, Own(own): Own, body: Bytes) -> Response {
     use crate::nearby::AnswerErr;
     let cell = match nearby(&app) {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let Some(v) = crate::nearby::parse_answer(&body) else {
+    let Some(mut v) = crate::nearby::parse_answer(&body) else {
         return jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"rid": "<8 hex>", "allow": bool, "block": bool}, with an allow optionally "stream": bool"#,
+            r#"body must be {"rid": "<8 hex>", "allow": bool, "block": bool}, with an allow optionally "stream": bool and "both": bool"#,
         );
     };
-    let done = cell
-        .lock()
-        .unwrap()
-        .answer(mono(&app), now(), &v, |d| save_nearby(&app, d));
+    let links = links_kept(&app);
+    crate::nudge::remember(&app);
+    let (done, made) = {
+        let mut n = cell.lock().unwrap();
+        n.settle(play_now(&app));
+        v.back = v.back && n.room_to_return(links);
+        let before = n.returns.len();
+        let done = n.answer(mono(&app), now(), &v, |d| save_nearby(&app, d));
+        // the pair made just now
+        let pair = n.data.pairs.last().filter(|_| done.is_ok() && v.allow);
+        let pair = pair.map(|p| (p.pid.clone(), p.ip));
+        // it offered the other direction, and that was taken up
+        if let (true, Some((pid, _))) = (n.returns.len() > before, &pair) {
+            tokio::spawn(seek_return(app.clone(), pid.clone()));
+        }
+        (done, pair)
+    };
+    if let Some((pid, ip)) = made {
+        linked_at(&app, &pid, home_of(ip));
+    }
     // a block, or the same bridge allowed again, may have taken a pair away
     let live = cell.lock().unwrap().streaming();
     app.lender.only(&live);
     crate::want_host::pairs_changed(&app);
     match done {
-        Ok(_) => nearby_json(&app),
-        Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, "that request is gone"),
+        Ok(_) => nearby_json(&app, own),
+        Err(AnswerErr::Gone | AnswerErr::Held) => {
+            jerr(StatusCode::NOT_FOUND, "that request is gone")
+        }
+        Err(AnswerErr::Full) => jerr(
+            StatusCode::CONFLICT,
+            "at most 16 bridges can be allowed; remove one first",
+        ),
+        Err(AnswerErr::Save(r)) => r,
+    }
+}
+
+/// How often the other direction is tried, until the press on that computer, and how long one try may take.
+const RETURN_EVERY: Duration = Duration::from_secs(3);
+const RETURN_WITHIN: Duration = Duration::from_secs(4);
+
+/// The bridge of the pair `pid` offered to let this one in, and the owner typed its digits: it is asked for its sealed
+/// list at the address its knock came from, until that opens (its owner pressed) or the time is over. Nothing is stored before.
+async fn seek_return(app: Arc<App>, pid: String) {
+    use crate::{
+        bothways::Next,
+        remotes::{fetch_usual, Scope},
+    };
+    loop {
+        tokio::time::sleep(RETURN_EVERY).await;
+        let Some(n) = &app.nearby else { return };
+        let nets = home_nets();
+        let next = n.lock().unwrap().returning(&pid, &nets, play_now(&app));
+        let h = match next {
+            Next::Over => return,
+            Next::Away => continue,
+            Next::Ask(h) => h,
+        };
+        let since = app.pull.generation();
+        let Ok((list, at)) = fetch_usual(Scope::Lan, &h, RETURN_WITHIN).await else {
+            continue;
+        };
+        if keep_return(&app, &pid, &h.name, (&list, at, since)).await {
+            return;
+        }
+    }
+}
+
+/// -> false: it could not be saved or there is no place for it now, and it is tried again.
+async fn keep_return(
+    app: &App,
+    pid: &str,
+    called: &str,
+    (list, at, since): (&[u8], Ipv4Addr, u64),
+) -> bool {
+    use crate::{bothways::Returned, remotes as rm};
+    let (Some(cell), Ok(id)) = (&app.nearby, rm::new_id()) else {
+        return true;
+    };
+    let _g = app.remote_op.lock().await; // the 8 places are counted by one at a time
+    let said = serde_json::from_slice::<Value>(list).ok();
+    let said = said.as_ref().and_then(|v| v["name"].as_str());
+    let name = crate::share::clean_name(&rm::final_name("", said, called));
+    let links = links_kept(app);
+    let new = (id.clone(), name);
+    let save = |d: &crate::nearby::Data| save_nearby(app, d);
+    let done = cell
+        .lock()
+        .unwrap()
+        .returned(pid, new, links, play_now(app), save);
+    match done {
+        Ok(Returned::Stored) => {
+            app.reached.lock().unwrap().insert(id.clone(), at);
+            app.pull.note_list_since(&id, list, since);
+            crate::instep_run::follow(app); // the owner may have said already that it is his own
+            true
+        }
+        Ok(Returned::Gone) => true,
+        Ok(Returned::Full) | Err(_) => false,
+    }
+}
+
+/// The asking side's owner: does the other screen say "linked"? Until this press nothing is answered under that pair, so it
+/// is taken only from a page on this computer.
+async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
+    use crate::nearby::AnswerErr;
+    let cell = match nearby(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, NOT_THIS);
+    }
+    let Some(c) = crate::bothways::parse_confirm(&body) else {
+        return jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"pid": "<p and 7 hex>", "yes": bool}, with a yes optionally "stream": bool, or {"remote": "<8 hex>", "yes": bool}"#,
+        );
+    };
+    crate::nudge::remember(&app);
+    let at = play_now(&app);
+    let save = |d: &crate::nearby::Data| save_nearby(&app, d);
+    const OVER: &str = "that is over; ask again";
+    if !c.yes {
+        let gone = cell.lock().unwrap().refuse(at, &c.who, save);
+        return match gone {
+            Ok(Some(id)) => {
+                crate::want_host::pairs_changed(&app);
+                app.asker.forget(&id);
+                app.pull.forget_host(&id);
+                app.reached.lock().unwrap().remove(&id);
+                nearby_json(&app, own)
+            }
+            Ok(None) => jerr(StatusCode::NOT_FOUND, OVER),
+            Err(r) => r,
+        };
+    }
+    let (done, ip) = {
+        let mut n = cell.lock().unwrap();
+        let done = n.confirm(at, &c, save);
+        let pair = n.data.pairs.iter().find(|p| p.pid == c.who);
+        let ip = pair.map(|p| p.ip).filter(|_| matches!(done, Ok(true)));
+        (done, ip)
+    };
+    // noted with the bridge itself already, unless the network's router was not known then
+    linked_at(&app, &c.who, ip.and_then(home_of));
+    // the same bridge linked anew may have taken a pair away
+    let live = cell.lock().unwrap().streaming();
+    app.lender.only(&live);
+    crate::want_host::pairs_changed(&app);
+    match done {
+        Ok(true) => nearby_json(&app, own),
+        Ok(false) | Err(AnswerErr::Gone | AnswerErr::Held) => jerr(StatusCode::NOT_FOUND, OVER),
         Err(AnswerErr::Full) => jerr(
             StatusCode::CONFLICT,
             "at most 16 bridges can be allowed; remove one first",
@@ -4023,6 +4354,7 @@ fn both_ways(q: &HashMap<String, String>) -> bool {
 
 /// The pair `pid` goes, and with `both`, in the same write, the bridge the same claim made.
 fn unpair_now(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str, both: bool) -> Response {
+    crate::nudge::remember(app);
     let mut n = cell.lock().unwrap();
     let hosts = n.data.hosts.iter();
     let same = hosts.filter(|h| both && h.pair.as_deref() == Some(pid));
@@ -4052,7 +4384,12 @@ fn pair_changed(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str) {
 }
 
 /// The owner says that a new pair is theirs: this bridge plays from it too, where its claim offered that.
-async fn pair_mine(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str) -> Response {
+async fn pair_mine(
+    app: &App,
+    cell: &Mutex<crate::nearby::Nearby>,
+    pid: &str,
+    own: bool,
+) -> Response {
     use crate::nearby::AnswerErr;
     let id = match crate::remotes::new_id() {
         Ok(i) => i,
@@ -4062,9 +4399,10 @@ async fn pair_mine(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str) ->
     let links = links_kept(app);
     let save = |d: &crate::nearby::Data| save_nearby(app, d);
     let done = cell.lock().unwrap().mine(pid, id, links, now(), save);
+    crate::want_host::pairs_changed(app);
     match done {
-        Ok(true) => nearby_json(app),
-        Ok(false) | Err(AnswerErr::Gone) => {
+        Ok(true) => nearby_json(app, own),
+        Ok(false) | Err(AnswerErr::Gone | AnswerErr::Held) => {
             jerr(StatusCode::NOT_FOUND, "that bridge is not allowed")
         }
         Err(AnswerErr::Full) => too_many_bridges(),
@@ -4085,11 +4423,12 @@ async fn nearby_pair_put(
     };
     if let Some(back) = crate::nearby::seen_change(&body) {
         if back {
-            return pair_mine(&app, cell, &pid).await;
+            return pair_mine(&app, cell, &pid, own).await;
         }
         let done = cell.lock().unwrap().seen(&pid, |d| save_nearby(&app, d));
+        crate::want_host::pairs_changed(&app);
         return match done {
-            Ok(true) => nearby_json(&app),
+            Ok(true) => nearby_json(&app, own),
             Ok(false) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
             Err(r) => r,
         };
@@ -4100,23 +4439,77 @@ async fn nearby_pair_put(
     {
         return pair_fetch(&app, cell, &pid, to, own);
     }
+    if let Some(P::Plugins(on)) = crate::nearby::parse_pair_change(&body) {
+        let save = |d: &crate::nearby::Data| save_nearby(&app, d);
+        let done = cell.lock().unwrap().set_plugins(Some(&pid), on, save);
+        crate::nudge::changed(&app);
+        return match done {
+            Ok(true) => nearby_json(&app, own),
+            Ok(false) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
+            Err(r) => r,
+        };
+    }
     let done = cell
         .lock()
         .unwrap()
         .put_pair(&pid, &body, |d| save_nearby(&app, d));
     pair_changed(&app, cell, &pid);
+    crate::nudge::changed(&app);
     match done {
         None => jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"stream": bool}, {"seen": true}, {"seen": true, "back": true}, {"fetch": bool}, {"fetchAsk": bool} or {"fetchRoom": bytes or null}"#,
+            r#"body must be {"stream": bool}, {"seen": true}, {"seen": true, "back": true}, {"fetch": bool}, {"fetchAsk": bool}, {"fetchRoom": bytes or null} or {"plugins": bool}"#,
         ),
-        Some(Ok(true)) => nearby_json(&app),
+        Some(Ok(true)) => nearby_json(&app, own),
         Some(Ok(false)) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
         Some(Err(r)) => r,
     }
 }
 
+const LOOK_FIRST: &str = "say first whether its screen says that you are linked";
 const NOT_THIS: &str = "not-this-computer";
+
+/// The owner says whose a linked device is (`Nearby::set_own`): from this computer only.
+async fn nearby_own(
+    State(app): S,
+    Own(own): Own,
+    Path((_t, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    use crate::nearby::AnswerErr;
+    if !own {
+        return jerr(StatusCode::FORBIDDEN, NOT_THIS);
+    }
+    let Some(whose) = crate::nearby::parse_own(&body) else {
+        return jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"own": "mine"} or {"own": "other"}"#,
+        );
+    };
+    let (cell, new) = match (nearby(&app), crate::remotes::new_id()) {
+        (Ok(c), Ok(i)) => (c, i),
+        (Err(r), _) => return r,
+        (_, Err(m)) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+    };
+    let _g = app.remote_op.lock().await; // as in `pair_mine`
+    let at = (new, links_kept(&app), now());
+    let fetch = wants_can(&app).is_none();
+    crate::nudge::remember(&app);
+    let save = |d: &crate::nearby::Data| save_nearby(&app, d);
+    let done = {
+        let mut n = cell.lock().unwrap();
+        n.settle(play_now(&app)); // a wait for the press that is over keeps nobody
+        n.set_own(&id, whose, fetch, at, save)
+    };
+    crate::want_host::pairs_changed(&app);
+    match done {
+        Ok(true) => nearby_json(&app, own),
+        Ok(false) | Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, "no such device"),
+        Err(AnswerErr::Held) => jerr(StatusCode::CONFLICT, LOOK_FIRST),
+        Err(AnswerErr::Full) => too_many_bridges(),
+        Err(AnswerErr::Save(r)) => r,
+    }
+}
 
 /// Whether an allowed bridge may ask this one to download: only from the computer the bridge runs on.
 fn pair_fetch(
@@ -4137,9 +4530,9 @@ fn pair_fetch(
     let done = cell.lock().unwrap().set_fetch(pid, to, set);
     crate::want_host::pairs_changed(app);
     match done {
-        Ok(FetchSet::Done) => nearby_json(app),
+        Ok(FetchSet::Done) => nearby_json(app, own),
         Ok(FetchSet::New) => jerr(StatusCode::CONFLICT, "say first that this device is yours"),
-        Ok(FetchSet::Missing | FetchSet::Other) => {
+        Ok(FetchSet::Missing | FetchSet::Held | FetchSet::Other) => {
             jerr(StatusCode::NOT_FOUND, "that bridge is not allowed")
         }
         Err(r) => r,
@@ -4179,13 +4572,16 @@ async fn sync_put(
     let (Ok(cell), true) = (nearby(&app), app.instep.is_some()) else {
         return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
     };
-    let done = cell
-        .lock()
-        .unwrap()
-        .set_sync(&id, on, |d| save_nearby(&app, d));
+    let done = {
+        let mut n = cell.lock().unwrap();
+        n.settle(play_now(&app));
+        n.set_sync(&id, on, |d| save_nearby(&app, d))
+    };
     crate::instep_run::follow(&app);
+    crate::nudge::changed(&app);
     match done {
         Ok(FetchSet::Done) => sync_json(&app),
+        Ok(FetchSet::Held) => jerr(StatusCode::CONFLICT, LOOK_FIRST),
         Ok(FetchSet::New) => jerr(StatusCode::CONFLICT, "say first that this device is yours"),
         Ok(_) => jerr(StatusCode::NOT_FOUND, "no such device"),
         Err(r) => r,
@@ -4216,6 +4612,31 @@ async fn sync_back(
         Err(_) => jerr(
             StatusCode::INTERNAL_SERVER_ERROR,
             "it did not work: try again",
+        ),
+    }
+}
+
+/// What linked Motes ended, how they stand, and who was told of the last changes here (`nudge::view`).
+async fn told_get(State(app): S) -> Response {
+    match crate::nudge::view(&app) {
+        Some(v) => Json(v).into_response(),
+        None => jerr(StatusCode::CONFLICT, NO_DATA_DIR),
+    }
+}
+
+/// The owner has read these: they are not said again.
+async fn told_seen(State(app): S, body: Bytes) -> Response {
+    let Some(t) = &app.told else {
+        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
+    };
+    let Some(read) = crate::nudge::parse_seen(&body) else {
+        return jerr(StatusCode::BAD_REQUEST, r#"body must be {"n": [numbers]}"#);
+    };
+    match crate::nudge::seen(t, &read) {
+        Ok(()) => told_get(State(app)).await,
+        Err(e) => jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("saving told.json: {e}"),
         ),
     }
 }
@@ -4590,6 +5011,11 @@ async fn open_play(app: Arc<App>, play: crate::remotes::NewPlay) -> Response {
         return claim_failed(StatusCode::INTERNAL_SERVER_ERROR, &Fail::Lost);
     }
     app.reached.lock().unwrap().insert(h.id.clone(), at);
+    linked_at(&app, &h.id, home_of(at));
+    if let Some(pid) = &h.pair {
+        linked_at(&app, pid, home_of(at));
+    }
+    crate::want_host::pairs_changed(&app);
     // its first list, sealed: what it calls itself, and that it lends
     let list = rm::fetch_sealed(Scope::Lan, &h, on_tailscale(), None, rm::ADD_TIMEOUT).await;
     if let Ok((bytes, _)) = &list {
@@ -4675,6 +5101,7 @@ async fn remotes_remove(
         if let (true, Some(pid), Ok(cell)) = (both_ways(&q), &h.pair, nearby(&app)) {
             return unpair_now(&app, cell, pid, true);
         }
+        crate::nudge::remember(&app);
         let done = change_nearby(&app, |d| {
             d.hosts.retain(|h| h.id != id);
             // the other direction stays, but keeping in step was for both
@@ -4688,6 +5115,7 @@ async fn remotes_remove(
             Ok(())
         });
         crate::instep_run::follow(&app);
+        crate::nudge::changed(&app);
         // no piece is asked of it again, and nothing to download there, from now on
         app.asker.forget(&id);
         app.pull.forget_host(&id);
@@ -4823,6 +5251,7 @@ async fn remotes_relay_list(
     // before the bridge is read: taken away while its list is asked, the list is not kept
     let (since, asked) = (app.pull.generation(), app.asker.now());
     let got = if let Some(h) = paired_host(&app, &id) {
+        let turn = crate::nudge::begin(&app, &h);
         let r = fetch_sealed(Scope::Lan, &h, ts, etag, LIST_TIMEOUT).await;
         // what it lends this bridge (`"relay": 1`) and which torrents: memory only
         if let Ok((b, from)) = &r {
@@ -4830,6 +5259,8 @@ async fn remotes_relay_list(
             app.asker.note_list(&h, b, *from, asked);
             join_device(&app, &h, b);
         }
+        let list = r.as_ref().map(|(b, _)| b.as_slice());
+        crate::nudge::note(&app, &h, list, None, turn);
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
         if alt.is_some() && alt != h.alt {
@@ -5153,7 +5584,7 @@ mod tests {
     /// answers those five and nothing else; the owner's paths are not on it, and its paths do not open
     /// the owner's routes (a share key is not a token).
     #[tokio::test]
-    async fn the_share_router_holds_its_seven_routes_only() {
+    async fn the_share_router_holds_its_eight_routes_only() {
         use tower::ServiceExt;
         let share = Router::new()
             .route(crate::share::GUEST_LIST, get(|| async { "list" }))
@@ -5165,7 +5596,7 @@ mod tests {
         let code = include_str!("api.rs");
         let real = &code[code.find("pub fn share_router").unwrap()..];
         let real = &real[..real.find("\n}\n").unwrap()];
-        assert_eq!(real.matches(".route(").count(), 7, "{real}");
+        assert_eq!(real.matches(".route(").count(), 8, "{real}");
         for r in [
             "GUEST_LIST",
             "KNOCK",
@@ -5174,6 +5605,7 @@ mod tests {
             "relay_host::PIECE",
             "want_host::WANT",
             "instep_run::SYNC",
+            "nudge::NUDGE",
         ] {
             assert!(real.contains(r), "{r}");
         }
@@ -5191,7 +5623,15 @@ mod tests {
             "elseifcrate::want_host::is_want(path){letkind=h.get(header::CONTENT_TYPE).map(|v|v.as_bytes());letok=crate::want_host::request_ok(",
             "letdone=cell.lock().unwrap().set_fetch(pid,to,set);crate::want_host::pairs_changed(app);",
             "pair_changed(app,cell,pid);crate::want_host::pairs_changed(app);",
-            "app.lender.only(&live);crate::want_host::pairs_changed(&app);",
+            "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(_)=>nearby_json(&app,own),",
+            "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(true)=>nearby_json(&app,own),",
+            // a pair held until the owner's press is no wish that outlives sharing, and is made only while that is on
+            "n.drop_requests();n.holds.clear();",
+            "letback=back.filter(|_|share_port(app).is_some());ifletSome((host,code))=kept.clone().zip(code){n.ask_look((&host,&code),back,play_now(app));}",
+            // whoever says yes to four digits is in doubt from the first write on
+            "sync:false,own:None,look:true,};let_g=app.remote_op.lock().await;",
+            // the other direction is looked for the usual way only, at the address that is not stored yet
+            "letOk((list,at))=fetch_usual(Scope::Lan,&h,RETURN_WITHIN).awaitelse{continue;};",
             "drop((s,pairs));crate::want_host::pairs_changed(app);",
             "stop_sharing(&app).await;crate::want_host::pairs_changed(&app);",
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));",
@@ -5205,7 +5645,7 @@ mod tests {
             "let(since,asked)=(app.pull.generation(),app.asker.now());letgot=ifletSome(h)=paired_host(&app,&id){",
             "app.pull.note_list_since(&h.id,b,since);",
             "app.pull.note_link(&r.id,b,since);",
-            "app.pull.set_on(s.from_motes);",
+            "app.pull.set_on(s.plays_from_motes());",
             "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
             "{app.asker.forget(gone);app.pull.forget_host(gone);}drop(n);",
             "{app.asker.forget(id);app.pull.forget_host(id);",
@@ -5408,10 +5848,13 @@ mod tests {
             .route("/{token}/nearby/ask", post(|| async { "{}" }))
             .route("/{token}/nearby/ask/{id}", delete(|| async { "" }))
             .route("/{token}/nearby/answer", post(|| async { "{}" }))
+            .route("/{token}/nearby/confirm", post(|| async { "{}" }))
             .route(
                 "/{token}/nearby/pairs/{pid}",
                 delete(|| async { "" }).put(|| async { "{}" }),
             )
+            .route("/{token}/nearby/own/{id}", put(|| async { "{}" }))
+            .route("/{token}/nearby/homes/{id}", delete(|| async { "{}" }))
             .route("/{token}/nearby/blocked/{bid}", delete(|| async { "" }))
             .route("/{token}/remotes/play", post(|| async { "{}" }))
             .route(
@@ -5468,8 +5911,11 @@ mod tests {
             (Method::POST, "nearby/ask"),
             (Method::DELETE, "nearby/ask/a1b2c3d4"),
             (Method::POST, "nearby/answer"),
+            (Method::POST, "nearby/confirm"),
             (Method::DELETE, "nearby/pairs/p3f9c0a6"),
             (Method::PUT, "nearby/pairs/p3f9c0a6"),
+            (Method::PUT, "nearby/own/p3f9c0a6"),
+            (Method::DELETE, "nearby/homes/0a1b2c3d"),
             (Method::DELETE, "nearby/blocked/0123456789abcdef"),
             (Method::POST, "remotes/play"),
         ] {
@@ -6707,8 +7153,13 @@ mod tests {
         assert_eq!(off.await.status(), StatusCode::OK);
         assert!(brief().is_none() && on_disk().brief.is_none());
         // the route: refused out of range, else visible here for that long, or on no network at all
-        let put =
-            |b: &'static str| nearby_put(State(app.clone()), Bytes::from_static(b.as_bytes()));
+        let put = |b: &'static str| {
+            nearby_put(
+                State(app.clone()),
+                Own(true),
+                Bytes::from_static(b.as_bytes()),
+            )
+        };
         for bad in [r#"{"here":true,"for":59}"#, r#"{"here":true,"for":601}"#] {
             assert_eq!(put(bad).await.status(), StatusCode::BAD_REQUEST);
         }
@@ -6729,6 +7180,111 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The router is read before anybody is answered, and every way to link a device notes where: an answer that allows, a
+    /// claim, an ask that was allowed there, the press after it, and a code opened here. What counts of it is in `Data::found_at`.
+    #[test]
+    fn every_way_to_link_a_device_notes_its_network() {
+        let code = include_str!("api.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        for want in [
+            "n.routers.clone_from(routers);n.settle(play_now(app));n.discovery(",
+            "n.routers=routers;n.settle(play_now(&app));n.knock(",
+            "filter(|_|done.is_ok()&&v.allow);",
+            "ifletSome((pid,ip))=made{linked_at(&app,&pid,home_of(ip));}",
+            "ifletSome(pid)=made{linked_at(app,&pid,home_of(src));}",
+            "ifletSome(host)=kept{linked_at(app,&host,home_of(ip));}",
+            "linked_at(&app,&c.who,ip.and_then(home_of));",
+            "insert(h.id.clone(),at);linked_at(&app,&h.id,home_of(at));",
+            "linked_at(&app,pid,home_of(at));",
+        ] {
+            assert_eq!(code.matches(want).count(), 1, "{want}");
+        }
+        assert_eq!(code.matches("linked_at(").count(), 9); // with itself and the two in it
+                                                           // no address of a router in what the page gets, nor in the log
+        for file in [
+            code.as_str(),
+            include_str!("home.rs"),
+            include_str!("neighbours.rs"),
+        ] {
+            let file = file.split("#[cfg(test)]").next().unwrap();
+            assert!(!file.contains("digits()") && !file.contains("logln!(\"router"));
+        }
+    }
+
+    /// Whatever writes `nearby.json` is here: a linked Mote is told of each change to what it is given (`nudge::changed`), and
+    /// before a device may go it is noted how that one is reached (`nudge::remember`). A new route fails until it does both or
+    /// is named below with its reason.
+    #[test]
+    fn every_route_that_changes_a_pair_tells_the_linked_mote() {
+        // changes nothing that a pair is given by this owner
+        const NO_CHANGE: [&str; 14] = [
+            "save_nearby", // the two ways to write
+            "change_nearby",
+            "save_settled",       // what ended by itself
+            "claim_play",         // another Mote's claim
+            "join_device",        // a list that was read: never a reason to send
+            "linked_at",          // where a device was linked
+            "nearby_put",         // who finds this bridge
+            "nearby_home_forget", // the same
+            "follow_host",        // a new address
+            "keep_host",          // a bridge that let this one in
+            "keep_return",        // the same
+            "nearby_unblock",
+            "remotes_rename",
+            "remotes_relay_list", // an address it said itself
+        ];
+        // it may add a pair or move a switch, and takes none away
+        const NONE_GOES: [&str; 6] = [
+            "settings_put",
+            "pair_mine",
+            "nearby_pair_put",
+            "pair_fetch",
+            "sync_put",
+            "open_play",
+        ];
+        let code = include_str!("api.rs").replace("\r\n", "\n");
+        let code = &code[..code.find("#[cfg(test)]\nmod tests").unwrap()];
+        let mut seen = Vec::new();
+        for part in code.split("\n}\n") {
+            let writes = ["save_nearby(", "change_nearby("];
+            let Some(at) = writes.iter().filter_map(|w| part.find(w)).min() else {
+                continue;
+            };
+            let head = part.lines().find(|l| {
+                let l = l
+                    .trim_start_matches("pub(crate) ")
+                    .trim_start_matches("pub ");
+                l.starts_with("fn ") || l.starts_with("async fn ")
+            });
+            let name = head.unwrap().split("fn ").nth(1).unwrap();
+            let name = name.split(['(', '<']).next().unwrap();
+            seen.push(name);
+            if NO_CHANGE.contains(&name) {
+                continue;
+            }
+            assert!(
+                part.contains("nudge::changed(") || part.contains("want_host::pairs_changed("),
+                "{name} tells nobody"
+            );
+            if !NONE_GOES.contains(&name) {
+                let noted = part.find("nudge::remember(");
+                assert!(noted.is_some_and(|r| r < at), "{name} notes nobody before");
+            }
+        }
+        for name in NO_CHANGE.iter().chain(&NONE_GOES) {
+            assert!(seen.contains(name), "{name} is not there any more");
+        }
+        for name in [
+            "nearby_own",
+            "nearby_confirm",
+            "nearby_answer",
+            "unpair_now",
+        ] {
+            assert!(seen.contains(&name), "{name}");
+        }
+    }
+
     /// The plugins an allowed bridge may be told of have one way out: the sealed list, by the setting.
     #[test]
     fn plugins_are_told_in_the_pairs_list_only() {
@@ -6742,13 +7298,13 @@ mod tests {
         let (guest, pair) = (body("asyncfnguest_list("), body("asyncfnpair_list("));
         assert!(guest.contains("crate::share::listing(") && !guest.contains("plugins"));
         assert!(
-            pair.contains("crate::share::pair_listing(") && pair.contains("told_plugins(&app)")
+            pair.contains("crate::share::pair_listing(")
+                && pair.contains("told_plugins(&app,&pid)")
         );
         for want in [
-            "told_plugins(&app)",
+            "told_plugins(&app,&pid)",
             "share::pair_listing(",
-            "leton=app.running.lock().unwrap().share_plugins;app.plugins.as_ref().filter(|_|on).map(|p|p.list())",
-            "r.share_plugins=s.share_plugins;",
+            "leton=tells_plugins(app,Some(pid));app.plugins.as_ref().filter(|_|on).map(|p|p.list())",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");
         }
@@ -6778,6 +7334,8 @@ mod tests {
             fetch_ask: false,
             fetch_room: None,
             sync: false,
+            plugins: false,
+            own: None,
             back: None,
         };
         let data = Data {
@@ -6805,7 +7363,8 @@ mod tests {
         let query = |uri: &str| Query::try_from_uri(&uri.parse().unwrap()).unwrap();
         let n = "000102030405060708090a0b";
         for (i, on) in [(0u8, false), (1, true), (2, false)] {
-            app.running.lock().unwrap().share_plugins = on;
+            let cell = app.nearby.as_ref().unwrap();
+            cell.lock().unwrap().data.pairs[i as usize].plugins = on;
             let (pid, secret) = (format!("p000000{i}"), [i; 32]);
             let peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000)));
             let q = query(&list_path(&secret, &pid, n, None));
@@ -6851,6 +7410,8 @@ mod tests {
             fetch_ask: false,
             fetch_room: None,
             sync: false,
+            plugins: false,
+            own: None,
             back: None,
         };
         for i in 0..crate::playlink::MAX_PLAYS {
@@ -6940,6 +7501,8 @@ mod tests {
                 fetch_ask: false,
                 fetch_room: None,
                 sync: false,
+                plugins: false,
+                own: None,
                 back: None,
             }],
             ..Data::default()
@@ -6995,6 +7558,236 @@ mod tests {
         let page = r#"{"full":false,"items":[],"seen":0}"#;
         let page = library_push(State(app.clone()), Bytes::from_static(page.as_bytes()));
         assert_eq!(page.await.status(), StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Whose a device is, is said on this computer only, and an older page's one switch for plugins is one of every pair.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn whose_a_device_is_is_said_on_this_computer_only() {
+        let key = format!("p{}", "5f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, mut app) = lending_app("whose", &key).await;
+        let host = crate::want_host::Host::load(&d.join("index"), now()).unwrap();
+        let a = Arc::get_mut(&mut app).unwrap();
+        a.wants = Some(Arc::new(host));
+        a.settings = Some(Mutex::new(crate::settings::Settings::default()));
+        let pid = "p0000001";
+        let say = |own, id: &str, body: &'static str| {
+            let at = Path((String::new(), id.to_string()));
+            let body = Bytes::from_static(body.as_bytes());
+            nearby_own(State(app.clone()), Own(own), at, body)
+        };
+        let pair = || app.nearby.as_ref().unwrap().lock().unwrap().data.pairs[0].clone();
+        let (mine, was) = (r#"{"own":"mine"}"#, pair());
+        assert_eq!(say(false, pid, mine).await.status(), StatusCode::FORBIDDEN);
+        let bad = say(true, pid, r#"{"own":1}"#).await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        let none = say(true, "p0000009", mine).await;
+        assert_eq!(none.status(), StatusCode::NOT_FOUND);
+        assert!(pair() == was);
+        let r = say(true, pid, mine).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        let shown = &v["pairs"][0];
+        assert_eq!(shown["own"], "mine");
+        for on in ["stream", "fetch", "plugins"] {
+            assert_eq!(shown[on], true, "{on}");
+        }
+        assert!(pair().sync);
+
+        let told = || info_json(&app, true)["settings"]["sharePlugins"].clone();
+        assert_eq!(told(), true);
+        let set = |body: &'static str| {
+            settings_put(
+                State(app.clone()),
+                Own(true),
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+        for (body, on) in [
+            (r#"{"discover":true}"#, true),
+            (r#"{"sharePlugins":false}"#, false),
+            (r#"{"sharePlugins":true}"#, true),
+        ] {
+            assert_eq!(set(body).await.status(), StatusCode::OK, "{body}");
+            assert_eq!((pair().plugins, told()), (on, json!(on)), "{body}");
+            let kept = app.settings.as_ref().unwrap().lock().unwrap().share_plugins;
+            assert!(!kept, "only the pairs know it");
+        }
+        // one switch alone, from any page as `stream`
+        let at = Path((String::new(), pid.to_string()));
+        let off = Bytes::from_static(br#"{"plugins":false}"#);
+        let r = nearby_pair_put(State(app.clone()), Own(false), at, off).await;
+        assert_eq!((r.status(), pair().plugins), (StatusCode::OK, false));
+        assert_eq!(pair().own, Some(crate::nearby::Whose::Mine));
+        let r = say(true, pid, r#"{"own":"other"}"#).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let p = pair();
+        assert!(p.stream && !p.fetch && !p.sync && !p.plugins);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The press that opens the other direction after four digits (`bothways.rs`).
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_pair_is_confirmed_on_this_computer_only() {
+        let key = format!("p{}", "5f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, app) = lending_app("bothways", &key).await;
+        let host = |id: &str, secret| crate::nearby::Host {
+            id: id.into(),
+            pid: "p0000005".into(),
+            secret,
+            bid: "2222222222222222".into(),
+            ip: Ipv4Addr::new(192, 168, 1, 20),
+            port: 6683,
+            alt: None,
+            name: "desk".into(),
+            added: 1,
+            pair: None,
+            sync: false,
+            own: None,
+            look: true,
+        };
+        let back = |pid: &str| crate::playlink::Back {
+            pid: pid.into(),
+            port: 6683,
+        };
+        {
+            let mut n = app.nearby.as_ref().unwrap().lock().unwrap();
+            for (id, secret, pid) in [
+                ("0000000a", [7; 32], "p0000abc"),
+                ("0000000b", [8; 32], "p0000abd"),
+            ] {
+                n.data.hosts.push(host(id, secret));
+                n.ask_look((id, "4827"), Some(back(pid)), play_now(&app));
+            }
+        }
+        let post = |own, body: &'static str| {
+            nearby_confirm(
+                State(app.clone()),
+                Own(own),
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+        let pids = || {
+            let n = app.nearby.as_ref().unwrap().lock().unwrap();
+            let pids: Vec<String> = n.data.pairs.iter().map(|p| p.pid.clone()).collect();
+            (pids, n.data.hosts.len())
+        };
+        let yes = r#"{"pid":"p0000abc","yes":true,"stream":true}"#;
+        let no = r#"{"pid":"p0000abd","yes":false}"#;
+        assert_eq!(
+            asking(&app),
+            Some(2),
+            "every page of this bridge hears of it"
+        );
+        for own in [true, false] {
+            let res = nearby_get(State(app.clone()), Own(own)).await;
+            let body = axum::body::to_bytes(res.into_body(), 1 << 20).await;
+            let v: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+            let code = v["confirm"][0].get("code").and_then(Value::as_str);
+            assert_eq!(code, own.then_some("4827"));
+        }
+        for body in [yes, no] {
+            assert_eq!(post(false, body).await.status(), StatusCode::FORBIDDEN);
+        }
+        let bad = post(true, r#"{"pid":"p0000abc"}"#).await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        // whose it is, is a question for after the press
+        let at = Path((String::new(), "0000000a".to_string()));
+        let mine = Bytes::from_static(br#"{"own":"mine"}"#);
+        let early = nearby_own(State(app.clone()), Own(true), at, mine).await;
+        assert_eq!(early.status(), StatusCode::CONFLICT);
+        let other = post(true, r#"{"pid":"p0000abe","yes":true}"#).await;
+        assert_eq!(other.status(), StatusCode::NOT_FOUND);
+        assert_eq!(pids(), (vec!["p0000001".to_string()], 2));
+        assert_eq!(post(true, no).await.status(), StatusCode::OK);
+        assert_eq!(pids().1, 1, "what said yes in its place goes too");
+        assert_eq!(post(true, yes).await.status(), StatusCode::OK);
+        let now = (vec!["p0000001".to_string(), "p0000abc".to_string()], 1);
+        assert_eq!(pids(), now);
+        assert_eq!(post(true, yes).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(asking(&app), Some(0));
+        // one that offered nothing back: no step and no word about whose it is before the press either
+        {
+            let mut n = app.nearby.as_ref().unwrap().lock().unwrap();
+            let other = crate::nearby::Host {
+                bid: "3333333333333333".into(),
+                ..host("0000000c", [9; 32])
+            };
+            n.data.hosts.push(other);
+            n.ask_look(("0000000c", "0815"), None, play_now(&app));
+        }
+        let say = || {
+            let at = Path((String::new(), "0000000c".to_string()));
+            let other = Bytes::from_static(br#"{"own":"other"}"#);
+            nearby_own(State(app.clone()), Own(true), at, other)
+        };
+        assert_eq!(asking(&app), Some(1));
+        assert_eq!(say().await.status(), StatusCode::CONFLICT);
+        let press = r#"{"remote":"0000000c","yes":true}"#;
+        assert_eq!(post(false, press).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(post(true, press).await.status(), StatusCode::OK);
+        assert_eq!((asking(&app), pids()), (Some(0), (now.0, 2)));
+        assert_eq!(say().await.status(), StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A bridge that offered the other direction is stored when its list opened, and takes no other entry's place, whatever
+    /// that one answers now: an unsealed `404` at its address anybody can bring about.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_other_direction_replaces_no_entry() {
+        let key = format!("p{}", "6f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40");
+        let (d, app) = lending_app("returns", &key).await;
+        // an address where every request is an empty 404
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, Router::new()).await.unwrap() });
+        let cell = app.nearby.as_ref().unwrap();
+        let offer = crate::playlink::Back {
+            pid: "p0000abc".into(),
+            port: 6683,
+        };
+        let old = {
+            let mut n = cell.lock().unwrap();
+            let p = n.data.pairs[0].clone();
+            let who = (p.name.as_str(), p.bid.as_str(), Ipv4Addr::LOCALHOST, "4827");
+            let r = crate::bothways::Return::new(&offer, &p.pid, &p.secret, who, play_now(&app));
+            n.returns = vec![r];
+            let old = crate::nearby::Host {
+                id: "0000000a".into(),
+                pid: "p0000005".into(),
+                secret: [9; 32],
+                bid: p.bid.clone(),
+                ip: Ipv4Addr::LOCALHOST,
+                port,
+                alt: None,
+                name: "attic".into(),
+                added: 1,
+                pair: None,
+                sync: true,
+                own: None,
+                look: false,
+            };
+            n.data.hosts = vec![old.clone()];
+            old
+        };
+        let list = br#"{"v":1,"name":"Laptop","torrents":[]}"#;
+        let got = (&list[..], Ipv4Addr::LOCALHOST, app.pull.generation());
+        assert!(keep_return(&app, "p0000001", "phone", got).await);
+        {
+            let n = cell.lock().unwrap();
+            let hosts = &n.data.hosts;
+            assert!(hosts.len() == 2 && hosts[0] == old);
+            assert!(hosts[1].name == "Laptop" && !hosts[1].sync);
+            assert_eq!(hosts[1].pair.as_deref(), Some("p0000001"));
+            assert!(n.returns.is_empty());
+        }
+        // it is over: nothing more is stored
+        assert!(keep_return(&app, "p0000001", "phone", got).await);
+        assert_eq!(cell.lock().unwrap().data.hosts.len(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -7215,11 +8008,53 @@ mod tests {
             )
         };
         assert!(hosts().is_empty());
+        // where it was claimed counts at the word "mine", not before (this computer's own networks play no part here)
+        let home = crate::home::Home {
+            net: "192.168.1.0/24".into(),
+            router: crate::home::Mac::parse("3c0102030401").unwrap(),
+        };
+        let homes = || cell.lock().unwrap().data.found_at();
+        cell.lock().unwrap().data.met.clear();
+        linked_at(&app, &got.pid, Some(home.clone()));
         assert_eq!(put(r#"{"seen":true}"#).await.status(), StatusCode::OK);
         assert!(hosts().is_empty(), "an older page's word is not that word");
         let r = put(r#"{"seen":true,"back":true}"#).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert!(hosts().len() == 1 && hosts()[0].pair.as_ref() == Some(&got.pid));
+        assert!(homes().is_empty(), "nor does it keep a network");
+        let say = |body: &'static str| {
+            let at = Path((String::new(), got.pid.clone()));
+            nearby_own(
+                State(app.clone()),
+                Own(true),
+                at,
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+        assert_eq!(say(r#"{"own":"mine"}"#).await.status(), StatusCode::OK);
+        assert!(homes() == [home], "kept");
+        let row = || {
+            let n = cell.lock().unwrap().view(
+                mono(&app),
+                &crate::nearby::Facts {
+                    name: "x",
+                    here: None,
+                    nets: vec![],
+                    port: true,
+                    own: true,
+                },
+            );
+            n["homes"][0]["id"].as_str().unwrap_or("").to_string()
+        };
+        let forget = |id: String| {
+            nearby_home_forget(State(app.clone()), Own(true), Path((String::new(), id)))
+        };
+        assert_eq!(
+            forget("00000000".into()).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(forget(row()).await.status(), StatusCode::OK);
+        assert!(homes().is_empty() && row().is_empty());
         let shown = String::from_utf8(
             axum::body::to_bytes(r.into_body(), 1 << 20)
                 .await

@@ -80,6 +80,8 @@ pub enum Door {
     Want,
     /// Keeping in step (`instep_run.rs`).
     Sync,
+    /// "Ask me now" (`nudge.rs`): it has no body.
+    Nudge,
 }
 
 impl Door {
@@ -88,6 +90,7 @@ impl Door {
         match self {
             Door::Want => "want",
             Door::Sync => "sync",
+            Door::Nudge => "nudge",
         }
     }
     /// The most one request may hold, opened.
@@ -95,6 +98,7 @@ impl Door {
         match self {
             Door::Want => BODY_MAX,
             Door::Sync => crate::instep::MESSAGE_MAX,
+            Door::Nudge => 0,
         }
     }
     /// The most one answer may hold, opened.
@@ -102,6 +106,7 @@ impl Door {
         match self {
             Door::Want => ANSWER_MAX,
             Door::Sync => crate::instep::MESSAGE_MAX,
+            Door::Nudge => 256,
         }
     }
 }
@@ -134,7 +139,11 @@ impl Request {
         query: Option<&str>,
         body: &[u8],
     ) -> Option<(Request, String)> {
-        if body.len() <= SEAL_EXTRA || body.len() > door.body_max() + SEAL_EXTRA {
+        let fits = match door {
+            Door::Nudge => body.is_empty(),
+            _ => body.len() > SEAL_EXTRA && body.len() <= door.body_max() + SEAL_EXTRA,
+        };
+        if !fits {
             return None;
         }
         let [e, c, n, m] = crate::relay_host::query(query)?;

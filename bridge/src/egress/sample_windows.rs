@@ -10,10 +10,10 @@ use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     CancelMibChangeNotify2, GetAdaptersAddresses, GetBestInterfaceEx, GetIfEntry2,
     MibDeleteInstance, NotifyIpInterfaceChange, NotifyRouteChange2, NotifyUnicastIpAddressChange,
-    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-    GAA_FLAG_SKIP_UNICAST, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_PROP_VIRTUAL,
-    IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW,
-    MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
+    GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211,
+    IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2,
+    MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
@@ -31,9 +31,16 @@ pub fn name_servers() -> Vec<(u32, Ipv4Addr)> {
     adapters(GAA_FLAG_SKIP_UNICAST, servers).unwrap_or_default()
 }
 
+/// Each adapter that is up, by its number: this computer's own IPv4 addresses on it, and the routers it may leave by, whatever
+/// the default route is now.
+pub fn routers() -> Vec<(u32, Vec<Ipv4Addr>, Vec<Ipv4Addr>)> {
+    let more = GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS;
+    adapters(more, ways).unwrap_or_default()
+}
+
 /// `read` gets what Windows filled in, which stands until it returns.
-fn adapters<T>(skip: u32, read: unsafe fn(*const IP_ADAPTER_ADDRESSES_LH) -> T) -> Option<T> {
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | skip;
+fn adapters<T>(more: u32, read: unsafe fn(*const IP_ADAPTER_ADDRESSES_LH) -> T) -> Option<T> {
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | more;
     let mut len = 16 * 1024;
     // more may come between two calls, so once or twice is not always enough
     for _ in 0..4 {
@@ -67,6 +74,35 @@ unsafe fn servers(mut at: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<(u32, Ipv4Addr)
             next = (*next).Next;
         }
         at = a.Next;
+    }
+    out
+}
+
+/// SAFETY: `at` is what `GetAdaptersAddresses` filled, or null.
+unsafe fn ways(mut at: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<(u32, Vec<Ipv4Addr>, Vec<Ipv4Addr>)> {
+    let mut out = vec![];
+    while !at.is_null() {
+        let a = &*at;
+        at = a.Next;
+        if a.OperStatus != IfOperStatusUp {
+            continue;
+        }
+        let (mut own, mut routers) = (vec![], vec![]);
+        let mut next = a.FirstUnicastAddress;
+        while !next.is_null() {
+            if let Some(IpAddr::V4(ip)) = address(&(*next).Address) {
+                own.push(ip);
+            }
+            next = (*next).Next;
+        }
+        let mut next = a.FirstGatewayAddress;
+        while !next.is_null() {
+            if let Some(IpAddr::V4(ip)) = address(&(*next).Address) {
+                routers.push(ip);
+            }
+            next = (*next).Next;
+        }
+        out.push((a.Anonymous1.Anonymous.IfIndex, own, routers));
     }
     out
 }

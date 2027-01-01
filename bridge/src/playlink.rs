@@ -122,7 +122,7 @@ impl Back {
         json!({ "pid": self.pid, "port": self.port })
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         [self.pid.as_bytes(), &self.port.to_be_bytes()].concat()
     }
 }
@@ -434,7 +434,7 @@ pub fn yes(secret: &[u8; 32], pid: &str, both: Option<bool>) -> Value {
     v
 }
 
-fn yes_msg(pid: &str, both: Option<bool>) -> Vec<u8> {
+pub(crate) fn yes_msg(pid: &str, both: Option<bool>) -> Vec<u8> {
     match both {
         None => tag_msg(pid),
         Some(b) => format!("ok-both\n{pid}\n{}", u8::from(b)).into_bytes(),
@@ -616,6 +616,8 @@ impl Claimed {
             fetch_ask: false,
             fetch_room: None,
             sync: false,
+            plugins: false,
+            own: None,
             back: None,
         }
     }
@@ -635,6 +637,8 @@ impl Claimed {
             added,
             pair: None,
             sync: false,
+            own: None,
+            look: false,
         }
     }
 }

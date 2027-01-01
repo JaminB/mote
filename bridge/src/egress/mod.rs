@@ -46,6 +46,8 @@ pub use reach::Asked;
 pub use record::ask_first;
 #[cfg(all(test, feature = "networks"))]
 pub use record::By;
+#[cfg(windows)]
+pub use sample_windows::routers;
 #[cfg(test)]
 pub(crate) use socks::testkit;
 #[cfg_attr(not(feature = "networks"), allow(unused_imports))]

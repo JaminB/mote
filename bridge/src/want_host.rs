@@ -462,6 +462,7 @@ fn serve(app: &App, pid: &str, op: Op) -> Option<(StatusCode, Value)> {
 pub fn pairs_changed(app: &App) {
     crate::instep_run::follow(app);
     settle(app, shared(app));
+    crate::nudge::changed(app);
 }
 
 /// Has the owner sharing on, whether or not the network lets it run now?

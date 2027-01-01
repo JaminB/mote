@@ -12,7 +12,7 @@ While it is ticked and sharing is on, that bridge can ask which pieces of a torr
 
 ## On the computer that plays
 
-Playing from your other Motes is off for now, until it has been tried between two real computers. To turn it on, open **settings**, then **network**, and tick **play from your other Motes** (under **other devices**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It needs bridge 0.9 or newer. A 0.9 bridge can do it on Windows and Linux only and says so on macOS and Android; from 0.10 on it works on every system.
+From bridge 0.12 on, playing from your other Motes is on, unless Motes were linked here before that update: then it stays as it was. Before 0.12 it is off until you turn it on. The switch is **play from your other Motes** under **settings**, then **network** (under **other devices**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It needs bridge 0.9 or newer. A 0.9 bridge can do it on Windows and Linux only and says so on macOS and Android; from 0.10 on it works on every system.
 
 When you play a torrent, change how it is kept, or resume it, the bridge asks each bridge that lets it play from there, and whose list names that torrent, which pieces it holds. Nothing waits for the answer: the torrent starts from its peers as usual, and your other Mote joins them, as one more, as soon as it says it holds pieces, also in the middle of a film. (A 0.9 bridge asks first, and a start may wait up to 3 seconds for it.) From then on each piece is asked of whoever is likely to bring it soonest, so a Mote on your home network usually gives most of them, and one on a slow line only what it can bring in time. The torrent is still announced to its trackers and the DHT.
 
@@ -82,6 +82,14 @@ Untick it on either of the two, or remove the device, and it ends at once. Both 
 With somebody else’s Mote, think first: both of you then get everything of the other’s library, also what comes from a third Mote that one of you keeps in step with.
 
 This has been run only in tests on one computer, not yet between two real ones.
+
+## When you turn something off
+
+Turn off a switch for another Mote, remove it or stop sharing, and that Mote is told at once. Under **devices** on your side a message says **Laptop was told**, or that it did not answer and hears it when it is back.
+
+On the other one a card says what ended, such as **Laptop stopped keeping in step with Desk**. **ok** closes it; **turn it off here too** does the same on that side. Nothing else changes there. What ended while it was off is one line on top of its **devices** page, until you press **ok**.
+
+Both need bridge 0.12, and must have allowed each other. Otherwise the other one learns it the next time it asks, as before. This has been run only in tests, not yet between two real Motes.
 
 ## What the other Mote learns
 
