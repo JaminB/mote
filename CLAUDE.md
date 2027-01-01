@@ -102,9 +102,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `Host`, an on-link RFC 1918 peer (for a play link's claim, below, also a `100.64.0.0/10` one, but only when the socket's
    local address is this machine's own Tailscale address: `knock_way`), no `Origin`, `application/json`, 512 bytes, strict fields, rate limits; it
    changes nothing until the owner allows it in the page), and `GET`/`HEAD /pair/{pid}/list` is the same metadata for a
-   bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed), with one field a guest never gets:
+   bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed), with two fields a guest never gets:
    while the setting `sharePlugins` is on (off by default, applied at once), `plugins`, the id, version and sha256 of each installed package
-   (at most 64) and nothing else: no name, package, setting, plugin data or source, and no route that gives a package (`share::pair_listing`). The next two are for a
+   (at most 64) and nothing else: no name, package, setting, plugin data or source, and no route that gives a package (`share::pair_listing`). Beside it `ties` (`Nearby::mark_ties`): four tags, of which one shows, only to a device that holds the secrets of both directions,
+   that this bridge was let in by it; a `bid` alone never joins two entries (`Nearby::join`). The next two are for a
    bridge the owner allowed and let stream (`stream` on that pair, off until the owner turns it on):
    `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
    for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
@@ -395,7 +396,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `Shares::opened` / `parse_ask` / `listing` / `pair_listing` with the settings patch for `sharePlugins` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
-   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `show_for` / `Data::settle` / `findable` / `parse_brief` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
+   `parse_knock` / `Nearby::knock` / `read_ties` / `Nearby::join` / `check_pair` / `parse_change` / `show_for` / `Data::settle` / `findable` / `parse_brief` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
    the meeting point's `stun_request_ok` / `sender_of` / `Meet::answer` / `socket_wanted` in `meet.rs` with the settings patch for `meet`,
    `Steady` / `Told::due` in `steady.rs`,
    the play links' `key_ok` / `key_in_path` / `parse_new` / `Play::stands` / `Play::to_json` / `parse_knock` / `PlayKnock::proves` / `host_nonce` / `Claimer` / `ways` / `claim` in
