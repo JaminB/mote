@@ -57,9 +57,10 @@ export function checkNearby (json) {
     bothWays: own(json, 'bothWays') === true,
     confirm: each(json, 'confirm', 8, get => {
       const pid = PID(get('pid')); const at = ip(get('ip')); const remote = ID(get('remote'))
-      return pid && at && remote && { pid, name: named(get, at), ip: at, remote }
+      // code: only to a page on the bridge's own computer; without it nothing is asked there (confirmOf)
+      return pid && at && remote && { pid, name: named(get, at), ip: at, remote, code: CODE(get('code')) }
     }),
-    returning: each(json, 'returning', 8, get => { const pid = PID(get('pid')); return pid && { pid } }),
+    returning: each(json, 'returning', 8, get => { const pid = PID(get('pid')); return pid && { pid, code: CODE(get('code')), full: get('full') === true } }),
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
       return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...asks(get) }
@@ -147,8 +148,9 @@ export const TEXT = {
   streamMore: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
   streamBack: 'If it shares too, this Mote then asks it for the same.',
   streamBoth: name => `This Mote can then play from ${name} too, once “yes” is pressed there.`,
-  saysSo: 'yes, it says so',
+  saysSo: code => `yes, it says ${code}`,
   saysNot: 'no, it does not',
+  whichDigits: 'Which digits does the other screen show?',
   confirmed: name => `${name} can use this Mote too`,
   refused: name => `Not linked with ${name}. Check that it is the right computer, then ask again.`,
   streamRow: 'can play from here',
@@ -258,13 +260,28 @@ export function answerBody (rid, allow, block, stream, lends, both = false) {
 
 /**
  * This Mote asked, the digits were typed there, and that one may come in here too: only once the owner has seen the other
- * screen say so, since somebody between could have answered in its place. -> { pid, title, text, ... } or null. mine: this
- * computer's name as the other screen has it; ownPage: only a page on the bridge's own computer may press.
+ * screen say so, with the digits of this very connection, since somebody between, or a stranger with the same name, could have
+ * answered in its place. All that wait are one question, never one after the other. -> { id, title, text, rows: the held ones }
+ * or null. ownPage: only a page on the bridge's own computer may press; said: the digits the owner said yes to a moment ago.
  */
-export function confirmOf (n, { ownPage = false, fullscreen = false } = {}) {
-  const c = n?.confirm[0]
-  if (!c || !ownPage || fullscreen) return null
-  return { ...c, title: `Does ${c.name} say “linked with ${n.name || 'this computer'}”?`, text: `Look at the screen of ${c.name}. If it does, it can use this Mote too.` }
+export function confirmOf (n, { ownPage = false, fullscreen = false, said = [] } = {}) {
+  const rows = (n?.confirm || []).filter(c => c.code)
+  if (!rows.length || !ownPage || fullscreen) return null
+  const me = n.name || 'this computer'; const [c] = rows
+  const asked = n.out.filter(o => o.state === 'wait' && o.code).map(o => o.code)
+  const many = rows.length > 1
+  return {
+    id: rows.map(r => r.pid).join(' '),
+    rows,
+    title: many ? TEXT.whichDigits : `Does ${c.name} say “linked with ${me}, ${c.code}”?`,
+    text: [
+      many
+        ? `${rows.length} connections wait for your answer. Only the one whose digits stand beside “linked with ${me}” on the other screen is right. Say no to the rest.`
+        : `Look at the screen of ${c.name}. The digits must be the same: the name alone proves nothing.`,
+      said.length > 0 && `You said yes to ${said.join(' and ')} already. This is another connection.`,
+      asked.length > 0 && `Still being asked: ${asked.join(' and ')}.`
+    ].filter(Boolean).join(' ')
+  }
 }
 /** The POST /nearby/confirm body. */
 export const confirmBody = (pid, yes, stream) => ({ pid, yes: !!yes, ...(yes && stream && { stream: true }) })

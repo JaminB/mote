@@ -8,7 +8,7 @@
 //!   `RETURN_MS`, at the address the knock came from, and stores it only once its sealed list opened (`Return`).
 //! * **The one that asks** learns nothing from the digits: somebody between could say `yes` himself. So its pair is only held
 //!   (`Hold`), beside the pairs and not among them: no route finds it. Its owner looks at the other screen, which a stranger cannot
-//!   make say "linked", and presses. Without the press the hold is over after `HOLD_S`.
+//!   make say "linked" with the digits of this very knock, and presses. Without the press the hold is over after `HOLD_S`.
 //!
 //! The offer is part of the pair's secret and never of the digits. It is sent after the other side's random value is
 //! known; were the digits made with it, somebody between could try offers (a pair's id and a port are far more than
@@ -17,7 +17,9 @@
 //! Both are in memory only: a restart leaves one direction, never an open one.
 
 use crate::{
-    nearby::{derive_with, AnswerErr, Host, KeyPair, Nearby, Pair, Parties, MAX_PAIRS},
+    nearby::{
+        derive_with, on_link, AnswerErr, Host, KeyPair, Nearby, Net, Pair, Parties, MAX_PAIRS,
+    },
     playlink::{back_secret, Back, Now, SKEW_S},
     remotes::MAX_REMOTES,
 };
@@ -72,6 +74,9 @@ pub struct Hold {
     /// The bridge that let this one in by the same knock, and its secret: gone or linked anew, the hold is over.
     host: String,
     link: [u8; 32],
+    /// The four digits of that knock. Two may be under way, one of them to a stranger with the same name: only these tell
+    /// which of them the other screen speaks of.
+    code: String,
     until: Until,
 }
 
@@ -81,7 +86,27 @@ pub struct Return {
     pid: String,
     link: [u8; 32],
     host: Host,
+    /// The digits that were typed: this screen shows them beside "linked".
+    code: String,
+    /// Its list opened, and there was no place for it. It is tried on.
+    full: bool,
     until: Until,
+}
+
+/// What the next try is.
+pub enum Next {
+    Over,
+    /// Its address is on no home network of this machine now.
+    Away,
+    Ask(Host),
+}
+
+/// What became of a bridge whose list opened.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Returned {
+    Stored,
+    Full,
+    Gone,
 }
 
 impl Return {
@@ -89,7 +114,7 @@ impl Return {
         b: &Back,
         pid: &str,
         link: &[u8; 32],
-        (name, bid, ip): (&str, &str, Ipv4Addr),
+        (name, bid, ip, code): (&str, &str, Ipv4Addr, &str),
         now: Now,
     ) -> Return {
         Return {
@@ -108,6 +133,8 @@ impl Return {
                 pair: Some(pid.to_string()),
                 sync: false,
             },
+            code: code.to_string(),
+            full: false,
             until: Until::after(now, RETURN_S),
         }
     }
@@ -157,8 +184,9 @@ impl Nearby {
         });
     }
 
-    /// The bridge stored as `host` took up the offer `back`: this one's pair for it waits for the owner.
-    pub fn hold(&mut self, back: Back, host: &str, now: Now) {
+    /// The bridge stored as `host` took up the offer `back`: this one's pair for it waits for the owner. `code`: the four
+    /// digits of that knock.
+    pub fn hold(&mut self, back: Back, (host, code): (&str, &str), now: Now) {
         self.settle_both(now);
         let Some(h) = self.data.hosts.iter().find(|h| h.id == host) else {
             return;
@@ -167,6 +195,7 @@ impl Nearby {
             pid: back.pid,
             host: h.id.clone(),
             link: h.secret,
+            code: code.to_string(),
             until: Until::after(now, HOLD_S),
         };
         self.holds.retain(|x| x.host != hold.host);
@@ -211,8 +240,8 @@ impl Nearby {
         };
         let host = h.host.clone();
         let add = |d: &mut crate::nearby::Data| {
-            // as where the digits are typed: the same bridge again takes its own place
-            d.pairs.retain(|p| p.bid != pair.bid);
+            // the same bridge again takes its own place; a `bid` from another address is only a claim, and takes none
+            d.pairs.retain(|p| p.bid != pair.bid || p.ip != pair.ip);
             if d.pairs.len() >= MAX_PAIRS {
                 return Err(AnswerErr::Full);
             }
@@ -258,63 +287,61 @@ impl Nearby {
         self.data.hosts.len() + links + self.returns.len() < MAX_REMOTES
     }
 
-    /// The bridge that the pair `pid` offered to let this one into, while that is tried.
-    pub fn returning(&mut self, pid: &str, now: Now) -> Option<Host> {
+    /// The next try of the bridge that the pair `pid` offered to let this one into. `nets`: the home networks now; the
+    /// one that the knock came from may be gone since, and its address then belongs to somebody else.
+    pub fn returning(&mut self, pid: &str, nets: &[Net], now: Now) -> Next {
         self.settle_both(now);
-        let r = self.returns.iter().find(|r| r.pid == pid)?;
-        Some(r.host.clone())
+        match self.returns.iter().find(|r| r.pid == pid) {
+            None => Next::Over,
+            Some(r) if on_link(nets, r.host.ip).is_none() => Next::Away,
+            Some(r) => Next::Ask(r.host.clone()),
+        }
     }
 
-    /// Its sealed list opened: it is one to ask from now on, as entry `id`. `dead`: an entry with the same `bid` that lets
-    /// this one in no more, whose place it takes; any other entry stays, whatever `bid` is claimed.
-    /// -> the entry's id; `None`: taken away meanwhile, or no place left
+    /// Its sealed list opened: it is one to ask from now on, as the entry `id`. It takes no other entry's place, whatever `bid`
+    /// it claims: that an entry does not answer, or is refused without a seal, anybody at its address can bring about.
     pub fn returned<E>(
         &mut self,
         pid: &str,
-        (id, dead): (String, Option<&Host>),
-        (name, links): (String, usize),
+        (id, name): (String, String),
+        links: usize,
         now: Now,
         save: impl FnOnce(&crate::nearby::Data) -> Result<(), E>,
-    ) -> Result<Option<String>, E> {
-        let Some(h) = self.returning(pid, now) else {
-            return Ok(None);
+    ) -> Result<Returned, E> {
+        self.settle_both(now);
+        let Some(r) = self.returns.iter_mut().find(|r| r.pid == pid) else {
+            return Ok(Returned::Gone);
         };
-        let hosts = &self.data.hosts;
-        let old = dead.and_then(|d| {
-            let its = |x: &Host| x.id == d.id && x.secret == d.secret && x.bid == h.bid;
-            hosts.iter().position(its)
-        });
-        if old.is_none() && hosts.len() + links >= MAX_REMOTES {
-            self.returns.retain(|r| r.pid != pid);
-            return Ok(None);
+        r.full = self.data.hosts.len() + links >= MAX_REMOTES;
+        if r.full {
+            return Ok(Returned::Full);
         }
-        let id = old.map_or(id, |i| hosts[i].id.clone());
         let new = Host {
-            id: id.clone(),
-            name: name.clone(),
+            id,
+            name,
             added: now.1,
-            ..h
+            ..r.host.clone()
         };
         let put = |d: &mut crate::nearby::Data| {
-            match old {
-                Some(i) => d.hosts[i] = new,
-                None => d.hosts.push(new),
-            }
+            d.hosts.push(new);
             Ok(())
         };
         crate::share::commit(&mut self.data, put, save)?;
         self.returns.retain(|r| r.pid != pid);
-        Ok(Some(id))
+        Ok(Returned::Stored)
     }
 
     /// For the page that has to ask its owner: what is held, never a secret.
-    pub(crate) fn confirm_json(&self, mono: u64) -> Value {
+    /// `own`: to a page on this bridge's own computer, which alone can press: with the digits.
+    pub(crate) fn confirm_json(&self, mono: u64, own: bool) -> Value {
         let of = |h: &Hold| {
             let x = self.data.hosts.iter().find(|x| x.id == h.host)?;
             let left = h.until.left(mono);
-            (left > 0).then(|| {
-                json!({ "pid": h.pid, "name": x.name, "ip": x.ip.to_string(), "remote": x.id, "left": left })
-            })
+            let mut v = json!({ "pid": h.pid, "name": x.name, "ip": x.ip.to_string(), "remote": x.id, "left": left });
+            if own {
+                v["code"] = h.code.as_str().into();
+            }
+            (left > 0).then_some(v)
         };
         self.holds.iter().filter_map(of).collect()
     }
@@ -322,8 +349,10 @@ impl Nearby {
     /// The pairs whose own bridge is tried, until its owner's press there.
     pub(crate) fn returns_json(&self, mono: u64) -> Value {
         let live = self.returns.iter().filter(|r| r.until.left(mono) > 0);
-        live.map(|r| json!({ "pid": r.pid, "left": r.until.left(mono) }))
-            .collect()
+        live.map(
+            |r| json!({ "pid": r.pid, "code": r.code, "full": r.full, "left": r.until.left(mono) }),
+        )
+        .collect()
     }
 }
 
@@ -411,6 +440,7 @@ mod tests {
             here: None,
             nets: vec![],
             port: true,
+            own: true,
         }
     }
 
@@ -449,7 +479,7 @@ mod tests {
         };
         let id = n.data.put_host(h).id;
         if let Some(b) = a.noted() {
-            n.hold(b, &id, at(now));
+            n.hold(b, (&id, &a.code().unwrap()), at(now));
         }
     }
 
@@ -470,10 +500,21 @@ mod tests {
         (desk, laptop)
     }
 
+    fn tried(n: &mut Nearby, pid: &str, now: u64) -> Option<Host> {
+        match n.returning(pid, &home(), at(now)) {
+            Next::Ask(h) => Some(h),
+            Next::Over | Next::Away => None,
+        }
+    }
+
+    fn named(id: &str) -> (String, String) {
+        (id.into(), "laptop".into())
+    }
+
     /// Desk asks Laptop for its list, as it does until that opens.
     fn desk_reads(desk: &mut Nearby, laptop: &mut Nearby, now: u64) -> Result<[u8; 32], u16> {
         let pid = desk.data.pairs.last().unwrap().pid.clone();
-        let h = desk.returning(&pid, at(now)).expect("still tried");
+        let h = tried(desk, &pid, now).expect("still tried");
         list_of(laptop, now, &h.pid, &h.secret)
     }
 
@@ -555,7 +596,8 @@ mod tests {
         let v = laptop.view(5000, &facts());
         assert_eq!(
             v["confirm"],
-            json!([{ "pid": OFFER, "name": "desk", "ip": "192.168.1.20", "remote": "0000000a", "left": 597 }])
+            json!([{ "pid": OFFER, "name": "desk", "ip": "192.168.1.20", "remote": "0000000a", "left": 597,
+                     "code": laptop.holds[0].code }])
         );
         for n in [&mut laptop, &mut desk] {
             let v = n.view(5000, &facts()).to_string();
@@ -581,13 +623,10 @@ mod tests {
         assert!(desk.data.hosts.is_empty());
         assert!(desk_reads(&mut desk, &mut laptop, 11_000).is_ok());
         let pid = desk.data.pairs[0].pid.clone();
-        let new = || (("0000000b".to_string(), None), ("laptop".to_string(), 0));
-        let (id, name) = new();
-        let failed = desk.returned(&pid, id, name, at(11_000), |_| Err(7));
+        let failed = desk.returned(&pid, named("0000000b"), 0, at(11_000), |_| Err(7));
         assert!(failed == Err(7) && desk.data.hosts.is_empty());
-        let (id, name) = new();
-        let done = desk.returned(&pid, id, name, at(11_000), saved);
-        assert_eq!(done, Ok(Some("0000000b".into())));
+        let done = desk.returned(&pid, named("0000000b"), 0, at(11_000), saved);
+        assert_eq!(done, Ok(Returned::Stored));
         let h = &desk.data.hosts[0];
         assert!(h.pair.as_ref() == Some(&pid) && h.ip == ip(AT) && h.port == 6683);
         assert!(desk.returns.is_empty());
@@ -627,8 +666,8 @@ mod tests {
         assert_eq!(laptop.view(2000 + end, &facts())["confirm"], json!([]));
         // Desk tries until after that and then no more; it has kept nothing of it
         let pid = desk.data.pairs[0].pid.clone();
-        assert!(desk.returning(&pid, at(2000 + end)).is_some());
-        assert!(desk.returning(&pid, at(2 + RETURN_S * 1000)).is_none());
+        assert!(tried(&mut desk, &pid, 2000 + end).is_some());
+        assert!(tried(&mut desk, &pid, 2 + RETURN_S * 1000).is_none());
         assert!(desk.data.hosts.is_empty());
         // after a restart neither side has anything
         let (_, laptop) = linked();
@@ -662,7 +701,7 @@ mod tests {
         let (mut desk, _) = linked();
         let pid = desk.data.pairs[0].pid.clone();
         desk.unpair(&pid, false, saved).unwrap();
-        assert!(desk.returning(&pid, at(3000)).is_none());
+        assert!(tried(&mut desk, &pid, 3000).is_none());
     }
 
     // ---- somebody in between ----
@@ -695,6 +734,91 @@ mod tests {
         assert!(laptop.data.hosts.is_empty() && laptop.holds.is_empty());
         assert_eq!(laptop.confirm(at(5000), &yes(true), saved), Ok(false));
         assert_eq!(laptop.refuse(at(5000), OFFER, saved), Ok(None));
+    }
+
+    #[test]
+    fn of_two_asks_at_once_each_question_has_the_digits_of_its_own() {
+        // Mallory answered the search as a second "desk", and the owner asked both. The digits typed on Desk are Desk's
+        let (mut desk, mut mallory) = (mote(DESK), mote("cccccccccccccccc"));
+        let mut laptop = mote(LAPTOP);
+        let other = |port| Back {
+            pid: "p0000abd".into(),
+            port,
+        };
+        let mut real = laptop_asks(&desk, Some(back()));
+        let mut false_one = laptop_asks(&mallory, Some(other(6683)));
+        while real.code().is_none() || real.code() == false_one.code() {
+            turn(&mut desk, &mut real, 0);
+            turn(&mut mallory, &mut false_one, 0);
+            if real.code() == false_one.code() {
+                (desk, mallory) = (mote(DESK), mote("cccccccccccccccc"));
+                real = laptop_asks(&desk, Some(back()));
+                false_one = laptop_asks(&mallory, Some(other(6683)));
+            }
+        }
+        turn(&mut desk, &mut real, 1);
+        turn(&mut mallory, &mut false_one, 1);
+        typed(&mut desk, 2, true);
+        typed(&mut mallory, 2, true);
+        for (n, a, id) in [
+            (&mut mallory, &mut false_one, "0000000d"),
+            (&mut desk, &mut real, "0000000a"),
+        ] {
+            let Step::Yes(pid) = turn(n, a, 2000) else {
+                panic!("both say yes")
+            };
+            let mut h = linked().1.data.hosts.remove(0);
+            (h.id, h.pid, h.secret) = (id.into(), pid, a.secret());
+            h.bid = n.data.bid.clone();
+            laptop.data.hosts.push(h);
+            laptop.hold(a.noted().unwrap(), (id, &a.code().unwrap()), at(2000));
+        }
+        let v = laptop.view(3000, &facts());
+        let digits = |i: usize| v["confirm"][i]["code"].as_str().unwrap().to_string();
+        assert_eq!(digits(0), false_one.code().unwrap());
+        assert_eq!(digits(1), real.code().unwrap());
+        assert_ne!(digits(0), digits(1));
+        // what Desk's screen says, beside "linked with laptop"
+        let there = desk.view(3000, &facts());
+        assert_eq!(there["returning"][0]["code"], digits(1).as_str());
+        // the digits go to this computer's page alone
+        let far = Facts {
+            own: false,
+            ..facts()
+        };
+        let far = laptop.view(3000, &far);
+        assert!(far["confirm"][1].get("code").is_none() && far["confirm"][1]["pid"] == OFFER);
+        // the yes to the right one leaves the other held, and it answers nothing
+        assert_eq!(laptop.confirm(at(4000), &yes(true), saved), Ok(true));
+        let theirs = mallory.returns[0].host.secret;
+        assert!(let_in(&mut laptop, 5000, "p0000abd", &theirs).is_empty());
+        assert!(laptop.data.pairs.len() == 1 && laptop.held_pairs(5000) == 1);
+        assert!(laptop
+            .refuse(at(6000), "p0000abd", saved)
+            .unwrap()
+            .is_some());
+        assert!(laptop.data.hosts.len() == 1 && laptop.data.hosts[0].bid == DESK);
+    }
+
+    #[test]
+    fn it_is_tried_only_on_a_network_this_machine_is_on_now() {
+        let (mut desk, _) = linked();
+        let pid = desk.data.pairs[0].pid.clone();
+        let away = vec![Net {
+            ip: ip("192.168.7.20"),
+            mask: ip("255.255.255.0"),
+        }];
+        for nets in [away, vec![]] {
+            assert!(matches!(desk.returning(&pid, &nets, at(3000)), Next::Away));
+        }
+        assert!(matches!(
+            desk.returning(&pid, &home(), at(3000)),
+            Next::Ask(_)
+        ));
+        assert!(matches!(
+            desk.returning("p0000009", &home(), at(3000)),
+            Next::Over
+        ));
     }
 
     #[test]
@@ -811,21 +935,17 @@ mod tests {
         let (mut desk, _) = linked();
         let old = attic(&mut desk);
         let pid = desk.data.pairs[0].pid.clone();
-        let name = || ("laptop".to_string(), 0);
-        let mut twin = desk.data.clone();
-        let done = desk.returned(&pid, ("0000000b".into(), None), name(), at(3000), saved);
-        assert_eq!(done, Ok(Some("0000000b".into())));
-        assert!(desk.data.hosts.len() == 2 && desk.data.hosts[0] == old);
-        // an entry that lets this one in no more gives its place up: same id, and its switch is off
-        std::mem::swap(&mut twin, &mut desk.data);
-        desk.returns.push(linked().0.returns.remove(0));
-        desk.returns[0].pid = pid.clone();
-        desk.returns[0].link = desk.data.pairs[0].secret;
-        let new = ("0000000b".to_string(), Some(&old));
-        let done = desk.returned(&pid, new, name(), at(3000), saved);
-        assert_eq!(done, Ok(Some("0000000c".into())));
-        assert!(desk.data.hosts.len() == 1 && !desk.data.hosts[0].sync);
-        assert!(desk.data.hosts[0].secret != old.secret);
+        let done = desk.returned(&pid, named("0000000b"), 0, at(3000), saved);
+        assert_eq!(done, Ok(Returned::Stored));
+        let hosts = &desk.data.hosts;
+        assert!(hosts.len() == 2 && hosts[0] == old && hosts[1].id == "0000000b");
+        // nor of a pair: it says to be the attic, from another address
+        let (_, mut laptop) = linked();
+        let mut p = desk.data.pairs[0].clone();
+        (p.pid, p.bid, p.ip) = ("p0000007".into(), DESK.into(), ip("192.168.1.44"));
+        laptop.data.pairs = vec![p.clone()];
+        assert_eq!(laptop.confirm(at(3000), &yes(true), saved), Ok(true));
+        assert!(laptop.data.pairs.len() == 2 && laptop.data.pairs[0] == p);
     }
 
     #[test]
@@ -834,12 +954,16 @@ mod tests {
         assert!(desk.room_to_return(MAX_REMOTES - 2));
         assert!(!desk.room_to_return(MAX_REMOTES - 1));
         let pid = desk.data.pairs[0].pid.clone();
-        // filled up meanwhile
-        let new = ("0000000b".to_string(), None);
-        let name = ("laptop".to_string(), MAX_REMOTES);
-        let done = desk.returned(&pid, new, name, at(3000), saved);
-        assert_eq!(done, Ok(None));
-        assert!(desk.data.hosts.is_empty() && desk.returns.is_empty());
+        // filled up meanwhile: the page is told, and it is tried on
+        let done = desk.returned(&pid, named("0000000b"), MAX_REMOTES, at(3000), saved);
+        assert_eq!(done, Ok(Returned::Full));
+        assert!(desk.data.hosts.is_empty());
+        assert_eq!(desk.view(3000, &facts())["returning"][0]["full"], true);
+        assert!(tried(&mut desk, &pid, 4000).is_some());
+        let done = desk.returned(&pid, named("0000000b"), MAX_REMOTES - 1, at(5000), saved);
+        assert_eq!(done, Ok(Returned::Stored));
+        let done = desk.returned(&pid, named("0000000c"), 0, at(6000), saved);
+        assert_eq!((done, desk.data.hosts.len()), (Ok(Returned::Gone), 1));
     }
 
     #[test]
@@ -860,6 +984,7 @@ mod tests {
         assert_eq!(full, Err(AnswerErr::Full));
         // the same bridge again takes its own place
         laptop.data.pairs[3].bid = DESK.into();
+        laptop.data.pairs[3].ip = ip("192.168.1.20");
         assert_eq!(laptop.confirm(at(3000), &yes(true), saved), Ok(true));
         assert_eq!(laptop.data.pairs.len(), MAX_PAIRS);
         assert!(!laptop.data.pairs.iter().any(|p| p.pid == "p0000003"));

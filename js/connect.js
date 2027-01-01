@@ -156,8 +156,9 @@ export const TEXT = {
   missing: 'connected. one thing is missing',
   waits: 'connected. one press is left',
   tryAgain: 'try again',
-  linkedWith: name => `linked with ${name}`,
+  linkedWith: (name, code) => `linked with ${name}${code ? `, ${code}` : ''}`,
   onePress: name => `One press is left, on ${name}. Then this Mote plays from it too.`,
+  oldRefuses: name => `The entry “${name}” from before lets this Mote in no more.`,
   oneDone: name => `${name} can play from this Mote.`,
   unasked: name => `${name} can play from this Mote. This Mote could not ask ${name} for the same.`,
   oneWay: name => `${name} can play from this Mote. This Mote does not find ${name}, so it cannot play from it yet.`,
@@ -285,15 +286,15 @@ const HERE = 'If this computer asks whether the bridge may use the network, allo
 /**
  * How a connection just made stands -> { state: 'asking' | 'works' | 'waits' | 'missing', title, lines, away, isAway }.
  * takes: this one from the other: 'asking' | 'plays' | 'list' (it lets this one see only) | 'off' (switched off here) |
- *   'offline' | 'press' (its owner has the last press, on that computer) | 'unpressed' (that never came) | null (no such direction). gives: the other from this one: 'plays' | 'list' | 'quiet' (allowed, has not
+ *   'offline' | 'press' (its owner has the last press, on that computer) | 'unpressed' (that never came) | 'noroom' (no place for it here) | null (no such direction). gives: the other from this one: 'plays' | 'list' | 'quiet' (allowed, has not
  *   asked yet) | 'mine' (its owner presses "it is mine" there) | 'card' (its digits come up here) | 'confirm' (this owner's own last press) | 'sharing' | 'allowed' |
  *   'full' (why it could not be noted) | null. vpn: remotes.js vpnNear, of the last try.
  */
-export function answer ({ name, takes, gives, reached = '', mine = '', vpn = false }) {
+export function answer ({ name, code = '', takes, gives, reached = '', mine = '', vpn = false }) {
   const lines = []; let state = 'works'
   const worse = s => { const order = ['works', 'waits', 'missing']; if (order.indexOf(s) > order.indexOf(state)) state = s }
-  // the title is what the owner of the other one is asked to look for: nearby.js confirmOf
-  if (takes === 'press') return { state: 'waits', title: TEXT.linkedWith(name), lines: [TEXT.onePress(name), onStep(name, '', 'press “yes, it says so”')], away: '', isAway: false }
+  // the title is what the owner of the other one is asked to look for: nearby.js confirmOf; code: the digits typed here
+  if (takes === 'press') return { state: 'waits', title: TEXT.linkedWith(name, code), lines: [TEXT.onePress(name), onStep(name, '', `press “yes, it says ${code || 'so'}”`)], away: '', isAway: false }
   if (takes === 'asking') return { state: 'asking', title: TEXT.connecting, lines: [TEXT.half], away: '' }
   if (takes === 'plays' && gives === 'plays') lines.push(`${name} and this Mote see each other’s lists and play from each other.`)
   else {
@@ -302,6 +303,7 @@ export function answer ({ name, takes, gives, reached = '', mine = '', vpn = fal
     if (takes === 'off') { lines.push(`This Mote sees ${name}’s list, but “play from your other Motes” is off here, under settings, network.`); worse('missing') }
     if (takes === 'offline') { lines.push(`This Mote does not reach ${name} yet.`, ...(vpn ? [BRIDGES.vpnMay] : []), FIREWALL(name), 'Then press “try again”.'); worse('missing') }
     if (takes === 'unpressed') { lines.push(`This Mote cannot play from ${name}: “yes” was not pressed there in time.`); worse('missing') }
+    if (takes === 'noroom') { lines.push(`This Mote cannot play from ${name} yet: it remembers 8 others already. Remove one under devices, and the rest happens by itself.`); worse('missing') }
     if (gives === 'plays') lines.push(`${name} plays from this Mote.`)
     if (gives === 'list') lines.push(`${name} sees this Mote’s list, and cannot play from it.`)
     if (gives === 'quiet') { lines.push(`${name} may play from this Mote, but has not reached it yet. ${HERE}`); worse('waits') }
@@ -317,7 +319,7 @@ export function answer ({ name, takes, gives, reached = '', mine = '', vpn = fal
   return { state, title: { works: TEXT.works, waits: gives === 'quiet' ? 'connected' : gives === 'card' ? 'connected. one step is left' : TEXT.waits, missing: TEXT.missing }[state], lines, away, isAway }
 }
 
-/** takes for answer(): status: statusOf's word for its list; relay: it lets this one play; on: play from your other Motes here; tried: ms since the first try; press: 'press' or 'unpressed' while nothing is stored. */
+/** takes for answer(): status: statusOf's word for its list; relay: it lets this one play; on: play from your other Motes here; tried: ms since the first try; press: 'press', 'unpressed' or 'noroom' while nothing is stored. */
 export function takesOf ({ status, relay, on, tried, press }) {
   if (press) return press
   if (status === 'online') return !relay ? 'list' : on ? 'plays' : 'off'

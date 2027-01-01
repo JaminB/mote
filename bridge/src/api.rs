@@ -3486,7 +3486,8 @@ fn here_net() -> Option<String> {
     crate::nearby::home(&crate::nearby::ifaces()?, crate::lan_ip()).map(|n| n.cidr())
 }
 
-fn nearby_json(app: &App) -> Response {
+/// `own`: for a page on this bridge's own computer (`Own`).
+fn nearby_json(app: &App, own: bool) -> Response {
     let Some(cell) = &app.nearby else {
         return Json(json!({ "available": false })).into_response();
     };
@@ -3495,6 +3496,7 @@ fn nearby_json(app: &App) -> Response {
         here: here_net(),
         nets: home_nets().iter().map(|n| n.cidr()).collect(),
         port: share_port(app).is_some() && udp_open(app),
+        own,
     };
     let search = heard_json(app);
     let mut n = cell.lock().unwrap();
@@ -3552,11 +3554,11 @@ fn found_rows(
         .collect()
 }
 
-async fn nearby_get(State(app): S) -> Response {
-    nearby_json(&app)
+async fn nearby_get(State(app): S, Own(own): Own) -> Response {
+    nearby_json(&app, own)
 }
 
-async fn nearby_put(State(app): S, body: Bytes) -> Response {
+async fn nearby_put(State(app): S, Own(own): Own, body: Bytes) -> Response {
     use crate::nearby::Change;
     let Some(c) = crate::nearby::parse_change(&body) else {
         return jerr(
@@ -3590,7 +3592,7 @@ async fn nearby_put(State(app): S, body: Bytes) -> Response {
             n.lock().unwrap().drop_requests();
         }
     }
-    nearby_json(&app)
+    nearby_json(&app, own)
 }
 
 /// Ask on this machine's own home networks and list what answers: by broadcast, and directly the
@@ -3963,12 +3965,18 @@ async fn keep_host(
     let _g = app.remote_op.lock().await;
     let links = links_kept(app);
     let mut n = cell.lock().unwrap();
+    // the digits the other owner typed: the card shows them again
+    let code = n
+        .out
+        .iter()
+        .find(|o| o.id == id)
+        .and_then(|o| o.code.clone());
     n.keep(id, h, links, |d| save_nearby(app, d));
     let kept = n.out.iter().find(|o| o.id == id);
-    let kept = kept.and_then(|o| o.remote.clone());
+    let kept = kept.and_then(|o| o.remote.clone()).zip(code);
     // stopped meanwhile: nothing that would wait for sharing to start again
-    if let (Some(b), Some(host), Some(_)) = (back, kept, share_port(app)) {
-        n.hold(b, &host, play_now(app));
+    if let (Some(b), Some((host, code)), Some(_)) = (back, kept, share_port(app)) {
+        n.hold(b, (&host, &code), play_now(app));
     }
     drop(n);
     crate::instep_run::follow(app); // connected anew, its switch is off
@@ -3995,7 +4003,7 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
-async fn nearby_answer(State(app): S, body: Bytes) -> Response {
+async fn nearby_answer(State(app): S, Own(own): Own, body: Bytes) -> Response {
     use crate::nearby::AnswerErr;
     let cell = match nearby(&app) {
         Ok(c) => c,
@@ -4026,7 +4034,7 @@ async fn nearby_answer(State(app): S, body: Bytes) -> Response {
     app.lender.only(&live);
     crate::want_host::pairs_changed(&app);
     match done {
-        Ok(_) => nearby_json(&app),
+        Ok(_) => nearby_json(&app, own),
         Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, "that request is gone"),
         Err(AnswerErr::Full) => jerr(
             StatusCode::CONFLICT,
@@ -4043,66 +4051,60 @@ const RETURN_WITHIN: Duration = Duration::from_secs(4);
 /// The bridge of the pair `pid` offered to let this one in, and the owner typed its digits: it is asked for its sealed
 /// list at the address its knock came from, until that opens (its owner pressed) or the time is over. Nothing is stored before.
 async fn seek_return(app: Arc<App>, pid: String) {
-    use crate::remotes::{fetch_usual, Scope};
+    use crate::{
+        bothways::Next,
+        remotes::{fetch_usual, Scope},
+    };
     loop {
         tokio::time::sleep(RETURN_EVERY).await;
-        let h = app
-            .nearby
-            .as_ref()
-            .and_then(|n| n.lock().unwrap().returning(&pid, play_now(&app)));
-        let Some(h) = h else { return };
+        let Some(n) = &app.nearby else { return };
+        let nets = home_nets();
+        let next = n.lock().unwrap().returning(&pid, &nets, play_now(&app));
+        let h = match next {
+            Next::Over => return,
+            Next::Away => continue,
+            Next::Ask(h) => h,
+        };
         let since = app.pull.generation();
         let Ok((list, at)) = fetch_usual(Scope::Lan, &h, RETURN_WITHIN).await else {
             continue;
         };
-        if keep_return(&app, Scope::Lan, &pid, &h, (&list, at, since)).await {
+        if keep_return(&app, &pid, &h.name, (&list, at, since)).await {
             return;
         }
     }
 }
 
-/// -> false: it could not be saved, and is tried again.
+/// -> false: it could not be saved or there is no place for it now, and it is tried again.
 async fn keep_return(
     app: &App,
-    scope: crate::remotes::Scope,
     pid: &str,
-    h: &crate::nearby::Host,
+    called: &str,
     (list, at, since): (&[u8], Ipv4Addr, u64),
 ) -> bool {
-    use crate::remotes::{self as rm, RelayErr};
+    use crate::{bothways::Returned, remotes as rm};
     let (Some(cell), Ok(id)) = (&app.nearby, rm::new_id()) else {
         return true;
     };
     let _g = app.remote_op.lock().await; // the 8 places are counted by one at a time
-                                         // an entry that says it is the same bridge gives its place up only when it lets this one in no more
-    let old = cell.lock().unwrap().data.hosts.clone();
-    let mut dead = None;
-    for o in old.iter().filter(|o| o.bid == h.bid) {
-        let got = rm::fetch_sealed(scope, o, on_tailscale(), None, RETURN_WITHIN).await;
-        if matches!(got, Err(RelayErr::Refused)) {
-            dead = Some(o);
-            break;
-        }
-    }
     let said = serde_json::from_slice::<Value>(list).ok();
     let said = said.as_ref().and_then(|v| v["name"].as_str());
-    let name = crate::share::clean_name(&rm::final_name("", said, &h.name));
+    let name = crate::share::clean_name(&rm::final_name("", said, called));
     let links = links_kept(app);
+    let new = (id.clone(), name);
+    let save = |d: &crate::nearby::Data| save_nearby(app, d);
     let done = cell
         .lock()
         .unwrap()
-        .returned(pid, (id, dead), (name, links), play_now(app), |d| {
-            save_nearby(app, d)
-        });
+        .returned(pid, new, links, play_now(app), save);
     match done {
-        Ok(Some(id)) => {
+        Ok(Returned::Stored) => {
             app.reached.lock().unwrap().insert(id.clone(), at);
             app.pull.note_list_since(&id, list, since);
-            crate::instep_run::follow(app); // linked anew, its switch is off
             true
         }
-        Ok(None) => true,
-        Err(_) => false,
+        Ok(Returned::Gone) => true,
+        Ok(Returned::Full) | Err(_) => false,
     }
 }
 
@@ -4134,7 +4136,7 @@ async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
                 app.asker.forget(&id);
                 app.pull.forget_host(&id);
                 app.reached.lock().unwrap().remove(&id);
-                nearby_json(&app)
+                nearby_json(&app, own)
             }
             Ok(None) => jerr(StatusCode::NOT_FOUND, OVER),
             Err(r) => r,
@@ -4146,7 +4148,7 @@ async fn nearby_confirm(State(app): S, Own(own): Own, body: Bytes) -> Response {
     app.lender.only(&live);
     crate::want_host::pairs_changed(&app);
     match done {
-        Ok(true) => nearby_json(&app),
+        Ok(true) => nearby_json(&app, own),
         Ok(false) | Err(AnswerErr::Gone) => jerr(StatusCode::NOT_FOUND, OVER),
         Err(AnswerErr::Full) => jerr(
             StatusCode::CONFLICT,
@@ -4204,7 +4206,12 @@ fn pair_changed(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str) {
 }
 
 /// The owner says that a new pair is theirs: this bridge plays from it too, where its claim offered that.
-async fn pair_mine(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str) -> Response {
+async fn pair_mine(
+    app: &App,
+    cell: &Mutex<crate::nearby::Nearby>,
+    pid: &str,
+    own: bool,
+) -> Response {
     use crate::nearby::AnswerErr;
     let id = match crate::remotes::new_id() {
         Ok(i) => i,
@@ -4215,7 +4222,7 @@ async fn pair_mine(app: &App, cell: &Mutex<crate::nearby::Nearby>, pid: &str) ->
     let save = |d: &crate::nearby::Data| save_nearby(app, d);
     let done = cell.lock().unwrap().mine(pid, id, links, now(), save);
     match done {
-        Ok(true) => nearby_json(app),
+        Ok(true) => nearby_json(app, own),
         Ok(false) | Err(AnswerErr::Gone) => {
             jerr(StatusCode::NOT_FOUND, "that bridge is not allowed")
         }
@@ -4237,11 +4244,11 @@ async fn nearby_pair_put(
     };
     if let Some(back) = crate::nearby::seen_change(&body) {
         if back {
-            return pair_mine(&app, cell, &pid).await;
+            return pair_mine(&app, cell, &pid, own).await;
         }
         let done = cell.lock().unwrap().seen(&pid, |d| save_nearby(&app, d));
         return match done {
-            Ok(true) => nearby_json(&app),
+            Ok(true) => nearby_json(&app, own),
             Ok(false) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
             Err(r) => r,
         };
@@ -4262,7 +4269,7 @@ async fn nearby_pair_put(
             StatusCode::BAD_REQUEST,
             r#"body must be {"stream": bool}, {"seen": true}, {"seen": true, "back": true}, {"fetch": bool}, {"fetchAsk": bool} or {"fetchRoom": bytes or null}"#,
         ),
-        Some(Ok(true)) => nearby_json(&app),
+        Some(Ok(true)) => nearby_json(&app, own),
         Some(Ok(false)) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
         Some(Err(r)) => r,
     }
@@ -4289,7 +4296,7 @@ fn pair_fetch(
     let done = cell.lock().unwrap().set_fetch(pid, to, set);
     crate::want_host::pairs_changed(app);
     match done {
-        Ok(FetchSet::Done) => nearby_json(app),
+        Ok(FetchSet::Done) => nearby_json(app, own),
         Ok(FetchSet::New) => jerr(StatusCode::CONFLICT, "say first that this device is yours"),
         Ok(FetchSet::Missing | FetchSet::Other) => {
             jerr(StatusCode::NOT_FOUND, "that bridge is not allowed")
@@ -5343,11 +5350,11 @@ mod tests {
             "elseifcrate::want_host::is_want(path){letkind=h.get(header::CONTENT_TYPE).map(|v|v.as_bytes());letok=crate::want_host::request_ok(",
             "letdone=cell.lock().unwrap().set_fetch(pid,to,set);crate::want_host::pairs_changed(app);",
             "pair_changed(app,cell,pid);crate::want_host::pairs_changed(app);",
-            "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(_)=>nearby_json(&app),",
-            "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(true)=>nearby_json(&app),",
+            "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(_)=>nearby_json(&app,own),",
+            "app.lender.only(&live);crate::want_host::pairs_changed(&app);matchdone{Ok(true)=>nearby_json(&app,own),",
             // a pair held until the owner's press is no wish that outlives sharing, and is made only while that is on
             "n.drop_requests();n.holds.clear();",
-            "iflet(Some(b),Some(host),Some(_))=(back,kept,share_port(app)){n.hold(b,&host,play_now(app));}",
+            "iflet(Some(b),Some((host,code)),Some(_))=(back,kept,share_port(app)){n.hold(b,(&host,&code),play_now(app));}",
             // the other direction is looked for the usual way only, at the address that is not stored yet
             "letOk((list,at))=fetch_usual(Scope::Lan,&h,RETURN_WITHIN).awaitelse{continue;};",
             "drop((s,pairs));crate::want_host::pairs_changed(app);",
@@ -6867,8 +6874,13 @@ mod tests {
         assert_eq!(off.await.status(), StatusCode::OK);
         assert!(brief().is_none() && on_disk().brief.is_none());
         // the route: refused out of range, else visible here for that long, or on no network at all
-        let put =
-            |b: &'static str| nearby_put(State(app.clone()), Bytes::from_static(b.as_bytes()));
+        let put = |b: &'static str| {
+            nearby_put(
+                State(app.clone()),
+                Own(true),
+                Bytes::from_static(b.as_bytes()),
+            )
+        };
         for bad in [r#"{"here":true,"for":59}"#, r#"{"here":true,"for":601}"#] {
             assert_eq!(put(bad).await.status(), StatusCode::BAD_REQUEST);
         }

@@ -452,18 +452,37 @@ describe('answers as they come (0.11.2)', () => {
 })
 
 describe('both directions with four digits (0.12)', () => {
-  const held = { pid: 'p0000abc', name: 'DESK-PC', ip: '192.168.1.20', remote: '0000000a', left: 590 }
+  const held = { pid: 'p0000abc', name: 'DESK-PC', ip: '192.168.1.20', remote: '0000000a', code: '4827', left: 590 }
   it('reads what waits on either side, and nothing odd', () => {
-    const n = model({ bothWays: true, asking: [request({ both: true })], confirm: [held, { ...held, pid: 'x' }, { ...held, remote: null }, { ...held, ip: '203.0.113.7' }, 7], returning: [{ pid: 'p0000abd', left: 9 }, {}] })
-    expect(n).toMatchObject({ bothWays: true, asking: [{ both: true }], confirm: [{ pid: 'p0000abc', name: 'DESK-PC', ip: '192.168.1.20', remote: '0000000a' }], returning: [{ pid: 'p0000abd' }] })
-    expect([n.confirm.length, n.returning.length]).toEqual([1, 1])
+    const n = model({ bothWays: true, asking: [request({ both: true })], confirm: [held, { ...held, pid: 'x' }, { ...held, remote: null }, { ...held, ip: '203.0.113.7' }, 7], returning: [{ pid: 'p0000abd', code: '1093', left: 9, full: true }, { pid: 'p0000abe', code: 7 }, {}] })
+    expect(n).toMatchObject({ bothWays: true, asking: [{ both: true }], confirm: [{ pid: 'p0000abc', name: 'DESK-PC', ip: '192.168.1.20', remote: '0000000a', code: '4827' }], returning: [{ pid: 'p0000abd', code: '1093', full: true }, { pid: 'p0000abe', code: null, full: false }] })
+    expect([n.confirm.length, n.returning.length]).toEqual([1, 2])
     expect(model({ bothWays: 1, confirm: {}, asking: [request({ both: 'yes' })] })).toMatchObject({ bothWays: false, confirm: [], returning: [], asking: [{ both: false }] })
   })
   it('asks what the other screen says, on the bridge’s own computer only', () => {
-    const n = model({ name: 'LAPTOP', confirm: [held] })
-    expect(confirmOf(n, { ownPage: true })).toMatchObject({ pid: 'p0000abc', remote: '0000000a', title: 'Does DESK-PC say “linked with LAPTOP”?' })
-    expect(confirmOf({ ...n, name: '' }, { ownPage: true }).title).toContain('“linked with this computer”')
+    const n = model({ name: 'LAPTOP', confirm: [held], out: [] })
+    expect(confirmOf(n, { ownPage: true })).toEqual({ id: 'p0000abc', rows: n.confirm, title: 'Does DESK-PC say “linked with LAPTOP, 4827”?', text: 'Look at the screen of DESK-PC. The digits must be the same: the name alone proves nothing.' })
+    expect(confirmOf({ ...n, name: '' }, { ownPage: true }).title).toContain('“linked with this computer, 4827”')
+    // a bridge that gives no digits to this page, or none that can be read: nothing is asked
+    for (const code of [undefined, '48', 4827]) expect(confirmOf(model({ confirm: [{ ...held, code }] }), { ownPage: true })).toBe(null)
     expect([confirmOf(n), confirmOf(n, { ownPage: true, fullscreen: true }), confirmOf(model(), { ownPage: true }), confirmOf(null, { ownPage: true })]).toEqual([null, null, null, null])
+  })
+  it('makes one question of several connections, told apart by their digits alone', () => {
+    // a stranger answers with the same name: both are shown at once, never one after the other
+    const two = model({ name: 'LAPTOP', confirm: [held, { ...held, pid: 'p0000abd', ip: '192.168.1.66', remote: '0000000b', code: '1093' }], out: [] })
+    const q = confirmOf(two, { ownPage: true })
+    expect(q.rows.map(r => r.code)).toEqual(['4827', '1093'])
+    expect(q.title).toBe('Which digits does the other screen show?')
+    expect(q.text).toBe('2 connections wait for your answer. Only the one whose digits stand beside “linked with LAPTOP” on the other screen is right. Say no to the rest.')
+    expect(q.id).not.toBe(confirmOf(model({ confirm: [held] }), { ownPage: true }).id) // a press meant for the card before does not count
+  })
+  it('says that a card after a yes, or beside an open ask, is another connection', () => {
+    const late = model({ confirm: [{ ...held, code: '1093' }], out: [ask({ code: '5555' }), ask({ id: '00000002', state: 'yes', code: null })] })
+    const { title, text } = confirmOf(late, { ownPage: true, said: ['4827'] })
+    expect(title).toContain(', 1093”')
+    expect(text).toContain('You said yes to 4827 already. This is another connection.')
+    expect(text).toContain('Still being asked: 5555.')
+    expect(TEXT.saysSo('1093')).toBe('yes, it says 1093')
   })
   it('sends the press, with files only for a yes that was ticked', () => {
     expect(confirmBody('p0000abc', true, true)).toEqual({ pid: 'p0000abc', yes: true, stream: true })

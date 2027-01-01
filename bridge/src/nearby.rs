@@ -2327,6 +2327,8 @@ pub struct Facts<'a> {
     pub nets: Vec<String>,
     /// The discovery port is open.
     pub port: bool,
+    /// The page that asks is on this bridge's own computer.
+    pub own: bool,
 }
 
 pub struct Nearby {
@@ -2831,9 +2833,10 @@ impl Nearby {
             .ok_or(AnswerErr::Gone)?;
         let pid = self.new_pid().ok_or(AnswerErr::Gone)?;
         let a = &mut self.asks[i];
-        let AskState::Waiting { secret, .. } = a.state else {
+        let AskState::Waiting { secret, ref code } = a.state else {
             return Err(AnswerErr::Gone);
         };
+        let code = code.clone();
         let name = a.name.clone();
         if v.allow {
             let offer = a.back.as_ref();
@@ -2844,7 +2847,8 @@ impl Nearby {
             });
             let both = offer.map(|_| taken.is_some());
             let back = taken.map(|b| {
-                crate::bothways::Return::new(b, &pid, &secret, (&a.name, &a.bid, a.ip), (now, secs))
+                let who = (a.name.as_str(), a.bid.as_str(), a.ip, code.as_str());
+                crate::bothways::Return::new(b, &pid, &secret, who, (now, secs))
             });
             let pair = Pair {
                 pid: pid.clone(),
@@ -3359,7 +3363,7 @@ impl Nearby {
         json!({ "available": true, "name": f.name, "visible": visible, "left": left, "asks": d.asks,
                 "net": { "here": f.here, "allowed": allowed, "elsewhere": elsewhere }, "port": f.port, "pairs": pairs,
                 "blocked": blocked, "asking": asking, "out": out, "held": self.held.len(),
-                "lends": true, "bothWays": true, "confirm": self.confirm_json(now), "returning": self.returns_json(now) })
+                "lends": true, "bothWays": true, "confirm": self.confirm_json(now, f.own), "returning": self.returns_json(now) })
     }
 }
 
@@ -3471,6 +3475,7 @@ mod tests {
             here: Some("192.168.1.0/24".into()),
             nets: vec!["192.168.1.0/24".into()],
             port: true,
+            own: false,
         }
     }
 

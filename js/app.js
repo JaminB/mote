@@ -12219,6 +12219,8 @@ const N = {
   ticked: null, // the request whose box is ticked, on the card of a bridge before 0.11 (never by default)
   remotes: null, // GET /remotes as read for the card that asks (connect.js returning); null: not known
   typed: null, // the digits typed so far (typeDigits)
+  boxes: new Map(), // pid -> "share files with it" on the card about the other screen
+  said: [], // { code, at }: the digits of the connections the owner just said yes to there
   returned: new Set() // pairs whose other direction is settled there, and the list of Motes read since
 }
 const nearbyKnown = () => engine.mode === 'bridge' && !!C.state && 'nearby' in C.state
@@ -12697,24 +12699,30 @@ function drawWant (q) {
       q.buttons.map(k => h('button', { class: 'btn' + (k === 'no' ? ' sec' : ''), type: 'button', data: { k: 'want-' + k }, 'aria-label': `${k}: ${q.said}`, onclick: press(() => changeWants(engine.wants.answer(q.rid, k === 'allow'))) }, k)),
       q.more && h('button', { class: 'link', type: 'button', data: { k: 'want-see' }, onclick: seeWants }, WANT_TEXT.see))])
 }
-// What the other screen says is the proof that nobody is between, so this is pressed on this computer only.
-function drawConfirm (c) {
-  if (N.boxed?.rid !== c.pid) N.boxed = { rid: c.pid, on: CN.back.find(b => b.rid === c.remote)?.tick ?? true }
-  askCard('confirm' + JSON.stringify(c), c.pid, `${c.title} ${c.text}`, NTEXT.region, press => [
-    h('p', { class: 'askt' }, c.title),
-    h('p', { class: 'askc' }, h('span', {}, c.text, h('br'), h('span', { class: 'mono addr' }, c.ip))),
-    h('label', { class: 'opt askstream' },
-      h('input', { type: 'checkbox', checked: N.boxed.on || null, data: { k: 'both-stream' }, onchange: ev => { N.boxed = { rid: c.pid, on: ev.target.checked } } }),
-      h('span', {}, NTEXT.streamBox, h('small', {}, NTEXT.streamNote))),
-    h('div', { class: 'askacts' },
-      h('button', { class: 'btn', type: 'button', data: { k: 'both-yes' }, onclick: press(() => confirmPair(c, true)) }, NTEXT.saysSo),
-      h('button', { class: 'btn sec', type: 'button', data: { k: 'both-no' }, onclick: press(() => confirmPair(c, false)) }, NTEXT.saysNot))])
+// What the other screen says is the proof that nobody is between, so this is pressed on this computer only. The digits tell
+// one connection from another, and are the largest thing on the card.
+function drawConfirm (q) {
+  const on = c => N.boxes.get(c.pid) ?? CN.back.find(b => b.rid === c.remote)?.tick ?? true
+  const many = q.rows.length > 1
+  askCard('confirm' + JSON.stringify(q), q.id, `${q.title} ${q.text}`, NTEXT.region, press => [
+    h('p', { class: 'askt' }, q.title),
+    h('p', { class: 'small askwhy' }, q.text),
+    h('div', { class: 'heldrows' }, q.rows.map(c => h('div', { class: 'heldrow', role: 'group', 'aria-label': `${c.name}, ${[...c.code].join(' ')}` },
+      h('p', { class: 'askc' }, h('span', { class: 'askcode' }, c.code), h('span', {}, c.name, h('br'), h('span', { class: 'mono addr' }, c.ip))),
+      h('label', { class: 'opt askstream' },
+        h('input', { type: 'checkbox', checked: on(c) || null, data: { k: 'both-stream:' + c.pid }, onchange: ev => N.boxes.set(c.pid, ev.target.checked) }),
+        h('span', {}, NTEXT.streamBox, !many && h('small', {}, NTEXT.streamNote))),
+      h('div', { class: 'askacts' },
+        h('button', { class: 'btn', type: 'button', data: { k: 'both-yes:' + c.pid }, onclick: press(() => confirmPair(c, true, on(c))) }, NTEXT.saysSo(c.code)),
+        h('button', { class: 'btn sec', type: 'button', data: { k: 'both-no:' + c.pid }, 'aria-label': `${NTEXT.saysNot}: ${c.code}`, onclick: press(() => confirmPair(c, false)) }, NTEXT.saysNot))))),
+    many && h('p', { class: 'small' }, NTEXT.streamNote)])
 }
-async function confirmPair (c, yes) {
+async function confirmPair (c, yes, stream = false) {
   if (N.answering) return
   N.answering = true
   try {
-    N.data = checkNearby(await N.reads.after(engine.nearby.confirm(confirmBody(c.pid, yes, N.boxed?.rid === c.pid && N.boxed.on))))
+    N.data = checkNearby(await N.reads.after(engine.nearby.confirm(confirmBody(c.pid, yes, stream))))
+    if (yes) N.said = [...N.said.filter(s => Date.now() - s.at < RETURN_MS), { code: c.code, at: Date.now() }]
     toast(yes ? NTEXT.confirmed(c.name) : NTEXT.refused(c.name), yes ? '' : 'bad')
     if (!yes) { await refreshCache(); await loadRemotes() }
   } catch (e) { toast(answerError(e.status ?? 0, e.message), 'bad'); await loadNearby() }
@@ -12743,7 +12751,7 @@ function askedFocus () {
 function drawAsk () {
   const p = promptOf(N.data, { fullscreen: !!document.fullscreenElement })
   const film = !theater.hidden; const fullscreen = !!document.fullscreenElement
-  const mine = !p && confirmOf(N.data, { fullscreen, ownPage: ownPage() })
+  const mine = !p && confirmOf(N.data, { fullscreen, ownPage: ownPage(), said: N.said.filter(s => Date.now() - s.at < RETURN_MS).map(s => s.code) })
   if (mine) return drawConfirm(mine)
   const q = !p && W.can && questionOf(W.data, { fullscreen, own: ownPage(), closed: !!gateClosed() })
   if (q) return drawWant(q)
@@ -13118,7 +13126,7 @@ async function connectedBy (o, how) {
 async function linkedWith (p, pid) {
   if (CN.screen) { CN.screen.used = true; CN.screen.close() }
   await playHere(true)
-  if (!$('#modal').hidden || !theater.hidden) return toast([CTEXT.linkedWith(p.name), '. ', CTEXT.onePress(p.name)], '', { stay: true })
+  if (!$('#modal').hidden || !theater.hidden) return toast([CTEXT.linkedWith(p.name, p.code), '. ', CTEXT.onePress(p.name)], '', { stay: true })
   showAnswer({ name: p.name, rid: null, pid, ip: p.ip, asked: p })
 }
 // The owner typed the digits of `p` here, with the box ticked: this Mote asks that one for the same. Where it cannot,
@@ -13276,9 +13284,11 @@ function showAnswer (a) {
   const draw = () => {
     // linked with four digits for both directions: that Mote is stored once its owner pressed
     if (a.asked && !a.rid) { a.rid = R.list.find(e => e.pair === a.pid)?.id ?? null; if (a.rid) began = Date.now() }
-    const press = a.asked && !a.rid ? N.returned.has(a.pid) ? 'unpressed' : 'press' : null
+    const press = a.asked && !a.rid ? N.returned.has(a.pid) ? 'unpressed' : N.data?.returning.find(r => r.pid === a.pid)?.full ? 'noroom' : 'press' : null
     const x = R.list.find(e => e.id === a.rid); const pair = pairOf()
+    if (a.asked && a.rid) for (const e of R.list) if (e.id !== a.rid && e.name === x?.name && R.status.get(e.id) === 'revoked' && !old.includes(e)) old.splice(0, old.length, e)
     const m = connectAnswer({
+      code: a.asked?.code,
       name: x?.name && !/^[\d.:]+$/.test(x.name) ? x.name : a.name,
       takes: a.rid || press ? takesOf({ press, status: R.status.get(a.rid), relay: R.listings.get(a.rid)?.relay === true, on: playFacts().on === true, tried: Date.now() - began }) : null,
       gives: givesOf(pair, (a.otherwise === 'card' && Date.now() - began > 60e3) || (a.otherwise === 'confirm' && !heldBy(a.rid)) ? null : a.otherwise),
@@ -13286,7 +13296,7 @@ function showAnswer (a) {
       mine: N.data?.name,
       vpn: R.vpn.has(a.rid)
     })
-    const now = JSON.stringify(m)
+    const now = JSON.stringify([m, old.length])
     if (now === sig) return m
     sig = now
     const fk = box.contains(document.activeElement) ? document.activeElement.dataset.k : null
@@ -13294,14 +13304,14 @@ function showAnswer (a) {
     box.replaceChildren(...[
       h('div', { class: 'done' }, h('span', { class: 'dot ' + ({ works: 'live', missing: 'warn' }[m.state] ?? 'wait'), 'aria-hidden': 'true' }),
         h('div', { role: 'status' }, h('h3', {}, m.title), m.lines.map(t => h('p', {}, asStep(t))), m.away && small(m.away, ' ', !m.isAway && h('button', { class: 'link', type: 'button', data: { k: 'ca-away' }, onclick: showAwayGuide }, 'what to do')))),
-      old.length > 0 && m.state !== 'asking' && small(sameWords(old.map(o => o.name)), ' ', h('button', { class: 'link', type: 'button', data: { k: 'ca-old' }, onclick: async () => {
+      old.length > 0 && m.state !== 'asking' && small(a.asked ? CTEXT.oldRefuses(old[0].name) : sameWords(old.map(o => o.name)), ' ', h('button', { class: 'link', type: 'button', data: { k: 'ca-old' }, onclick: async () => {
         for (const o of old.splice(0)) try { await engine.remotes.remove(o.id) } catch (e) { toast(e.message, 'bad') }
         await refreshCache(); await loadRemotes(); sig = ''; draw()
       } }, CTEXT.oldEntry)),
       h('div', { class: 'foot' }, h('span', {}), h('span', { class: 'acts' }, m.state === 'asking'
         ? b('ca-done', 'close', () => close(), ' sec')
         : m.state === 'missing'
-          ? [b('ca-done', CTEXT.leave, () => close(), ' sec'), b('ca-again', CTEXT.tryAgain, () => { if (a.asked && !a.rid) { close(); otherWay(a.asked); return } began = Date.now(); read = 0; if (a.rid) R.status.delete(a.rid); tick() })]
+          ? [b('ca-done', CTEXT.leave, () => close(), ' sec'), b('ca-again', CTEXT.tryAgain, () => { if (a.asked && !a.rid && N.returned.has(a.pid)) { close(); otherWay(a.asked); return } began = Date.now(); read = 0; if (a.rid) R.status.delete(a.rid); tick() })]
           : [b('ca-more', CTEXT.another, () => { close(); askConnect() }, ' sec'), b('ca-done', CTEXT.done, () => close())]))].filter(Boolean))
     if (fk) (inDlg(box, fk) || inDlg(box, 'ca-done'))?.focus({ preventScroll: true })
     // what this device gave was shown just now: its notice needs no press (bridge/API.md "Both directions")
