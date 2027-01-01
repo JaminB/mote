@@ -135,9 +135,13 @@ export function newPairNotice (n) {
     ip: p.ip,
     // no code of this Mote made it: this one opened the other's, and the page that did was closed before it said how it went
     title: p.via === null ? `${p.name} can play from here` : `${p.name} used your code`,
-    text: p.via === null
-      ? 'It can see this Mote’s list and play from here, since you opened its code. If it is not yours, remove it.'
-      : `It can see this Mote’s list${p.stream ? ' and play what this computer has downloaded' : ''}, until you remove it.${p.back ? ' ' + backLine(p) : ''} If it is not yours, remove it.`,
+    // a bridge that keeps whose a device is (0.12) asks that, in place of "it is mine"
+    ask: p.knows === true,
+    text: p.knows
+      ? `It can see this Mote’s library${p.stream ? ' and play what is downloaded here' : ''}. Whose is it?`
+      : p.via === null
+        ? 'It can see this Mote’s library and play from here, since you opened its code. If it is not yours, unlink it.'
+        : `It can see this Mote’s library${p.stream ? ' and play what is downloaded here' : ''}, until you unlink it.${p.back ? ' ' + backLine(p) : ''} If it is not yours, unlink it.`,
     back: p.back === true,
     stream: p.stream === true,
     count: list.length > 1 ? `1 of ${list.length}` : ''

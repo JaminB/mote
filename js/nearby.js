@@ -31,6 +31,8 @@ function each (json, key, max, read) {
 // a name that has nothing to show is replaced by the address
 const named = (get, at) => cleanName(typeof get('name') === 'string' ? get('name').slice(0, 256) : '') || at
 
+// 0.12: whose the owner said a device is, and whether this bridge keeps that at all (`knows`)
+const owned = get => ({ own: ['mine', 'other'].includes(get('own')) ? get('own') : null, knows: get('own') !== undefined })
 // what it may ask this Mote to download (0.11, wants.js): off, with no question and no limit where nothing is said
 const asks = get => ({ fetch: get('fetch') === true, fetchAsk: get('fetchAsk') === true, fetchRoom: ROOMS.includes(get('fetchRoom')) ? get('fetchRoom') : null })
 
@@ -54,7 +56,7 @@ export function checkNearby (json) {
     search: readSearch(own(json, 'search')),
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
-      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...asks(get) }
+      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true, via: VIA(get('via')), isNew: get('new') === true, back: get('back') === true, ...owned(get), ...asks(get) }
     }),
     blocked: each(json, 'blocked', 32, get => {
       const bid = BID(get('bid'))
@@ -62,9 +64,16 @@ export function checkNearby (json) {
     }),
     asking: each(json, 'asking', 4, get => {
       const rid = ID(get('rid')); const at = ip(get('ip')); const code = CODE(get('code'))
-      return rid && at && code && { rid, name: named(get, at), ip: at, code, clash: get('clash') === true }
+      return rid && at && code && { rid, name: named(get, at), ip: at, code, clash: get('clash') === true, both: get('both') === true }
     }),
-    out: each(json, 'out', 8, readOut)
+    out: each(json, 'out', 8, readOut),
+    // one round for both directions: a bridge that says so (`bothWays`), what waits for the press here, what is tried there
+    bothWays: own(json, 'bothWays') === true,
+    confirm: each(json, 'confirm', 8, get => {
+      const pid = PID(get('pid')); const at = ip(get('ip')); const remote = ID(get('remote'))
+      return pid && at && remote && { pid, remote, name: named(get, at), ip: at }
+    }),
+    returning: each(json, 'returning', 8, get => PID(get('pid')))
   }
 }
 
@@ -122,18 +131,18 @@ export const TEXT = {
   stopAsks: 'stop taking requests',
   stopped: 'Not taking requests',
   region: 'Request from another Mote',
-  digits: 'the four digits',
-  notIt: left => `Those are not the digits. ${left === 1 ? 'One try is' : `${left} tries are`} left.`,
-  threeWrong: 'Denied: the digits were wrong three times.',
+  digits: 'the code',
+  notIt: (left, name) => `Not the code. ${left === 1 ? 'One try' : `${left} tries`} left. Read it from ${name}’s screen.`,
+  threeWrong: name => `Denied: wrong three times. Start again on ${name}.`,
   clash: 'Another device already uses this name.',
   denied: 'Denied',
   gone: 'That request is over.',
-  allowFull: '16 bridges are allowed already. Remove one first.',
+  allowFull: '16 devices are linked already. Unlink one first.',
   removeAsk: name => `remove ${name}?`,
   removeBody: 'It loses access at once. It can ask again.',
   removeBoth: 'It loses access at once, and this Mote forgets it too. Things you opened from it stay in your library.',
   allowedToast: name => `${name} can see this Mote’s list`,
-  streamBox: 'Share files with it',
+  streamBox: 'Play from each other',
   streamAsk: name => `let ${name} play what this computer has downloaded`,
   streamNote: 'It can play what this computer has downloaded, and so learns what that is. Never private torrents.',
   streamMore: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.', // a bridge before 0.11
@@ -203,10 +212,11 @@ export function promptOf (n, { fullscreen = false } = {}) {
     rid: a.rid,
     typed: true,
     name: a.name,
-    title: `${a.name} wants to connect`,
+    title: `${a.name} wants to link`,
     ip: a.ip,
     code: a.code, // never on the screen: whoever sees it here could type it without looking at the other device
-    check: `Type the code ${a.name} shows. If ${a.name} shows no code, press deny.`,
+    check: `Type the code ${a.name} shows. Both then see and play each other’s library. If ${a.name} shows no code, press deny.`,
+    both: a.both,
     clash: a.clash ? TEXT.clash : '',
     count: n.asking.length > 1 ? `1 of ${n.asking.length}` : '',
     held: n.held > 0,
@@ -232,11 +242,11 @@ export function typeDigits (was, p, text, ready) {
 }
 
 /** The card beside a bridge before 0.11: as it was, both compare the code and the owner presses "allow". */
-const comparing = (p, name) => ({ ...p, typed: false, title: `${name} wants to see this bridge’s list`, check: 'check that it shows the same code', ask: p.stream ? `also ${TEXT.streamAsk(name)}` : '' })
+const comparing = (p, name) => ({ ...p, typed: false, both: false, title: `${name} wants to see this bridge’s list`, check: 'check that it shows the same code', ask: p.stream ? `also ${TEXT.streamAsk(name)}` : '' })
 
 /** The POST /nearby/answer body. `stream` only with an allow, and only to a bridge that knows it (older ones refuse the key). */
-export function answerBody (rid, allow, block, stream, lends) {
-  return allow && stream && lends ? { rid, allow: true, block: false, stream: true } : { rid, allow: !!allow, block: !!block }
+export function answerBody (rid, allow, block, stream, lends, both = false) {
+  return { rid, allow: !!allow, block: !!block, ...(allow && stream && lends && { stream: true }), ...(allow && both && { both: true }) }
 }
 
 /** A request that has just taken another's place must not be answered by a press meant for that one. */
