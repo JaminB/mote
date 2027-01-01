@@ -12,17 +12,17 @@ A book's page has a row for each form it has here:
 - **listen** plays the recording, as [Audiobooks](playing.md#audiobooks) says.
 - **other files** lists the same book in other formats and copies. **read this one** opens one of them, **save a copy** gives you the file.
 
-With both forms, a line over the whole book shows how far you have read and how far you have heard. The two places are kept apart: reading on does not move the recording. **continue** goes on in the form you used last. **mark finished** is for the whole book, both forms.
+With both forms, a line over the whole book shows how far you have read and how far you have heard. The two places are kept apart: reading on does not move the recording. **continue** goes on in the form you used last. **mark finished** is for the whole book: it marks the form that is not finished yet and leaves the other. Once both are, the button says **mark unfinished**. **undo** in the message puts your places back.
 
 ### One book or two
 
-Mote joins a recording and a book to read when they are alone together in a folder, or have the same title and author. It never joins two that are known to be in different languages. When the titles are only nearly the same, **needs a look** shows the two with **they are one book** and **keep them apart**. You can also part them under **edit**, and join two languages by hand; the page then says that their places stay apart.
+Mote joins a recording and a book to read when they are alone together in a folder, or have the same title and author. It never joins two that are known to be in different languages. When the titles are only nearly the same, **needs a look** shows the two with **they are one book** and **keep them apart**. You can also part them under **edit**, and what you had called the book before is there again, and join two languages by hand; the page then says that their places stay apart.
 
 ### Title, author and cover
 
 These come from the file itself, then from its name. The page also shows what the file says of its publisher, its language and its ISBN. What a file does not say is [looked up](library.md#details-looked-up-online) by title and author; the ISBN is sent nowhere. **edit** puts right what is wrong.
 
-A library from before this version is looked through once for books. Nothing is fetched for that, and your audiobooks stay as they were.
+A library from before this version is looked through once for books. Nothing is fetched for that, and your audiobooks stay as they were. When the browser's storage is nearly full, the list of ebooks is made anew at each visit: your places, edits and playlists have the room first.
 
 ### A book in a linked library
 

@@ -69,7 +69,7 @@ import { openAtStart } from './idb.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './markstore.js'
 import { setFinished } from './bookmarks.js'
 import { mayBeOne, readState as readingOf } from './texts.js'
-import { BOOK_TEXT, canRead, fileLine, farShare, formWords, foundWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
+import { BOOK_TEXT, canRead, fileLine, finishWork, farShare, formWords, foundWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
 import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
@@ -4996,7 +4996,7 @@ function bookView (c, id) {
           going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, b.texts ? 'listen from the start' : 'start over'),
           remoteOnly(refs) ? addButton(refs) : [
             h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(refs[0].h, null) }, [icon('share'), 'share']),
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => finishBook(b, !b.watched) }, b.watched ? 'mark unfinished' : 'mark finished'),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => finishBook(b) }, finishWork(b).done ? 'mark unfinished' : 'mark finished'),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => editItem('book', b) }, 'edit')],
           b.forms.listen && h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
             rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))),
@@ -5053,14 +5053,22 @@ function otherFile (t, first) {
       : !remoteOnly([t.ref]) && h('button', { class: 'link', type: 'button', data: { k }, onclick: () => saveFile(t.ref.h, t.ref.i) }, 'save a copy')))
 }
 // A book is finished in both its forms at once: it is one book.
-function finishBook (b, yes) {
-  for (const { ref } of b.texts ?? []) {
+// Only the forms that are not as the button says are touched: a place in a recording that is not finished stays. The undo
+// puts back both, each as it was.
+function finishBook (b) {
+  const { done, listen, read } = finishWork(b)
+  const texts = []
+  for (const { ref } of read ? b.texts : []) {
     const t = readAt(ref.h, ref.i)
-    if (yes ? ref !== b.texts[0].ref || t?.w?.[0] : !t?.w?.[0]) continue // of several files the one it is read in
-    bookMarks.change({ b: ref.h, i: ref.i }, (d, seen) => setFinished(d, yes, Date.now(), seen))
+    if (done ? !t?.w?.[0] : ref !== b.texts[0].ref || t?.w?.[0]) continue // of several files the one it is read in
+    texts.push({ b: ref.h, i: ref.i })
   }
-  if (b.texts) RD.rev++
-  if (b.forms.listen) setWatchedAll(b.chapters.map(x => x.ref), yes); else { toast(yes ? 'Marked as finished' : 'Marked as unfinished'); refreshSection(true) }
+  const heard = listen ? lib.marksOf(b.chapters.map(x => x.ref).filter(r => acts(r.h))) : []
+  const mark = on => { for (const f of texts) bookMarks.change(f, (d, seen) => setFinished(d, on, Date.now(), seen)); if (b.forms.read) RD.rev++ }
+  mark(!done)
+  if (listen) setWatchedAll(b.chapters.map(x => x.ref), !done)
+  toast(done ? 'Marked as unfinished' : 'Marked as finished', '', { label: 'undo', run: () => { mark(done); lib.putMarks(heard); refreshSection(true) } })
+  refreshSection(true)
 }
 
 // What the reader worked out of a book while it was open (its length, its chapters), and what its file says of itself:
@@ -5127,12 +5135,12 @@ function pairRow ({ text, heard }, next) {
 }
 // Both are written at the file to read alone; what stands at the recording is never touched.
 function joinBooks (text, heard) {
-  lib.setOverrides(text.textRefs, { type: 'ebook', title: heard.title, author: heard.ownFields.author || '' })
+  lib.joinText(text.textRefs, { title: heard.title, author: heard.ownFields.author })
   toast(BOOK_TEXT.oneNow)
 }
 // Parted from a recording the file has its own name again; one that stood alone keeps what was said of it.
 function partBooks (b) {
-  if (b.forms.listen) lib.setOverrides(b.textRefs, { type: 'ebook', apart: 1 }); else lib.mergeOverrides(b.textRefs, { type: 'ebook', apart: 1 })
+  lib.partText(b.textRefs)
   toast(BOOK_TEXT.apartNow)
 }
 
