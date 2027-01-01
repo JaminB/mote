@@ -180,13 +180,15 @@ describe('docs: what a user can see or set is described', () => {
     expect(inBold(label), `docs/ does not name the section "${label}" (js/routes.js, js/nav.js). In docs/getting-started.md, under "Finding your way around", write **${label}** and say what it holds.`).toBe(true)
   })
 
-  const KEY_WORD = { ' ': 'Space', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Escape: 'Esc' }
+  const KEY_WORD = { ' ': 'Space', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Escape: 'Esc', PageUp: 'Page Up', PageDown: 'Page Down' }
   const keyWord = k => KEY_WORD[k] || (k.length === 1 ? k.toUpperCase() : k)
   const keys = () => [
     ...SHORTCUT_KEYS.everywhere.map(keyWord),
     ...SHORTCUT_KEYS.theater.map(keyWord),
     ...SHORTCUT_KEYS.book.map(keyWord),
     ...SHORTCUT_KEYS.bookShift.map(k => 'Shift+' + keyWord(k)),
+    ...SHORTCUT_KEYS.reader.map(keyWord),
+    ...SHORTCUT_KEYS.readerShift.map(k => 'Shift+' + keyWord(k)),
     ...SHORTCUT_KEYS.music.map(keyWord),
     ...SHORTCUT_KEYS.musicShift.map(k => 'Shift+' + keyWord(k))
   ]

@@ -284,6 +284,8 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
 
   return {
     status: () => ({ ...st }),
+    /** Nothing of this browser is left to send. */
+    idle: () => !pending.size,
     /** The bridge answered: lib is /state's `library` (or null from a bridge that has none). */
     connect (library) {
       gen++; seen = -1; failures = 0

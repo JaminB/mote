@@ -10,6 +10,10 @@
 //               nothing can mean one thing when checked and another when shown.
 //
 // Strings and numbers come out of the frame, never a node: what is drawn in Mote's page is made there.
+//
+// With `pages` a piece is laid out as columns and turned through: the text stands in one box of the size of a page, and the
+// box moves sideways under a window of the same size. Places in it are counts of characters (bookplace.js), found by asking
+// the browser where a character lies; that depends on nothing but what is on the screen now.
 // scripts/book-check.mjs tries all of it in a real browser; run it for every change here, in bookclean.js or the policy.
 import { blobType, pictureInfo } from './bookclean.js'
 
@@ -29,6 +33,31 @@ table,pre{max-width:100%}
 li[data-more]{list-style:none}
 .wait,img[data-lost]{background:rgb(128 128 128 / .16)}
 img[data-lost]{min-width:3em;min-height:3em}`
+
+// The pages: everything that depends on the window or the paper is a variable, which look() sets.
+export const PAGE_SHEET = `html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);touch-action:none;-webkit-text-size-adjust:100%}
+.page{position:fixed;top:var(--top);left:calc(var(--left) - 14px);width:var(--width);height:var(--high);padding:0 14px;overflow:hidden}
+.page.wait{visibility:hidden;background:none}
+.flow{height:100%;columns:var(--cols);column-gap:var(--gap);column-fill:auto;font:400 var(--size)/var(--lead) var(--face);font-variant-numeric:oldstyle-nums;font-kerning:normal;widows:2;orphans:2;hyphens:manual;text-align:start;text-wrap:pretty;overflow-wrap:break-word}
+.flow.even{text-align:justify;hyphens:auto}
+.flow.slide{transition:transform 240ms cubic-bezier(.2,.6,.2,1)}
+p{margin:0;text-indent:1.4em}
+h1,h2,h3,h4,h5,h6{font-weight:400;line-height:1.2;margin:1.6em 0 1.1em;text-align:start;hyphens:manual;text-wrap:balance;break-after:avoid;break-inside:avoid}
+h1,h2{font-size:1.6em}h3{font-size:1.3em}h4,h5,h6{font-size:1.05em;font-weight:600}
+h1:first-child,h2:first-child,h3:first-child{margin-top:.6em}
+h1+p,h2+p,h3+p,h4+p,h5+p,h6+p,hr+p,blockquote p,figcaption p,li>p:first-child,td p,div:first-child>p:first-child{text-indent:0}
+blockquote{margin:1em 2em}ul,ol{margin:.8em 0;padding-inline-start:1.6em}dl,figure,table,pre{margin:1em 0}dd{margin-inline-start:1.6em}
+hr{border:0;height:1px;width:5em;margin:1.6em auto;background:var(--line)}
+figure{text-align:center}figcaption{font-size:.85em;color:var(--dim)}
+table{border-collapse:collapse;font-size:.9em;text-indent:0;text-align:start}th,td{padding:.25em .7em;border-bottom:1px solid var(--line);vertical-align:top}
+pre,code{font-family:ui-monospace,Consolas,monospace;font-size:.85em;white-space:pre-wrap;text-align:start;hyphens:none}
+img,svg{max-height:var(--high);break-inside:avoid;vertical-align:middle}
+img.plate,svg{background:var(--plate);color:#1e1d1a}
+.lost{display:inline-block;padding:1em 1.4em;background:rgb(128 128 128 / .16);color:var(--dim);font-size:.8em;text-indent:0}
+sup,sub{line-height:0}rt{font-size:.5em}
+[role=link]{color:var(--accent);cursor:pointer}[role=link]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+::selection{background:var(--chosen)}
+.try{position:absolute;visibility:hidden;width:1px;font-size:20px;white-space:normal;overflow-wrap:normal}`
 
 /** The frame's whole document. sheet: Mote's own style sheet, never a word of a book. `target` sends a link that should not be there to a new window, which the sandbox refuses. */
 export function frameHtml (nonce, sheet = SHEET) {
@@ -66,13 +95,27 @@ export function picturesNear (boxes, view, room = PICTURES) {
   return out
 }
 
-/** A clean node -> a node of the frame's document. each(element, clean): called for every picture. */
-function build (doc, n, each) {
-  if (n.text != null) return doc.createTextNode(n.text)
+/** A picture that is not shown, as a pale box that says so. */
+function lostBox (doc) {
+  const el = doc.createElement('span')
+  el.setAttribute('class', 'lost')
+  el.append(doc.createTextNode('not shown'))
+  return el
+}
+
+/** A clean node -> a node of the frame's document. each(element, clean): called for every picture. marks: what the pages need to find places: { texts, ids }. */
+function build (doc, n, each, marks = null) {
+  if (n.text != null) {
+    const t = doc.createTextNode(n.text)
+    if (marks && n.at != null && n.text.trim()) marks.texts.push({ node: t, at: n.at, len: n.text.length })
+    return t
+  }
+  if (marks && n.tag === 'img' && !n.svg && n.attrs['data-lost'] != null) return lostBox(doc)
   const el = n.svg ? doc.createElementNS(SVG_NS, n.tag) : doc.createElement(n.tag)
   for (const [k, v] of Object.entries(n.attrs)) el.setAttribute(k, v)
   for (const [k, v] of Object.entries(n.style ?? {})) el.style.setProperty(k, v)
-  for (const c of n.children) el.append(build(doc, c, each))
+  for (const c of n.children) el.append(build(doc, c, each, marks))
+  if (marks && n.attrs.id) marks.ids.set(n.attrs.id, el)
   if (n.pic != null) each(el, n)
   return el
 }
@@ -90,6 +133,70 @@ function hearsIn (doc, env) {
   return heard
 }
 
+/**
+ * Listens on a document (or on a plate above the frame, where the frame lets nothing through) and says what was done:
+ *   { type: 'press', x, width }   a plain press, not one that selected text or ended a drag
+ *   { type: 'link', to, out }     a link of the book was pressed
+ *   { type: 'swipe', dx, dy, ms } | { type: 'wheel', dx, dy, mode } | { type: 'key', key, shiftKey, ctrlKey, altKey, metaKey }
+ *   { type: 'move', y, height }   the mouse moved
+ * size(): { width, height } of what x and y are measured in. chosen(): is text selected? hit(x, y): the link at a point, for a plate.
+ */
+export function hearPages (target, tell, { size, chosen = () => false, hit = null, timers = globalThis }) {
+  const linkOf = ev => hit ? hit(ev.clientX, ev.clientY) : linkAt(ev.target)
+  let down = null
+  let moved = false
+  // Chrome sends no click for a tap soon after a swipe (it takes it for the end of a scroll), so a tap that is not followed
+  // by its click counts without it. The click is waited for first: one that came after the page had answered could land on
+  // what the answer put there.
+  let owed = null
+  let paid = -Infinity
+  const press = ev => {
+    const link = linkOf(ev)
+    if (link) tell({ type: 'link', ...link }); else tell({ type: 'press', x: ev.clientX, width: size().width })
+  }
+  target.addEventListener('pointerdown', ev => {
+    moved = false
+    down = ev.isPrimary === false ? null : { x: ev.clientX, y: ev.clientY, t: ev.timeStamp, touch: ev.pointerType !== 'mouse' }
+  })
+  target.addEventListener('pointerup', ev => {
+    if (!down) return
+    const dx = ev.clientX - down.x; const dy = ev.clientY - down.y
+    moved = Math.hypot(dx, dy) > 10
+    const ms = ev.timeStamp - down.t
+    if (moved && down.touch && !chosen()) tell({ type: 'swipe', dx, dy, ms })
+    if (!moved && down.touch && ms < 400) {
+      timers.clearTimeout(owed)
+      const tap = { clientX: ev.clientX, clientY: ev.clientY, target: ev.target }
+      owed = timers.setTimeout(() => { owed = null; paid = ev.timeStamp; if (!chosen()) press(tap) }, 80)
+    }
+    down = null
+  })
+  target.addEventListener('pointercancel', () => { down = null })
+  target.addEventListener('click', ev => {
+    timers.clearTimeout(owed); owed = null
+    if (ev.timeStamp - paid < 700) { paid = -Infinity; return }
+    if (moved || chosen()) { moved = false; return }
+    press(ev)
+  })
+  target.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse') tell({ type: 'move', y: ev.clientY, height: size().height }) })
+  target.addEventListener('wheel', ev => {
+    if (ev.ctrlKey) return // the browser's own zoom
+    ev.preventDefault()
+    tell({ type: 'wheel', dx: ev.deltaX, dy: ev.deltaY, mode: ev.deltaMode })
+  }, { passive: false })
+  target.addEventListener('keydown', ev => {
+    const { key, shiftKey, ctrlKey, altKey, metaKey } = ev
+    const link = key === 'Enter' && linkOf(ev)
+    if (link) { ev.preventDefault(); tell({ type: 'link', ...link }); return }
+    if (tell({ type: 'key', key, shiftKey, ctrlKey, altKey, metaKey })) ev.preventDefault()
+  })
+}
+/** What a link of the book says, as text; the element itself stays in here. */
+function linkAt (el) {
+  const a = el?.closest?.('[data-to],[data-out]')
+  return a ? { to: a.getAttribute('data-to'), out: a.getAttribute('data-out') } : null
+}
+
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
 
 /**
@@ -100,19 +207,21 @@ const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).joi
  *     show(tree, source),  one piece in place of the last; resolves when the size of every picture is known
  *     update(),            pictures near the window get their address, the others lose it; after every turn or resize
  *     pictures(),          the names that have an address now
- *     destroy() }
+ *     destroy(),
+ *     pages }              with the option `pages` (a function that gets what hearPages tells): the piece as pages, see pagesOf
  * source: { head(name), whole(name), size(name) }: the first PICTURES.head bytes of an entry, all of them (both
  * promises), and how many it says it has.
  */
-export function createFrame (parent, { sheet = SHEET, onGone = () => {} } = {}, env = globalThis) {
+export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: told = null } = {}, env = globalThis) {
   const frame = env.document.createElement('iframe')
   frame.setAttribute('sandbox', SANDBOX)
   frame.setAttribute('referrerpolicy', 'no-referrer')
   frame.setAttribute('title', 'the book\'s page')
   frame.setAttribute('tabindex', '-1')
-  frame.setAttribute('srcdoc', frameHtml(hex(env.crypto.getRandomValues(new Uint8Array(16))), sheet))
+  frame.setAttribute('srcdoc', frameHtml(hex(env.crypto.getRandomValues(new Uint8Array(16))), told ? sheet + '\n' + PAGE_SHEET : sheet))
 
   let doc = null
+  let pages = null // the piece as columns, with the option `pages`
   let gone = false
   let shown = 0 // counts the pieces: an answer for an older one is dropped
   let source = null
@@ -132,15 +241,19 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {} } = {}, 
     const box = boxes.get(name)
     if (!box) return
     box.info = null
-    for (const el of box.els) { el.classList.remove('wait'); el.setAttribute('data-lost', 'here') }
+    for (const el of box.els) {
+      el.classList.remove('wait'); el.setAttribute('data-lost', 'here')
+      if (pages && el.namespaceURI !== SVG_NS) el.replaceWith(lostBox(doc))
+    }
   }
 
   /** The box keeps the picture's shape while the picture is away. */
-  function shape (el, { w, h }) {
+  function shape (el, { w, h, type }) {
     if (el.namespaceURI === SVG_NS) {
       if (!el.hasAttribute('width') && !el.hasAttribute('height')) { el.setAttribute('width', String(w)); el.setAttribute('height', String(h)) }
       return
     }
+    if (pages && type !== 'image/jpeg') el.classList.add('plate') // it may have no ground of its own
     const width = el.getAttribute('width')
     const height = el.getAttribute('height')
     el.style.setProperty('aspect-ratio', width && height ? `${width} / ${height}` : `${w} / ${h}`)
@@ -209,7 +322,7 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {} } = {}, 
     shown++
     for (const name of [...live.keys()]) take(name)
     boxes = new Map()
-    doc?.body.replaceChildren()
+    if (pages) pages.clear(); else doc?.body.replaceChildren()
   }
 
   function destroy () {
@@ -225,11 +338,13 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {} } = {}, 
     empty()
     source = from
     const mine = shown
-    doc.body.append(build(doc, tree, (el, n) => {
+    const marks = pages && { texts: [], ids: new Map() }
+    const body = build(doc, tree, (el, n) => {
       el.classList.add('wait')
       if (!boxes.has(n.pic)) boxes.set(n.pic, { els: [], info: null, bytes: 0 })
       boxes.get(n.pic).els.push(el)
-    }))
+    }, marks)
+    if (pages) pages.hold(body, marks); else doc.body.append(body)
     for (const [name, box] of boxes) {
       await measure(name, box, mine)
       if (mine !== shown) return
@@ -248,8 +363,151 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {} } = {}, 
       if (inner?.URL !== 'about:srcdoc') { destroy(); reject(new Error('the book\'s frame is not Mote\'s')); return }
       doc = inner
       holdLinks(doc)
-      resolve({ hears: hearsIn(doc, env), show, update, pictures: () => [...live].filter(([, url]) => url).map(([name]) => name), destroy })
+      if (told) pages = pagesOf(doc, env, told)
+      resolve({ hears: hearsIn(doc, env), ...(pages && { pages: pages.api }), show, update, pictures: () => [...live].filter(([, url]) => url).map(([name]) => name), destroy })
     })
     parent.append(frame)
   })
 }
+
+const PAPER = { bg: '--bg', text: '--text', dim: '--dim', line: '--line', accent: '--accent', plate: '--plate', chosen: '--chosen' }
+const SHAPE = { top: '--top', left: '--left', width: '--width', high: '--high', gap: '--gap', size: '--size' }
+
+/**
+ * One piece as pages. api:
+ *   look(shape, paper, { face, rtl, lang, even })  shape: reading.js pageShape()
+ *   count(), page()        how many pages the piece has now, and the open one, from 0
+ *   go(page, slide)        opens one (held inside the piece) -> its number. What is drawn is seen from the first go() on
+ *   first()                the count of the first character on the open page, null without text
+ *   pageOf(at), pageOfId(id)   the page a character or an element of the book is on; null when it is not in this piece
+ *   breaks(lang)           does this browser break words of that language at the end of a line?
+ *   linkAt(x, y)           the link at a point, for a plate above the frame
+ */
+function pagesOf (doc, env, told) {
+  const root = doc.documentElement
+  const box = doc.createElement('div')
+  const flow = doc.createElement('div')
+  box.setAttribute('class', 'page wait')
+  flow.setAttribute('class', 'flow')
+  box.append(flow)
+  doc.body.append(box)
+  let shape = { width: 1, gap: 0, cols: 1 }
+  let rtl = false
+  let open = 0
+  let texts = []
+  let ids = new Map()
+
+  const step = () => shape.width + shape.gap
+  const count = () => Math.max(1, Math.ceil(Math.round((flow.scrollWidth + shape.gap) / (step() / shape.cols)) / shape.cols))
+  const pageAt = rect => {
+    const own = flow.getBoundingClientRect() // moves with the pages, so what is between them does not depend on the open one
+    const x = rtl ? own.right - rect.right : rect.left - own.left
+    return Math.max(0, Math.floor((x + 1) / step()))
+  }
+  const rectOf = (node, from, to) => {
+    const r = doc.createRange()
+    r.setStart(node, from); r.setEnd(node, to)
+    const rects = r.getClientRects()
+    return rects.length ? rects : null
+  }
+  /** The page of one character, or null when it is not drawn (a space at a line's end, hidden text). */
+  const charPage = (t, i) => { const r = rectOf(t.node, i, i + 1); return r && pageAt(r[0]) }
+  const lastPage = t => { const r = rectOf(t.node, 0, t.len); return r && pageAt(r[r.length - 1]) }
+
+  // texts stand in the order of the pages: the first one that reaches page p
+  function reaching (p) {
+    let lo = 0; let hi = texts.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      let k = mid
+      let q = null
+      while (k < hi && (q = lastPage(texts[k])) == null) k++
+      if (q == null) hi = mid
+      else if (q < p) lo = k + 1
+      else hi = mid
+    }
+    while (lo < texts.length && lastPage(texts[lo]) == null) lo++
+    return lo
+  }
+  function first () {
+    const n = reaching(open)
+    const t = texts[n]
+    const before = k => { const b = texts[k]; return b ? b.at + b.len - 1 : null }
+    if (!t) return before(n - 1)
+    let lo = 0; let hi = t.len - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      let k = mid
+      let q = null
+      while (k < hi && (q = charPage(t, k)) == null) k++
+      if (k >= hi) q = charPage(t, hi)
+      if (q == null || q >= open) hi = mid; else lo = k + 1
+    }
+    while (lo < t.len - 1 && charPage(t, lo) == null) lo++
+    // only pictures on this page: the words just before it
+    if (charPage(t, lo) > open) return lo ? t.at + lo - 1 : before(n - 1) ?? t.at
+    return t.at + lo
+  }
+  function pageOf (at) {
+    if (!texts.length) return 0
+    let n = texts.findLastIndex(t => t.at <= at)
+    if (n < 0) n = 0
+    for (let i = Math.max(0, Math.min(at - texts[n].at, texts[n].len - 1)); n < texts.length; n++, i = 0) {
+      for (; i < texts[n].len; i++) { const p = charPage(texts[n], i); if (p != null) return p }
+    }
+    return count() - 1
+  }
+
+  function go (page, slide = false) {
+    open = Math.max(0, Math.min(page, count() - 1))
+    flow.classList[slide ? 'add' : 'remove']('slide')
+    flow.style.setProperty('transform', `translateX(${(rtl ? 1 : -1) * open * step()}px)`)
+    box.classList.remove('wait')
+    return open
+  }
+
+  // the browser scrolls by itself to what it finds (Ctrl+F) or focuses: that is a page, not a shift
+  box.addEventListener('scroll', () => {
+    const by = Math.round(Math.abs(box.scrollLeft) / step()) * Math.sign(box.scrollLeft)
+    box.scrollLeft = 0; box.scrollTop = 0
+    if (by) told({ type: 'moved', page: go(open + (rtl ? -by : by)) })
+  })
+  const size = () => ({ width: root.clientWidth, height: root.clientHeight })
+  hearPages(doc, told, { size, chosen: () => !!String(doc.getSelection?.() ?? '') })
+
+  return {
+    clear () { texts = []; ids = new Map(); box.classList.add('wait'); flow.replaceChildren() },
+    hold (body, marks) { texts = marks.texts; ids = marks.ids; open = 0; flow.classList.remove('slide'); flow.style.setProperty('transform', 'none'); flow.append(body) },
+    api: {
+      look (next, paper, { face, rtl: back = false, lang = '', even = false }) {
+        shape = next; rtl = back
+        for (const [k, name] of Object.entries(SHAPE)) root.style.setProperty(name, next[k] + 'px')
+        for (const [k, name] of Object.entries(PAPER)) root.style.setProperty(name, paper[k])
+        root.style.setProperty('--cols', String(next.cols)); root.style.setProperty('--lead', String(next.lead)); root.style.setProperty('--face', face)
+        flow.setAttribute('dir', back ? 'rtl' : 'ltr')
+        if (lang) root.setAttribute('lang', lang)
+        flow.classList[even ? 'add' : 'remove']('even')
+      },
+      count,
+      page: () => open,
+      go,
+      first,
+      pageOf,
+      pageOfId: id => { const el = ids.get('b-' + id); return el ? pageAt(el.getBoundingClientRect()) : null },
+      linkAt: (x, y) => linkAt(doc.elementFromPoint(x, y)),
+      breaks (lang) {
+        if (!lang) return false
+        const el = doc.createElement('div')
+        el.setAttribute('class', 'try'); el.setAttribute('lang', lang)
+        el.append(doc.createTextNode(LONG[lang.slice(0, 2).toLowerCase()] ?? 'international'))
+        doc.body.append(el)
+        const high = way => { el.style.setProperty('hyphens', way); return el.getBoundingClientRect().height }
+        const yes = high('auto') > high('manual')
+        el.remove()
+        return yes
+      }
+    }
+  }
+}
+// a long word in letters the language is written with, where "international" would prove nothing
+const LONG = { ru: 'международный', uk: 'міжнародний', bg: 'международен', el: 'διεθνοποίηση', de: 'Zusammenarbeit', fi: 'kansainvälinen', hu: 'nemzetközi' }

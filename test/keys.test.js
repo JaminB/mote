@@ -282,6 +282,17 @@ describe('SHORTCUT_KEYS: every key keyAction answers, by where (docs/playing.md 
   it('with Shift, a song takes exactly musicShift', () => {
     for (const k of CANDIDATES.filter(k => k !== 'Escape' && k !== '/')) expect([k, keyAction(ev(k, { shiftKey: true }), { music: true }) !== null]).toEqual([k, SHORTCUT_KEYS.musicShift.includes(k)])
   })
+  it('in an open book, its keys are the only ones, Tab brings its controls, and Escape leaves it', () => {
+    const book = { reader: {} }
+    for (const k of CANDIDATES) expect([k, keyAction(ev(k), { ...book, theater: false, music: true }) !== null]).toEqual([k, SHORTCUT_KEYS.reader.includes(k) || k === 'Tab' || k === 'Escape'])
+    for (const k of CANDIDATES) expect([k, keyAction(ev(k, { shiftKey: true }), book) !== null]).toEqual([k, SHORTCUT_KEYS.readerShift.includes(k) || k === 'Escape'])
+    expect(['ArrowLeft', 'PageDown', 'Enter', 'Tab', 'Escape'].map(k => keyAction(ev(k), book))).toEqual(['read-left', 'read-next', 'read-ok', 'read-up', 'read-escape'])
+    expect([' ', 'ArrowRight'].map(k => keyAction(ev(k, { shiftKey: true }), book))).toEqual(['read-prev', 'read-far-right'])
+    // among its controls: Tab moves, and a button has its own Space and Enter
+    expect([keyAction(ev('Tab'), { reader: { controls: true } }), keyAction(ev(' '), { ...book, onControl: true }), keyAction(ev('ArrowLeft'), { ...book, onControl: true })]).toEqual([null, null, 'read-left'])
+    // what lies over it goes first, and the browser's own shortcuts stay
+    expect([keyAction(ev('Escape'), { ...book, modal: true }), keyAction(ev('Escape'), { ...book, menu: true }), keyAction(ev('ArrowLeft', { ctrlKey: true }), book), keyAction(ev('ArrowLeft'), { ...book, modal: true })]).toEqual(['close-modal', 'close-menu', null, null])
+  })
   it('Escape closes whichever layer is open', () => {
     expect(SHORTCUT_KEYS.everywhere).toContain('Escape')
     for (const ctx of [{ menu: true }, { modal: true }, { theater: true }, { full: true }]) expect(keyAction(ev('Escape'), ctx)).not.toBeNull()

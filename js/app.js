@@ -1,7 +1,7 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
 import { parseMagnet, trackersTold, copyOf, decodeShare, decodeLink, makeShareUrl, netLink, netFromHash, netShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
-import { kindOf } from './infer.js'
+import { kindOf, extOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf, ONLY_SHARERS } from './downloads.js'
@@ -68,6 +68,8 @@ import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
 import { handedCode, handedText, handedTorrent } from './handed.js'
 import { claimRemote, takesHalf } from './claimremote.js'
+import { createMarkStore, createTexts, withMarks } from './markstore.js'
+import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
 import { MANIFEST } from './db.js'
 import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
@@ -228,9 +230,15 @@ const RM = { at: overPage(hash => parseRoute(hash).view === 'remote'), mounted: 
 const rlayer = $('#remote-layer')
 const REMOTE_FULL = matchMedia('(max-width: 640px), (max-height: 560px)') // it covers the page (style.css .rlayer)
 const REMOTE_LOW = matchMedia('(max-height: 560px)') // and the dock
-const pageHash = () => RM.at.under(location.hash)
+// A book open to be read: reader.js, drawn in a layer at #/read/<hash>/<index> (openReader, near the remote's). The same
+// holds for it: the page under it is the one that is asked about.
+const RD = { at: overPage(hash => parseRoute(hash).view === 'read'), key: null, hash: null, mounted: null, opener: null, fresh: false, turn: 0, title: '', sign: createSign(safeSession()), broke: null, fetching: null, rev: 0 }
+RD.broke = RD.sign.found()
+const readerLayer = $('#reader')
+function safeSession () { try { return window.sessionStorage } catch { return null } }
+const pageHash = () => RD.at.under(RM.at.under(location.hash))
 // Puts hash in the address in place of the one there; closes the remote if it was opened meanwhile.
-const putPage = hash => putAddress(RM.at, hash, shutRemote)
+const putPage = hash => { putAddress(RM.at, hash, shutRemote); if (RD.at.visit(hash).layer === 'close') shutReader() }
 const pageRoute = () => parseRoute(pageHash())
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
@@ -330,7 +338,7 @@ let padPresses = false
 addEventListener('click', e => {
   const a = (e.isTrusted || padPresses) && e.target.closest?.('a[href]')
   const r = a && pageRoute().view !== 'plugin' && parseRoute(a.getAttribute('href'))
-  if (r?.view === 'torrent' && r.idx != null) started(r.hash, r.idx)
+  if ((r?.view === 'torrent' && r.idx != null) || r?.view === 'read') started(r.hash, r.idx)
 }, true)
 /** Why it cannot be fetched, null for a torrent and for what the bridge holds. */
 function notFetched (hash) {
@@ -404,9 +412,10 @@ function maybeAutoplay (t) {
 }
 
 // opened, playing or about to play, or being saved
-const inUse = hash => peekBusy(hash) || S.opening?.hash === hash || tv?.hash === hash
+const inUse = hash => peekBusy(hash) || S.opening?.hash === hash || tv?.hash === hash || reads(hash)
+const reads = hash => RD.hash === hash || RD.fetching?.hash === hash // a book that is open, or on its way
 // something reads through its object, which must then stay the one it is (the torrent's page takes another)
-const inHand = hash => peeking.has(hash) || S.saving.has(hash) || [S.play, S.video, S.opening, tv].some(x => x?.hash === hash)
+const inHand = hash => peeking.has(hash) || S.saving.has(hash) || reads(hash) || [S.play, S.video, S.opening, tv].some(x => x?.hash === hash)
 
 // Free peers/sockets for torrents nobody is looking at or listening to: at each page, and those of an opening that was
 // stopped or replaced at once (looking). handles.js letGo decides.
@@ -417,7 +426,7 @@ function gc (looking = false) {
       playing: S.play?.hash === hash,
       video: S.video?.hash === hash,
       saving: S.saving.has(hash) || [...S.dl.keys()].some(k => k.startsWith(hash)),
-      opening: S.opening?.hash === hash,
+      opening: S.opening?.hash === hash || reads(hash),
       waiting: peekWaiting.has(hash),
       peeking: peeking.has(hash),
       asked: DISK.asks.running(hash),
@@ -518,7 +527,7 @@ function peersFor (hash, count) {
 const inViewSince = new Map() // hash -> when it came into view (ms)
 function pollMotes () {
   const now = Date.now()
-  const hashes = new Set(engine.mode === 'bridge' ? [S.cur, tv?.hash, S.play?.hash].filter(Boolean) : [])
+  const hashes = new Set(engine.mode === 'bridge' ? [S.cur, tv?.hash, S.play?.hash, RD.hash].filter(Boolean) : [])
   for (const hash of inViewSince.keys()) if (!hashes.has(hash)) inViewSince.delete(hash)
   for (const hash of hashes) if (!inViewSince.has(hash)) inViewSince.set(hash, now)
   if (!hashes.size || !C.state) return
@@ -2159,6 +2168,9 @@ async function drawRoute () {
   const { layer, draw } = RM.at.visit(location.hash)
   if (layer === 'open') openRemote(); else if (layer === 'close') shutRemote()
   if (!draw) return
+  const over = RD.at.visit(RM.at.under(location.hash))
+  if (RD.at.open()) openReader(parseRoute(location.hash)); else if (over.layer === 'close') shutReader()
+  if (!over.draw) return
   const at = pageHash()
   const r = pageRoute()
   SRC.seen = lib.revision() // a new screen shows what quiet saves changed (cat)
@@ -2829,7 +2841,7 @@ const choiceOpen = () => !!document.querySelector('#modal .choosing, .choice-at'
 const settleChoice = () => setTimeout(() => PT.wait.settle(gateHere(), { open: choiceOpen(), tried: GT.busy > 0 || GT.trying || !!gateHere()?.trying }, Date.now()))
 // Another page, by nothing the press did (a link, Back): the press stays where it was made, and the choice's dialog with it.
 addEventListener('hashchange', e => {
-  const now = pageHash(); if (RM.at.under(new URL(e.oldURL).hash) === now) return
+  const now = pageHash(); if (RD.at.under(RM.at.under(new URL(e.oldURL).hash)) === now) return
   PT.wait.turned(now)
   if ($('#modal .choosing')) PT.shut?.()
 })
@@ -3555,6 +3567,7 @@ function chooseScope (id, { home = false } = {}) {
     history.pushState(stampNav(null, ++NAV.depth), '', location.pathname + location.search + href.home())
     PL.host?.emit('route', { view: 'home' })
     if (RM.at.visit(location.hash).layer) shutRemote()
+    if (RD.at.visit(location.hash).layer) shutReader()
   }
   setLibraryFilter(id)
   // the devices views mark the library shown: redrawn in place
@@ -5201,7 +5214,7 @@ function playFromList (hash, idx, kind) {
 
 function fileRow (hash, idx, f) {
   const m = f.m
-  const playable = m.kind === 'video' || m.kind === 'audio' || m.kind === 'image' || (m.kind === 'text' && f.l < 1 << 20)
+  const playable = m.kind === 'video' || m.kind === 'audio' || m.kind === 'image' || m.kind === 'ebook' || (m.kind === 'text' && f.l < 1 << 20)
   const name = f.p.split('/').pop()
   const title = (m.kind === 'video' || m.kind === 'audio') ? m.label : name
   const subs = []
@@ -5212,15 +5225,18 @@ function fileRow (hash, idx, f) {
   const media = m.kind === 'video' || m.kind === 'audio'
   let main
   if (!playable) main = h('div', { class: 'rt', title: f.p }, title)
+  else if (m.kind === 'ebook') main = h('a', { class: 'rt', title: f.p, href: href.read(hash, idx) }, title)
   else if (m.kind === 'audio') main = h('button', { class: 'rt', type: 'button', title: f.p, onclick: play }, title)
   else main = h('a', { class: 'rt', title: f.p, href: href.torrent(hash, idx) }, title)
+  const read = m.kind === 'ebook' ? h('span', { class: 'rread', data: { book: key(hash, idx) } }, readSaid(hash, idx)) : null
   const rc = h('div', { class: 'rc', hidden: true })
   const row = h('div', { class: 'row', data: { idx } },
     h('div', { class: 'ficon ' + m.kind, ...artProps(f.th) }, !f.th && icon(m.kind in { video: 1, audio: 1, image: 1, text: 1 } ? m.kind : 'file')),
     h('div', { class: 'rmain' }, main,
-      h('div', { class: 'rs' }, title !== name && h('span', {}, name), h('span', {}, fmtBytes(f.l)), subs), rc),
+      h('div', { class: 'rs' }, title !== name && h('span', {}, name), h('span', {}, fmtBytes(f.l)), subs, read), rc),
     h('div', { class: 'ract' },
-      playable && ib(media ? 'play' : 'image', (media ? 'Play ' : 'Preview ') + title, play, { cls: 'go', tip: media ? 'Play' : 'Preview' }),
+      m.kind === 'ebook' && !otherFormat(extOf(f.p)) && h('a', { class: 'btn sec sm', href: href.read(hash, idx), 'aria-label': 'Read ' + title }, 'read'),
+      playable && m.kind !== 'ebook' && ib(media ? 'play' : 'image', (media ? 'Play ' : 'Preview ') + title, play, { cls: 'go', tip: media ? 'Play' : 'Preview' }),
       ib('link', 'Share link to ' + name, () => openShare(hash, idx), { tip: 'Share link' }),
       ib('download', 'Download ' + name, () => saveFile(hash, idx), { tip: 'Download' })),
     h('div', { class: 'bar' }, bar))
@@ -5375,6 +5391,12 @@ function playFile (hash, idx, order) { started(hash, idx); return openFile(hash,
 // order: the order a song was reached in (playorder.js); without one, the song was pressed and brings its album.
 async function openFile (hash, idx, order) {
   adoptRemote(hash)
+  // a book's address as a file (a link made by hand, a plugin's row): it is read, not played
+  if (lib.get(hash)?.files?.[idx]?.m.kind === 'ebook') {
+    if (S.cur === hash && /\/\d+$/.test(location.hash)) putPage(href.torrent(hash))
+    location.hash = href.read(hash, idx)
+    return
+  }
   // an address, a countdown: nobody pressed for this file, and reading it would ask somebody for it
   const why = notFetched(hash) || (chosenNet(hash, idx) ? null : NET_TEXT.press)
   if (why) { // nothing is opened, and what plays goes on
@@ -6692,6 +6714,7 @@ const KEY_ACTIONS = {
   held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
+  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
   'leave-field': () => document.activeElement?.blur(),
   'close-menu': () => DK.menu ? closeChoice() : ROW.menu ? closeRowMenu() : closeScope()
 }
@@ -6703,6 +6726,7 @@ addEventListener('keydown', e => {
     modal: !$('#modal').hidden,
     peers: !!PEERS.open,
     remote: remoteKeys(t),
+    reader: readerKeys(),
     typing: isTypingTarget(t),
     book: !!S.play && !!dk?.book,
     music: !!SB && !DK.menu,
@@ -6719,7 +6743,7 @@ addEventListener('keydown', e => {
 if (HOST) {
   addEventListener('moteback', ev => {
     const act = backStep({
-      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu || !!ROW.menu, theater: !theater.hidden, modal: !$('#modal').hidden, peers: !!PEERS.open, queue: !PV.panel.hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in' }),
+      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu || !!ROW.menu, theater: !theater.hidden, modal: !$('#modal').hidden, peers: !!PEERS.open, queue: !PV.panel.hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in', reader: readerKeys() }),
       depth: NAV.depth
     })
     if (!act) return
@@ -8313,9 +8337,9 @@ hear('pause', () => {
 for (const ev of ['play', 'pause']) hear(ev, () => { const r = pageRoute(); if (r.view === 'book' && r.id === dk?.book?.b.id) refreshSection() })
 for (const ev of ['play', 'ratechange', 'loadedmetadata']) hear(ev, mediaPosition)
 // Out of sight, a page may be closed without another word: what waits to be written goes now, and only if something waits.
-const leaving = () => { if (dk?.book) savePlace(); if (!lib.keepLate()) lib.flush() }
+const leaving = () => { RD.mounted?.leave(); bookMarks.leave(); if (dk?.book) savePlace(); if (!lib.keepLate()) lib.flush() }
 addEventListener('visibilitychange', () => { if (document.hidden) leaving() })
-addEventListener('pagehide', leaving)
+addEventListener('pagehide', () => { leaving(); RD.sign.off() })
 
 /* ---- the viewing lease: through the bridge, a streamed file is fetched only while a page watches it ---- */
 // js/viewing.js decides; this gathers the theater and the dock. One random client id per page load.
@@ -8391,7 +8415,8 @@ function updateViewing () {
   tellNow?.(playing, (tv?.video?.currentTime || 0) + (audio.currentTime || 0), waits)
   if (engine.mode !== 'bridge') return
   const { held } = decks // the other element reads it already
-  VW.sender.update(leaseFor([...viewingPlayers(), ...(held ? [{ hash: held.h, idx: held.i, playing: true }] : [])], viewingNext()))
+  const book = RD.hash && !document.hidden ? [{ hash: RD.hash, idx: RD.idx, playing: true }] : [] // stays on the disk while it is read
+  VW.sender.update(leaseFor([...viewingPlayers(), ...book, ...(held ? [{ hash: held.h, idx: held.i, playing: true }] : [])], viewingNext()))
 }
 // the heartbeat, the 5-minute pause and a send that failed are looked at here; the sender sends only what is due
 setInterval(updateViewing, 5000)
@@ -9274,7 +9299,7 @@ lib.onChange(() => {
   clearTimeout(libEventTimer)
   libEventTimer = setTimeout(() => { PL.host?.emit('library', { revision: lib.revision() }); classifySoon() }, 1000)
 })
-addEventListener('hashchange', () => { if (RM.at.stays(location.hash)) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.pictures.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
+addEventListener('hashchange', () => { if (RM.at.stays(location.hash) || RD.at.stays(RM.at.under(location.hash))) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.pictures.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
 const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
 hear('play', playerEvent)
 hear('pause', () => { if (!heldPause()) playerEvent() }) // the converter waiting for sound is no pause
@@ -9285,7 +9310,7 @@ function showApps () {
   const r = pageRoute()
   if (r.view !== 'apps') return
   const one = appsLanding(PL.contrib.tabs)
-  if (one && !RM.at.open()) {
+  if (one && !RM.at.open() && !RD.at.open()) {
     // replaceState fires no hashchange: plugins hear of the tab here, as they would from a link
     putPage(one)
     const t = parseRoute(one)
@@ -14091,12 +14116,13 @@ function openLibraryFiles (files) {
 }
 
 // Export: one snapshot per library revision, then a pack per choice of parts (debounced, newest wins).
+const exportKey = () => lib.revision() + ':' + RD.rev + ':' + pluginSig()
 async function ensureExport () {
-  const key = lib.revision() + ':' + pluginSig()
+  const key = exportKey()
   if (IO.ex.key === key || IO.ex.building) return
   IO.ex.building = true
   try {
-    const snap = await lib.snapshot()
+    const snap = await librarySnapshot()
     const list = (PL.host?.list() || []).map(({ id, rec }) => ({ id, rec })) // as they are now; the ticks decide in repack
     const m = await measure(snap, list)
     Object.assign(IO.ex, { key, snap, list, m, bytes: null })
@@ -14108,7 +14134,7 @@ async function ensureExport () {
     if (IO.stage === 'running') updateSave(); else showBackup({ quiet: true })
   }
   // the library changed while the snapshot was taken: take it again
-  if (IO.ex.key && IO.ex.key !== lib.revision() + ':' + pluginSig() && pageRoute().view === 'backup') ensureExport()
+  if (IO.ex.key && IO.ex.key !== exportKey() && pageRoute().view === 'backup') ensureExport()
 }
 function repack (wait = 200) {
   clearTimeout(IO.ex.timer)
@@ -14241,7 +14267,7 @@ async function readLibFile (file) {
   const kindOf = e => { if (!kinds.has(e.h)) kinds.set(e.h, lib.kindOf(e)); return kinds.get(e.h) }
   IO.file = { name: plainFileName(file.name), size: file.size, data, counts: countParts(data.payload), checks, kindOf }
   Object.assign(IO, { mode: 'add', take: { progress: true, edits: true, art: true }, backup: true })
-  IO.local = await lib.snapshot({ art: false })
+  IO.local = await librarySnapshot({ art: false })
   IO.rev = lib.revision()
   await frame() // the status paints before the plan is worked out
   replan()
@@ -14249,11 +14275,13 @@ async function readLibFile (file) {
   showBackup({ quiet: true })
   $('#io-im-h')?.focus()
 }
+// the library, and beside it where each book was left
+async function librarySnapshot (how) { return { ...await lib.snapshot(how), books: bookMarks.toFile() } }
 const plainFileName = n => String(n || 'library file').replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 80)
 function replan () {
   IO.plan = importPlan(IO.local, IO.file.data.payload, { mode: IO.mode, parts: IO.take, hasArt: lib.hasArt, kindOf: IO.file.kindOf })
 }
-const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h), p.lists.put.map(l => l.h), p.lists.remove.map(l => l.h)])
+const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h), p.lists.put.map(l => l.h), p.lists.remove.map(l => l.h), p.books])
 
 function cancelImport () {
   Object.assign(IO, { stage: 'idle', file: null, plan: null, local: null, error: null, status: '' })
@@ -14268,7 +14296,7 @@ async function runImport () {
   if (lib.revision() !== IO.rev) {
     const was = planSig(IO.plan)
     try {
-      IO.local = await lib.snapshot({ art: false }); IO.rev = lib.revision()
+      IO.local = await librarySnapshot({ art: false }); IO.rev = lib.revision()
       replan()
     } catch (err) { Object.assign(IO, { stage: 'preview', error: String(err.message || err) }); showBackup({ quiet: true }); return }
     if (planSig(IO.plan) !== was) { IO.stage = 'preview'; IO.status = IO_TEXT.changed; showBackup({ quiet: true }); return }
@@ -14282,7 +14310,7 @@ async function runImport () {
     if (p.mode === 'replace' && IO.backup) {
       try {
         // a backup that is too large to import again would be no backup: packBackup keeps it under the limit
-        const { bytes } = await packBackup(await lib.snapshot(), await pluginSection(PL.host?.list() || [], { settings: true }))
+        const { bytes } = await packBackup(await librarySnapshot(), await pluginSection(PL.host?.list() || [], { settings: true }))
         if (!await downloadBytes(bytes, libFileName(new Date(), 'before-import'))) throw new Error('not saved') // nothing is replaced without it
       } catch {
         Object.assign(IO, { stage: 'preview', status: '', error: IO_TEXT.backupFailed, progress: null })
@@ -14300,9 +14328,10 @@ async function runImport () {
     if (!res.ok) {
       const back = await lib.applyImport(undoBatch(undoOf(p, before, res.stamps), lib.stampOf), { exactArt: true })
       Object.assign(IO, { stage: 'preview', error: back.ok ? IO_TEXT.full : IO_TEXT.fullStuck, progress: null })
-      IO.local = await lib.snapshot({ art: false }); IO.rev = lib.revision(); replan()
+      IO.local = await librarySnapshot({ art: false }); IO.rev = lib.revision(); replan()
       showBackup({ quiet: true }); return
     }
+    bookMarks.fromFile(p.books)
     IO.undo = undoOf(p, before, res.stamps)
     Object.assign(IO, { stage: 'result', result: resultModel(p, true, res.waiting), progress: null })
   } catch (err) {
@@ -14499,14 +14528,26 @@ lib.onPushedOut(names => {
 // Above the start: from here on the module waits, and what runs meanwhile finds every const and let ready (lint:
 // names/ready-before-start).
 const SY = { status: null, reported: false }
+// What is kept of each ebook (bookmarks.js): in a store of its own, read before the first view. Another tab says what it wrote.
+const marksLine = typeof BroadcastChannel === 'function' ? new BroadcastChannel('mote:marks') : null
+const bookMarks = createMarkStore({
+  storage: safeStorage(),
+  channel: marksLine,
+  onStamp: (id, kind) => sync.changed(id, kind),
+  onChange: () => { RD.rev++; paintReads() },
+  onFail: err => console.warn('places in books are kept in memory only', err)
+})
+function safeStorage () { try { return window.localStorage } catch { return null } }
+if (marksLine) marksLine.onmessage = ev => bookMarks.heard(ev.data)
 const sync = createSync({
   transport: bridgeLibrary,
-  lib,
+  lib: withMarks(lib, bookMarks),
   onGone: () => lookBack(),
   onStatus: st => {
     const first = SY.status?.state !== 'synced' && st.state === 'synced' && st.arrived
     SY.status = st
     updateStoreLine()
+    if (st.state === 'synced' && sync.idle()) bookMarks.synced(st.at)
     if (first && arrivedText(st.arrived)) toast(arrivedText(st.arrived))
   },
   onReport: rep => {
@@ -14532,6 +14573,9 @@ lib.configure({
   spare: [NOW_KEY] // the player's state gives way to the library and the playlists
 })
 await lib.load()
+await bookMarks.load(lib.indexedMarks(), idb)
+if (bookMarks.durable) lib.dropMarks(lib.indexedMarks()) // an older page put them in the library's index
+RD.texts = createTexts(idb)
 // Audiobooks indexed before .m4b was known as audio: their file lists are read again, once per browser.
 if (!lib.pref('m4b')) (window.requestIdleCallback || setTimeout)(() => lib.reindexOthers().then(() => { if (!lib.needsReindex()) lib.setPref('m4b', 1) }).catch(() => {}))
 // plugins: loaded (not started) before the first view, so their tabs and claims are in place; a
@@ -14882,6 +14926,7 @@ function padCtx () {
   const a = document.activeElement
   return {
     theater: !theater.hidden,
+    reader: !!readerKeys(),
     modal: !$('#modal').hidden,
     menu: scopeOpen() || !!DK.menu || !!ROW.menu,
     typing: !!fieldKind(padField(a)),
@@ -15319,11 +15364,11 @@ function remoteCss () {
 
 // What the layer covers cannot be reached by Tab or a screen reader either.
 function fitRemote () {
-  const open = !rlayer.hidden; const full = open && REMOTE_FULL.matches
+  const open = !rlayer.hidden; const full = (open && REMOTE_FULL.matches) || RD.at.open()
   document.body.classList.toggle('remote-open', open)
   for (const el of [$('#skip'), $('header.top'), view]) el.inert = full
-  dock.inert = open && REMOTE_LOW.matches
-  rlayer.setAttribute('aria-modal', String(full))
+  dock.inert = (open && REMOTE_LOW.matches) || RD.at.open()
+  rlayer.setAttribute('aria-modal', String(open && REMOTE_FULL.matches))
   if (open) rlayer.style.setProperty('--top-h', $('header.top').offsetHeight + 'px')
 }
 for (const q of [REMOTE_FULL, REMOTE_LOW]) q.addEventListener('change', fitRemote)
@@ -15387,6 +15432,187 @@ function leaveRemote () {
 }
 // Whose keys are they (keys.js)? A click on plain ground in the layer leaves the focus on the layer itself.
 function remoteKeys (el) { return rlayer.hidden ? null : REMOTE_FULL.matches || rlayer.contains(el) ? 'in' : el === document.body ? 'none' : 'out' }
+
+/* ---- a book open to be read: the layer at #/read/<hash>/<index> (reader.js) ---- */
+// It opens when all of the file is here, and keeps its torrent while it is open. What plays plays on under it.
+
+function readerKeys () { return RD.at.open() ? { controls: !RD.mounted || RD.mounted.controlled() } : null }
+function readSaid (hash, idx) { return readLine(bookMarks.read({ b: hash, i: idx })) }
+function paintReads () { for (const el of view.querySelectorAll('[data-book]')) { const [hash, idx] = el.dataset.book.split(':'); setText(el, readSaid(hash, +idx)) } }
+
+/**
+ * Has all of a book's file brought here. -> { way(): how far it is, as reading.js wayWords asks, with `whole` and `fail`; file():
+ * the torrent's file; stop() }. Through the bridge the file is warmed; where nothing is kept on a disk, it is read once.
+ */
+function fetchBook (hash, idx) {
+  const over = new AbortController()
+  const mine = { fail: null, asked: null, since: Date.now() }
+  const file = () => { const t = S.live.get(hash); return t?.ready ? t.files[idx] : null }
+  const whole = () => engine.mode === 'bridge' ? !!fileCache(hash, idx)?.ready : file()?.progress === 1
+  async function drain (f) {
+    for (let at = 0; at < f.length && !over.signal.aborted; at += 1 << 20) {
+      const want = Math.min(1 << 20, f.length - at)
+      if ((await readRange(f, at, at + want - 1, 600000, over.signal)).length < want) return
+    }
+    mine.read = true
+  }
+  ;(async () => {
+    try {
+      const t = await connect(hash)
+      await whenReady(t)
+      if (over.signal.aborted) return
+      const f = t.files[idx]
+      if (!f) { mine.fail = 'That file isn\u2019t in this torrent.'; return }
+      if (whole()) return
+      const mode = fileCache(hash, idx)?.mode
+      if (engine.mode !== 'bridge' || controls() !== 'controls') await drain(f)
+      else if (mode !== 'keep' && mode !== 'warm') { mine.asked = mode || 'stream'; await setMode(hash, idx, 'warm') }
+    } catch (err) {
+      if (!over.signal.aborted) mine.fail = err.held ? err.message : gateClosed()?.text ?? 'Could not connect: ' + (err.message || err)
+    }
+  })()
+  return {
+    file,
+    way () {
+      const t = S.live.get(hash); const f = file(); const now = Date.now()
+      const fs = engine.mode === 'bridge' ? fileCache(hash, idx) : null
+      const row = netOf(hash) ? dlRow(hash, idx) : null
+      const size = f?.length || lengthAt(hash, idx)
+      const done = whole() || !!mine.read
+      if (fs && !done && now - C.at > 1000) refreshCache()
+      return {
+        whole: done && !!f,
+        fail: mine.fail,
+        size,
+        have: done ? size : Math.max(f?.downloaded || 0, fs?.have || 0),
+        ...peersFor(hash, t?.numPeers || liveOf(hash)?.peers || 0),
+        waited: (now - mine.since) / 1000,
+        held: gateClosed()?.text ?? null,
+        net: netOf(hash) ? { state: row?.status === 'queued' ? 'line' : row?.status === 'failed' ? 'stopped' : 'coming', place: row?.place } : null
+      }
+    },
+    /** Nobody waits for it any more: what was asked for this book alone is taken back. */
+    stop () {
+      if (over.signal.aborted) return
+      over.abort()
+      if (mine.asked && !whole()) setMode(hash, idx, mine.asked)
+    }
+  }
+}
+// One book comes while the user does something else (**go on browsing**): said once it is here.
+function bookComes (b) {
+  RD.fetching?.fetch.stop()
+  RD.fetching = b
+  clearInterval(b.timer)
+  b.timer = setInterval(() => {
+    const w = b.fetch.way()
+    if (!w.whole && !w.fail) return
+    clearInterval(b.timer)
+    if (RD.fetching === b) RD.fetching = null
+    gc(true)
+    if (w.fail) toast(w.fail, 'bad'); else toast(READ_TEXT.here(b.title), '', { label: 'read', stay: true, run: () => { started(b.hash, b.idx); location.hash = href.read(b.hash, b.idx) } })
+  }, 2000)
+}
+
+async function openReader ({ hash, idx }) {
+  const k = key(hash, idx)
+  if (RD.key === k) return
+  if (RD.key) endReader()
+  const mine = ++RD.turn
+  adoptRemote(hash)
+  const why = refusedNew(hash) ? '' : notFetched(hash) || (chosenNet(hash, idx) ? null : NET_TEXT.press)
+  if (why != null) { if (why) toast(why); return leaveReader() }
+  if (meetsChoice(() => { location.hash = href.read(hash, idx) }, true, pageHash())) return leaveReader()
+  if (!theater.hidden) closeTheater(false)
+  if (dock.classList.contains('full')) setFull(false)
+  shutPeers()
+  Object.assign(RD, { key: k, hash, idx, fresh: NAV.fresh && NAV.depth > 0, under: document.title })
+  const had = document.activeElement
+  if (readerLayer.hidden) RD.opener = had && had !== document.body ? { el: had, k: focusKeyOf(had) } : null
+  readerLayer.hidden = false
+  document.body.classList.add('reading')
+  fitRemote()
+  readerLayer.focus({ preventScroll: true })
+  if (!lib.has(hash)) lib.upsert(hash, {})
+  lib.touch(hash)
+  const e = (lib.get(hash)?.partial ? await lib.loadDetail(hash) : lib.get(hash)) ?? {}
+  let mountReader
+  try { ({ mountReader } = await import('./reader.js')) } catch { if (mine === RD.turn) { toast(READ_TEXT.failed, 'bad'); leaveReader() } return }
+  if (mine !== RD.turn) return
+  // a link to a torrent this library does not have yet: its names and sizes come with its details
+  const known = e.files?.[idx]
+  const file = {
+    hash,
+    idx,
+    get name () { return (RD.fetch?.file()?.path ?? known?.p ?? '').split('/').pop() || 'book' },
+    get ext () { return extOf(this.name) },
+    get title () { return this.name.replace(/\.[a-z0-9]{1,5}$/i, '') },
+    get torrent () { return e.n || S.live.get(hash)?.name || '' },
+    get size () { return known?.l || RD.fetch?.file()?.length || 0 }
+  }
+  const take = RD.fetching?.hash === hash && RD.fetching.idx === idx ? RD.fetching : null // it was coming already
+  if (take) { clearInterval(take.timer); RD.fetching = null }
+  RD.fetch = take?.fetch ?? null
+  const leaveFor = to => { leaveReader(); setTimeout(() => { location.hash = to }, 60) } // the way back first
+  RD.mounted = mountReader(readerLayer, {
+    file,
+    start: () => { if (!RD.fetch || RD.fetch.way().fail) { RD.fetch?.stop(); RD.fetch = fetchBook(hash, idx) } updateViewing() },
+    way: () => RD.fetch.way(),
+    read: (start, length, signal) => { const file = RD.fetch.file(); return file ? readRange(file, start, start + length - 1, 60000, signal) : Promise.reject(new Error('the torrent is gone')) },
+    marks: bookMarks,
+    texts: RD.texts,
+    sign: RD.sign,
+    digest: globalThis.crypto?.subtle ? bytes => crypto.subtle.digest('SHA-256', bytes) : undefined,
+    told: () => !!lib.pref('readhint'),
+    tell: () => lib.setPref('readhint', 1),
+    vertical: () => { const was = lib.pref('readlines'); lib.setPref('readlines', 1); return !!was },
+    memory: !bookMarks.durable,
+    again: engine.mode !== 'bridge',
+    crashed: RD.broke === k,
+    view: { width: () => readerLayer.clientWidth, height: () => readerLayer.clientHeight, still: () => matchMedia('(prefers-reduced-motion: reduce)').matches },
+    // a key pressed while the book's own words have the focus is the page's all the same
+    onKey: ({ key, shiftKey, ctrlKey, altKey, metaKey }) => { const ev = new KeyboardEvent('keydown', { key, shiftKey, ctrlKey, altKey, metaKey, bubbles: true, cancelable: true }); readerLayer.dispatchEvent(ev); return ev.defaultPrevented },
+    close: () => leaveReader(),
+    browse: () => { const { fetch } = RD; const { title } = file; RD.fetch = null; bookComes({ hash, idx, title, fetch }); leaveReader() },
+    showFile: () => leaveFor(href.torrent(hash)),
+    saveCopy: () => saveFile(hash, idx),
+    onTitle: text => { document.title = text + ' \u00b7 Mote' },
+    onPlace: () => { RD.rev++ }
+  })
+  RD.broke = null
+  RD.watch ??= new ResizeObserver(() => RD.mounted?.fit())
+  RD.watch.observe(readerLayer)
+}
+function endReader () {
+  RD.turn++
+  RD.mounted?.destroy(); RD.mounted = null
+  RD.fetch?.stop()
+  Object.assign(RD, { key: null, hash: null, idx: null, fetch: null })
+}
+function shutReader () {
+  if (readerLayer.hidden) return
+  endReader()
+  RD.watch?.disconnect()
+  readerLayer.hidden = true; readerLayer.replaceChildren()
+  document.body.classList.remove('reading')
+  fitRemote()
+  if (RD.under) document.title = RD.under
+  paintReads()
+  gc()
+  updateViewing()
+  const from = RD.opener; RD.opener = null
+  const el = from && (from.el.isConnected ? from.el : from.k && byFocusKey(from.k))
+  if (el) el.focus({ preventScroll: true }); else view.focus({ preventScroll: true })
+}
+// Closed from inside: the address goes back to the page's.
+function leaveReader () {
+  const fresh = RD.key ? RD.fresh : NAV.fresh && NAV.depth > 0
+  shutReader()
+  if (parseRoute(location.hash).view !== 'read') return
+  if (layerExit({ fresh }) === 'back') { history.back(); return }
+  history.replaceState(history.state, '', location.pathname + location.search + pageHash())
+  route()
+}
 
 /* the remotes pane (#/devices/remotes) */
 

@@ -31,6 +31,16 @@ const THEATER_NATIVE = { ' ': 'toggle', ArrowLeft: 'seek-back', ArrowRight: 'see
 
 const GLOBAL_KEYS = { '/': 'focus-search' }
 
+//   reader     a book is open to be read: its keys are the only ones, what each does is reading.js readerDoes's to say.
+//              { controls }: its controls or a card have the page, so Tab moves among them
+const READ_KEYS = { ArrowLeft: 'read-left', ArrowRight: 'read-right', ArrowUp: 'read-up', ArrowDown: 'read-down', ' ': 'read-next', PageDown: 'read-next', PageUp: 'read-prev', Enter: 'read-ok' }
+const READ_SHIFT = { ArrowLeft: 'read-far-left', ArrowRight: 'read-far-right', ' ': 'read-prev' }
+function readerKey (ev, ctx) {
+  if (ev.key === 'Tab') return ctx.reader.controls || ev.shiftKey ? null : 'read-up'
+  if (ctx.onControl && (ev.key === ' ' || ev.key === 'Enter')) return null // the button's own
+  return (ev.shiftKey ? READ_SHIFT : READ_KEYS)[ev.key] ?? null
+}
+
 /** The topmost layer, which Escape closes; so do Back in the Android app and the browser's own way out of full screen. */
 export const closes = ctx => ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.peers ? 'close-peers' : ctx.theater ? 'close-theater' : ctx.queue ? 'close-queue' : ctx.full ? 'dock-full' : null
 
@@ -43,6 +53,8 @@ export const SHORTCUT_KEYS = Object.freeze({
   theater: Object.freeze([...Object.keys(THEATER_NATIVE), ...Object.keys(THEATER_LETTERS)]),
   book: Object.freeze(Object.keys(BOOK_KEYS)),
   bookShift: Object.freeze(Object.keys(BOOK_SHIFT)),
+  reader: Object.freeze(Object.keys(READ_KEYS)),
+  readerShift: Object.freeze(Object.keys(READ_SHIFT)),
   music: Object.freeze(Object.keys(MUSIC_KEYS)),
   musicShift: Object.freeze(Object.keys(MUSIC_SHIFT))
 })
@@ -57,8 +69,9 @@ export function keyAction (ev, ctx = {}) {
   const key = ev?.key
   if (!key) return null
   // a modal (share, open) can sit above the theater: Escape closes the topmost layer
-  if (key === 'Escape') return closes(ctx) || (ctx.remote ? (ctx.typing ? (ctx.remote === 'in' ? 'leave-field' : null) : 'close-remote') : null)
+  if (key === 'Escape') return closes(ctx) || (ctx.reader && !ctx.typing ? 'read-escape' : null) || (ctx.remote ? (ctx.typing ? (ctx.remote === 'in' ? 'leave-field' : null) : 'close-remote') : null)
   if (ev.ctrlKey || ev.metaKey || ev.altKey || ctx.typing || ctx.modal || ctx.remote === 'in') return null
+  if (ctx.reader) return readerKey(ev, ctx)
   if (ctx.theater) {
     if (key in THEATER_NATIVE) return ctx.onControl ? null : THEATER_NATIVE[key]
     return THEATER_LETTERS[key.toLowerCase()] || null

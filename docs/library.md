@@ -17,7 +17,7 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 - **shows**: all, unwatched, then each show by season and episode.
 - **music**: artists, albums and your playlists (below). **shuffle all** plays all of it in a random order (see [Playing](playing.md#music)).
 - **audiobooks**: all, authors, series and unfinished. A book in many files plays as one.
-- **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
+- **files**: every torrent (torrents), where an [ebook](books.md) opens from its torrent's list, what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
 
 Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
 
