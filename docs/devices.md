@@ -25,7 +25,7 @@ What the press turns on is said beside it:
 
 Your computer's name shows on your home network only while you connect, for 10 minutes at most, and it never starts again by itself. If you made it visible yourself under **devices**, then **sharing**, that stays.
 
-A phone or a browser without the bridge becomes a remote with the same code (see [Remotes](remotes.md)). An iPhone or iPad can only be a remote. On Android, the camera opens the link in the browser: to connect the Mote app instead, copy the link and open it in the app.
+A phone or a browser without the bridge becomes a remote with the same code (see [Remotes](remotes.md)). An iPhone or iPad can only be a remote. On Android, the camera opens the link in the browser: to connect the Mote app instead, press **open in the Mote app** there. The app asks before it does anything, and one press connects it: its library, and the phone as the remote. The button names the Mote app, so no other app is given the code. If the Play Store opens, the app is not on the phone yet: Mote is not in the Play Store, so do not install anything from there. Get it as [The Android app](getting-started.md#the-android-app) says, then scan a new code. If nothing happens or the browser shows an error, go back, press **copy link**, and paste it in the app.
 
 **remove** beside a device ends both directions at once.
 

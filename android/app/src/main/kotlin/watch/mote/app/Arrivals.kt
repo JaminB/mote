@@ -39,6 +39,7 @@ class Arrivals(private val screen: Activity, private val arrived: () -> Unit) {
       Incoming.Nothing -> return
       Incoming.Refused -> refuse(++newest)
       is Incoming.Text -> { newest++; inbox.text(what.text); arrived() }
+      is Incoming.Code -> { newest++; inbox.code(what.address); arrived() }
       is Incoming.File -> read(Uri.parse(what.address), ++newest)
     }
   }

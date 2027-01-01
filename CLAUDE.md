@@ -633,7 +633,7 @@ js/layers.js    what Back closes: a history entry for each sheet and for the pla
 js/rowmenu.js   the menu at the end of a song's row: which entries, and why one cannot be pressed (tested)
 js/bridgeinfo.js settings, bridge and network: what the running bridge reports, its settings as fields, their bounds; the switch
                 "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
-js/handed.js    what another app handed to the Android app, read for the question before it is opened (tested)
+js/handed.js    what another app handed to the Android app, read for the question before it is opened; a `mote:` address's connect code (tested)
 js/host.js      the Android app around the page: its bridge's address, saving a copy, what other apps hand over, the back button, its updates; null in a browser (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   without a bridge: which notice a view gets (the front page, a banner, none) (tested)
@@ -666,6 +666,7 @@ js/connect.js   connect a device: the link `#c=` that holds a play code and a re
                 which half a device takes, what each press gives (its words), the other way round after four digits (also what is
                 said when the other Mote is not found, and that a yes whose bridge was removed does not count), the answer; app.js draws
                 it (`CN`, `askConnect`, `askConnectLink`, `showAnswer`). Feature flags: `share.pin` (both directions), `nearby.timed` (tested)
+js/claimremote.js  the remote's half of a connect code, taken by the Android app with the library half: stored, connected to once (tested)
 js/wants.js     what other Motes ask this one to download, for its owner: the pair's box with its sentence, the notice, the question, the list, every word of it (tested)
 js/instep.js    keeping in step with linked Motes, for its owner: each device's switch and lines, what can be put back, the message after a removal (tested)
 js/there.js     asking another Mote to download there: which can be asked, the requests, its book and every word for the device that asks (tested)
@@ -1029,7 +1030,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * What another app hands over is a stranger's: magnet links, shared text, and files by a `content:` address alone, up to 16 MB, known by
   their first bytes (`Incoming`). It waits in the app until the page takes it (`take.next`, once); no address is ever made of it. The page
   reads the text with `sharedHash`, like a website's share, so no link with a key (`#b=`, `#j=`, `#p=`) opens this way, and asks first (`askHanded`): any app in front can send
-  something without a press. Before the answer nothing is added, asked or joined, and a link's `play` never counts.
+  something without a press. A connect code has its own way in: a `mote:#c=…` address, by `VIEW` alone (`Incoming.Code`, `handedCode`), asked
+  about before it is used; one press then takes its library and its remote (`js/claimremote.js`). The page hands the browser an `intent:` address that names
+  `watch.mote.app`, never a bare `mote:` one, which any app may claim (`connect.js appLink`). Its keys are all in the fragment, which
+  Android leaves out of the intents it logs. Before the answer nothing is added, asked or joined, and a link's `play` never counts.
 * The page asks the app over `moteHostPort` (`Call`, `Saves`; `js/host.js`): only its top window is heard, and it never names an address
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press
   on the page's own (`moteFile`), never for a frame. `FilesTest` runs all of it with the dialogs answered by the test.

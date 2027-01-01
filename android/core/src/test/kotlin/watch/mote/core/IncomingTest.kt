@@ -24,6 +24,23 @@ class IncomingTest {
     assertEquals(Incoming.File("content://a/b"), Incoming.of(view, "content://a/b", null))
   }
 
+  private val code = "mote:#c=192.168.1.20.6683.p${"0".repeat(32)}~${"f".repeat(32)}~ab-c_d.ef.gh&h=ij~RGVzaw"
+
+  @Test fun `a connect code comes from VIEW alone, and does not print itself`() {
+    assertEquals(Incoming.Code(code), Incoming.of(view, code, null))
+    assertEquals("Code", Incoming.of(view, code, null).toString())
+    assertEquals(Incoming.Text(code), Incoming.of(send, null, code)) // shared text is the page's other words: a key there opens nothing
+    val longest = code + "a".repeat(Incoming.MAX_CODE - code.length)
+    assertEquals(Incoming.Code(longest), Incoming.of(view, longest, null))
+  }
+
+  @Test fun `a damaged or overlong code is refused`() {
+    for (data in listOf(
+      "mote:", "mote:#c=", "mote:c=abc", "mote:#j=abc", "mote:#b=1", "MOTE:#c=abc", " $code", "$code ", "$code\n", "$code%20", "$code#", "$code\u0000",
+      "mote://x/#c=abc", code + "a".repeat(Incoming.MAX_CODE + 1 - code.length),
+    )) assertEquals(data, Incoming.Refused, Incoming.of(view, data, code))
+  }
+
   @Test fun `other addresses are refused, a file's above all`() {
     for (data in listOf(
       null, "", "magnet:", "magnet:?", "magnet:?a b", "magnet:?a\u0000", "magnet:?a\nb", "magnet:?<a>", " $magnet", "file:///data/data/watch.mote.app/files/place", "FILE:///a",
@@ -85,6 +102,15 @@ class IncomingTest {
     inbox.text("c")
     inbox.drop()
     assertNull(value(ask("take.next")))
+  }
+
+  @Test fun `a code is given once, by its own name`() {
+    inbox.code(code)
+    assertEquals(mapOf("code" to code), value(ask("take.next")))
+    assertNull(value(ask("take.next")))
+    inbox.code(code)
+    inbox.text("a")
+    assertEquals(mapOf("text" to "a"), value(ask("take.next")))
   }
 
   @Test fun `a file goes over in pieces that fit a message, once`() {

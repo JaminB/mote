@@ -66,7 +66,8 @@ import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength,
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary, marks as bridgeMarks, onConnected } from './bridge.js'
 import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
-import { handedText, handedTorrent } from './handed.js'
+import { handedCode, handedText, handedTorrent } from './handed.js'
+import { claimRemote } from './claimremote.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
 import { MANIFEST } from './db.js'
 import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
@@ -95,9 +96,11 @@ import { codeSteps, howSteps, playsOf, isPlayKey, madeNow, leftWords, playRow, p
 import { encode as encodeQr, svgPath } from './qr.js'
 import { hintFrom, meetWord } from './pad-meet.js'
 import { linkIn, addressLink, BAD_LINK } from './motelink.js'
-import { answer as connectAnswer, canBoth, comesBack, connectLink, askNow, givesOf, halfFor, isPin, returning, linkOf, moteAsk, motesHere, openPlan, remoteAsk, takesOf, turnsOn, undo as undoConnect, untouched, RETURN_MS, seekOther, TEXT as CTEXT } from './connect.js'
+import { answer as connectAnswer, canBoth, comesBack, connectLink, askNow, givesOf, halfFor, isPin, returning, linkOf, moteAsk, motesHere, openPlan, remoteAsk, takesOf, turnsOn, undo as undoConnect, untouched, RETURN_MS, seekOther, appLink, PAD_LINGER_MS, TEXT as CTEXT } from './connect.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, remoteBase, roomHash, CLAIM_MS, MAX_PADS, MAX_NAME as PAD_MAX_NAME, checkPhone, readPhone, forgetTv, parsePair } from './pad-pair.js'
 import { overPage, layerExit, putAddress, controlled, controlMark, rowFocus, remoteAble } from './pad-mount.js'
+import { connectPad as dialPad } from './pad-client.js'
+import { phoneName } from './pad-remote.js'
 import { createPadHost } from './pad-host.js'
 import { padAction, padMayPress, padPastLayer, padMayType, padMaySubmit, padBack, padNope, movedFocus, mayTell, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, hostTrouble, troubleNext, ageing, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId, controlLine } from './pad-tv.js'
 import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
@@ -12917,7 +12920,8 @@ async function endConnect (c) {
   clearInterval(c.timer)
   if (c.busy || c.second) return // openConnect comes back here once it is done; the second step opened nothing
   const { pad, code } = c; c.pad = c.code = null
-  if (pad) await dropConnectPad(pad)
+  // the app takes the code and then the remote: a used code's remote stays a moment
+  if (pad) { if (c.taken) lingerPad(pad); else await dropConnectPad(pad) }
   const read = await readLists()
   const back = undoConnect({ turned: c.turned, copied: c.copied, over: c.over, nearby: read.near ? N.data : null, was: c.was, mine: c.asks })
   // a code that was used is a device: revoking it would send that one away
@@ -12950,16 +12954,21 @@ async function dropConnectPad (pad) {
   await padUpdate(r => r?.pads.some(p => p.id === pad.id && !p.inst) ? dropPad(r, pad.id) : null)
   padHostSync()
 }
+const lingerPad = pad => setTimeout(() => dropConnectPad(pad), PAD_LINGER_MS) // dropped only if no phone took it
 const codeNow = c => c.code && playsNow().find(x => x.id === c.code.id)
 const connectOver = c => c.code ? codeNow(c)?.row.state !== 'open' : Date.now() >= c.until
 function connectTick (c) {
   if (!connectLive(c)) return clearInterval(c.timer)
   if (document.hidden) return
   const now = Date.now()
-  if (c.code && N.data?.pairs.some(p => p.via === c.code.id)) { c.used = true; c.close(); return } // its notice comes up, and asks whose it is
+  if (c.code && N.data?.pairs.some(p => p.via === c.code.id)) { c.used = c.taken = true; c.close(); return } // its notice comes up, and asks whose it is
   if (now - c.readAt >= 3000) { c.readAt = now; if (c.code) loadShare({ changed: true }); if (nearbyOn()) loadNearby() }
   if (c.motes === 'yes' && nearbyOn() && !c.over && !c.ask && searchDue({ now, opened: N.opened, last: N.last, visible: true, busy: N.busy, off: N.off })) searchNearby()
-  if (!c.over && !c.busy && connectOver(c)) { c.over = true; if (c.pad) dropConnectPad(c.pad); c.pad = null }
+  if (!c.over && !c.busy && connectOver(c)) {
+    c.over = true; c.taken ||= codeNow(c)?.row.state === 'used'
+    if (c.pad) { if (c.taken) lingerPad(c.pad); else dropConnectPad(c.pad) }
+    c.pad = null
+  }
   drawConnect(c)
 }
 function connectLeft (c) {
@@ -13142,7 +13151,9 @@ async function askConnectLink (link, how) {
   const asRemote = link.pair && remote && { label: CTEXT.asRemote, quiet: true, padNo: true, later: 500, run: pairNow }
   const setup = label => !HOST && { label, run: () => { keepLink({ connect: link }); bridgeHelp() } }
   const phone = ['ios', 'android'].includes(detectPlatform({ ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }))
-  const box = (body, ...buttons) => confirmBox(moteAsk({ name: link.name }).title, [body], buttons.filter(Boolean))
+  // whatever this device can do with it, a code another app sent says so (the app's bridge may still be on its way)
+  const from = link.sent ? h('p', {}, CTEXT.sent) : null
+  const box = (body, ...buttons) => confirmBox(moteAsk({ name: link.name }).title, [from, body].filter(Boolean), buttons.filter(Boolean))
   if (half === 'lan') return box(h('p', {}, LTEXT.notOwn), asRemote)
   if (half === 'old') return box(h('p', {}, LTEXT.tooOld), asRemote, { label: 'the bridge’s page', run: () => { location.hash = href.bridge() } })
   if (half === 'none') return box(h('p', {}, remote ? BTEXT.needsBridge : PAD_TEXT.insecure), copy, !phone && setup('get the bridge'))
@@ -13153,14 +13164,30 @@ async function askConnectLink (link, how) {
   }
   const android = phone && platform === 'android'
   const w = remoteAsk({ name: link.name, phone, android })
-  confirmBox(w.title, [...w.lines.map(t => h('p', {}, t)), small(w.more)], [android ? copy : !phone && { ...setup('get the bridge'), quiet: true }, { label: 'pair', padNo: true, later: 500, run: pairNow }].filter(x => x?.label))
+  // a link, not a button that closes the question: where no app takes it nothing happens, and the words stay
+  const inApp = w.app && [h('p', {}, h('a', { class: 'btn sm sec', href: appLink(link), data: { k: 'cl-app' } }, CTEXT.openApp)),
+    small(docsLink(CTEXT.getApp, 'getting-started', 'the-android-app', 'cl-get'))]
+  confirmBox(w.title, [from, ...w.lines.map(t => h('p', {}, t)), small(w.more), ...(inApp || [])].filter(Boolean), [android ? copy : !phone && { ...setup('get the bridge'), quiet: true }, { label: 'pair', padNo: true, later: 500, run: pairNow }].filter(x => x?.label))
+}
+// In the Android app a code's remote is taken as well as its library, by the one press.
+const takesRemote = link => !!HOST && !!link.pair && remoteAble(window) && !ownRooms().includes(link.pair.room)
+async function takeRemote (link) {
+  const name = phoneName({ ua: navigator.userAgent, platform: navigator.userAgentData?.platform, mobile: navigator.userAgentData?.mobile, other: 'phone' })
+  const got = await claimRemote({
+    pair: link.pair,
+    store: localStorage,
+    key: PHONE_STORE,
+    connect: ({ tv, inst, name: own }) => dialPad({ tv, inst, name: own || name, trackers: PAD_TRACKERS, RTC: RTCPeerConnection, WebSocket })
+  })
+  drawControls()
+  toast(got ? CTEXT.remoteIs(link.name) : CTEXT.remoteMissed, got ? '' : 'bad')
 }
 // unread: the lists of this device could not be read, so it offers one direction and turns nothing on for the other.
 function askMote (link, share, unread = false) {
   const both = !unread && canBoth(link, share)
   let tick = both
   const body = h('div', { data: { pad: 'no' } })
-  const facts = () => ({ name: link.name, at: [link.join.ip, link.join.alt].filter(Boolean).join(' or '), both, tick, plays: playFacts(), sharing: shareState(share) !== 'off', back: comesBack(share, N.data), unread })
+  const facts = () => ({ name: link.name, at: [link.join.ip, link.join.alt].filter(Boolean).join(' or '), both, tick, plays: playFacts(), sharing: shareState(share) !== 'off', back: comesBack(share, N.data), unread, sent: !!link.sent, remote: takesRemote(link) })
   const draw = () => {
     const w = moteAsk(facts()); const had = body.contains(document.activeElement)
     body.replaceChildren(...[
@@ -13204,6 +13231,7 @@ async function doConnect (link, share, { both, back }) {
     if (shared && e.status) await takeBack(was)
     drawAsk(); loadRemotes(); return
   }
+  if (takesRemote(link)) takeRemote(link) // at once and beside the rest: the other side keeps the remote's half only a moment
   if (shared && r.both !== 'yes') await takeBack(was)
   R.last.delete(r.id); R.listings.delete(r.id); R.status.delete(r.id)
   await refreshCache(); await Promise.all([loadRemotes(), nearbyOn() && loadNearby()])
@@ -14170,6 +14198,12 @@ if (takeLine) {
       if (!it) return toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
       if (it.net) return NETCARD.open(it.net) // the card asks itself, and waits for a dialog that is open
       askHanded(it, () => { if (location.hash === it.target) route(); else location.hash = it.target })
+    },
+    // a connect code from another app: the same question as for a scanned one, and it says who sent it. The text holds keys: never shown.
+    code (text) {
+      const link = handedCode(text)
+      if (!link) return toast(BAD_LINK, 'bad')
+      askLinked({ connect: { ...link, sent: true } })
     },
     async file (f) {
       if (fileKind(f.name) === 'library') return askHanded({ name: 'a library file' }, () => openLibraryFiles([f]))
