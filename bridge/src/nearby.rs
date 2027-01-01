@@ -3260,6 +3260,14 @@ impl Nearby {
         r.tag_ok(&p.secret, &tag).then_some(p.secret).ok_or(404)
     }
 
+    /// "Ask me now" (`nudge.rs`), as `check_want`: a live pair, whatever it may do.
+    pub fn check_nudge(&self, r: &crate::wants::Request, m: &str) -> Result<[u8; 32], u16> {
+        let may = |p: &&Pair| p.pid == r.pid.as_str() && !p.new;
+        let p = self.data.pairs.iter().find(may).ok_or(404u16)?;
+        let tag = unhex::<32>(m).ok_or(404u16)?;
+        r.tag_ok(&p.secret, &tag).then_some(p.secret).ok_or(404)
+    }
+
     /// The owner's switch for keeping in step with one device, saved first. `who`: a bridge that let this one in
     /// (`Host::id`) or a pair (`Pair::pid`); what the same claim made the other way round goes with it. The route that
     /// calls it must take it only from this bridge's own computer.

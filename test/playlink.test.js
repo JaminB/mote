@@ -198,6 +198,15 @@ describe('the requests', () => {
     es.onmessage({ data: '{"_new":1}' }); off(); es.onmessage({ data: '{"_new":2}' })
     expect(heard).toEqual([1])
   })
+  it('hears that linked Motes ended something, and of a bridge that cannot say it (told.js)', async () => {
+    const { bridge, es, calls } = await open(() => new Response('{}'))
+    const heard = []
+    const off = bridge.onTold(v => heard.push(v))
+    es.onmessage({ data: '{"_told":{"rev":1,"news":2}}' }); es.onmessage({ data: '{"_new":0}' }); off()
+    expect(heard).toEqual([{ rev: 1, news: 2 }, undefined])
+    await bridge.toldNews.get(); expect(calls.at(-1)).toEqual(['GET', 'told', null])
+    await bridge.toldNews.seen([4]); expect(calls.at(-1)).toEqual(['POST', 'told/seen', '{"n":[4]}'])
+  })
   it('hears what other Motes asked for, and of a bridge that cannot be asked (wants.js)', async () => {
     const { bridge, es, calls } = await open(() => new Response('{}'))
     const heard = []

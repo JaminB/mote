@@ -33,8 +33,9 @@
 # All raised with the first network's driver in the released builds (#440), which brings back what was left out for want of one: 214,020 to 517,442 bytes over in that pull request's run; its size + 1 %.
 # All but Linux ARM64 raised with lending pieces of up to 64 MiB (#450): their room in memory, and telling a path too slow for them; 578 to 4,264 bytes over in that pull request's run; its size + 1 %.
 # All raised with linked Motes that keep in step (#446): the ledger, its merge, the door and the asking; 65,388 to 171,176 bytes over in that pull request's run; its size + 1 %.
-mote-bridge-windows-x64.exe 6997668
-mote-bridge-macos.tar.gz 6610644
-mote-bridge-linux-x64.tar.gz 3499762
-mote-bridge-linux-arm64.tar.gz 3310428
-mote-bridge-android-arm64.tar.gz 4508220
+# All raised with telling linked Motes at once of a change (#461): its door, who is told and whose list is read, what is kept for the owner; 13,834 to 54,108 bytes over in that pull request's run; its size + 1 %.
+mote-bridge-windows-x64.exe 7122294
+mote-bridge-macos.tar.gz 6711258
+mote-bridge-linux-x64.tar.gz 3551340
+mote-bridge-linux-arm64.tar.gz 3357505
+mote-bridge-android-arm64.tar.gz 4578252

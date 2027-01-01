@@ -32,6 +32,7 @@ const dlListeners = new Set()
 const askListeners = new Set()
 const newListeners = new Set()
 const wantsListeners = new Set()
+const toldListeners = new Set()
 const netListeners = new Set()
 let dl = null // the last "fetching now" list (`_dl`), unchecked: js/downloads.js checks it
 // The library revision the events stream carries as `_lib`, present only when the bridge keeps a library.
@@ -44,6 +45,8 @@ export const onAsk = fn => { askListeners.add(fn); return () => askListeners.del
 export const onNew = fn => { newListeners.add(fn); return () => newListeners.delete(fn) }
 // What other Motes asked for (`_wants`, 0.11), once a message: undefined beside a bridge that cannot be asked. js/wants.js reads it.
 export const onWants = fn => { wantsListeners.add(fn); return () => wantsListeners.delete(fn) }
+// What linked Motes ended (`_told`, 0.12), once a message: undefined beside an older bridge. js/told.js reads it.
+export const onTold = fn => { toldListeners.add(fn); return () => toldListeners.delete(fn) }
 // The networks' states (`_net`), as GET /net answers them; null when the bridge stops answering and when it is back.
 export const onNet = fn => { netListeners.add(fn); return () => netListeners.delete(fn) }
 const tellNet = v => { for (const fn of netListeners) fn(v) }
@@ -263,7 +266,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
           if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
           if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
           if (hash === '_new') { for (const fn of newListeners) fn(Number(s) || 0); continue }
-          if (hash === '_wants') continue
+          if (hash === '_wants' || hash === '_told') continue
           if (hash === '_net') { tellNet(s); continue }
           if (hash === '_gate' || hash === 'gate') { hearGate(s); watch.short(s); continue }
           latest.set(hash, s)
@@ -273,6 +276,7 @@ export function probe (ms = FIRST_MS, may = () => true) {
           t._err = s.err
         }
         for (const fn of wantsListeners) fn(all._wants)
+        for (const fn of toldListeners) fn(all._told)
         settle() // opened in a tab out of sight: it has what it needs
       }
     }
@@ -703,6 +707,11 @@ export const wants = {
   answer: (rid, allow) => pcall('/wants/' + encodeURIComponent(rid), jbody('POST', { allow: !!allow })),
   // id: a request's, or the hash of what is left of one; data: what it fetched goes too
   remove: (id, data = false) => pcall('/wants/' + encodeURIComponent(id) + (data ? '?data=1' : ''), { method: 'DELETE' })
+}
+// What linked Motes ended, and who was told of a change here (0.12): js/told.js reads the answers. Asked only where `_told` was heard.
+export const toldNews = {
+  get: () => pcall('/told'),
+  seen: ns => pcall('/told/seen', jbody('POST', { n: ns }))
 }
 // Keeping in step with linked Motes (0.11.3): js/instep.js reads the answers. Changes only from the bridge's own computer.
 export const instep = {

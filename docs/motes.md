@@ -83,6 +83,14 @@ With somebody else’s Mote, think first: both of you then get everything of the
 
 This has been run only in tests on one computer, not yet between two real ones.
 
+## When you turn something off
+
+Turn off a switch for another Mote, remove it or stop sharing, and that Mote is told at once. Under **devices** on your side a message says **Laptop was told**, or that it did not answer and hears it when it is back.
+
+On the other one a card says what ended, such as **Laptop stopped keeping in step with Desk**. **ok** closes it; **turn it off here too** does the same on that side. Nothing else changes there. What ended while it was off is one line on top of its **devices** page, until you press **ok**.
+
+Both need bridge 0.12, and must have allowed each other. Otherwise the other one learns it the next time it asks, as before. This has been run only in tests, not yet between two real Motes.
+
 ## What the other Mote learns
 
 The bridge that lends learns which of its torrents you play, change or resume, when, and which pieces you fetch from it. It learns nothing else: not what you watch from the swarm, not your library, unless you both turned on [Keep in step](#keep-in-step).
