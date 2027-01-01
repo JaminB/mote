@@ -1,0 +1,654 @@
+// The reader: one book in a layer over Mote. Loaded when a book is opened, never at start. What it says and decides is in
+// reading.js, what the numbers mean in bookplace.js, what is kept in bookmarks.js and markstore.js; the book's own words are
+// drawn in the frame of bookframe.js. Everything of the page around it (the file, the address, the library) comes as `env`.
+//
+// A book is a list of items (chapters); each is cut into pieces of a size the browser lays out quickly, and only the open
+// piece is in the frame. The next and the one before are made ready in memory.
+import { h } from './ui.js'
+import { openEpub } from './epub.js'
+import { cleanParsed, pieces, placeSvg, readTo } from './bookclean.js'
+import { createFrame, hearPages, PICTURES } from './bookframe.js'
+import { countBook, itemDoc, startsOf, itemOf, pieceOf, firstAt, readPlace, percent, chapterAt, chapterStep, createKeeper, readText, writeText } from './bookplace.js'
+import { copyOffer, setPlace, setBook, setFinished, setFresh, addBack, useCopy } from './bookmarks.js'
+import { otherFormat } from './bookstart.js'
+import * as R from './reading.js'
+
+const PAPER = { bg: '#0d0f10', text: '#d3d8da', dim: '#8f999e', line: '#2a3034', accent: '#2dd4bf', plate: '#f4f2ec', chosen: '#12302d' }
+const FACE = '"Sitka Text","Iowan Old Style",Charter,"Palatino Linotype",Georgia,"Noto Serif",serif'
+const MAX_FILE = 1024 ** 3
+const KEEP = 4 // items held ready
+
+const words = (text, at = null) => ({ tag: 'div', attrs: {}, children: [{ tag: 'p', attrs: {}, children: [{ text, ...(at != null && { at }) }] }] })
+const isSvg = (book, name) => book.type(name) === 'image/svg+xml' || (!book.type(name) && /\.svg$/i.test(name))
+
+/**
+ * layer: the element it lives in. env:
+ *   file { hash, idx, name, ext, title, torrent, size } (the last five may be known later), way() -> the facts of wayWords, with `whole` once it can be read, and `fail`, a sentence
+ *   read(start, length, signal), marks (markstore.js), texts (createTexts), sign (bookstart.js createSign), digest or undefined
+ *   told(), tell(): was the first-time card seen; memory: places are not kept; again: no bridge, so the book is fetched each time
+ *   vertical(): said once; onKey(ev): a key pressed in the book, as the page's own keys are heard -> was it used
+ *   start(): fetch what is missing (again); close(), browse(), showFile(), saveCopy(), onTitle(text), onPlace()
+ *   crashed: this book broke the page the last time. view: { width(), height(), still() }, timers, now, frame: a stand-in in tests
+ * -> { act(name), at(): what is on the screen, leave(), destroy() }
+ */
+export function mountReader (layer, env) {
+  const { file, timers = globalThis, now = Date.now, frame: makeFrame = createFrame } = env
+  const id = { b: file.hash, i: file.idx }
+  const key = file.hash + ':' + file.idx
+  const over = new AbortController()
+  let gone = false
+  let book = null
+  let list = { contents: [], pages: [] }
+  let frame = null
+  let known = null // what countBook found, once it is done
+  let sums = [] // characters of each item, as far as counted
+  let pos = null // { item, piece, pieces }: what the frame shows
+  let anchor = null // the character of the item the open page begins with; null: a page without text
+  let shape = null
+  let even = false
+  let work = Promise.resolve()
+  let waiting = 0
+  let owed = false // a turn whose place could not be counted yet
+  let moved = false // a page was turned or jumped to since opening
+  let doubt = null // the stored place, while the count has yet to say whether it is this book's
+  let ended = false
+  let agreed = { fixed: false, holes: false }
+  let uiTimer = null
+  let restTimer = null
+  let tick = null
+
+  /* ------------------------------------------------------------- what stands around the book */
+
+  const button = (label, run, { go = false, link = false, k = null } = {}) => h('button', { type: 'button', class: link ? 'rlk' : go ? 'rbtn go' : 'rbtn', onclick: run, data: k ? { k } : {} }, label)
+  const stage = h('div', { class: 'rstage' })
+  const headLine = h('div', { class: 'rhead', 'aria-hidden': 'true' })
+  const footName = h('span', { class: 'rname' }); const footPct = h('span', {})
+  const footLine = h('div', { class: 'rfoot', 'aria-hidden': 'true' }, footName, footPct)
+  const barTitle = h('b', {}); const barChapter = h('span', {})
+  const more = button('⋯', () => showAbout(), { k: 'about' })
+  more.setAttribute('aria-label', 'about this file')
+  const back = button('‹', () => env.close(), { k: 'close' })
+  back.setAttribute('aria-label', 'close the book')
+  for (const b of [back, more]) b.setAttribute('class', 'ric')
+  const top = h('div', { class: 'rbar t', role: 'toolbar', 'aria-label': 'book' }, h('div', { class: 'in' }, back, h('div', { class: 'bk' }, barTitle, barChapter), h('span', { class: 'sp' }), more))
+  const fill = h('i', { class: 'fill' }); const knob = h('i', { class: 'kn' }); const ticks = h('span', { class: 'tr' })
+  const line = h('div', { class: 'rsl', 'aria-hidden': 'true' }, ticks, fill, knob)
+  const metaName = h('span', { class: 'rname' }); const metaPct = h('span', {})
+  const foot = h('div', { class: 'rbar b' }, h('div', { class: 'in' }, line, h('div', { class: 'rmeta' }, metaName, metaPct),
+    h('div', { class: 'rchap' }, button('previous chapter', () => act('chapter-prev'), { link: true, k: 'chapter-prev' }), button('next chapter', () => act('chapter-next'), { link: true, k: 'chapter-next' }))))
+  const said = h('p', { class: 'sr', role: 'status', 'aria-live': 'polite' })
+  const card = h('div', { class: 'rcard', role: 'group', hidden: true })
+  const mid = h('div', { class: 'rmid' })
+  const bars = [top, foot]
+  for (const b of bars) b.hidden = true
+  layer.replaceChildren(stage, headLine, footLine, mid, top, foot, card, said)
+  const setText = (el, text) => { if (el.textContent !== text) el.replaceChildren(text) }
+
+  let shown = null // the card: { kind, modal }
+  function showCard (kind, modal, title, ...kids) {
+    shown = { kind, modal }
+    card.setAttribute('class', 'rcard' + (modal ? ' big' : ''))
+    card.setAttribute('data-kind', kind)
+    card.setAttribute('role', modal ? 'dialog' : 'group')
+    if (title) card.setAttribute('aria-label', title); else card.removeAttribute?.('aria-label')
+    card.replaceChildren(...[title && h('h3', {}, title), ...kids].filter(Boolean))
+    card.hidden = false
+    if (modal) { controls(false); card.querySelector('button')?.focus() }
+  }
+  function shutCard () {
+    if (!shown) return
+    const inside = card.contains(layer.ownerDocument?.activeElement)
+    shown = null
+    card.hidden = true
+    card.replaceChildren()
+    if (inside) layer.focus({ preventScroll: true })
+    nextLine()
+  }
+  const acts = (...list) => h('div', { class: 'acts' }, ...list)
+  // one line at the foot at a time, in this order
+  const lines = []
+  const sayLine = (kind, text, ...buttons) => { lines.push({ kind, text, buttons }); nextLine() }
+  function nextLine () {
+    if (shown || !lines.length || !pos) return
+    const { kind, text, buttons } = lines.shift()
+    showCard(kind, false, null, h('p', {}, text), buttons.length ? acts(...buttons) : null)
+  }
+
+  const shows = () => !top.hidden
+  function controls (on, { walk = false } = {}) {
+    timers.clearTimeout(uiTimer); uiTimer = null
+    if (on === shows() && !walk) return
+    if (on && !pos) return
+    const inside = bars.some(b => b.contains(layer.ownerDocument?.activeElement))
+    for (const b of bars) b.hidden = !on
+    layer.setAttribute('data-ui', on ? 'on' : 'off')
+    if (walk) foot.querySelector('button').focus()
+    else if (!on && inside) layer.focus({ preventScroll: true })
+  }
+  // brought by the mouse: they go a while after it left them
+  const leaveLater = () => { timers.clearTimeout(uiTimer); uiTimer = timers.setTimeout(() => controls(false), R.AWAY) }
+  for (const b of bars) {
+    b.addEventListener('pointerenter', () => { timers.clearTimeout(uiTimer); uiTimer = null })
+    b.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') leaveLater() })
+  }
+
+  /* ------------------------------------------------------------- before the page */
+
+  /** A whole screen of words: on its way, or why it cannot be read. */
+  function screen (kind, ...kids) {
+    mid.setAttribute('data-kind', kind)
+    mid.replaceChildren(h('div', { class: 'rbox' }, ...kids))
+    mid.hidden = false
+  }
+  const closeCross = () => { const b = button('×', () => env.close(), { k: 'close' }); b.setAttribute('class', 'rx'); b.setAttribute('aria-label', 'close'); return b }
+  let drawn = '' // the words on the waiting screen: drawn again only when others stand there, so that a focus stays
+  function showWay (facts) {
+    const w = facts.fail ? { label: 'stopped', detail: facts.fail, foot: '', warn: true, retry: true, part: null } : R.wayWords(facts)
+    const shape = [w.label, w.foot, w.warn, w.retry].join('|')
+    if (drawn !== shape) {
+      drawn = shape
+      const box = [closeCross(), h('h2', {}, file.title), h('p', { class: 'way' + (w.warn ? ' warn' : ''), role: 'status' }, h('b', {}, w.label), h('span', { class: 'num' })),
+        w.part != null && !w.warn && h('div', { class: 'rway' }, h('i', {})),
+        w.retry && acts(button('try again', () => begin(), { k: 'retry' })),
+        w.foot && h('p', { class: 'small' }, w.foot + ' ', w.browse && button(R.READ_TEXT.browse, () => env.browse(), { link: true, k: 'browse' }), w.after),
+        env.again && h('p', { class: 'small' }, R.READ_TEXT.again)]
+      screen('way', ...box)
+    }
+    setText(mid.querySelector('.num'), w.detail)
+    const bar = mid.querySelector('.rway i')
+    if (bar && w.part != null) bar.style.width = (w.part * 100).toFixed(1) + '%'
+  }
+  const DOES = { file: () => env.showFile(), save: () => env.saveCopy(), retry: () => { begin() }, rest: () => { agreed.holes = true; begin() }, so: () => { agreed.fixed = true; begin() } }
+  function showWhy (reason, facts = {}) {
+    drawn = ''
+    env.sign.off()
+    const c = R.cannotRead(reason, { ext: file.ext, size: file.size, ...facts })
+    screen('why', closeCross(), h('h2', {}, c.title), h('p', {}, c.text), acts(...c.buttons.map((b, i) => button(b.label, DOES[b.id], { go: b.go, link: i > 0, k: b.id }))))
+    mid.querySelector('.acts button').focus()
+  }
+
+  /* ------------------------------------------------------------- opening */
+
+  const opened = now()
+  function wait () {
+    if (gone || unfit()) return
+    const facts = env.way()
+    if (facts.whole && !facts.fail) { load().catch(failed); return }
+    if (facts.fail || now() - opened >= R.OPENING_AFTER) showWay(facts)
+    tick = timers.setTimeout(wait, 500)
+  }
+  // told by its name or its size, which may be known only once the torrent's details are here
+  function unfit () {
+    const why = otherFormat(file.ext) ? 'format' : file.size > MAX_FILE ? 'too-large' : null
+    if (why) showWhy(why)
+    return !!why
+  }
+  function begin () {
+    timers.clearTimeout(tick)
+    drawn = ''
+    frame?.destroy(); frame = null; pos = null; book = null; work = Promise.resolve(); waiting = 0
+    layer.focus({ preventScroll: true })
+    if (unfit()) return
+    mid.replaceChildren()
+    env.start()
+    wait()
+  }
+  let zipped = true
+  function failed (err) {
+    if (gone || err?.name === 'AbortError') return
+    console.warn('reader', err)
+    frame?.destroy(); frame = null; pos = null
+    controls(false)
+    const reason = R.reasonOf(err, zipped)
+    const big = file.size > MAX_FILE
+    showWhy(reason, { letters: reason === 'too-large' && !big, have: 0 })
+  }
+  const read = (start, length) => env.read(start, length, over.signal)
+  const soon = fn => timers.setTimeout(fn, 0)
+
+  async function load () {
+    env.sign.on(key)
+    const late = timers.setTimeout(() => { if (!pos && !gone) { drawn = ''; screen('opening', closeCross(), h('p', { class: 'way', role: 'status' }, h('b', {}, R.READ_TEXT.opening))) } }, R.OPENING_AFTER)
+    try {
+      const start = await read(0, Math.min(2, file.size))
+      zipped = start[0] === 0x50 && start[1] === 0x4b
+      const b = await openEpub(read, file.size)
+      if (gone) return
+      if (b.reason && !(b.reason === 'fixed-layout' && agreed.fixed)) return showWhy(b.reason)
+      const hole = b.spine.findIndex(s => s.linear && !s.there)
+      if (hole >= 0 && !agreed.holes && !env.marks.read(id)?.place) return showWhy('chapter', { chapter: hole + 1 })
+      book = b
+      const title = book.details.title || file.title
+      headLine.replaceChildren(title); barTitle.replaceChildren(title)
+      env.onTitle(title)
+      list = await book.contents()
+      const have = readText(await env.texts.read(key), book.spine.length)
+      if (gone) return
+      // also where the file says it is there: a chapter without text that counts is no reason to stop
+      frame = await makeFrame(stage, { pages: heard, onGone: () => failed(Object.assign(new Error('the frame went elsewhere'), { code: 'read' })) })
+      if (gone) { frame.destroy(); return }
+      if (!frame.hears) plate()
+      if (have) { known = have; sums = have.s }
+      await place(have)
+    } finally { timers.clearTimeout(late) }
+  }
+
+  // where the frame tells nothing (an old browser), a clear pane above it takes the presses
+  function plate () {
+    const pane = h('div', { class: 'rplate' })
+    stage.append(pane)
+    hearPages(pane, heard, { size: () => ({ width: env.view.width(), height: env.view.height() }), hit: (x, y) => frame.pages.linkAt(x, y) })
+  }
+
+  /** Finds the page the book opens at, and shows it. Nothing is written by that. */
+  async function place (have) {
+    const t = env.marks.read(id)
+    const from = t?.own ?? t?.place ?? null
+    // the other lines wait for the count; this one does not need it
+    let counting = null
+    let to = { item: firstItem(), at: 0 }
+    if (from) {
+      if (have) {
+        const r = readPlace(from, from[3], known)
+        to = itemOf(known.s, r.c) ?? to
+        if (r.about) lines.push({ kind: 'about', text: R.READ_TEXT.about, buttons: [] })
+      } else {
+        // counted up to there first. What the whole count says of it is heard later (settled)
+        doubt = from
+        let reached
+        const there = new Promise(resolve => { reached = resolve })
+        counting = count(s => { const at = itemOf(s, from[0], false); if (at) reached(at) }).then(() => reached(itemOf(known.s, readPlace(from, from[3], known).c)))
+        to = (await Promise.race([there, counting.then(() => there)])) ?? to
+        if (gone) return
+      }
+    }
+    await go(to.item, { at: to.at })
+    if (gone) return
+    drawn = ''
+    mid.hidden = true; mid.replaceChildren()
+    env.sign.done('page')
+    keeper.open(placeNow() ?? from?.[0] ?? 0)
+    opening(t, from)
+    if (have) env.sign.done('count'); else await (counting ?? count())
+  }
+
+  /** What is said once the first page stands, one line after the other. */
+  function opening (t, from) {
+    if (env.memory) lines.push({ kind: 'memory', text: R.READ_TEXT.memory, buttons: [] })
+    if (from && !t.own) {
+      const name = chapterName()
+      sayLine('other', R.fromOther(name), button('start at the beginning', () => { shutCard(); jump({ item: firstItem(), at: 0 }) }, { link: true }), button('fine', shutCard))
+    }
+    if (!env.told()) {
+      sayLine('hint', R.READ_TEXT.hint, button('fine', () => { env.tell(); shutCard() }))
+    }
+    if (R.isVertical({ rtl: book.rtl, language: lang }) && !env.vertical?.()) sayLine('vertical', R.READ_TEXT.vertical, button('fine', shutCard))
+    nextLine()
+    if (known) offerCopy()
+  }
+  function offerCopy () {
+    const offer = copyOffer(env.marks.read(id), env.marks.copies(id, known.f), known)
+    if (!offer || moved) return
+    sayLine('copy', R.fromCopy(offer),
+      button('use them', () => {
+        env.marks.change(id, d => useCopy(naming(d), offer.from, now()))
+        shutCard()
+        const p = env.marks.read(id)?.place
+        if (p) jump(itemOf(known.s, readPlace(p, p[3], known).c), { quiet: true })
+      }, { go: true }),
+      button('start fresh', () => { env.marks.change(id, d => setFresh(naming(d), known.f, now())); shutCard() }, { link: true }))
+  }
+
+  /* ------------------------------------------------------------- counting */
+
+  const naming = d => setBook(d, { f: known?.f ?? '', n: known?.n ?? 0, ti: book.details.title || file.title, au: book.details.authors.join(', ') })
+  async function count (each = () => {}) {
+    const got = await countBook(book, {
+      contents: list.contents,
+      pages: list.pages,
+      digest: env.digest,
+      signal: over.signal,
+      pause: () => new Promise(resolve => soon(resolve)),
+      each: s => { sums = s; each(s); if (owed && pos && s.length > pos.item) { owed = false; keep() } }
+    })
+    if (gone) return
+    known = got; sums = got.s
+    env.sign.done('count')
+    env.texts.write(key, writeText(got, now()))
+    settled()
+  }
+  /** The whole book is counted. */
+  function settled () {
+    if (!pos) return
+    if (doubt) {
+      const r = readPlace(doubt, doubt[3], known)
+      doubt = null
+      if (r.about && !moved) { jump(itemOf(known.s, r.c), { quiet: true, still: true }); sayLine('about', R.READ_TEXT.about) }
+    }
+    if (env.marks.read(id)?.own) env.marks.change(id, naming) // a place written before gets its total
+    drawPlace()
+    offerCopy()
+  }
+
+  /* ------------------------------------------------------------- items and pieces */
+
+  const ready = new Map() // item -> a promise of { trees, firsts, ids, blank }
+  const firstItem = () => Math.max(0, book.spine.findIndex(s => s.linear && s.there))
+  function prepare (i) {
+    if (ready.has(i)) return ready.get(i)
+    const p = make(i)
+    p.catch(() => ready.delete(i))
+    ready.set(i, p)
+    for (const k of [...ready.keys()]) if (ready.size > KEEP && Math.abs(k - (pos?.item ?? i)) > 1 && k !== i) ready.delete(k)
+    return p
+  }
+  async function make (i) {
+    const item = book.spine[i]
+    const entry = ref => book.find(item.name, ref)?.name ?? null
+    let root
+    if (item.there && /^image\//.test(book.type(item.name))) root = { tag: 'div', attrs: {}, children: [{ tag: 'img', attrs: {}, pic: item.name, children: [] }] } // a page that is a picture
+    else {
+      const doc = await itemDoc(book, item, () => over.signal.throwIfAborted())
+      if (!doc) root = words(R.READ_TEXT.missing)
+      else root = (await withDrawings(cleanParsed(doc, { entry }))).root
+    }
+    const trees = pieces(root)
+    let last = 0
+    const firsts = trees.map(t => (last = firstAt(t, last)))
+    const ids = new Map()
+    let full = false
+    trees.forEach((t, n) => walk(t, x => {
+      if (x.attrs?.id && !ids.has(x.attrs.id)) ids.set(x.attrs.id, n)
+      if (x.pic != null || x.svg || x.tag === 'img' || (x.text != null && x.text.trim())) full = true
+    }))
+    return { trees, firsts, ids, blank: !full }
+  }
+  function walk (n, see) { see(n); for (const c of n.children ?? []) walk(c, see) }
+  async function withDrawings (chapter) {
+    const files = new Map()
+    for (const name of chapter.pictures) {
+      if (!isSvg(book, name)) continue
+      let text = ''
+      try { text = await book.text(name) } catch (err) { if (err.code === 'incomplete') throw err }
+      files.set(name, { text, entry: ref => book.find(name, ref)?.name ?? null })
+    }
+    if (files.size) placeSvg(chapter, files)
+    return chapter
+  }
+  const source = { size: name => book.size(name), head: name => book.head(name, PICTURES.head), whole: name => book.bytes(name, PICTURES.file) }
+
+  /** The item after (1) or before (-1) that is turned to, with something in it; null at the book's end. */
+  async function beside (i, by) {
+    for (let k = i + by; k >= 0 && k < book.spine.length; k += by) if (book.spine[k].linear && !(await prepare(k)).blank) return k
+    return null
+  }
+
+  /* ------------------------------------------------------------- the page */
+
+  let lang = ''
+  let rtl = false
+  function look () {
+    lang = R.langTag(book.details.language)
+    rtl = R.fromRight({ rtl: book.rtl, language: book.details.language ?? '' })
+    shape = R.pageShape({ width: env.view.width(), height: env.view.height() })
+    even = R.evenEdges(shape, frame.pages.breaks(lang))
+    frame.pages.look(shape, PAPER, { face: FACE, rtl, lang, even })
+    for (const [k, v] of Object.entries({ '--r-left': shape.left, '--r-width': shape.width, '--r-top': shape.top, '--r-foot': shape.foot })) layer.style.setProperty(k, v + 'px')
+  }
+
+  /** Shows a page: to: { at }, { id }, { end: true } or nothing (the start) of an item. */
+  async function go (i, { at = null, id: name = null, end = false, piece = null, slide = false } = {}) {
+    const item = await prepare(i)
+    if (gone) return
+    const n = piece ?? (end ? item.trees.length - 1 : name != null && item.ids.has('b-' + name) ? item.ids.get('b-' + name) : at != null ? pieceOf(item.firsts, at) : 0)
+    if (!shape) look()
+    await frame.show(item.trees[n], source)
+    if (gone) return
+    pos = { item: i, piece: n, pieces: item.trees.length, firsts: item.firsts }
+    const p = frame.pages
+    p.go(end ? p.count() - 1 : name != null ? p.pageOfId(name) ?? 0 : at != null ? p.pageOf(at) : 0, slide)
+    arrived(at)
+    // the neighbours, when this page has been drawn
+    soon(() => { for (const by of [1, -1]) if (!gone && book?.spine[i + by]) prepare(i + by).catch(() => {}) })
+  }
+  /** Another page stands there. at: the character asked for, which stays the page's own while nothing is turned. */
+  function arrived (at = null) {
+    const first = frame.pages.first()
+    anchor = at != null && first != null ? Math.max(at, first) : first
+    frame.update()
+    drawPlace()
+  }
+  /** The place of the open page in the whole book; null while it is not counted so far. */
+  function placeNow () {
+    if (!pos || sums.length < pos.item) return null
+    return startsOf(sums.slice(0, pos.item))[pos.item] + (anchor ?? pos.firsts[pos.piece] ?? 0)
+  }
+  const atLast = async () => pos && pos.piece === pos.pieces - 1 && frame.pages.page() >= frame.pages.count() - 1 && (await beside(pos.item, 1)) == null
+
+  const chapterName = () => {
+    const c = placeNow()
+    const e = known?.toc.length && c != null ? chapterAt(known.toc, c) : null
+    return (e ? e[1] : list.contents.filter(x => x.at >= 0 && x.at <= pos.item).at(-1)?.title) ?? ''
+  }
+  const pct = () => known && placeNow() != null ? percent(placeNow(), known.n) : null
+  function drawPlace () {
+    if (!pos) return
+    const name = chapterName(); const p = pct()
+    for (const el of [footName, barChapter, metaName]) setText(el, name)
+    for (const el of [footPct, metaPct]) setText(el, p == null ? '' : p + ' %')
+    line.hidden = p == null
+    if (p == null) return
+    const share = known.n ? placeNow() / known.n * 100 : 0
+    fill.style.width = knob.style.left = share.toFixed(2) + '%'
+    if (!ticks.children.length && known.n) ticks.append(...known.toc.filter(e => !e[0]).slice(0, 200).map(e => { const i = h('i', {}); i.style.left = (e[2] / known.n * 100).toFixed(2) + '%'; return i }))
+  }
+
+  /* ------------------------------------------------------------- turning */
+
+  const keeper = createKeeper({
+    write: c => { env.marks.change(id, d => setPlace(naming(d), c, known?.n ?? 0, now())); env.onPlace() },
+    back: c => env.marks.change(id, d => addBack(naming(d), c, now())),
+    timers,
+    now
+  })
+  function keep () { const c = placeNow(); if (c == null) owed = true; else keeper.turn(c) }
+
+  /** One thing after the other; a key that is held down does not pile up turns. */
+  function then (fn) {
+    if (waiting > 2) return
+    waiting++
+    work = work.then(fn).catch(failed).finally(() => { waiting-- })
+  }
+  const jump = (to, { quiet = false, still = false } = {}) => to && then(async () => {
+    const from = placeNow()
+    await go(to.item, to)
+    if (!still) moved = true
+    const c = placeNow()
+    if (quiet || from == null || c == null) { if (c != null) keeper.open(c) } else keeper.jump(c)
+    announce()
+  })
+  const announce = () => setText(said, R.placeSaid(chapterName(), pct()))
+
+  async function turn (by) {
+    if (!pos) return
+    controls(false)
+    if (shown && !shown.modal) { if (shown.kind === 'hint') env.tell(); shutCard() }
+    const p = frame.pages
+    const slide = !env.view.still()
+    const to = p.page() + by
+    if (to >= 0 && to < p.count()) { p.go(to, slide); arrived() } else if (by > 0 && pos.piece < pos.pieces - 1) await go(pos.item, { piece: pos.piece + 1 })
+    else if (by < 0 && pos.piece > 0) await go(pos.item, { piece: pos.piece - 1, end: true })
+    else {
+      const next = await beside(pos.item, by)
+      if (gone) return
+      if (next == null) { if (by > 0) showEnd(); return }
+      await go(next, { end: by < 0 })
+    }
+    if (gone) return
+    moved = true
+    keep()
+    announce()
+    if (by > 0 && await atLast()) finish(true)
+  }
+  function finish (yes) {
+    const was = !!env.marks.read(id)?.w?.[0]
+    if (was !== yes) env.marks.change(id, d => setFinished(naming(d), yes, now()))
+    env.onPlace()
+  }
+  function showEnd () {
+    ended = true
+    const done = !!env.marks.read(id)?.w?.[0]
+    showCard('end', true, book.details.title || file.title,
+      h('p', {}, done ? 'finished' : 'This is the end of the book.'),
+      acts(done ? button('not finished', () => { finish(false); showEnd() }) : button('mark finished', () => { finish(true); showEnd() }, { go: true }),
+        button('show the file', () => env.showFile(), { link: true }), button('back to the page', shutCard, { link: true })))
+  }
+  async function chapter (by) {
+    if (known) {
+      const starts = known.toc.length ? known.toc.map(e => e[2]) : startsOf(known.s).slice(0, -1).filter((_, i) => known.s[i])
+      const c = chapterStep(starts, placeNow() ?? 0, by)
+      if (c == null) return
+      const to = itemOf(known.s, c)
+      const from = placeNow()
+      await go(to.item, { at: to.at })
+      // the page may begin before the chapter does: then its own first word would lead back to the same chapter
+      if (placeNow() !== c) anchor = to.at
+      if (from != null) keeper.jump(placeNow())
+    } else {
+      const next = await beside(pos.item, by)
+      if (next == null) return
+      const from = placeNow()
+      await go(next)
+      if (from != null && placeNow() != null) keeper.jump(placeNow()); else owed = true
+    }
+    moved = true
+    drawPlace()
+    announce()
+  }
+
+  /* ------------------------------------------------------------- links of the book, and about the file */
+
+  function follow ({ to, out }) {
+    if (out) return askOut(out)
+    const t = readTo(to)
+    if (!t || !pos) return
+    const name = t.name || book.spine[pos.item].name
+    const item = book.spine.findIndex(s => s.name === name)
+    if (item >= 0) jump({ item, ...(t.id ? { id: t.id } : {}) })
+  }
+  function askOut (address) {
+    let host
+    try { host = new URL(address).hostname } catch { return }
+    showCard('out', true, `Open ${host} in your browser?`, h('p', { class: 'mono' }, address), acts(
+      h('a', { class: 'rbtn go', href: address, target: '_blank', rel: 'noopener noreferrer', onclick: () => shutCard() }, 'open'),
+      button('no', shutCard, { link: true })))
+  }
+  function showAbout () {
+    if (!book) return
+    const rows = R.aboutRows({ file: file.name, size: file.size, version: book.version, torrent: file.torrent, details: book.details, language: languageName(book.details.language), left: known?.left })
+    showCard('about', true, 'about this file', h('dl', {}, ...rows.map(r => h('div', {}, h('dt', {}, r.name), h('dd', {}, r.text, r.note && h('small', {}, r.note))))),
+      env.again && h('p', { class: 'small' }, R.READ_TEXT.again),
+      acts(button('show the file', () => env.showFile()), button('save a copy', () => env.saveCopy()), button('close', shutCard, { link: true })))
+  }
+
+  /* ------------------------------------------------------------- what is pressed */
+
+  const wheel = R.createWheel({ now })
+  function heard (ev) {
+    if (gone || !pos) return false
+    switch (ev.type) {
+      case 'press': {
+        if (shown?.modal) { shutCard(); return true }
+        if (shows()) { controls(false); return true }
+        act(R.pressAt(ev.x, ev.width, rtl)); return true
+      }
+      case 'swipe': { const t = R.swipeTurn(ev, rtl); if (t && !shown?.modal) act(t); return true }
+      case 'wheel': { const t = wheel(ev); if (t && !shown?.modal) act(t); return true }
+      case 'link': if (shows()) controls(false); follow(ev); return true
+      case 'key': return env.onKey(ev)
+      case 'moved': arrived(); return true
+      case 'move': {
+        const near = ev.y < R.EDGE || ev.y > ev.height - R.EDGE
+        if (!near) { timers.clearTimeout(restTimer); restTimer = null; if (shows() && !uiTimer) leaveLater() } else if (!shows() && !restTimer && !shown) restTimer = timers.setTimeout(() => { restTimer = null; controls(true) }, 250)
+        return true
+      }
+    }
+    return false
+  }
+
+  const stepFocus = by => {
+    const all = (shown ? [card] : bars).flatMap(b => [...b.querySelectorAll('button, a')]).filter(b => !b.disabled)
+    const at = all.indexOf(layer.ownerDocument?.activeElement)
+    all[at < 0 ? 0 : (at + by + all.length) % all.length]?.focus()
+  }
+  /** What a key, a remote's button, a press or a button asks for. -> was there something to do */
+  function act (name) {
+    const active = layer.ownerDocument?.activeElement
+    const walking = [...bars, card].some(b => !b.hidden && b.contains(active))
+    if (!pos) { // the screens before the page
+      if (name === 'escape') { env.close(); return true }
+      const all = [...mid.querySelectorAll('button')]
+      if (name === 'ok' && all.includes(active)) { active.click(); return true }
+      if (['up', 'down', 'left', 'right'].includes(name) && all.length) { const at = all.indexOf(active); all[(at + (name === 'up' || name === 'left' ? -1 : 1) + all.length) % all.length].focus(); return true }
+      return false
+    }
+    const does = ['prev', 'next', 'chapter-prev', 'chapter-next'].includes(name) && !walking && !shown?.modal ? name : name.startsWith('chapter-') ? name : R.readerDoes(name, { rtl, card: !!shown?.modal, controls: shows(), walking })
+    switch (does) {
+      case 'next': then(() => turn(1)); return true
+      case 'prev': then(() => turn(-1)); return true
+      case 'chapter-next': then(() => chapter(1)); return true
+      case 'chapter-prev': then(() => chapter(-1)); return true
+      case 'show': controls(true); return true
+      case 'walk': if (shown) card.querySelector('button')?.focus(); else controls(true, { walk: true }); return true
+      case 'hide': controls(false); return true
+      case 'step:1': stepFocus(1); return true
+      case 'step:-1': stepFocus(-1); return true
+      case 'click': active?.click?.(); return true
+      case 'shut-card': shutCard(); return true
+      case 'close': env.close(); return true
+    }
+    return false
+  }
+
+  /** The window is another one: the same first word on another page. */
+  function fit () {
+    if (!pos || !frame) return
+    then(async () => {
+      if (!pos) return
+      const at = anchor
+      look()
+      frame.pages.go(at != null ? frame.pages.pageOf(at) : frame.pages.page())
+      anchor = at
+      frame.update()
+      drawPlace()
+    })
+  }
+
+  function languageName (tag) { try { return tag ? new Intl.DisplayNames(['en'], { type: 'language' }).of(tag) : '' } catch { return '' } }
+
+  // the last page's sign was found: nothing of the book is read until somebody asks for it
+  if (env.crashed) {
+    screen('crashed', closeCross(), h('h2', {}, file.title), h('p', {}, R.READ_TEXT.crashed), acts(button('try again', () => begin(), { k: 'retry' }), button('show the file', () => env.showFile(), { link: true, k: 'file' })))
+    mid.querySelector('.acts button').focus()
+  } else begin()
+
+  return {
+    act,
+    fit,
+    /** What is on the screen, for the page around it and for the checks. */
+    at: () => ({ open: !!pos, item: pos?.item, piece: pos?.piece, page: pos ? frame.pages.page() : null, place: placeNow(), percent: pct(), counted: !!known, card: shown?.kind ?? null, controls: shows(), ended }),
+    controlled: () => !pos || shows() || !!shown?.modal,
+    /** The page may go away: the open page is kept now. */
+    leave () { keeper.leave() },
+    destroy () {
+      if (gone) return
+      keeper.leave()
+      gone = true
+      env.sign.off()
+      over.abort()
+      for (const t of [uiTimer, restTimer, tick]) timers.clearTimeout(t)
+      frame?.destroy()
+      layer.replaceChildren()
+    }
+  }
+}

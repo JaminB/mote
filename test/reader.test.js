@@ -1,0 +1,360 @@
+// The reader over a stand-in frame: 100 characters are a page. What the browser does with real letters is in
+// bookframe.test.js and scripts/book-check.mjs.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { createHash } from 'node:crypto'
+import { El, doc } from './fakedom.js'
+import { epubOf, page } from './bookkit.js'
+import { createMarkStore } from '../js/markstore.js'
+import { createSign, SIGN } from '../js/bookstart.js'
+import { mountReader } from '../js/reader.js'
+
+const HASH = 'a'.repeat(40)
+const ID = { b: HASH, i: 2 }
+class Node3 extends El {
+  nodeType = 1
+  set className (v) { this.attrs.class = v }
+  get className () { return this.attrs.class ?? '' }
+  get dataset () { return new Proxy({}, { set: (_, k, v) => { this.attrs['data-' + k] = String(v); return true } }) }
+  get hidden () { return !!this._hidden }
+  set hidden (v) { this._hidden = !!v }
+  removeAttribute (k) { delete this.attrs[k] }
+  click () { this.dispatch('click', {}) }
+}
+let root
+const flush = async (n = 60) => { for (let i = 0; i < n; i++) await new Promise(resolve => setImmediate(resolve)) }
+beforeEach(() => {
+  root = doc()
+  root.createElement = t => new Node3(t)
+  root.createTextNode = text => ({ nodeType: 3, text, isText: true })
+  vi.stubGlobal('document', root)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+})
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+const PER = 100
+const kids = n => n.children ?? []
+function fakeFrame (told, log, { hears = true } = {}) {
+  let texts = []; let ids = new Map(); let open = 0
+  const walk = n => { if (n.text != null) { texts.push({ at: n.at ?? 0, text: n.text }); return } if (n.attrs?.id) ids.set(n.attrs.id, texts.reduce((a, t) => a + t.text.length, 0)); kids(n).forEach(walk) }
+  const length = () => texts.reduce((a, t) => a + t.text.length, 0)
+  const from = () => texts[0]?.at ?? 0
+  const pages = {
+    look: (...a) => log.push(['look', ...a]),
+    count: () => Math.max(1, Math.ceil(length() / PER)),
+    page: () => open,
+    go: (p, slide = false) => { open = Math.max(0, Math.min(p, pages.count() - 1)); log.push(['go', open, slide]); return open },
+    first: () => length() ? from() + open * PER : null,
+    pageOf: at => Math.floor(Math.max(0, at - from()) / PER),
+    pageOfId: id => ids.has('b-' + id) ? Math.floor(ids.get('b-' + id) / PER) : null,
+    breaks: () => true,
+    linkAt: () => null
+  }
+  return { hears, pages, destroy: () => log.push(['destroy']), update: () => {}, show: async tree => { texts = []; ids = new Map(); open = 0; walk(tree); log.push(['show', texts.map(t => t.text).join('').trim().slice(0, 12), tree]) }, told }
+}
+
+const words = (n, c) => c.repeat(n)
+const three = { files: { 'one.xhtml': page(`<p>${words(250, 'a')}</p>`), 'two.xhtml': page(`<p>${words(150, 'b')}</p><p id="note">${words(100, 'n')}</p>`), 'three.xhtml': page(`<p>${words(120, 'c')}</p>`), 'nav.xhtml': page('<nav epub:type="toc"><ol><li><a href="one.xhtml">First</a></li><li><a href="two.xhtml">Second</a></li><li><a href="three.xhtml">Third</a></li></ol></nav>') }, props: { 'nav.xhtml': 'nav' }, spine: ['one', 'two', 'three'] }
+
+/** opens a book. over: of env; before(marks): what is stored already; files, whole… */
+async function open ({ book = three, bytes = epubOf(book), name = 'The Paper Lighthouse.epub', before = () => {}, over = {}, hears, settle = true, store = new Map() } = {}) {
+  const layer = new Node3('div'); root.body.append(layer)
+  const marks = createMarkStore({}); await marks.load()
+  before(marks)
+  const session = new Map()
+  const sign = createSign({ getItem: k => session.get(k) ?? null, setItem: (k, v) => session.set(k, v), removeItem: k => session.delete(k) })
+  const log = []
+  const way = { have: bytes.length, size: bytes.length, peers: 2, waited: 1, whole: true, fail: null }
+  let frame
+  const env = {
+    file: { hash: HASH, idx: 2, name, ext: name.split('.').pop(), title: name.replace(/\.\w+$/, ''), torrent: 'Lantern books', size: bytes.length },
+    way: () => way,
+    read: vi.fn(async (a, n) => bytes.slice(a, a + n)),
+    marks,
+    texts: { read: async k => store.get(k) ?? null, write: vi.fn(async (k, v) => { store.set(k, v) }) },
+    sign,
+    digest: async b => createHash('sha256').update(b).digest(),
+    timers: { setTimeout: (f, ms) => ms ? setTimeout(f, ms) : setImmediate(f), clearTimeout: t => clearTimeout(t) },
+    told: () => true,
+    tell: vi.fn(),
+    vertical: () => false,
+    start: vi.fn(), close: vi.fn(), browse: vi.fn(), showFile: vi.fn(), saveCopy: vi.fn(), onTitle: vi.fn(), onPlace: vi.fn(), onKey: vi.fn(() => true),
+    view: { width: () => 400, height: () => 600, still: () => false },
+    frame: async (_, { pages: told, onGone }) => { frame = { ...fakeFrame(told, log, { hears }), onGone }; return frame },
+    ...over
+  }
+  const reader = mountReader(layer, env)
+  const r = {
+    layer, marks, session, log, way, env, reader, store,
+    get frame () { return frame },
+    at: () => reader.at(),
+    $: s => layer.querySelector(s),
+    text: s => layer.querySelector(s)?.textContent,
+    button: label => layer.querySelectorAll('button').find(b => b.textContent === label),
+    press: async (...names) => { for (const n of names) { reader.act(n); await flush() } },
+    tell: async ev => { const was = frame.told(ev); await flush(); return was },
+    place: () => marks.read(ID)?.own?.slice(0, 2)
+  }
+  if (settle) await flush()
+  return r
+}
+
+describe('a book opens', () => {
+  it('at its first page, with its title, and writes nothing by that', async () => {
+    const r = await open()
+    expect(r.at()).toMatchObject({ open: true, item: 0, piece: 0, page: 0, place: 0, percent: 0, counted: true, card: null, controls: false })
+    expect([r.text('.rhead'), r.text('.rfoot'), r.env.onTitle.mock.calls]).toEqual(['The Paper Lighthouse', 'First0 %', [['The Paper Lighthouse']]])
+    expect([r.marks.read(ID), r.env.start.mock.calls.length, r.$('.rmid').hidden]).toEqual([null, 1, true])
+    expect(r.store.get(HASH + ':2')).toMatchObject({ v: 1, n: 620, s: [250, 250, 120], toc: [[0, 'First', 0], [0, 'Second', 250], [0, 'Third', 500]] })
+    expect(r.session.size).toBe(0)
+  })
+  it('the sign stands until it is open and counted', async () => {
+    const r = await open({ settle: false }); await new Promise(resolve => setImmediate(resolve))
+    expect(r.session.get(SIGN)).toBe(HASH + ':2')
+    await flush(); expect(r.session.size).toBe(0)
+  })
+  it('a book that broke the page is opened only when that is asked for', async () => {
+    const r = await open({ over: { crashed: true } })
+    expect([r.text('.rmid'), r.env.read.mock.calls.length, root.activeElement]).toEqual(['×The Paper LighthouseThis book did not open last time.try againshow the file', 0, r.button('try again')])
+    r.button('show the file').click(); expect(r.env.showFile).toHaveBeenCalled()
+    r.button('try again').click(); await flush(); expect(r.at().open).toBe(true)
+  })
+  it('waits until all of it is here, and says what it waits for', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let t = 0
+      const r = await open({ settle: false, over: { now: () => t, again: true } })
+      r.way.whole = false; Object.assign(r.way, { size: 1000, have: 400 })
+      // the first look is made at once: again for a fresh one
+      r.reader.destroy()
+      const layer = new Node3('div'); root.body.append(layer)
+      const again = mountReader(layer, { ...r.env })
+      vi.advanceTimersByTime(500); expect(layer.querySelector('.rmid').textContent).toBe('')
+      t = 700; vi.advanceTimersByTime(500)
+      const mid = () => layer.querySelector('.rmid').textContent
+      expect(mid()).toBe('×The Paper Lighthousefetching the book400 of 1000 B · from 2 peersIt opens when all of it is here. go on browsing and Mote tells you.Without the bridge, Mote fetches a book again each time the page was closed.')
+      expect(layer.querySelector('.rway i').style.width).toBe('40.0%')
+      const go = layer.querySelectorAll('button').find(b => b.textContent === 'go on browsing')
+      go.click(); expect(r.env.browse).toHaveBeenCalled()
+      r.way.have = 500; vi.advanceTimersByTime(500)
+      expect([layer.querySelector('.rway i').style.width, go.isConnected]).toEqual(['50.0%', true]) // not drawn anew under a focus
+      r.way.fail = 'Could not connect.'; vi.advanceTimersByTime(500)
+      expect(mid()).toContain('stoppedCould not connect.try again')
+      r.env.start.mockImplementation(() => { r.way.fail = null })
+      layer.querySelectorAll('button').find(b => b.textContent === 'try again').click(); vi.advanceTimersByTime(500)
+      expect(mid()).toContain('fetching the book')
+      again.destroy()
+    } finally { vi.useRealTimers() }
+  })
+})
+
+describe('what cannot be read', () => {
+  const why = async o => { const r = await open(o); return [r.$('.rmid h2')?.textContent, r] }
+  it('says what it is, by its name or by what is in it', async () => {
+    const [format, a] = await why({ name: 'Notes.azw3' })
+    expect([format, a.env.read.mock.calls.length, a.env.start.mock.calls.length]).toEqual(['Mote cannot read this kind of book yet.', 0, 0])
+    a.button('save a copy').click(); expect(a.env.saveCopy).toHaveBeenCalled()
+    expect((await why({ bytes: new TextEncoder().encode('<html>not a book at all, whatever it says</html>') }))[1].text('.rmid')).toContain('It is not an EPUB inside')
+    expect((await why({ bytes: epubOf({ ...three, root: { 'META-INF/container.xml': null } }) }))[1].text('.rmid')).toContain('list of chapters')
+    const [locked, b] = await why({ book: { ...three, root: { 'META-INF/rights.xml': '<r xmlns="http://ns.adobe.com/adept"/>' } } })
+    expect([locked, b.session.size, b.at().open]).toEqual(['This book is locked by its seller.', 0, false])
+    expect((await why({ over: { file: { hash: HASH, idx: 2, name: 'a.epub', ext: 'epub', title: 'a', size: 2 * 1024 ** 3 } } }))[0]).toBe('This book is too large to open here.')
+  })
+  it('a chapter that is not in the file: the rest can be read', async () => {
+    const book = { files: { 'one.xhtml': page('<p>one</p>'), 'gone.xhtml': null, 'two.xhtml': page('<p>two</p>') } }
+    const [title, r] = await why({ book })
+    expect([title, r.text('.rmid')]).toEqual(['This file is not a whole book.', expect.stringContaining('Chapter 2 is not in the file.')])
+    r.button('read the rest').click(); await flush()
+    expect(r.at()).toMatchObject({ open: true, item: 0 })
+    await r.press('next'); expect(r.log.filter(x => x[0] === 'show').at(-1)[1]).toBe('This chapter')
+    await r.press('next'); expect(r.at().item).toBe(2)
+  })
+  it('fixed pages are shown when that is asked for', async () => {
+    const [title, r] = await why({ book: { ...three, meta: '<dc:title>Plates</dc:title><meta property="rendition:layout">pre-paginated</meta>' } })
+    expect(title).toBe('This book is made of fixed pages.')
+    r.button('open it so').click(); await flush(); expect(r.at().open).toBe(true)
+  })
+  it('a read that fails says so, and trying again reads again', async () => {
+    const r = await open({ over: { read: vi.fn(async () => { throw new Error('offline') }) } })
+    expect(r.$('.rmid h2').textContent).toBe('This book could not be read just now.')
+    await r.press('right'); expect(root.activeElement).toBe(r.button('show the file'))
+    await r.press('left', 'ok'); expect(r.env.start).toHaveBeenCalledTimes(2)
+    expect([r.reader.act('next'), r.reader.act('escape'), r.env.close.mock.calls.length]).toEqual([false, true, 1])
+  })
+  it('a frame that went elsewhere ends it', async () => {
+    const r = await open(); r.frame.onGone(); await flush()
+    expect([r.at().open, r.$('.rmid h2').textContent]).toEqual([false, 'This book could not be read just now.'])
+  })
+})
+
+describe('turning', () => {
+  it('goes through the pages, the chapters and back; each turn is said and kept', async () => {
+    const r = await open()
+    await r.press('right'); expect([r.at().page, r.at().place, r.place(), r.text('.sr')]).toEqual([1, 100, [100, 620], 'First, 16 %'])
+    expect(r.log.at(-1)).toEqual(['go', 1, true])
+    await r.press('next', 'next'); expect(r.at()).toMatchObject({ item: 1, page: 0, place: 250 })
+    await r.press('left'); expect(r.at()).toMatchObject({ item: 0, page: 2, place: 200 })
+    await r.press('prev', 'prev', 'prev'); expect(r.at()).toMatchObject({ item: 0, page: 0, place: 0 })
+  })
+  it('does not slide where less motion is asked for', async () => {
+    const r = await open({ over: { view: { width: () => 400, height: () => 600, still: () => true } } })
+    await r.press('right'); expect(r.log.at(-1)).toEqual(['go', 1, false])
+  })
+  it('a press, a swipe, a wheel and a key in the book', async () => {
+    const r = await open()
+    await r.tell({ type: 'press', x: 390, width: 400 }); expect(r.at().page).toBe(1)
+    await r.tell({ type: 'press', x: 10, width: 400 }); expect(r.at().page).toBe(0)
+    await r.tell({ type: 'swipe', dx: -90, dy: 3, ms: 200 }); expect(r.at().page).toBe(1)
+    await r.tell({ type: 'swipe', dx: 3, dy: 90, ms: 200 }); expect(r.at().page).toBe(1)
+    await r.tell({ type: 'wheel', dx: 0, dy: 120, mode: 0 }); expect(r.at().page).toBe(2)
+    expect([await r.tell({ type: 'key', key: 'x' }), r.env.onKey.mock.calls]).toEqual([true, [[{ type: 'key', key: 'x' }]]])
+    await r.tell({ type: 'moved' }); expect(await r.tell({ type: 'else' })).toBe(false)
+  })
+  it('a book from right to left: the left side is next', async () => {
+    const r = await open({ book: { ...three, spineAttrs: 'page-progression-direction="rtl"' } })
+    await r.tell({ type: 'press', x: 10, width: 400 }); expect(r.at().page).toBe(1)
+    await r.press('right'); expect(r.at().page).toBe(0)
+    expect(r.log.find(x => x[0] === 'look')[3]).toMatchObject({ rtl: true })
+  })
+  it('by chapter: back goes to the start of this one first', async () => {
+    const r = await open()
+    await r.press('far-right'); expect(r.at().place).toBe(250)
+    await r.press('next', 'far-left'); expect(r.at().place).toBe(250)
+    await r.press('far-left', 'far-left'); expect(r.at().place).toBe(0)
+    await r.press('chapter-next', 'chapter-next', 'chapter-next'); expect(r.at().place).toBe(500)
+  })
+  it('passes what is empty or stands outside the order', async () => {
+    const r = await open({ book: { files: { 'one.xhtml': page('<p>one</p>'), 'blank.xhtml': page('<p> </p>'), 'aside.xhtml': page('<p>aside</p>'), 'two.xhtml': page('<p>two</p>') }, spine: ['one', 'blank', { id: 'aside', more: 'linear="no"' }, 'two'] } })
+    await r.press('next'); expect(r.at().item).toBe(3)
+    await r.press('prev'); expect(r.at().item).toBe(0)
+  })
+  it('a picture as a page, and an SVG file drawn in its place', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><rect width="4" height="4"/></svg>'
+    const r = await open({ book: { files: { 'one.xhtml': page('<p><img src="a.svg"/></p>'), 'a.svg': svg, 'plate.png': new Uint8Array(30) }, spine: ['one', 'plate'] } })
+    const trees = () => r.log.filter(x => x[0] === 'show').map(x => JSON.stringify(x[2]))
+    expect(trees()[0]).toContain('"rect"')
+    await r.press('next'); expect(trees().at(-1)).toContain('"pic":"OEBPS/plate.png"')
+    expect(r.at()).toMatchObject({ place: 0, percent: null })
+  })
+  it('a key held down does not pile up turns', async () => {
+    const r = await open(); for (let i = 0; i < 20; i++) r.reader.act('next')
+    await flush(); expect(r.at()).toMatchObject({ item: 1, page: 0 })
+  })
+})
+
+describe('the controls and the cards', () => {
+  it('come with the middle, go with a page, and are walked with the arrows', async () => {
+    const r = await open()
+    await r.tell({ type: 'press', x: 200, width: 400 }); expect([r.at().controls, r.$('.rbar').textContent]).toEqual([true, '‹The Paper LighthouseFirst⋯'])
+    await r.tell({ type: 'press', x: 390, width: 400 }); expect([r.at().controls, r.at().page]).toEqual([false, 0]) // it only puts them away
+    await r.press('up'); expect([r.at().controls, root.activeElement.textContent]).toEqual([true, 'previous chapter'])
+    await r.press('right'); expect(root.activeElement.textContent).toBe('next chapter')
+    await r.press('ok'); expect(r.at().place).toBe(250)
+    await r.press('down'); expect([r.at().controls, root.activeElement]).toEqual([false, r.layer])
+    await r.press('ok'); expect(r.at().controls).toBe(true)
+    await r.press('escape'); expect([r.at().controls, r.env.close.mock.calls.length]).toEqual([false, 0])
+    await r.press('escape'); expect(r.env.close).toHaveBeenCalled()
+  })
+  it('a mouse that rests at an edge brings them, and away from it they go', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const r = await open({ over: { timers: { setTimeout: (f, ms) => ms ? setTimeout(f, ms) : setImmediate(f), clearTimeout: t => clearTimeout(t) } } })
+      r.frame.told({ type: 'move', y: 5, height: 600 }); r.frame.told({ type: 'move', y: 300, height: 600 }); vi.advanceTimersByTime(300)
+      expect(r.at().controls).toBe(false)
+      r.frame.told({ type: 'move', y: 595, height: 600 }); vi.advanceTimersByTime(300); expect(r.at().controls).toBe(true)
+      r.frame.told({ type: 'move', y: 300, height: 600 }); vi.advanceTimersByTime(3000)
+      r.$('.rbar').dispatch('pointerenter', {}); vi.advanceTimersByTime(9000); expect(r.at().controls).toBe(true)
+      r.$('.rbar').dispatch('pointerleave', { pointerType: 'mouse' }); vi.advanceTimersByTime(5000); expect(r.at().controls).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+  it('the first book says how to turn, once', async () => {
+    const r = await open({ over: { told: () => false } })
+    expect(r.text('.rcard')).toBe('Press a side to turn the page, the middle for everything else. The arrow keys and the space bar turn too. This is said once.fine')
+    await r.press('next'); expect([r.at().card, r.env.tell.mock.calls.length, r.at().page]).toEqual([null, 1, 1])
+    const s = await open({ over: { told: () => false } }); await s.press('up'); expect(root.activeElement).toBe(s.button('fine'))
+    await s.press('ok'); expect([s.at().card, s.env.tell.mock.calls.length, root.activeElement]).toEqual([null, 1, s.layer])
+  })
+  it('about this file', async () => {
+    const r = await open({ over: { again: true } })
+    r.$('[data-k=about]').click()
+    expect(r.text('.rcard')).toContain('The Paper Lighthouse.epub')
+    expect(r.text('.rcard')).toContain('from “Lantern books”')
+    expect([r.at().card, r.reader.controlled()]).toEqual(['about', true])
+    await r.press('next'); expect(r.at().page).toBe(0) // a card that waits for an answer: no page turns under it
+    await r.tell({ type: 'press', x: 390, width: 400 }); expect([r.at().card, r.at().page]).toEqual([null, 0])
+  })
+  it('a link inside the book is a jump; one to the web is asked about', async () => {
+    const r = await open()
+    await r.tell({ type: 'link', to: 'OEBPS%2Ftwo.xhtml#note', out: null }); expect(r.at()).toMatchObject({ item: 1, page: 1, place: 350 })
+    expect(r.marks.read(ID).j.map(x => x[0])).toEqual([0])
+    await r.tell({ type: 'link', to: '#', out: null }); expect(r.at()).toMatchObject({ item: 1, page: 0 })
+    await r.tell({ type: 'link', to: 'nowhere.xhtml#', out: null }); await r.tell({ type: 'link', to: 'bad', out: null })
+    await r.tell({ type: 'link', to: null, out: 'https://example.org/a?b' })
+    const a = r.$('.rcard a')
+    expect([r.$('.rcard h3').textContent, a.attrs.href, a.attrs.rel, a.attrs.target]).toEqual(['Open example.org in your browser?', 'https://example.org/a?b', 'noopener noreferrer', '_blank'])
+    await r.press('escape'); expect(r.at().card).toBe(null)
+  })
+  it('a browser whose frame tells nothing gets a pane above it', async () => {
+    const r = await open({ hears: false })
+    const pane = r.$('.rplate')
+    pane.dispatch('click', { clientX: 390, clientY: 9, target: pane }); await flush()
+    expect(r.at().page).toBe(1)
+  })
+})
+
+describe('the place', () => {
+  const at = (c, n = 620, f = '') => m => m.change(ID, d => ({ ...d, f, pos: [c, n, 1700000000] }))
+  it('opens where it was left, counted or not, and the same page after the window changed', async () => {
+    const r = await open({ before: at(350) })
+    expect([r.at().item, r.at().page, r.at().place, r.place()]).toEqual([1, 1, 350, [350, 620]])
+    expect(r.marks.read(ID).f).toMatch(/^[0-9a-f]{32}$/)
+    const s = await open({ before: at(375), store: r.store }); expect(s.at()).toMatchObject({ item: 1, page: 1, place: 375 }) // the word itself, not the page's first
+    s.reader.fit(); await flush(); expect(s.at()).toMatchObject({ page: 1, place: 375 })
+    expect(s.env.texts.write).not.toHaveBeenCalled()
+  })
+  it('of another text it is a share, said as that, and not written before a turn', async () => {
+    for (const store of [new Map(), (await open()).store]) {
+      const r = await open({ before: at(300, 1240, 'f'.repeat(32)), store: new Map(store) })
+      expect([r.at().place, r.at().card, r.text('.rcard p')]).toEqual([store.size ? 150 : 150, 'about', 'This book changed since you read it, so this is about where you were.'])
+      expect(r.place()).toEqual([300, 1240])
+      await r.press('next'); expect(r.place()).toEqual([200, 620])
+    }
+  })
+  it('another device\'s place is taken where this one has none, and said', async () => {
+    const other = m => m.applyRemote([{ h: '_bmabcdefghijkl', u: 1700000000000, k: 1, b: HASH, i: 2, f: '', ti: '', au: '', pos: [260, 620, 1700000000] }])
+    const r = await open({ before: other })
+    expect([r.at().place, r.text('.rcard')]).toEqual([260, 'This device had no place in this book, so it opened where another device was: Second.start at the beginningfine'])
+    expect(r.marks.read(ID).own).toBe(null)
+    r.button('start at the beginning').click(); await flush(); expect(r.at().place).toBe(0)
+  })
+  it('the same words in another copy are offered, never taken', async () => {
+    const long = { files: { 'one.xhtml': page(`<p>${words(1500, 'a')}</p>`) } }
+    const first = await open({ book: long }); const { f } = first.store.get(HASH + ':2')
+    const copy = m => m.change({ b: 'b'.repeat(40), i: 0 }, d => ({ ...d, f, pos: [700, 1500, 1700000000] }))
+    const r = await open({ book: long, before: copy })
+    expect([r.at().place, r.text('.rcard p')]).toEqual([0, 'You have read these words before, in another copy of this book: a place.'])
+    r.button('use them').click(); await flush(); expect([r.at().place, r.place()]).toEqual([700, [700, 1500]])
+    const s = await open({ book: long, before: copy }); s.button('start fresh').click(); await flush()
+    expect([s.at().card, s.marks.read(ID).s[0], s.marks.read(ID).place]).toEqual([null, f, null])
+  })
+  it('turning to the last page finishes it; the end sheet says so, and can take it back', async () => {
+    const r = await open({ before: at(480) })
+    await r.press('next'); expect(r.marks.read(ID).w).toBe(null)
+    await r.press('next'); expect(r.marks.read(ID).w[0]).toBe(1)
+    await r.press('next'); expect([r.at().card, r.text('.rcard')]).toEqual(['end', 'The Paper Lighthousefinishednot finishedshow the fileback to the page'])
+    r.button('not finished').click(); expect(r.marks.read(ID).w[0]).toBe(0)
+    r.button('mark finished').click(); expect(r.marks.read(ID).w[0]).toBe(1)
+    r.button('back to the page').click(); expect(r.at().card).toBe(null)
+  })
+  it('what waits is written when the reader goes, and the sign with it', async () => {
+    const r = await open()
+    await r.press('next', 'next'); expect(r.place()).toEqual([100, 620]) // the second within five seconds waits
+    r.reader.leave(); expect(r.place()).toEqual([200, 620])
+    await r.press('prev'); r.reader.destroy(); r.reader.destroy()
+    expect([r.place(), r.layer.children.length, r.session.size]).toEqual([[100, 620], 0, 0])
+  })
+  it('says it when places are kept in memory only, and that upright lines are level here', async () => {
+    const r = await open({ over: { memory: true }, book: { ...three, spineAttrs: 'page-progression-direction="rtl"', meta: '<dc:title>x</dc:title><dc:language>ja</dc:language>' } })
+    expect(r.text('.rcard')).toContain('storage did not open')
+    await r.press('next'); expect(r.text('.rcard p')).toBe('This book is set in vertical lines. Mote shows it in horizontal lines for now.')
+  })
+})

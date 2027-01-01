@@ -29,10 +29,12 @@ const DIRS = new Set(['up', 'down', 'left', 'right'])
  *   typing   focus is in a text field            focused  focus is on a remote's target (pad-focus.js)
  *   peers    the peers' panel is open: back closes it
  *   offer    the player's up-next card is up: ok plays the next one, back puts the card away
+ *   reader   a book is open to be read: the arrows, ok and back are its own (reading.js readerDoes)
  * Actions: move:<dir>, click, back, blur, submit, home, caret:<dir>, vol-up, vol-down, mute, offer-play,
  * offer-close, theater-seek, and the keyboard's own (toggle, seek-back, seek-forward, next, prev, book-*, dock-*, close-*, fill).
  */
 export function padAction (k, ctx = {}) {
+  if (ctx.reader && !ctx.menu && !ctx.modal && (DIRS.has(k) || k === 'ok' || k === 'back')) return 'read-' + (k === 'back' ? 'escape' : k)
   if (DIRS.has(k)) {
     if (ctx.typing) return k === 'left' || k === 'right' ? 'caret:' + k : 'blur-move:' + k
     if (ctx.theater && !ctx.modal && !ctx.focused && (k === 'left' || k === 'right')) return k === 'left' ? 'seek-back' : 'seek-forward'

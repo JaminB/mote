@@ -142,8 +142,13 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     /** Is what is changed here kept after the page closes? */
     get durable () { return durable },
 
-    /** Reads the store, and takes over what pages before this one left. moved: documents an older page keeps in the library's index. */
-    async load (moved = []) {
+    /**
+     * Reads the store, and takes over what pages before this one left. moved: documents an older page keeps in the library's
+     * index. opened: the database, where it was not open yet when this was made.
+     */
+    async load (moved = [], opened = backend) {
+      backend = opened
+      durable = !!backend
       if (backend) {
         try {
           const all = await backend.tx([MARKS], 'readonly', async t => {

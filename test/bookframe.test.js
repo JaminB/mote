@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { createFrame, frameHtml, framePolicy, bookBlob, picturesNear, SANDBOX, SHEET, PICTURES } from '../js/bookframe.js'
-import { cleanChapter } from '../js/bookclean.js'
+import { createFrame, frameHtml, framePolicy, bookBlob, picturesNear, hearPages, SANDBOX, SHEET, PAGE_SHEET, PICTURES } from '../js/bookframe.js'
+import { cleanChapter, pieces } from '../js/bookclean.js'
 import { pngBytes } from './hostilebook.js'
 import { El, doc as fakeDoc } from './fakedom.js'
 
@@ -23,7 +23,7 @@ describe('the frame, as text', () => {
 
 describe('the sources of the reader', () => {
   // every module for books from 0.12.0 on; the ones that are not there yet are held once they are
-  const NEW = /^(?:book(?:clean|css|frame|zip|place|marks|pair|name|page)|epub|reading|texts)\.js$/
+  const NEW = /^(?:book(?:clean|css|frame|zip|place|marks|pair|name|page)|epub|reader|reading|texts)\.js$/
   const files = readdirSync('js').filter(f => NEW.test(f))
   const code = f => readFileSync('js/' + f, 'utf8').replace(/^\s*(?:\/\/|\/?\*).*$/gm, '')
   it('never let the browser parse a book, and carry no node over', () => {
@@ -41,7 +41,7 @@ describe('the sources of the reader', () => {
     for (const f of files.filter(f => f !== 'bookframe.js')) expect([f, code(f).match(/contentDocument|contentWindow|srcdoc|createElement|createObjectURL|new Blob/g)]).toEqual([f, null])
   })
   it('nothing of it is loaded when the page starts yet', () => {
-    for (const f of ['app.js', 'ui.js']) expect(readFileSync('js/' + f, 'utf8')).not.toMatch(/from '\.\/book(?:clean|frame)\.js'/)
+    for (const f of ['app.js', 'ui.js']) expect(readFileSync('js/' + f, 'utf8')).not.toMatch(/from '\.\/(?:book(?:clean|frame|place|zip)|epub|reader|reading)\.js'/)
     expect(existsSync('scripts/book-check.mjs')).toBe(true)
   })
 })
@@ -86,6 +86,7 @@ class Node2 extends El {
 
   hasAttribute (k) { return k in this.attrs }
   removeAttribute (k) { delete this.attrs[k] }
+  replaceWith (el) { const kids = this.parent.children; el.parent = this.parent; kids[kids.indexOf(this)] = el; this.parent = null }
   getBoundingClientRect () { return this.rect }
 }
 function world ({ url = 'about:srcdoc', hears = true } = {}) {
@@ -215,5 +216,141 @@ describe('the frame', () => {
     const p = expect(createFrame(never.parent, {}, never.env)).rejects.toThrow('did not start')
     vi.advanceTimersByTime(8000); await p
     expect(never.parent.children).toEqual([])
+  })
+})
+
+/* ---- a piece as pages. The stand-in lays 10 characters on a page of 100 px with 20 px between two; '_' is not drawn ---- */
+const PER = 10
+async function paged (body, { rtl = false, look = {} } = {}) {
+  const w = world()
+  const told = vi.fn(() => true)
+  const textsOf = n => n.isText ? [n] : n.children.flatMap(textsOf)
+  const flow = () => w.inner.body.all().find(e => e.attrs.class?.startsWith('flow'))
+  const shift = () => parseFloat(/-?[\d.]+/.exec(flow().style.transform ?? '0')?.[0] ?? 0) || 0
+  const at = (node, i) => { let n = 0; for (const t of textsOf(flow())) { if (t === node) return n + i; n += t.text.length } }
+  const rect = p => { const left = (rtl ? -p * 120 - 100 : p * 120) + shift(); return { left: left + 1, right: left + 99, top: 0, bottom: 10 } }
+  w.inner.createRange = () => { const r = {}; return Object.assign(r, { setStart (n, i) { r.n = n; r.a = i }, setEnd (n, i) { r.b = i }, getClientRects: () => Array.from({ length: r.b - r.a }, (_, i) => r.a + i).filter(i => r.n.text[i] !== '_').map(i => rect(Math.floor(at(r.n, i) / PER))) }) }
+  w.inner.getSelection = () => w.chosen ?? ''
+  w.inner.elementFromPoint = () => w.under ?? null
+  const book = await w.open({ pages: told })
+  const f = flow()
+  Object.defineProperty(f, 'scrollWidth', { get: () => Math.ceil(textsOf(f).reduce((n, t) => n + t.text.length, 0) / PER) * 120 - 20 })
+  f.getBoundingClientRect = () => ({ left: shift() - (rtl ? 100 : 0), right: shift() })
+  const shape = { size: 20, lead: 1.5, top: 1, foot: 2, cols: 1, gap: 20, column: 100, width: 100, left: 5, high: 300, ...look }
+  const paper = { bg: 'black', text: 'white', dim: 'x', line: 'x', accent: 'x', plate: 'x', chosen: 'x' }
+  book.pages.look(shape, paper, { face: 'serif', rtl, lang: 'en', even: true })
+  const show = async b => { const [t] = pieces(cleanChapter(`<html><body>${b}</body></html>`, { entry: r => r }).root); await book.show(t, { size: () => 20, head: async () => { throw new Error('no') }, whole: async () => new Uint8Array(0) }) }
+  await show(body)
+  return { ...w, w, book, pages: book.pages, told, flow: f, show, box: f.parent }
+}
+const letters = n => Array.from({ length: n }, (_, i) => 'abcdefghij'[i % 10]).join('')
+
+describe('a piece as pages', () => {
+  it('has one sheet of Mote\'s own, without an address in it', async () => {
+    expect(PAGE_SHEET).not.toMatch(/url\(|@import|</)
+    const p = await paged('<p>x</p>')
+    expect(p.parent.children[0].attrs.srcdoc).toContain(PAGE_SHEET)
+    expect(Object.keys(p.pages).every(k => typeof p.pages[k] === 'function')).toBe(true)
+  })
+  it('counts its pages, opens one, and holds the number inside the piece', async () => {
+    const { pages, flow, box } = await paged(`<p>${letters(35)}</p>`)
+    expect(box.attrs.class).toBe('page wait')
+    expect([pages.count(), pages.go(0), pages.first()]).toEqual([4, 0, 0])
+    expect(box.attrs.class).toBe('page')
+    expect([pages.go(2, true), flow.style.transform, flow.attrs.class, pages.page(), pages.first()]).toEqual([2, 'translateX(-240px)', 'flow even slide', 2, 20])
+    expect([pages.go(99), flow.attrs.class, pages.go(-1)]).toEqual([3, 'flow even', 0])
+  })
+  it('two columns are one page', async () => {
+    const { pages } = await paged(`<p>${letters(35)}</p>`, { look: { cols: 2, width: 220 } })
+    expect(pages.count()).toBe(2)
+    expect([pages.pageOf(15), pages.pageOf(25), pages.go(1), pages.first()]).toEqual([0, 1, 1, 20])
+  })
+  it('finds the page of every character, and of every page its first one, over several texts', async () => {
+    const { pages } = await paged(`<p>${letters(7)}</p><p>${letters(3)}<b>${letters(14)}</b></p><p id="here">${letters(12)}</p>`)
+    for (let c = 0; c < 36; c++) expect([c, pages.pageOf(c)]).toEqual([c, Math.floor(c / 10)])
+    for (let p = 0; p < 4; p++) { pages.go(p); expect([p, pages.first()]).toEqual([p, p * 10]) }
+    expect([pages.pageOf(-5), pages.pageOf(999)]).toEqual([0, 3])
+  })
+  it('what is not drawn is no first word, and a place in it is the next that is', async () => {
+    const { pages } = await paged(`<p>${letters(8)}______${letters(8)}</p><p>____</p><p>${letters(6)}</p>`)
+    pages.go(1); expect(pages.first()).toBe(14)
+    expect([pages.pageOf(9), pages.pageOf(23), pages.pageOf(24)]).toEqual([1, 2, 2])
+  })
+  it('a piece without text has pages and no place', async () => {
+    const { pages } = await paged('<p></p>')
+    expect([pages.go(0), pages.first(), pages.pageOf(5)]).toEqual([0, null, 0])
+  })
+  it('right to left: the pages lie to the left', async () => {
+    const { pages, flow } = await paged(`<p>${letters(35)}</p>`, { rtl: true })
+    expect([pages.go(2), flow.style.transform, pages.first(), pages.pageOf(31), flow.attrs.dir]).toEqual([2, 'translateX(240px)', 20, 3, 'rtl'])
+  })
+  it('an id of the book leads to its page; one that is not here to none', async () => {
+    const { pages, flow } = await paged(`<p>${letters(20)}</p><p id="note">${letters(5)}</p>`)
+    flow.all().find(e => e.attrs.id === 'b-note').rect = { left: 241, right: 260, top: 0, bottom: 9 }
+    expect([pages.pageOfId('note'), pages.pageOfId('no'), pages.pageOfId('constructor')]).toEqual([2, null, null])
+  })
+  it('a shift the browser makes by itself (a find, a focus) becomes a page', async () => {
+    const { pages, box, told } = await paged(`<p>${letters(35)}</p>`)
+    pages.go(0); box.scrollLeft = 245; box.dispatch('scroll')
+    expect([box.scrollLeft, pages.page(), told.mock.calls]).toEqual([0, 2, [[{ type: 'moved', page: 2 }]]])
+    box.dispatch('scroll'); expect(told).toHaveBeenCalledTimes(1)
+  })
+  it('a picture that is left out is a box that says so', async () => {
+    const { flow, show } = await paged('<p><img src="https://far.example/a.png"/></p>')
+    expect(flow.textContent).toBe('not shown')
+    await show('<p><img src="here.png"/></p>'); await tick()
+    expect(flow.textContent).toBe('not shown') // it could not be read
+  })
+  it('asks the browser once whether it breaks words of a language', async () => {
+    const { pages, inner } = await paged('<p>x</p>')
+    const real = inner.createElement
+    inner.createElement = t => { const el = real(t); el.getBoundingClientRect = () => ({ height: el.style.hyphens === 'auto' && el.attrs.lang !== 'xx' ? 60 : 30 }); return el }
+    expect([pages.breaks('en'), pages.breaks('ru'), pages.breaks('xx'), pages.breaks('')]).toEqual([true, true, false, false])
+    expect(inner.body.textContent).toBe('x')
+  })
+  it('a link at a point, for the pane above a frame that hears nothing', async () => {
+    const { w, flow, pages } = await paged('<p><a href="#note">a</a><b>b</b></p>')
+    w.under = flow.all().find(e => e.attrs['data-to'])
+    expect(pages.linkAt(1, 1)).toEqual({ to: '#note', out: null })
+    w.under = flow.all().find(e => e.tagName === 'B'); expect(pages.linkAt(1, 1)).toBe(null)
+  })
+})
+
+describe('what is done on a page', () => {
+  const pane = opts => { const el = new El('div'); const told = vi.fn(() => true); hearPages(el, told, { size: () => ({ width: 300, height: 600 }), ...opts }); return { el, told, last: () => told.mock.calls.at(-1)?.[0], at: (x, y = 0, o) => ({ clientX: x, clientY: y, timeStamp: 0, pointerType: 'touch', target: el, preventDefault: vi.fn(), ...o }) } }
+  it('a press, and not the one that ends a drag or chose words', () => {
+    let chosen = false
+    const { el, told, last, at } = pane({ chosen: () => chosen })
+    el.dispatch('pointerdown', at(250)); el.dispatch('pointerup', at(252)); el.dispatch('click', at(252))
+    expect(last()).toEqual({ type: 'press', x: 252, width: 300 })
+    el.dispatch('pointerdown', at(250, 0, { pointerType: 'mouse' })); el.dispatch('pointerup', at(100, 0, { pointerType: 'mouse' })); el.dispatch('click', at(100))
+    expect(told).toHaveBeenCalledTimes(1)
+    chosen = true; el.dispatch('click', at(5)); el.dispatch('pointerdown', at(250)); el.dispatch('pointerup', at(0))
+    expect(told).toHaveBeenCalledTimes(1)
+  })
+  it('a swipe by a finger; a second finger and a gesture the browser took are none', () => {
+    const { el, told, last, at } = pane()
+    el.dispatch('pointerdown', at(250)); el.dispatch('pointerup', at(100, 8, { timeStamp: 120 }))
+    expect(last()).toEqual({ type: 'swipe', dx: -150, dy: 8, ms: 120 })
+    el.dispatch('pointerdown', at(250, 0, { isPrimary: false })); el.dispatch('pointerup', at(0))
+    el.dispatch('pointerdown', at(250)); el.dispatch('pointercancel'); el.dispatch('pointerup', at(0))
+    expect(told).toHaveBeenCalledTimes(1)
+  })
+  it('the wheel, but not with Ctrl (the browser\'s zoom); the mouse, but no finger', () => {
+    const { el, told, last, at } = pane()
+    const ev = at(0, 0, { deltaX: 1, deltaY: 120, deltaMode: 0 }); el.dispatch('wheel', ev)
+    expect([last(), ev.preventDefault.mock.calls.length]).toEqual([{ type: 'wheel', dx: 1, dy: 120, mode: 0 }, 1])
+    el.dispatch('wheel', at(0, 0, { ctrlKey: true })); el.dispatch('pointermove', at(0, 9))
+    expect(told).toHaveBeenCalledTimes(1)
+    el.dispatch('pointermove', at(0, 9, { pointerType: 'mouse' })); expect(last()).toEqual({ type: 'move', y: 9, height: 600 })
+  })
+  it('a key is told as it is and taken from the browser when it was used; Enter follows a link', () => {
+    const { el, told, last, at } = pane({ hit: x => x === 7 ? { to: '#a', out: null } : null })
+    const key = { ...at(0), key: 'ArrowRight', shiftKey: true, ctrlKey: false, altKey: false, metaKey: false }
+    el.dispatch('keydown', key)
+    expect([last(), key.preventDefault.mock.calls.length]).toEqual([{ type: 'key', key: 'ArrowRight', shiftKey: true, ctrlKey: false, altKey: false, metaKey: false }, 1])
+    told.mockReturnValue(false); el.dispatch('keydown', key); expect(key.preventDefault).toHaveBeenCalledTimes(1)
+    el.dispatch('keydown', { ...at(7), key: 'Enter' }); expect(last()).toEqual({ type: 'link', to: '#a', out: null })
+    el.dispatch('click', at(7)); expect(last()).toEqual({ type: 'link', to: '#a', out: null })
   })
 })
