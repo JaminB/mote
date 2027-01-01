@@ -51,6 +51,7 @@ function fakeFrame (told, log, { hears = true } = {}) {
     first: () => length() ? from() + open * PER : null,
     pageOf: at => Math.floor(Math.max(0, at - from()) / PER),
     pageOfId: id => ids.has('b-' + id) ? Math.floor(ids.get('b-' + id) / PER) : null,
+    move: (by, slide) => { if (open + by < 0 || open + by >= pages.count()) return false; pages.go(open + by, slide); return true },
     breaks: () => true,
     linkAt: () => null
   }
@@ -107,7 +108,7 @@ describe('a book opens', () => {
   it('at its first page, with its title, and writes nothing by that', async () => {
     const r = await open()
     expect(r.at()).toMatchObject({ open: true, item: 0, piece: 0, page: 0, place: 0, percent: 0, counted: true, card: null, controls: false })
-    expect([r.text('.rhead'), r.text('.rfoot'), r.env.onTitle.mock.calls]).toEqual(['The Paper Lighthouse', 'First0 %', [['The Paper Lighthouse']]])
+    expect([r.text('.rhead'), r.text('.rfoot'), r.env.onTitle.mock.calls]).toEqual(['The Paper Lighthouse', 'Firstunder 1 min left in the chapter', [['The Paper Lighthouse']]])
     expect([r.marks.read(ID), r.env.start.mock.calls.length, r.$('.rmid').hidden]).toEqual([null, 1, true])
     expect(r.store.get(HASH + ':2')).toMatchObject({ v: 1, n: 620, s: [250, 250, 120], toc: [[0, 'First', 0], [0, 'Second', 250], [0, 'Third', 500]] })
     expect(r.session.size).toBe(0)
@@ -249,7 +250,7 @@ describe('turning', () => {
 describe('the controls and the cards', () => {
   it('come with the middle, go with a page, and are walked with the arrows', async () => {
     const r = await open()
-    await r.tell({ type: 'press', x: 200, width: 400 }); expect([r.at().controls, r.$('.rbar').textContent]).toEqual([true, '‹The Paper LighthouseFirst⋯'])
+    await r.tell({ type: 'press', x: 200, width: 400 }); expect([r.at().controls, r.$('.rbar').textContent]).toEqual([true, '‹The Paper LighthouseFirstcontentstype⋯'])
     await r.tell({ type: 'press', x: 390, width: 400 }); expect([r.at().controls, r.at().page]).toEqual([false, 0]) // it only puts them away
     await r.press('up'); expect([r.at().controls, root.activeElement.textContent]).toEqual([true, 'previous chapter'])
     await r.press('right'); expect(root.activeElement.textContent).toBe('next chapter')
@@ -348,7 +349,7 @@ describe('the place', () => {
     await r.press('next'); expect([r.at().card, r.text('.rcard')]).toEqual(['end', 'The Paper Lighthousefinishednot finishedshow the fileback to the page'])
     r.button('not finished').click(); expect(r.marks.read(ID).w[0]).toBe(0)
     r.button('mark finished').click(); expect(r.marks.read(ID).w[0]).toBe(1)
-    expect([r.layer.attrs['data-end'], r.text('.rfoot')]).toEqual(['', 'Third100 %'])
+    expect([r.layer.attrs['data-end'], r.text('.rfoot')]).toEqual(['', 'Thirdunder 1 min left in the chapter'])
     r.button('back to the page').click(); expect([r.at().card, r.layer.attrs['data-end']]).toEqual([null, undefined])
     await r.press('next', 'prev'); expect([r.at().card, r.at().percent]).toEqual([null, 100])
     await r.press('next'); r.$('.rstage').click(); r.$('.rstage').dispatch('click', { target: r.$('.rstage') }); expect(r.at().card).toBe(null)
@@ -376,5 +377,161 @@ describe('the end of the book', () => {
     await r.press('next'); expect([r.at().percent, r.text('.sr').endsWith('100 %')]).toEqual([100, true])
     r.reader.fit(); await flush(); expect(r.at().percent).toBe(100)
     const one = await open({ book: { files: { 'one.xhtml': page('<p>one</p>') } } }); expect(one.at().percent).toBe(100)
+  })
+})
+
+const nav = (...list) => page(`<nav epub:type="toc"><ol>${list.join('')}</ol></nav>`) + ''
+const long = { files: { 'one.xhtml': page(`<p>${words(3000, 'a')}</p>`), 'two.xhtml': page(`<p>${words(3000, 'b')}</p>`), 'nav.xhtml': nav('<li><a href="one.xhtml">First</a></li>', '<li><a href="two.xhtml">Second</a></li>') }, props: { 'nav.xhtml': 'nav' }, spine: ['one', 'two'] }
+const held = (first = {}) => { const m = { read: first.read, speed: first.speed }; return { m, read: () => m.read, write: t => { m.read = t }, speed: () => m.speed, setSpeed: n => { m.speed = n } } }
+
+describe('type and paper', () => {
+  it('every press changes the page in place, with the same words on it, and is kept', async () => {
+    const prefs = held()
+    const r = await open({ book: { ...long, meta: '<dc:title>Lamps</dc:title><dc:language>en</dc:language>' }, over: { prefs, view: { width: () => 1280, height: () => 800, still: () => false } } })
+    await r.press('next', 'next')
+    const place = r.at().place; const stored = r.place()
+    await r.press('type')
+    expect([r.at().card, r.$('.rcard').attrs.class]).toEqual(['type', 'rcard sheet type'])
+    const look = () => r.log.filter(x => x[0] === 'look').at(-1)
+    for (const [label, want] of [['sepia', 'paper=sepia'], ['sans', 'letters=sans;paper=sepia'], ['open', 'letters=sans;paper=sepia;lines=open'], ['wide', 'letters=sans;paper=sepia;lines=open;margins=wide'], ['one', 'letters=sans;paper=sepia;lines=open;margins=wide;cols=one']]) {
+      r.button(label).click(); await flush()
+      expect([prefs.m.read, r.at().place]).toEqual([want, place])
+    }
+    expect([r.layer.attrs['data-paper'], look()[2].bg, look()[1].cols]).toEqual(['sepia', '#f0e6cf', 1])
+    await r.press('larger'); expect([look()[1].size, prefs.m.read]).toEqual([22, expect.stringContaining('size=4')])
+    await r.press('smaller', 'smaller'); expect(look()[1].size).toBe(18)
+    r.button('back to Mote’s choice').click(); await flush()
+    expect([prefs.m.read, look()[1].size, look()[1].cols]).toEqual(['', 20, 2])
+    r.button('one long page').click(); await flush()
+    expect([look()[3].long, prefs.m.read, r.button('two')]).toEqual([true, 'turn=long', undefined])
+    const even = () => r.$('.rcard').querySelectorAll('button').find(b => b.attrs.role === 'switch')
+    const was = even().attrs['aria-checked']
+    even().click(); await flush(); expect(even().attrs['aria-checked']).not.toBe(was)
+    await r.press('type'); expect(r.at().card).toBe(null)
+    expect(r.place()).toEqual(stored) // choosing writes nothing of the place
+  })
+  it('a book without a language keeps a ragged edge and says why', async () => {
+    const r = await open({ book: { ...long, meta: '<dc:title>Nameless</dc:title>' } })
+    await r.press('type')
+    const toggle = r.$('.rcard').querySelectorAll('button').find(b => b.attrs.role === 'switch')
+    expect([toggle.attrs.disabled != null, r.text('.rwhy')]).toEqual([true, 'This book does not say its language, so words cannot be broken, and the right edge stays ragged.'])
+    await r.tell({ type: 'press', x: 10, width: 400 }); expect([r.at().card, r.at().page]).toEqual([null, 0])
+  })
+  it('the window changes while the panel is open, and it is drawn again', async () => {
+    const r = await open(); await r.press('type'); r.reader.fit(); await flush()
+    expect(r.at().card).toBe('type')
+  })
+  it('a press on either side turns forward when chosen', async () => {
+    const r = await open({ book: long, over: { prefs: held({ read: 'forward=1;slide=0' }) } })
+    await r.tell({ type: 'press', x: 10, width: 400 }); expect([r.at().page, r.log.at(-1)]).toEqual([1, ['go', 1, false]])
+  })
+})
+
+describe('the foot line', () => {
+  const open2 = (prefs, o = {}) => open({ book: long, over: { prefs, ...o } })
+  it('says the time, and a press goes to the next form', async () => {
+    const prefs = held()
+    const r = await open2(prefs)
+    const foot = () => r.$('.rfoot').querySelectorAll('button').find(b => b.attrs['data-k'] === 'foot')
+    expect(foot().textContent).toBe('about 2 min left in the chapter')
+    foot().click(); await flush(); expect([foot().textContent, prefs.m.read]).toEqual(['about 4 min left in the book', 'foot=book'])
+    foot().click(); await flush(); expect(foot().textContent).toBe('0 %') // no printed pages
+    foot().click(); await flush(); expect([foot().textContent, foot().attrs['aria-label']]).toEqual(['', 'at the foot: nothing. Press for the next.'])
+    foot().click(); await flush(); expect(prefs.m.read).toBe('')
+  })
+  it('the printed page, where the book has them', async () => {
+    const book = { ...long, files: { ...long.files, 'nav.xhtml': page('<nav epub:type="toc"><ol><li><a href="one.xhtml">First</a></li></ol></nav><nav epub:type="page-list"><ol><li><a href="one.xhtml">212</a></li></ol></nav>') } }
+    const r = await open({ book, over: { prefs: held({ read: 'foot=page' }) } })
+    expect(r.text('.rfoot')).toBe('Firstpage 212 of the print')
+    expect(r.$('.rmeta').textContent).toContain('0 %')
+  })
+  it('learns how fast the pages are read, and then no longer says about', async () => {
+    const prefs = held(); let t = 0
+    const r = await open2(prefs, { now: () => t })
+    for (let i = 0; i < 10; i++) { t += 10000; await r.press('next') }
+    expect([prefs.m.speed, r.$('.rfoot').textContent]).toEqual([100, expect.not.stringContaining('about')])
+  })
+})
+
+describe('contents, the line for the whole book and the way back', () => {
+  const back = r => r.$('.rfoot').querySelectorAll('button').find(b => b.attrs['data-k'] === 'way')
+  it('lists the chapters with their time, says where you are, and jumps with a way back', async () => {
+    const r = await open({ book: long })
+    await r.press('contents')
+    expect(r.$('.rcard').textContent).toBe('contents×Firstyou are here · 2 min leftSecond2 min')
+    r.button('Second2 min').click(); await flush()
+    expect([r.at().place, r.at().card, back(r).hidden, back(r).textContent]).toEqual([3000, null, false, '‹ back to First, where you were'])
+    await r.press('next', 'next'); expect(back(r).hidden).toBe(false)
+    await r.press('next'); expect(back(r).hidden).toBe(true) // three pages from the new place
+    await r.press('way'); expect([r.at().place, r.reader.act('way')]).toEqual([0, false])
+    await r.press('contents', 'contents'); expect(r.at().card).toBe(null)
+  })
+  it('pressing the offer goes back and leaves no new one', async () => {
+    const r = await open({ book: long })
+    await r.press('chapter-next')
+    back(r).click(); await flush()
+    expect([r.at().place, back(r).hidden]).toEqual([0, true])
+  })
+  it('the ways back of the book’s document survive a reload', async () => {
+    const before = m => m.change(ID, d => ({ ...d, pos: [3000, 6000, 1000], j: [[100, 1000]] }))
+    const r = await open({ book: long, before })
+    expect([r.at().place, back(r).hidden]).toEqual([3000, false])
+    await r.press('way'); expect(r.at().place).toBe(100)
+    const later = await open({ book: long, before: m => m.change(ID, d => ({ ...d, pos: [3000, 6000, 9000], j: [[100, 1000]] })) })
+    expect(back(later).hidden).toBe(true) // pages were turned since
+    await later.press('way'); expect(later.at().place).toBe(100) // and the key still goes
+  })
+  it('the line moves the page only when let go', async () => {
+    const r = await open({ book: long })
+    await r.tell({ type: 'press', x: 200, width: 400 })
+    const range = r.$('.rsl').querySelectorAll('input')[0]
+    range.value = '750'; range.dispatch('input', {})
+    expect([r.at().place, r.text('.rbubble'), r.$('.rbubble').hidden]).toEqual([0, 'Second · 75 %', false])
+    range.dispatch('change', {}); await flush()
+    expect([r.at().place, r.$('.rbubble').hidden, back(r).hidden]).toEqual([4500, true, false])
+  })
+  it('a book without a list gets one from its headings, or says it has none', async () => {
+    const r = await open({ book: { files: { 'one.xhtml': page('<h2>Dawn</h2><p>a</p><h3>Noon</h3><p>b</p>') }, spine: ['one'] } })
+    await r.press('contents')
+    expect(r.$('.rcard').textContent).toContain('Dawn')
+    expect(r.$('.rcard').textContent).toContain('Noon')
+    const none = await open({ book: { files: { 'one.xhtml': page('<p>a</p>') }, spine: ['one'] } })
+    await none.press('contents')
+    expect(none.$('.rcard').textContent).toBe('contents×This book has no list of chapters.')
+    none.$('.rcard').querySelectorAll('button')[0].click(); expect(none.at().card).toBe(null)
+  })
+})
+
+describe('full screen and the awake screen', () => {
+  it('more offers full screen where there is one', async () => {
+    let on = false
+    const toggle = vi.fn(() => { on = !on })
+    const r = await open({ over: { screen: { is: () => on, toggle } } })
+    await r.tell({ type: 'press', x: 200, width: 400 })
+    const more = () => r.$('.rbar').querySelectorAll('button').find(b => b.attrs['data-k'] === 'about')
+    more().click(); r.button('full screen').click(); expect(toggle).toHaveBeenCalledTimes(1)
+    more().click(); expect(r.button('leave full screen')).toBeTruthy()
+    r.button('about this file').click(); expect(r.at().card).toBe('about')
+    await r.press('escape', 'full'); expect(toggle).toHaveBeenCalledTimes(2)
+  })
+  it('the screen is held while pages turn and let go when the book is closed', async () => {
+    const release = vi.fn(async () => {})
+    const wake = vi.fn(async () => ({ release }))
+    const r = await open({ over: { wake } })
+    expect(wake).toHaveBeenCalledTimes(1)
+    r.reader.destroy(); expect(release).toHaveBeenCalled()
+    const off = await open({ over: { wake: vi.fn(), prefs: held({ read: 'awake=0' }) } })
+    expect(off.env.wake).not.toHaveBeenCalled()
+  })
+})
+
+describe('one long page', () => {
+  it('a scroll becomes a turn once it rests', async () => {
+    const r = await open({ book: long, over: { prefs: held({ read: 'turn=long' }), timers: { setTimeout: f => setImmediate(f), clearTimeout: () => {} } } })
+    r.frame.pages.go(3)
+    await r.tell({ type: 'moved', scrolled: true })
+    await r.tell({ type: 'moved', scrolled: true })
+    await flush()
+    expect([r.at().place, r.place()]).toEqual([300, [300, 6000]])
   })
 })

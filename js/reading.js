@@ -2,6 +2,7 @@
 // what a press, a key, a swipe and the wheel do, and how the page is laid out. Pure; reader.js draws and bookframe.js measures.
 import { fmtBytes, plural } from './format.js'
 import { FORMATS } from './bookstart.js'
+import { SIZES } from './readset.js'
 
 /* ------------------------------------------------------------- the file's way here */
 
@@ -116,7 +117,10 @@ export function aboutRows ({ file, size, version, torrent, details, language, le
 /* ------------------------------------------------------------- turning */
 
 /** A press at x in a window of that width: the sides turn, the middle has the controls. */
-export const pressAt = (x, width, rtl = false) => x < width / 3 ? (rtl ? 'next' : 'prev') : x >= width * 2 / 3 ? (rtl ? 'prev' : 'next') : 'controls'
+export function pressAt (x, width, rtl = false, forward = false) {
+  const side = x < width / 3 ? -1 : x >= width * 2 / 3 ? 1 : 0
+  return !side ? 'controls' : forward || (side > 0) !== rtl ? 'next' : 'prev'
+}
 
 /** A finger that moved: a turn when it went sideways, far or fast enough; null for anything else. */
 export function swipeTurn ({ dx, dy, ms }, rtl = false) {
@@ -182,26 +186,29 @@ export const isVertical = ({ rtl, language }) => rtl && UPRIGHT.test(language)
 /** The book's language as a tag the browser takes, '' when it is none. */
 export const langTag = s => /^[a-z]{2,3}(?:-[a-z0-9]{1,8})*$/i.test(s ?? '') ? s : ''
 
-/** The window in px -> the page: letters, lines, margins and columns. All in whole px, so that pages do not drift. */
-export function pageShape ({ width, height }) {
+/**
+ * The window in px and the choices (readset.js) -> the page: letters, lines, margins and columns. All in whole px, so that
+ * pages do not drift. two: this window has room for two columns.
+ */
+export function pageShape ({ width, height }, set = {}) {
   const wide = width >= 1800
   const small = width <= 860
-  const size = wide ? 27 : small ? 18 : 20
-  const lead = small ? 1.5 : 1.55
+  const size = SIZES[set.size ?? (wide ? 6 : small ? 2 : 3)]
+  const lead = set.lines === 'close' ? 1.35 : set.lines === 'open' ? 1.75 : small ? 1.5 : 1.55
   const low = height < 480
   const top = low ? 52 : wide ? 96 : small ? 64 : 72 // room for the bar of the controls (style.css .rbar.t)
   const foot = low ? 36 : wide ? 88 : small ? 48 : 64
-  const side = small ? 26 : width < 1100 ? 72 : 48
-  const cols = width >= 1100 && width > height ? 2 : 1
+  const margins = ['narrow', 'wide'].includes(set.margins) ? set.margins : 'normal'
+  const side = Math.round((small ? 26 : width < 1100 ? 72 : 48) * { narrow: 0.5, normal: 1, wide: 2 }[margins])
+  const two = width >= 1100 && width > height
+  const cols = two && set.cols !== 'one' && set.turn !== 'long' ? 2 : 1
   const gap = Math.round(4 * size)
   const room = Math.max(80, Math.floor(width - 2 * side))
-  const column = Math.floor(cols === 2 ? Math.min(29 * size, (room - gap) / 2) : Math.min(33 * size, room))
+  const most = { narrow: [36, 32], normal: [33, 29], wide: [26, 24] }[margins]
+  const column = Math.floor(cols === 2 ? Math.min(most[1] * size, (room - gap) / 2) : Math.min(most[0] * size, room))
   const whole = cols * column + (cols - 1) * gap
-  return { size, lead, top, foot, cols, gap, column, width: whole, left: Math.floor((width - whole) / 2), high: Math.max(80, Math.floor(height - top - foot)) }
+  return { size, lead, top, foot, cols, two, gap, column, width: whole, left: Math.floor((width - whole) / 2), high: Math.max(80, Math.floor(height - top - foot)) }
 }
-
-/** Both edges straight only where about 45 letters fit and the browser breaks words: otherwise wide gaps open in the lines. */
-export const evenEdges = (shape, breaks) => breaks && shape.column / (shape.size * 0.47) >= 45
 
 /* ------------------------------------------------------------- at the foot, once */
 
