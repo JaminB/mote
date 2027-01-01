@@ -2603,6 +2603,12 @@ Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, chec
 and from 0.9 `"relay": 1` when the owner lets this pair stream (beside `addrs`, outside the etag, also on the short
 `same` answer).
 
+`"ties": {"n": "<32 hex>", "t": [<4 of 64 hex>]}` (0.11.3, beside `addrs` too) shows that the bridge that answers is one the asking one let in, by another knock.
+Two bridges that allowed each other have a pair each way, with a secret of its own, `S` of this link and `S2` of the other one; `bid` is only what a bridge says of itself. A tag is
+`HMAC(HMAC(S2, "tie"), "tie\n" ‖ n ‖ HMAC(S, "tie"))`, for each bridge with the asking one's `bid` that let this one in; the others of the 4 are random, so a list tells nobody else
+whether there is one. The asking bridge tries its own pairs: a tag that fits makes that pair and this link one device, for good (`pair` in `GET /remotes`), as if one claim had made both. It is looked for
+when `GET /remotes/{id}/list` is asked. Without such a tag, as from an older bridge, the two stay apart.
+
 `plugins` (0.10.1), only while the owner has `sharePlugins` on, and only here, never in `/guest/{key}/list`:
 
 ```json
@@ -2897,7 +2903,8 @@ What one linked bridge told is told to another one, too.
 { "devices": [ { "id": "p3f9c0a6", "name": "Laptop", "on": true, "new": false, "asks": true, "state": "ok", "last": 1800000000, "waits": 0, "kept": 1, "full": 0, "removed": 24 } ] }
 ```
 
-One row for each device of `/nearby`'s `pairs` and each bridge that let this one in. `asks`: this bridge is one that asks. `state`: `off`, `never` (not yet), `ok`, `silent`, `refused` (not turned on
+One row for each device of `/nearby`'s `pairs` and each bridge that let this one in; one for both where they are known to be one device (`ties` in the
+[sealed list](#get-pairpidlistn24-hexetagetagm64-hex)). Where it was on for either of them it is on for that one, and what waits or can be put back goes with it. `asks`: this bridge is one that asks. `state`: `off`, `never` (not yet), `ok`, `silent`, `refused` (not turned on
 there, or an older bridge), `clock` (over a day apart), `bad`. `last`: when both had everything (seconds, 0: never). `waits`: changes it has not
 got. `kept`: torrents it is not told of. `full`: things from there that did not fit. `removed`: what it removed here that can be put back, also while it is off.
 `409` without a data directory, `404` from an older bridge.

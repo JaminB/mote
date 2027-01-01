@@ -1149,6 +1149,15 @@ pub(crate) fn tag_msg(pid: &str) -> Vec<u8> {
     format!("ok\n{pid}").into_bytes()
 }
 
+/// The nonce and the tags of a list; `None`: a bridge before 0.11.3.
+fn read_ties(list: &[u8]) -> Option<([u8; 16], Vec<[u8; 32]>)> {
+    let v: Value = serde_json::from_slice(list).ok()?;
+    let v = v.get("ties")?;
+    let t = v.get("t")?.as_array()?.iter().take(TIES);
+    let t = t.filter_map(|t| unhex(t.as_str()?));
+    Some((unhex(v.get("n")?.as_str()?)?, t.collect()))
+}
+
 fn list_msg(pid: &str, n: &str, etag: &str) -> Vec<u8> {
     format!("list\n{pid}\n{n}\n{etag}").into_bytes()
 }
@@ -1209,6 +1218,18 @@ pub fn open_own(secret: &[u8; 32], aad: &[u8], mut sealed: Vec<u8>) -> Option<Ve
     sealed.truncate(12 + len);
     sealed.drain(..12);
     Some(sealed)
+}
+
+/// How many tags a list carries that show which bridge its sender let in (`Nearby::mark_ties`): always so many, some of
+/// them only random, so that they say nothing to anybody else.
+const TIES: usize = 4;
+
+/// Two bridges that allowed each other in two knocks have a secret for each direction, and nothing that says that both are
+/// one device: a `bid` is only what the other one says. Whoever holds both secrets is. `link`: the secret of the direction
+/// the list is read over; the tag is made under that of the other one.
+fn tie(other: &[u8; 32], nonce: &[u8; 16], link: &[u8; 32]) -> [u8; 32] {
+    let msg = [b"tie\n", &nonce[..], &mac(link, b"tie")[..]].concat();
+    mac(&mac(other, b"tie"), &msg)
 }
 
 /// The path of one sealed request, with its MAC.
@@ -2907,6 +2928,74 @@ impl Nearby {
         };
         crate::share::commit(&mut self.data, set, save)?;
         Ok(FetchSet::Done)
+    }
+
+    /// Into the sealed list for the pair `pid`: the same bridge let this one in too, if it did.
+    pub fn mark_ties(&self, pid: &str, v: &mut Value) {
+        let Some(p) = self.data.pairs.iter().find(|p| p.pid == pid) else {
+            return;
+        };
+        let (Ok(nonce), Ok(blind)) = (random::<16>(), random::<32>()) else {
+            return;
+        };
+        let its = self.data.hosts.iter().rev().filter(|h| h.bid == p.bid);
+        let mut t: Vec<[u8; 32]> = its
+            .map(|h| tie(&h.secret, &nonce, &p.secret))
+            .take(TIES)
+            .collect();
+        for i in t.len()..TIES {
+            t.push(mac(&blind, &[i as u8]));
+        }
+        let t: Vec<String> = t.iter().map(|t| hex(t)).collect();
+        v["ties"] = json!({ "n": hex(&nonce), "t": t });
+    }
+
+    /// Is the bridge `h`, which let this one in, one of the pairs? Only where its sealed `list` shows that it holds that
+    /// pair's secret. Then both are one device from now on, as if one claim had made them, and keeping in step is on for it
+    /// if it was on for one of the two. Saved first. -> were they joined now?
+    pub fn join<E>(
+        &mut self,
+        h: &Host,
+        list: &[u8],
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let Some((nonce, tags)) = read_ties(list) else {
+            return Ok(false);
+        };
+        let d = &self.data;
+        let Some(x) = d.hosts.iter().find(|x| x.id == h.id) else {
+            return Ok(false);
+        };
+        let live = |pid: &String| d.pairs.iter().any(|p| p.pid == *pid);
+        if x.secret != h.secret || x.pair.as_ref().is_some_and(live) {
+            return Ok(false);
+        }
+        // one that waits for the owner's word stays apart until then
+        let free = |p: &&Pair| {
+            let taken = d.hosts.iter().any(|o| o.pair.as_ref() == Some(&p.pid));
+            !p.new && p.back.is_none() && !taken
+        };
+        let shown = |p: &&Pair| {
+            let t = tie(&p.secret, &nonce, &x.secret);
+            tags.iter().any(|got| same(got, &t))
+        };
+        let Some(p) = d.pairs.iter().filter(free).find(shown) else {
+            return Ok(false);
+        };
+        // of a pair that is gone: its switch went with it
+        let on = p.sync || (x.sync && x.pair.is_none());
+        let (id, pid) = (x.id.clone(), p.pid.clone());
+        let set = |d: &mut Data| {
+            for x in d.hosts.iter_mut().filter(|x| x.id == id) {
+                (x.pair, x.sync) = (Some(pid.clone()), on);
+            }
+            for p in d.pairs.iter_mut().filter(|p| p.pid == pid) {
+                p.sync = on;
+            }
+            Ok(())
+        };
+        crate::share::commit(&mut self.data, set, save)?;
+        Ok(true)
     }
 
     /// The pairs that may ask this bridge to download now.
@@ -6083,6 +6172,85 @@ mod tests {
         let off = PairChange::Fetch(false);
         assert_eq!(n.set_fetch(pid, off, saved), Ok(FetchSet::Done));
         assert!(n.fetching().is_empty() && n.data.pairs[0].stream);
+    }
+
+    #[test]
+    fn two_directions_are_one_device_only_when_it_shows_both_secrets() {
+        let saved = |_: &Data| Ok::<_, u8>(());
+        let pair = |pid: &str, secret, bid: &str| {
+            let p = full_data().pairs.remove(0);
+            let (pid, bid) = (pid.into(), bid.into());
+            Pair {
+                pid,
+                secret,
+                bid,
+                new: false,
+                back: None,
+                ..p
+            }
+        };
+        let to = |id: &str, pid: &str, secret, bid: &str| {
+            let (id, pid, bid) = (id.into(), pid.into(), bid.into());
+            Host {
+                id,
+                pid,
+                secret,
+                bid,
+                ..stored("192.168.1.40")
+            }
+        };
+        let list = |n: &Nearby, pid: &str| {
+            let mut v = json!({ "v": 1, "torrents": [] });
+            n.mark_ties(pid, &mut v);
+            assert_eq!(v["ties"]["t"].as_array().unwrap().len(), TIES);
+            v.to_string().into_bytes()
+        };
+        // `a` let `b` in with the secret 1, `b` let `a` in with 2
+        let (mut a, mut b) = (host(), host());
+        a.data.pairs = vec![pair("p0000001", [1; 32], GUEST)];
+        a.data.hosts = vec![to("0000000a", "p0000002", [2; 32], GUEST)];
+        b.data.pairs = vec![pair("p0000002", [2; 32], BID)];
+        b.data.hosts = vec![to("0000000b", "p0000001", [1; 32], BID)];
+        let h = a.data.hosts[0].clone();
+        // a third one says that it is `b`, to either of them, and holds only secrets of its own
+        let mut c = host();
+        c.data.pairs = vec![pair("p0000002", [2; 32], BID)];
+        c.data.hosts = vec![to("0000000b", "p0000001", [9; 32], BID)];
+        assert_eq!(a.join(&h, &list(&c, "p0000002"), saved), Ok(false));
+        b.data.pairs.push(pair("p0000003", [3; 32], BID));
+        let other = list(&b, "p0000003");
+        assert_eq!(
+            a.join(&h, &other, saved),
+            Ok(false),
+            "made for another link"
+        );
+        for old in [&br#"{"v":1}"#[..], br#"{"ties":{"n":"x","t":[]}}"#, b"[]"] {
+            assert_eq!(a.join(&h, old, saved), Ok(false));
+        }
+        let good = list(&b, "p0000002");
+        let back = list(&a, "p0000001");
+        assert_eq!(a.join(&h, &good, |_| Err(7)), Err(7));
+        assert_eq!(a.data.hosts[0].pair, None, "not saved, not changed");
+        // not before the owner said that it is theirs
+        a.data.pairs[0].new = true;
+        assert_eq!(a.join(&h, &good, saved), Ok(false));
+        a.data.pairs[0].new = false;
+        a.data.hosts[0].sync = true;
+        assert_eq!(a.join(&h, &good, saved), Ok(true));
+        let d = Data::parse_file(&a.data.file_bytes()).unwrap();
+        assert_eq!(d.hosts[0].pair.as_deref(), Some("p0000001"));
+        assert!(d.hosts[0].sync && d.pairs[0].sync, "on for one of them");
+        assert_eq!(a.join(&h, &good, saved), Ok(false), "once");
+        let h = b.data.hosts[0].clone();
+        assert_eq!(b.join(&h, &back, saved), Ok(true));
+        assert!(!b.data.pairs[0].sync);
+        // allowed anew, that pair is another one: joined again, and the old switch does not count
+        a.data.pairs = vec![pair("p0000004", [4; 32], GUEST)];
+        b.data.hosts[0].secret = [4; 32];
+        let h = a.data.hosts[0].clone();
+        assert_eq!(a.join(&h, &list(&b, "p0000002"), saved), Ok(true));
+        assert_eq!(a.data.hosts[0].pair.as_deref(), Some("p0000004"));
+        assert!(!a.data.hosts[0].sync && !a.data.pairs[0].sync);
     }
 
     #[test]

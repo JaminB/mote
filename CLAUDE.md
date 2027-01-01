@@ -2746,6 +2746,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   another Mote: it is put back. A song or torrent that did not fit (`full`) is not told again until the pair is turned off and on. A library file that was lost is filled again from the other Motes (`Peer::all`), but without what never travels: names given by hand, covers, tags, trackers.
   A library that went back to an earlier state is known by its lower `rev` (`note`): one that was lost while an older bridge ran, and grew past that number since, is not, and then only the age of a tombstone
   or a list protects (`gone_here`, `list_here`), not marks. Marks cleared there and songs taken out of a list there cannot be put back.
+  A device linked by two knocks has two rows until one side has read the other's list (the devices page does): only then does it show that both are one (`Nearby::join`).
+  With an older Mote, and where a claim's offer of the other direction still waits for the owner, they stay two.
   A request that is held back on the way, with no later one of that pair in this run, is taken when it comes, its times moved by its age (`How::time`).
   Among three Motes, where two clocks are over 2 minutes apart, a time that is later by less than that is not passed on (`How::later`: small shifts would go round for ever): when the third changed
   the same value in between, it keeps its own until the value changes again.
