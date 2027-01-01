@@ -45,7 +45,7 @@ clients, and it may change or close without notice.
 
 ## Content rule
 
-This plugin is the one approved exception to Mote's content rule (CLAUDE.md, conventions): the services
+This plugin is the one approved exception to Mote's content rule (AGENTS.md, conventions): the services
 carry subtitles written by their users, often for copyrighted films and shows. It fetches subtitle text
 only, never video or torrents.
 
