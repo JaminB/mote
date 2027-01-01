@@ -11,6 +11,8 @@
 //   fc   number of files in the torrent (absent: no file list yet)
 //   mf   the media files the catalog places: [[idx, path, length, x?], ...]; samples and every
 //        other file (subtitles, artwork, nfo...) live only in the detail tier
+//   tf   the ebooks among the files: [[idx, path, length, x?], ...]. Not in mf, where an older page would take them for
+//        media; counted in nm all the same. Absent in what a page from before 0.12.0 wrote, whatever files there are
 //   nm   counts of the files left out of mf, by kind, so the torrent is still described right
 //   t    [torrent has a picture (0/1), ...file indexes with a picture]: local to this browser
 //   tc   [...file indexes whose picture is the file's own cover (embedded, attached, a poster.jpg beside it)],
@@ -266,7 +268,7 @@ export function derive (e) {
     list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])
   })
   books(e, list, k => idx[k], md)
-  e.cls = classifyTorrent(list, e.nm)
+  e.cls = classifyTorrent(list.filter(f => f.m?.kind !== 'ebook'), e.nm) // nm counts those already
 }
 // What the names say. Files the user made something else (an extra) are no format of the film any more; formats whose
 // edits differ, or of which only some were edited, are read each for itself.
@@ -310,7 +312,7 @@ function books (e, list, indexOf, md) {
 
 function hydrate (doc, full = null) {
   // a copy: memory is edited in place (pos, w, ov), the stored document must not change with it
-  const { mf, fc, t, tc, ...rest } = structuredClone(doc)
+  const { mf, tf, fc, t, tc, ...rest } = structuredClone(doc)
   const e = rest
   if ('pa' in e) { const pa = annotationsOf(e.pa); if (pa) e.pa = pa; else delete e.pa } // from another browser: same rules
   if (fc != null || mf) {
@@ -318,7 +320,7 @@ function hydrate (doc, full = null) {
     const whole = Array.isArray(full) && full.length === n
     e.files = whole ? full.map(([p, l]) => ({ p, l })) : new Array(n)
     e.partial = !whole
-    for (const r of Array.isArray(mf) ? mf : []) {
+    for (const r of [...(Array.isArray(mf) ? mf : []), ...(Array.isArray(tf) ? tf : [])]) {
       const [i, p, l, x] = Array.isArray(r) ? r : []
       if (!Number.isInteger(i) || i < 0 || i >= n) continue
       if (!whole) e.files[i] = { p: String(p ?? ''), l: finite(l) ? l : 0 }
@@ -354,8 +356,10 @@ function dehydrate (e) {
   if (files) {
     d.fc = files.length
     const mf = []
-    files.forEach((f, i) => { if (isMedia(f.m)) mf.push(f.x && Object.keys(f.x).length ? [i, f.p, f.l, f.x] : [i, f.p, f.l]) })
+    const tf = []
+    files.forEach((f, i) => { const to = isMedia(f.m) ? mf : f.m?.kind === 'ebook' ? tf : null; to?.push(f.x && Object.keys(f.x).length ? [i, f.p, f.l, f.x] : [i, f.p, f.l]) })
     if (mf.length) d.mf = mf
+    if (tf.length) d.tf = tf
     const n = partial ? nm : nonMedia(files)
     if (n && Object.keys(n).length) d.nm = n
   }
@@ -1418,7 +1422,14 @@ export async function importJSON (text) {
 /** Every document to offer the bridge (tombstones and _cols included), as sent. */
 export function syncDocs () {
   settleAll()
-  return [...[...store.ids()].filter(id => D.isDocId(id) && !D.isPlaylistId(id)).map(id => store.get(id)), ...lists.docs.values()].map(D.wire)
+  return [...[...store.ids()].filter(id => D.isDocId(id) && !D.isPlaylistId(id) && !D.isMarksId(id)).map(id => store.get(id)), ...lists.docs.values()].map(D.wire)
+}
+/** What browsers keep about books (bookmarks.js) has a store of its own (markstore.js). Only an older page puts such documents in the index: these. */
+export const indexedMarks = () => readOnly || !store ? [] : [...store.ids()].filter(D.isMarksId).map(id => store.get(id))
+/** They are in their store now. One an older page changed meanwhile stays for the next time. */
+export function dropMarks (docs) {
+  for (const d of docs) if (store.get(d.h) === d) store.del(d.h)
+  if (docs.length) schedule(400)
 }
 /** One document as sent, or null. */
 export function wireDoc (id) {
