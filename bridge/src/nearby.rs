@@ -1322,6 +1322,16 @@ pub struct Blocked {
     pub at: u64,
 }
 
+impl Pair {
+    /// What the owner's answer opens and closes here, the first or another than before. `fetch` as in `Nearby::set_own`.
+    fn answer(&mut self, own: Whose, fetch: bool) {
+        let mine = own == Whose::Mine;
+        self.stream |= mine || self.own.is_none();
+        (self.sync, self.plugins, self.fetch) = (mine, mine, mine && fetch);
+        self.own = Some(own);
+    }
+}
+
 /// A bridge that allowed this one.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Host {
@@ -2788,9 +2798,7 @@ impl Nearby {
                 (h.own, h.sync) = (Some(own), mine);
             }
             if let Some(p) = pair.filter(|p| p.own != Some(own)) {
-                p.stream |= mine || p.own.is_none();
-                (p.sync, p.plugins, p.fetch) = (mine, mine, mine && fetch);
-                p.own = Some(own);
+                p.answer(own, fetch);
             }
         };
         self.take_up(&pid, as_host, answer, save)?;
@@ -3084,12 +3092,14 @@ impl Nearby {
 
     /// Is the bridge `h`, which let this one in, one of the pairs? Only where its sealed `list` shows that it holds that
     /// pair's secret. Then both are one device from now on, as if one claim had made them, and keeping in step is on for it
-    /// if it was on for one of the two. Where the owner did not say the same of both, the one device waits for the answer again: nothing
-    /// that comes from there opens more. Saved first. -> were they joined now?
+    /// if it was on for one of the two. What the owner said of one of them (`set_own`) holds for the other, as if he had said it there,
+    /// and a switch he turned off by himself stays off; if he said different things, he is asked again and nothing opens. The
+    /// answer is only ever the one stored here. `fetch` as in `set_own`. Saved first. -> were they joined now?
     pub fn join<E>(
         &mut self,
         h: &Host,
         list: &[u8],
+        fetch: bool,
         save: impl FnOnce(&Data) -> Result<(), E>,
     ) -> Result<bool, E> {
         let Some((nonce, tags)) = read_ties(list) else {
@@ -3115,15 +3125,22 @@ impl Nearby {
         let Some(p) = d.pairs.iter().filter(free).find(shown) else {
             return Ok(false);
         };
-        // of a pair that is gone: its switch went with it
-        let on = p.sync || (x.sync && x.pair.is_none());
-        let own = p.own.filter(|_| p.own == x.own);
+        let (own, on) = match (p.own, x.own) {
+            // of a pair that is gone: its switch went with it
+            (None, None) => (None, p.sync || (x.sync && x.pair.is_none())),
+            (said, None) => (said, p.sync),
+            (None, said) => (said, x.sync),
+            (a, b) => (a.filter(|_| a == b), p.sync && x.sync),
+        };
         let (id, pid) = (x.id.clone(), p.pid.clone());
         let set = |d: &mut Data| {
             for x in d.hosts.iter_mut().filter(|x| x.id == id) {
                 (x.pair, x.sync, x.own) = (Some(pid.clone()), on, own);
             }
             for p in d.pairs.iter_mut().filter(|p| p.pid == pid) {
+                if let (None, Some(own)) = (p.own, own) {
+                    p.answer(own, fetch);
+                }
                 (p.sync, p.own) = (on, own);
             }
             Ok(())
@@ -6362,55 +6379,165 @@ mod tests {
         let mut c = host();
         c.data.pairs = vec![pair("p0000002", [2; 32], BID)];
         c.data.hosts = vec![to("0000000b", "p0000001", [9; 32], BID)];
-        assert_eq!(a.join(&h, &list(&c, "p0000002"), saved), Ok(false));
+        assert_eq!(a.join(&h, &list(&c, "p0000002"), true, saved), Ok(false));
         b.data.pairs.push(pair("p0000003", [3; 32], BID));
         let other = list(&b, "p0000003");
         assert_eq!(
-            a.join(&h, &other, saved),
+            a.join(&h, &other, true, saved),
             Ok(false),
             "made for another link"
         );
         for old in [&br#"{"v":1}"#[..], br#"{"ties":{"n":"x","t":[]}}"#, b"[]"] {
-            assert_eq!(a.join(&h, old, saved), Ok(false));
+            assert_eq!(a.join(&h, old, true, saved), Ok(false));
         }
         let good = list(&b, "p0000002");
         let back = list(&a, "p0000001");
-        assert_eq!(a.join(&h, &good, |_| Err(7)), Err(7));
+        assert_eq!(a.join(&h, &good, true, |_| Err(7)), Err(7));
         assert_eq!(a.data.hosts[0].pair, None, "not saved, not changed");
         // not before the owner said that it is theirs
         a.data.pairs[0].new = true;
-        assert_eq!(a.join(&h, &good, saved), Ok(false));
+        assert_eq!(a.join(&h, &good, true, saved), Ok(false));
         a.data.pairs[0].new = false;
         a.data.hosts[0].sync = true;
-        // one answer for one device: said of one half alone it is asked again, and proving it opened nothing
-        for (of_pair, of_host, both) in [
-            (Some(Whose::Mine), Some(Whose::Mine), Some(Whose::Mine)),
-            (None, Some(Whose::Mine), None),
-            (Some(Whose::Other), Some(Whose::Mine), None),
-        ] {
-            let was = a.data.clone();
-            (a.data.pairs[0].own, a.data.hosts[0].own) = (of_pair, of_host);
-            assert_eq!(a.join(&h, &good, saved), Ok(true));
-            let (p, x) = (&a.data.pairs[0], &a.data.hosts[0]);
-            assert_eq!((p.own, x.own), (both, both));
-            assert!(p.stream && !p.fetch && !p.plugins);
-            a.data = was;
-        }
-        assert_eq!(a.join(&h, &good, saved), Ok(true));
+        assert_eq!(a.join(&h, &good, true, saved), Ok(true));
         let d = Data::parse_file(&a.data.file_bytes()).unwrap();
         assert_eq!(d.hosts[0].pair.as_deref(), Some("p0000001"));
         assert!(d.hosts[0].sync && d.pairs[0].sync, "on for one of them");
-        assert_eq!(a.join(&h, &good, saved), Ok(false), "once");
+        assert_eq!(a.join(&h, &good, true, saved), Ok(false), "once");
         let h = b.data.hosts[0].clone();
-        assert_eq!(b.join(&h, &back, saved), Ok(true));
+        assert_eq!(b.join(&h, &back, true, saved), Ok(true));
         assert!(!b.data.pairs[0].sync);
         // allowed anew, that pair is another one: joined again, and the old switch does not count
         a.data.pairs = vec![pair("p0000004", [4; 32], GUEST)];
         b.data.hosts[0].secret = [4; 32];
         let h = a.data.hosts[0].clone();
-        assert_eq!(a.join(&h, &list(&b, "p0000002"), saved), Ok(true));
+        assert_eq!(a.join(&h, &list(&b, "p0000002"), true, saved), Ok(true));
         assert_eq!(a.data.hosts[0].pair.as_deref(), Some("p0000004"));
         assert!(!a.data.hosts[0].sync && !a.data.pairs[0].sync);
+    }
+
+    /// Two knocks, one after the other, each way round: what the owner said of one entry holds for both once `ties` shows that
+    /// they are one device.
+    #[test]
+    fn the_owner_is_asked_once_for_a_device_linked_by_two_knocks() {
+        use Whose::{Mine, Other};
+        const PID: &str = "p3f9c0a6";
+        const HID: &str = "a1b2c3d4";
+        // both there, not known to be one, nothing said and all of it off
+        let apart = || {
+            let mut n = linked();
+            n.data.hosts.truncate(1);
+            let h = &mut n.data.hosts[0];
+            (h.pair, h.bid) = (None, GUEST.into());
+            n
+        };
+        // the other one's list, which shows both secrets
+        let list = |n: &Nearby, secret| {
+            let mut c = host();
+            let p = n.data.pairs[0].clone();
+            c.data.hosts = vec![Host {
+                secret,
+                bid: BID.into(),
+                ..stored("192.168.1.20")
+            }];
+            c.data.pairs = vec![Pair {
+                pid: n.data.hosts[0].pid.clone(),
+                secret: n.data.hosts[0].secret,
+                bid: BID.into(),
+                ..p
+            }];
+            // what it says of itself is never an answer
+            let mut v = json!({ "v": 1, "own": "mine", "torrents": [] });
+            c.mark_ties(&n.data.hosts[0].pid, &mut v);
+            v.to_string().into_bytes()
+        };
+        let say = |n: &mut Nearby, who, own| {
+            assert!(matches!(n.set_own(who, own, true, anew(), saved), Ok(true)));
+        };
+        let join = |n: &mut Nearby, secret, fetch| {
+            let (h, l) = (n.data.hosts[0].clone(), list(n, secret));
+            n.join(&h, &l, fetch, saved).unwrap()
+        };
+        let secret = apart().data.pairs[0].secret;
+        // -> the answer, which is the same for both, and the switches
+        let now = |n: &Nearby| {
+            let (p, h) = (&n.data.pairs[0], &n.data.hosts[0]);
+            assert_eq!((p.own, p.sync), (h.own, h.sync));
+            assert_eq!(h.pair.as_ref(), Some(&p.pid));
+            assert!(Data::parse_file(&n.data.file_bytes()).unwrap().pairs == n.data.pairs);
+            (p.own, switches(p))
+        };
+
+        for (own, want) in [(Mine, [true; 4]), (Other, [true, false, false, false])] {
+            // said of either alone, or of both
+            for said in [&[PID][..], &[HID], &[PID, HID]] {
+                let mut n = apart();
+                said.iter().for_each(|who| say(&mut n, who, own));
+                assert!(join(&mut n, secret, true));
+                assert_eq!(now(&n), (Some(own), want), "{said:?}");
+                // and the same answer again changes nothing
+                let was = n.data.clone();
+                say(&mut n, HID, own);
+                assert!(n.data == was);
+            }
+            // the other knock comes later: no word of it is taken before the owner let it in
+            let mut n = apart();
+            say(&mut n, HID, own);
+            n.data.pairs[0].new = true;
+            let was = n.data.clone();
+            assert!(!join(&mut n, secret, true) && n.data == was);
+            // a list that does not hold both secrets
+            n.data.pairs[0].new = false;
+            let was = n.data.clone();
+            assert!(!join(&mut n, [8; 32], true) && n.data == was, "a false tie");
+        }
+        // somebody else's closes what was on without an answer
+        let mut n = apart();
+        say(&mut n, HID, Other);
+        let p = &mut n.data.pairs[0];
+        (p.sync, p.fetch, p.plugins) = (true, true, true);
+        assert!(join(&mut n, secret, true));
+        assert_eq!(now(&n).1, [true, false, false, false]);
+        // nothing can be asked for on this system
+        let mut n = apart();
+        say(&mut n, HID, Mine);
+        assert!(join(&mut n, secret, false));
+        assert_eq!(now(&n).1, [true, true, false, true]);
+
+        // what was turned off by hand before stays off
+        for who in [PID, HID] {
+            let mut n = apart();
+            say(&mut n, who, Mine);
+            assert_eq!(n.set_sync(who, false, saved), Ok(FetchSet::Done));
+            assert!(join(&mut n, secret, true));
+            assert_eq!(now(&n), (Some(Mine), [true, false, true, true]), "{who}");
+        }
+        let mut n = apart();
+        say(&mut n, PID, Mine);
+        assert_eq!(n.set_stream(PID, false, saved), Ok(true));
+        assert_eq!(n.set_plugins(Some(PID), false, saved), Ok(true));
+        let off = PairChange::Fetch(false);
+        assert_eq!(n.set_fetch(PID, off, saved), Ok(FetchSet::Done));
+        assert!(join(&mut n, secret, true));
+        assert_eq!(now(&n), (Some(Mine), [false, true, false, false]));
+        let mut n = apart();
+        say(&mut n, PID, Mine);
+        say(&mut n, HID, Mine);
+        assert_eq!(n.set_sync(HID, false, saved), Ok(FetchSet::Done));
+        assert!(join(&mut n, secret, true));
+        assert_eq!(now(&n), (Some(Mine), [true, false, true, true]));
+
+        // two different answers: asked again, and nothing opens
+        for (pair, its, want) in [
+            (Mine, Other, [true, false, true, true]),
+            (Other, Mine, [true, false, false, false]),
+        ] {
+            let mut n = apart();
+            say(&mut n, PID, pair);
+            say(&mut n, HID, its);
+            assert!(join(&mut n, secret, true));
+            assert_eq!(now(&n), (None, want));
+        }
     }
 
     #[test]
