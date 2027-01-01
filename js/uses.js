@@ -723,7 +723,7 @@ function moteRow (f, p, r) {
   const words = gives && takes ? ['shares both ways'] : [out, r && (takes ? 'this one plays from it' : 'this one sees its list')]
   if (p?.isNew) words.push('new')
   if (r && !online) words.push({ asking: 'looking for it', offline: 'not reached now', revoked: 'lets this one in no more', gone: 'lets this one in no more' }[state] ?? 'no list from it now')
-  else if (!r && p.used > 0) words.push(`last asked ${since(f, p.used)}`)
+  else if (!r && p.used > 1e9) words.push(`last asked ${since(f, p.used)}`)
   return { k: 'mote:' + (p?.pid ?? r.id), name: nameOf(p ?? r), kind: 'Mote', dot: online || (!r && gives && p.used > 0) ? 'live' : state === 'asking' ? 'wait' : '', text: ['Mote', ...words].filter(Boolean).join(' · '), pid: p?.pid ?? null, rid: r?.id ?? null, pad: null }
 }
 
@@ -746,7 +746,7 @@ export const FIRST = ['motes', 'remote'] // ticked when the first run opens; awa
  * What home shows about this -> 'screen' (the first run) | 'line' | 'wait' (still being read) | null.
  * f: the facts, null while they are read, or { unread: true }. paired: this page made this browser's first pairing just now.
  * empty: nothing in the library. kept: the bridge keeps library documents. The screen is for a Mote on which nothing was
- * ever set up; whatever could not be read counts as set up.
+ * ever set up; whatever could not be read counts as set up. `fromMotes` tells nothing: from 0.12 on a new Mote has it on.
  */
 export function greet ({ bridge, asked, seen, lan, app, paired, empty, kept, facts: f }) {
   if (!bridge || asked || lan) return null
@@ -757,7 +757,7 @@ export function greet ({ bridge, asked, seen, lan, app, paired, empty, kept, fac
   return seen ? null : 'line'
 }
 function untouched (f) {
-  return f.info?.torrents?.known === 0 && ['fromMotes', 'meet', 'lan'].every(k => f.info.settings?.[k] === false) &&
+  return f.info?.torrents?.known === 0 && ['meet', 'lan'].every(k => f.info.settings?.[k] === false) &&
     f.share?.available === true && !sharing(f) && Array.isArray(f.share.links) && !f.share.links.length &&
     Array.isArray(f.nearby?.pairs) && !f.nearby.pairs.length && Array.isArray(f.remotes) && !f.remotes.length && !list(f.pads).length
 }
@@ -830,17 +830,14 @@ export const TEXT = {
   under: ['These set the switches under ', 'network', ' for you. A switch you change there by hand shows here as “one thing is missing”, with its name.'],
   fewer: 'This bridge does not have every use. A newer one may.',
   devices: 'your devices',
-  none: 'No other device is connected.',
-  connect: 'connect a device',
+  none: 'No other device is linked.',
+  connect: 'link a device',
   connectNote: 'A computer, an Android phone with the Mote app, or any phone as a remote.',
   // beside a bridge before 0.11 (connect.js does the rest)
-  connectAsk: 'What do you want to connect?',
-  connectMote: 'another Mote',
-  connectPad: 'a phone as the remote',
   title: 'what is this mote for?',
-  lead: 'Pick what you want to do. Mote sets the rest. Your list and files open to no other device until you connect it yourself.',
+  lead: 'Pick what you want to do. Mote sets the rest. Your list and files open to no other device until you link it yourself.',
   start: 'start',
-  startConnect: 'connect a device now',
+  startConnect: 'start, and link a device',
   notNow: 'not now',
   later: 'Change this any time under settings, this mote. Every single switch stays under settings, network.',
   line: 'New: say what this Mote is for.',

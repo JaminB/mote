@@ -118,7 +118,7 @@ const FIELDS = {
   discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
   autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' },
   fromMotes: { label: 'play from your other Motes', kind: 'toggle', more: 'other-devices', help: 'Fetches from your other computers running Mote, where they allow it. Peers may learn that a Mote is here. Never for private torrents.' },
-  sharePlugins: { label: 'tell your other Motes your plugins', kind: 'toggle', more: 'other-devices', help: 'Bridges you allowed see which plugins are here (id, version, checksum), never their settings. An id can show which sites you use.' }
+  sharePlugins: { label: 'tell your other Motes your plugins', kind: 'toggle', more: 'other-devices', help: 'All bridges you allowed so far see which plugins are here (id, version, checksum), never their settings. An id can show which sites you use.' }
 }
 /** The settings tab that draws a field, or null: where a link to it leads. */
 export const fieldTab = key => GROUPS.find(g => g.fields.includes(key))?.tab ?? null

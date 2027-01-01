@@ -954,6 +954,8 @@ mod with_two {
             fetch_ask: false,
             fetch_room: None,
             sync: false,
+            plugins: false,
+            own: None,
             back: None,
         });
         let asked = app(&format!("{name}-a"), d).await;

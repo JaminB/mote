@@ -267,7 +267,8 @@ torrent gets public trackers only when a request waits for them (above).
 
 Going back to a 0.8 bridge after 0.9: it sets aside a `settings.json` that holds `fromMotes` (written only when it
 is on) and starts with the default settings, as below; turn `fromMotes` off before going back. The same goes for
-`meet` and a bridge before 0.10, and for `sharePlugins` and one before 0.10.1.
+`meet` and a bridge before 0.10, and for `sharePlugins` and one before 0.10.1. From 0.12 on the file always holds `fromMotes`, so a 0.8
+bridge always sets it aside.
 A bridge before 0.11 does not know the [stop](#the-gate): it leaves `gate.json` alone, and its torrents run as soon as it starts.
 
 Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
@@ -1587,7 +1588,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "wants": { "can": true, "why": null },
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null,
-                "autostart": true, "trackerList": true, "fromMotes": false, "incoming": false,
+                "autostart": true, "trackerList": true, "fromMotes": true, "incoming": false,
                 "peerPort": null, "health": true, "meet": false, "sharePlugins": false },
   "running": { "…": "the same fields, as in effect now", "peerLimitInEffect": 250 },
   "locked": [], "pending": [],
@@ -1601,7 +1602,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "trackerList": { "on": true, "entries": 20, "onList": 19, "perTorrent": 8, "age": 3600 },
   "incoming": { "on": false, "port": null, "listening": false, "peers": 0, "reached": false },
   "health": { "on": true, "trackers": { "usable": 11, "answering": 9 }, "peak": 11744051 },
-  "fromMotes": { "on": false, "available": true, "why": null, "listening": false, "connections": 0,
+  "fromMotes": { "on": true, "available": true, "why": null, "listening": false, "connections": 0,
                  "joined": 0, "attached": 0, "pieces": 0, "bytes": 0, "failed": 0 },
   "meet": { "on": false, "port": null, "waiting": null, "heard": null },
   "door": { "on": true, "open": true, "port": 16683, "inUse": [], "why": null, "told": true, "last": [],
@@ -1697,14 +1698,14 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `incoming` | bool (default `false`, 0.8.0) | at start | accept BitTorrent connections from peers on `peerPort`, TCP only, on every interface (see [Incoming connections](#incoming-connections)) |
 | `peerPort` | 1024 to 65535, or `null` (6684), 0.8.0 | at start | the TCP port for incoming connections; a save that turns `incoming` on, or moves its port while on, is refused with `400` `peerPort is the bridge's own port` or `peerPort is the share port` (the share listener's port, or 6683) |
 | `trackerList` | bool (default `true`, 0.8.0) | now | the maintained public tracker list (see "The maintained list"): off drops its entries from the public list at once and fetches nothing; on uses the stored list again and fetches when due. It names nothing: the address is fixed |
-| `fromMotes` | bool (default `false`, 0.9) | now | play from other Motes that let this one stream (see "Playing from a pair"): off lets go of every lender at once and asks none; never for a private torrent. On every system from 0.10 on (before: Windows and Linux only) |
+| `fromMotes` | bool (default `true`; `false` before 0.12, 0.9) | now | A start of 0.12 that finds none stored stores one, before anything reads it: `false` where a bridge is linked already (`pairs` or `hosts` in `nearby.json`), else `true`. Play from other Motes that let this one stream (see "Playing from a pair"): off lets go of every lender at once and asks none; never for a private torrent. On every system from 0.10 on (before: Windows and Linux only) |
 | `health` | bool (default `true`) | now | stream health (see [Stream health](#stream-health)): off answers `POST /health` with `403` `turned off in the bridge settings` and asks no tracker. It names nothing: the trackers are the bridge's own |
 | `meet` | bool (default `false`, 0.10) | now | the [meeting point](#meeting-point-udp-6683): answer "which address do you see me at?" on UDP 6683 to devices on this computer's own networks. Off closes the port at once unless sharing needs it. It names nothing: no address, port or device |
-| `sharePlugins` | bool (default `false`, 0.10.1) | now | the list for a bridge the owner allowed also names the installed plugins by id, version and sha256 (see [`plugins`](#get-pairpidlistn24-hexetagetagm64-hex)). Never in a link's list. Off: that list is as before, from its next answer. It names nothing: no plugin and no bridge |
+| `sharePlugins` | bool (default `false`, 0.10.1) | now | From 0.12 only for older pages: what counts is `plugins` on each pair ([below](#put-tokennearbypairspid-09)). Here it is `true` while any pair has that on, and a change sets it on every pair there is; with no pair it stays `false`. One stored as on by an older bridge becomes `plugins` on the pairs there are at the first start, once. What it does: the list for a bridge the owner allowed also names the installed plugins by id, version and sha256 (see [`plugins`](#get-pairpidlistn24-hexetagetagm64-hex)). Never in a link's list. Off: that list is as before, from its next answer. It names nothing: no plugin and no bridge |
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
-(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` and `health` only when `false`, `fromMotes`, `meet` and `sharePlugins` only when `true`,
+(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` and `health` only when `false`, `meet` only when `true`, `fromMotes` once it was chosen (at the first start), `sharePlugins` no more from 0.12 on,
 `incoming` only when `true` and `peerPort` only when set, so a file a 0.7.x bridge can read stays
 readable until the user changes one of them). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
@@ -2350,6 +2351,8 @@ the connection, so whatever answered at a stored address counts, also with an er
 `pair` (0.11, only beside `via: "nearby"`): the `pid` of the pair in `GET /nearby` that the same claim made, so the same device the other
 way round; else `null`. That pair may have been removed since.
 
+`own` (0.12, only beside `via: "nearby"`): whose the device is, as on a pair in `GET /nearby`.
+
 `via` (0.7) is `link`, or `nearby` for a bridge that allowed this one. The routes below work for both.
 `addrs` (0.7.2): every address stored for it, Tailscale first. `reached` (0.7.2): the address its list last
 came from in this run (`null` before the first answer, after one that failed, and after a restart); kept in
@@ -2609,7 +2612,7 @@ Two bridges that allowed each other have a pair each way, with a secret of its o
 whether there is one. The asking bridge tries its own pairs: a tag that fits makes that pair and this link one device, for good (`pair` in `GET /remotes`), as if one claim had made both. It is looked for
 when `GET /remotes/{id}/list` is asked. Without such a tag, as from an older bridge, the two stay apart.
 
-`plugins` (0.10.1), only while the owner has `sharePlugins` on, and only here, never in `/guest/{key}/list`:
+`plugins` (0.10.1), only while the owner has `plugins` on for this pair (before 0.12: the setting `sharePlugins`, for all), and only here, never in `/guest/{key}/list`:
 
 ```json
 "plugins": [ { "id": "org.example.one", "version": "1.2.0", "sha256": "<64 hex>" } ]
@@ -2618,9 +2621,9 @@ when `GET /remotes/{id}/list` is asked. Without such a tag, as from an older bri
 - The packages in this bridge's `<data>/plugins/`, sorted by id, at most 64; `[]` when there are none. Exactly these three fields, as
   [`GET /plugins`](#get-tokenplugins) gives them: `version` is the package's own text (1 to 64 bytes, any characters), `sha256` that of the whole zip. No name,
   no package, no setting, no plugin data, no size or date, and not where it was installed from. No route gives a package to another bridge.
-- **The field is absent** while the setting is off, from a bridge before 0.10.1, and where plugin storage is unavailable. The list is then byte for
+- **The field is absent** while that is off, from a bridge before 0.10.1, and where plugin storage is unavailable. The list is then byte for
   byte what it was before.
-- Inside the etag: the setting turned on or off, or a plugin added, updated or removed, gives a new `etag` and a full answer. The short `same` answer never
+- Inside the etag: the switch turned on or off, or a plugin added, updated or removed, gives a new `etag` and a full answer. The short `same` answer never
   carries it: what was read with that `etag` still stands. A full answer without the field means the names read before are to be forgotten.
 - It counts towards the 16 MiB.
 - The asking bridge does not look at it: `GET /remotes/{id}/list` passes the object through as it came, also in versions before 0.10.1. A page
@@ -2917,7 +2920,7 @@ Turned off, or with the device removed, an exchange under way is cut, what was k
 
 ### Playing from a pair (0.9)
 
-`relay_pull.rs`, `relay_peer.rs`, the setting `fromMotes` (off by default, applied at once). The other side of the two
+`relay_pull.rs`, `relay_peer.rs`, the setting `fromMotes` (on by default from 0.12, applied at once). The other side of the two
 routes above, reworked in 0.10; the two routes and what goes over the network are the same as in 0.9, so either side may
 be a 0.9 bridge.
 
@@ -2990,7 +2993,8 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
   "held": 0,
   "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
-               "stream": false, "via": null, "new": false, "back": false } ],
+               "stream": false, "via": null, "new": false, "back": false,
+               "own": null, "fetch": false, "fetchAsk": false, "fetchRoom": null, "plugins": false } ],
   "blocked": [ { "bid": "0123456789abcdef", "name": "x", "at": 1797616100 } ],
   "out": [ { "id": "0a1b2c3d", "bid": "aaaaaaaaaaaaaaaa", "name": "ATTIC", "addr": "192.168.1.22:6683", "code": "1093",
              "state": "wait", "left": 580, "remote": null } ],
@@ -3004,6 +3008,11 @@ old pair sends nothing more and shares its 2 places with the new. With `fromMote
   `GET /share`), else `null`. `new` (0.10): a play link made it and the owner has not acknowledged it; kept over restarts. Show it
   until then, with **remove**: whoever got hold of the code first would appear here. `back` (0.11): it offered that this bridge plays from
   it too, and waits for the owner's word; it may stay `true` after an older page's `{"seen": true}`.
+- `own` (0.12): whose the device is, as the owner said [here](#put-tokennearbyownid-012): `"mine"`, `"other"`, or `null` while he has not (every link
+  from before 0.12). Never what the device says. `fetch`, `fetchAsk`, `fetchRoom` and `plugins` (0.12 here): the pair's own switches, [below](#put-tokennearbypairspid-09).
+- **One row for each device**: a pair, with the bridge of `GET /remotes` whose `pair` is its `pid`; a bridge whose `pair` is `null` or names no pair here is a device of
+  its own. What is on here: `stream`, `fetch` and `plugins` above, and keeping in step in `GET /sync`, whose `id` is that `pid`, or that of the bridge. What is on
+  there, where it let this bridge in: its list (`GET /remotes/{id}/list`) says `relay`, `fetch` and `plugins` while they are, and `state` in `GET /sync` is `refused` while keeping in step is not.
 - `left` (0.11): seconds this bridge stays visible on a network it is on now when that has an end (`for`, below); `null` when it
   is not visible, or visible without an end. `visible` and `net` count such a time too.
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
@@ -3072,6 +3081,9 @@ A pair also carries `"fetch"`, `"fetchAsk"` and `"fetchRoom"` from 0.11 on (may 
 how many bytes): off, off and none in a file without them, and dropped by an older bridge in the same way.
 One that cannot be read turns `fetch` off for that pair, and the pair stays.
 
+Or exactly `{"plugins": bool}` (0.12): its list also names [the plugins installed here](#get-pairpidlistn24-hexetagetagm64-hex). Off until the owner turns it on
+or says that the device is his. In `nearby.json` off where it is missing.
+
 Or exactly one of these (0.11), taken only from a page on the computer the bridge runs on (else `403` `not-this-computer`):
 
 - `{"fetch": bool}`: this bridge may ask this one to download ([below](#downloading-for-another-mote-011)). `409` while it is `new`, and where
@@ -3084,6 +3096,26 @@ Or exactly `{"seen": true}` (0.10): the owner saw the new pair; `new` is `false`
 Or exactly `{"seen": true, "back": true}` (0.11): the owner says that it is theirs. As above, and a pair with `back` becomes a bridge to ask
 as well (`GET /remotes`, `pair` there). `409` when 8 are remembered already: nothing changed, and the pair stays `new`. For a pair without `back` it is
 `{"seen": true}`. The page sends it only for a press on a notice that says so.
+
+#### `PUT /{token}/nearby/own/{id}` (0.12)
+
+Exactly `{"own": "mine"}` or `{"own": "other"}` (else `400`): the owner says whose a linked device is. `id` as for `PUT /sync/{id}`: the `pid` of a pair, or the
+`id` of a bridge that let this one in; the answer is for both directions of that device. Taken only from a page on the computer the bridge runs on (else `403`
+`not-this-computer`). One change, saved to `nearby.json` first:
+
+| | `stream` | keeping in step | `fetch` | `plugins` |
+|---|---|---|---|---|
+| `mine` | on | on | on (stays off where nothing can be asked, `wants.can`) | on |
+| `other`, the first answer | on | off | off | off |
+| `other`, after `mine` | as it is | off | off | off |
+
+- `fetchAsk` and `fetchRoom` stay as they are. Each switch can be changed by itself afterwards, and the same answer again changes none.
+- What `other` turns off ends as with the switch itself: what waits or runs for that device is cut, and both libraries stay as they are.
+- A `new` pair is acknowledged by either answer, and its `back` taken up, as by `{"seen": true, "back": true}` (`409` when 8 bridges are remembered). That older request says nothing of whose it is.
+- Two entries that turn out to be one device (`ties`) have one answer. What the owner said of one of them holds for the other, in the same write and as if he had said
+  it there; a switch he turned off by itself stays off for both. Only where he said different things `own` is `null` again and nothing opens: keeping in step then
+  stays on only if it was on for both. A `new` pair is not joined before it is acknowledged. The answer is the one stored here, never anything the other bridge sent.
+- Linked anew, an entry has no answer, unless it turns out to be a device that has one. `404` for an unknown `id`. Answers like `GET /nearby`.
 
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 

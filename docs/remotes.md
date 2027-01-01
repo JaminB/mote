@@ -7,7 +7,7 @@ A phone can be a remote for Mote: move around the screen, play and pause, seek, 
 
 ## Pair a phone
 
-The quickest way, with bridge 0.11: open **settings**, then **this mote**, press **connect a device** and scan the code with the phone. The phone asks once, then it is the remote (see [Connect a device](devices.md#connect-a-device)). Without the bridge, or to make a code for a remote only:
+The quickest way, with bridge 0.11: open **settings**, then **this mote**, press **link a device**, then **Use my phone as a remote**, and scan the code with the phone. The phone asks once, then it is the remote (see [Link a device](devices.md#link-a-device)). Without the bridge, or to make a code for a remote only:
 
 1. On the computer or TV, open **devices**, then **remotes**, and press **pair a remote**.
 2. A code and a link appear: "Scan with the phone's camera. The link works once, for 10 minutes." Scan the code with the phone's camera, or press **send link** or **copy link** and open the link on the phone.

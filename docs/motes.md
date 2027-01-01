@@ -4,7 +4,7 @@ When two of your computers run the bridge on the same home network (or over Tail
 
 ## On the computer that has the files
 
-To let another of your bridges play from this one, [connect it](devices.md#connect-a-device): **share files with it** is ticked there, and works in both directions with bridge 0.11. With an older bridge, or for one you connected before, open **devices**, then **sharing**, and tick **can play from here** beside it under **allowed**. No bridge can play from this one before you did one of the two.
+To let another of your bridges play from this one, [link it](devices.md#link-a-device): **play from each other** is ticked there, and works in both directions with bridge 0.11. With an older bridge, or for one you connected before, open **devices**, then **sharing**, and tick **can play from here** beside it under **allowed**. No bridge can play from this one before you did one of the two.
 
 With bridge 0.10 on both, a code does this in one step, also over Tailscale: see [A code that may also play from here](devices.md#a-code-that-may-also-play-from-here).
 
@@ -12,7 +12,7 @@ While it is ticked and sharing is on, that bridge can ask which pieces of a torr
 
 ## On the computer that plays
 
-Playing from your other Motes is off for now, until it has been tried between two real computers. To turn it on, open **settings**, then **network**, and tick **play from your other Motes** (under **other devices**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It needs bridge 0.9 or newer. A 0.9 bridge can do it on Windows and Linux only and says so on macOS and Android; from 0.10 on it works on every system.
+From bridge 0.12 on, playing from your other Motes is on, unless Motes were linked here before that update: then it stays as it was. Before 0.12 it is off until you turn it on. The switch is **play from your other Motes** under **settings**, then **network** (under **other devices**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It needs bridge 0.9 or newer. A 0.9 bridge can do it on Windows and Linux only and says so on macOS and Android; from 0.10 on it works on every system.
 
 When you play a torrent, change how it is kept, or resume it, the bridge asks each bridge that lets it play from there, and whose list names that torrent, which pieces it holds. Nothing waits for the answer: the torrent starts from its peers as usual, and your other Mote joins them, as one more, as soon as it says it holds pieces, also in the middle of a film. (A 0.9 bridge asks first, and a start may wait up to 3 seconds for it.) From then on each piece is asked of whoever is likely to bring it soonest, so a Mote on your home network usually gives most of them, and one on a slow line only what it can bring in time. The torrent is still announced to its trackers and the DHT.
 
