@@ -1031,7 +1031,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   their first bytes (`Incoming`). It waits in the app until the page takes it (`take.next`, once); no address is ever made of it. The page
   reads the text with `sharedHash`, like a website's share, so no link with a key (`#b=`, `#j=`, `#p=`) opens this way, and asks first (`askHanded`): any app in front can send
   something without a press. A connect code has its own way in: a `mote:#c=…` address, by `VIEW` alone (`Incoming.Code`, `handedCode`), asked
-  about before it is used; one press then takes its library and its remote (`js/claimremote.js`). Its keys are all in the fragment, which
+  about before it is used; one press then takes its library and its remote (`js/claimremote.js`). The page hands the browser an `intent:` address that names
+  `watch.mote.app`, never a bare `mote:` one, which any app may claim (`connect.js appLink`). Its keys are all in the fragment, which
   Android leaves out of the intents it logs. Before the answer nothing is added, asked or joined, and a link's `play` never counts.
 * The page asks the app over `moteHostPort` (`Call`, `Saves`; `js/host.js`): only its top window is heard, and it never names an address
   or a place. Files come and go only through Android's own dialogs, so no storage permission; a file field opens one only after a press

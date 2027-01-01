@@ -136,12 +136,34 @@ class ArrivalsTest : OnScreen() {
     val key = System.nanoTime().toString(16).padStart(32, '0')
     shell("am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d mote:#c=192.168.1.5.6683.p$key~~~RGVzaw -p ${device.targetContext.packageName}")
     until("no question for the code, but ${now(question)}") { now(question) == "\"connect to Desk?\"" }
-    assertTrue(now("document.querySelector('#modal').textContent").contains("Another app sent this code"))
+    assertTrue(now("document.querySelector('#modal').textContent").contains("Opened from another app"))
     assertEquals("the code is in the page's address", "\"${Page.HOME}#/\"", now("location.href"))
     assertFalse("the code is in the device's log", shell("logcat -d").contains(key))
     now("[...document.querySelectorAll('#modal button')].find(b => b.textContent === 'cancel').click(); 0")
     Thread.sleep(1000)
     assertEquals("\"\"", now(question))
+  }
+
+  /**
+   * The page's own address for the app, read as a browser reads it. It names the released app: the build under test has its own
+   * id (".debug"), so only that name is changed here.
+   */
+  @Test fun theIntentOfThePageOpensTheQuestion() {
+    home()
+    val key = System.nanoTime().toString(16).padStart(32, '0')
+    val link = later("import('${Page.ORIGIN}/js/connect.js').then(m => m.appLink(m.parseConnect('#c=192.168.1.5.6683.p$key~~~RGVzaw')))").trim('"')
+    val named = ";package=watch.mote.app;"
+    assertTrue(link, link.startsWith("intent:#c=") && named in link)
+    val intent = Intent.parseUri(link.replace(named, ";package=${device.targetContext.packageName};"), Intent.URI_INTENT_SCHEME)
+    assertEquals("mote:#c=192.168.1.5.6683.p$key~~~RGVzaw", intent.dataString)
+    // as Chrome sends it
+    intent.addCategory(Intent.CATEGORY_BROWSABLE)
+    intent.component = null
+    intent.selector = null
+    device.targetContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    until("no question for the code, but ${now(question)}") { now(question) == "\"connect to Desk?\"" }
+    assertFalse("the code is in the device's log", shell("logcat -d").contains(key))
+    now("[...document.querySelectorAll('#modal button')].find(b => b.textContent === 'cancel').click(); 0")
   }
 
   /** Links that carry a key open no dialog, a web page none, a file by its path nothing. */

@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { stepText } from '../js/otherstep.js'
 import { describe, it, expect } from 'vitest'
 import {
   TEXT, RETURN_MS, answer, canBoth, comesBack, connectLink, givesOf, halfFor, isPin, askNow, returning, untouched, linkOf, moteAsk, motesHere, openPlan,
-  appLink, PAD_LINGER_MS, otherWayOf, seekOther, parseConnect, remoteAsk, takesOf, turnsOn, undo
+  appLink, APP_ID, PAD_LINGER_MS, otherWayOf, seekOther, parseConnect, remoteAsk, takesOf, turnsOn, undo
 } from '../js/connect.js'
 import { parsePair, newRoom, newPad } from '../js/pad-pair.js'
 import { encode } from '../js/qr.js'
@@ -184,7 +184,7 @@ describe('the device that opens it', () => {
     const android = remoteAsk({ name: 'Desk', phone: true, android: true })
     expect(android.app).toBe(true)
     expect(android.more).toContain('To play Desk’s library on this phone too')
-    expect(android.more).toContain('The app is not on this phone: get it') // a browser says nothing when no app takes the address
+    expect(android.more).toContain('Mote is not in the Play Store') // a browser says nothing when no app takes the address
     expect(remoteAsk({ name: '', phone: true, android: true }).more).toContain('its library')
     expect(remoteAsk({ name: 'Desk', phone: true, android: false }).app).toBe(false)
     expect(remoteAsk({ name: 'Desk', phone: false, android: true }).app).toBe(false)
@@ -298,10 +298,20 @@ describe('the dialog with the code', () => {
 describe('the code in the Android app', () => {
   const link = { join: { ip: '192.168.1.20', port: 6683, key: KEY }, pin: PIN, pair: pair(), name: 'Desk' }
 
-  it('goes there as an address whose whole code is the fragment', () => {
-    const at = appLink(link)
-    expect(at.startsWith('mote:#c=')).toBe(true)
-    expect(parseConnect(at)).toEqual(link)
+  it('goes there as an intent that names the app, and nothing else', () => {
+    const code = linkOf('', link)
+    expect(appLink(link)).toBe(`intent:${code}#Intent;scheme=mote;package=watch.mote.app;end`)
+    expect(code).toMatch(/^#c=[^#;]*$/) // one fragment: Android splits at the last "#"
+    expect(parseConnect('mote:' + code)).toEqual(link)
+    expect(appLink(link)).not.toContain('browser_fallback_url')
+    const gradle = readFileSync(new URL('../android/app/build.gradle.kts', import.meta.url), 'utf8')
+    expect(gradle).toContain(`applicationId = "${APP_ID}"`)
+  })
+
+  it('no page gives the browser a bare mote: address, which any app may claim', () => {
+    const dir = new URL('../js/', import.meta.url)
+    const found = readdirSync(dir).filter(f => f.endsWith('.js')).filter(f => /['"`]mote:#|(?:href|location)\b[^\n]*['"`]mote:/.test(readFileSync(new URL(f, dir), 'utf8')))
+    expect(found).toEqual([])
   })
 
   it('is asked about as one another app sent, and says that the phone becomes the remote', () => {

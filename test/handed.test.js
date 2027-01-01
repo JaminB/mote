@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { createHash } from 'node:crypto'
 import { handedCode, handedText, handedTorrent } from '../js/handed.js'
-import { appLink, parseConnect } from '../js/connect.js'
+import { linkOf, parseConnect } from '../js/connect.js'
 import { newRoom, newPad } from '../js/pad-pair.js'
 import { encodeLink, encodeShare, decodeLink, decodeShare } from '../js/codec.js'
 
@@ -40,7 +40,7 @@ describe('what another app handed over, read for the question', () => {
 
 describe('a connect code another app sent', () => {
   const link = { join: { ip: '192.168.1.20', port: 6683, key: 'p' + '0123456789abcdef'.repeat(2) }, pin: 'f'.repeat(32), pair: { room: newRoom(), ...newPad() }, name: 'Desk' }
-  const code = appLink(link)
+  const code = 'mote:' + linkOf('', link) // the data of the page's intent (connect.js appLink)
 
   it('is read whole: both halves', () => expect(handedCode(code)).toEqual(link))
 

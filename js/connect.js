@@ -32,8 +32,13 @@ export function connectLink (base, { share, key, pair = null, name = '' }, fits 
 export const linkOf = (base, { join, pin, pair, name = '' }) => `${String(base).replace(/#.*$/, '')}#c=${[
   joinLink('', join).slice(3), pin, pair ? pairLink('', pair).slice(3) : '', b64uEncode(new TextEncoder().encode(cleanName(name)))].join('~')}`
 
-/** The address that opens a link in the Android app. All of the code is its fragment, which Android keeps out of its log. */
-export const appLink = link => 'mote:' + linkOf('', link)
+export const APP_ID = 'watch.mote.app' // the released app (android/app/build.gradle.kts)
+/**
+ * What the page gives the browser to open a link in the Android app: Android's `intent:` form with our package, so no other
+ * app can be given the code. Never a bare `mote:` address: any app may claim that scheme. The app gets it as a mote: address, all of the
+ * code in the fragment, which Android keeps out of its log. No fallback address: it would carry the code to a web server.
+ */
+export const appLink = link => `intent:${linkOf('', link)}#Intent;scheme=mote;package=${APP_ID};end`
 
 /** A connect link in a text -> { join, pin ('' for none), pair (or null), name }, or null. Nothing of it is guessed: a half that does not hold makes it none. */
 export function parseConnect (text) {
@@ -122,7 +127,7 @@ export const TEXT = {
   box: 'Share files with it',
   boxOn: 'It can play what this computer has downloaded, and this one can play from it. Never private torrents.',
   boxOff: 'Both see each other’s lists, but it cannot play from this computer.',
-  sent: 'Another app sent this code. Go on only if it came from your own screen just now.',
+  sent: 'Opened from another app, such as your browser.',
   remoteToo: name => `This phone also becomes a remote for ${name || 'that Mote'}.`,
   remoteIs: name => `This phone is a remote for ${name || 'that Mote'} too.`,
   remoteMissed: 'This phone did not become its remote. For that, show a new code and scan it.',
@@ -244,7 +249,7 @@ export function remoteAsk ({ name, phone, android }) {
     title: `use this ${phone ? 'phone' : 'device'} as the remote for ${who}?`,
     lines: [`It moves around and plays things on ${who}. It does not show ${name ? name + '’s' : 'its'} library here.`],
     more: phone
-      ? android ? `To play ${name ? name + '’s' : 'its'} library on this phone too, open this code in the Mote app. Nothing happens? The app is not on this phone: get it, then scan a new code.` : 'An iPhone or iPad can only be a remote.'
+      ? android ? `To play ${name ? name + '’s' : 'its'} library on this phone too, open this code in the Mote app. Play Store, an error or nothing? Mote is not in the Play Store: press “get the app”, then scan a new code, or press “copy link” and paste it in the app.` : 'An iPhone or iPad can only be a remote.'
       : `To play ${who}’s films here, this computer needs the bridge. With it running, open this link again.`,
     app: !!phone && !!android
   }
