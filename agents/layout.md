@@ -25,6 +25,7 @@ js/watching.js  films and shows: up next (part, episode, collection), the countd
 js/listening.js audiobooks: resuming a little earlier, sleep timer, way back after a jump, another device's newer place (tested)
 js/bookzip.js   a book's zip read by ranges: directory first, one entry at a time under its cap (tested)
 js/epub.js      the inside of an EPUB: details, chapters, contents, cover, locks (told, never opened) (tested)
+js/booktext.js  a plain text or one-file HTML page as a book, in the shape epub.js gives; encodings and bounds (tested)
 js/bookclean.js a book's chapter to a clean tree: the allow-list, SVG files as elements, pieces, what a book's bytes are (tested)
 js/bookframe.js the frame a book is shown in: sandbox, policy, building the clean tree, pictures near the window, its pages
                 (tested over a stand-in; the real one: scripts/book-check.mjs)

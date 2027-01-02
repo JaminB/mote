@@ -238,17 +238,17 @@ describe('thousands of chapters, and hostile ones, within a time', () => {
   }
   const r = seeded()
   const cases = [[2000, 2000], [6000, 900], [6000, 3], [3, 5000], [9000, 9000]].map(([n, m]) => made(r, n, m))
-  // Not a number of milliseconds, which another machine misses: against the same with half as much, on this one. Linear work
-  // takes twice as long; a table of all by all, which PAIR.cells forbids, four times.
-  const half = x => x > 3 ? x / 2 : x
+  // Not a number of milliseconds, which another machine misses: against the same with a quarter as much, on this one. Linear work
+  // takes four times as long; a table of all by all, which PAIR.cells forbids, sixteen times.
+  const quarter = x => x > 3 ? x / 4 : x
   // the better of two: the first run of anything is slow, and a sweep of the memory may fall into one
   const best = fn => Math.min(cpuTime(fn), cpuTime(fn))
   it.each(cases)('$n chapters against $m parts', ({ n, m, facts, v }) => {
-    const less = made(seeded(), half(n), half(m))
+    const less = made(seeded(), quarter(n), quarter(m))
     const small = best(() => { pair(less.facts, less.v) })
     let p
     const took = best(() => { p = pair(facts, v) })
-    expect([n, m, took, took < 3 * Math.max(small, 250)]).toEqual([n, m, took, true])
+    expect([n, m, took, took < 9 * Math.max(small, 80)]).toEqual([n, m, took, true])
     if (n === 2000) expect(p.verdict).toBe('good')
   }, 120000)
 })
