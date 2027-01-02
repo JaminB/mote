@@ -316,6 +316,50 @@ describe('a piece as pages', () => {
   })
 })
 
+describe('one long page', () => {
+  async function tall () {
+    const p = await paged(`<p>${letters(35)}</p>`, { look: { high: 130, size: 20, lead: 1.5 } })
+    const { pages, flow, box } = p
+    Object.defineProperty(flow, 'scrollHeight', { get: () => 430 })
+    const paper = { bg: 'black', text: 'white', dim: 'x', line: 'x', accent: 'x', plate: 'x', chosen: 'x' }
+    box.scrollTop = 0
+    pages.look({ size: 20, lead: 1.5, top: 1, foot: 2, cols: 1, gap: 20, column: 100, width: 100, left: 5, high: 130 }, paper, { face: 'serif', long: true })
+    // ten characters a line, lines of 100 px
+    box.getBoundingClientRect = () => ({ top: 0 })
+    flow.getBoundingClientRect = () => ({ top: -box.scrollTop, left: 0, right: 100 })
+    const textsOf = n => n.isText ? [n] : n.children.flatMap(textsOf)
+    p.w.inner.createRange = () => { const r = {}; return Object.assign(r, { setStart (n, i) { r.n = n; r.a = i }, setEnd (n, i) { r.b = i }, getClientRects: () => Array.from({ length: r.b - r.a }, (_, i) => r.a + i).map(i => { const line = Math.floor((textsOf(flow).slice(0, textsOf(flow).indexOf(r.n)).reduce((n, t) => n + t.text.length, 0) + i) / 10); return { top: line * 100 - box.scrollTop, bottom: line * 100 + 100 - box.scrollTop, left: 0, right: 10 } }) }) }
+    return p
+  }
+  it('counts screenfuls, scrolls, and knows the first character and the place of one', async () => {
+    const { pages, box, flow } = await tall()
+    expect([pages.count(), pages.go(0), pages.first(), flow.style.transform]).toEqual([4, 0, 0, 'none'])
+    expect(pages.move(1)).toBe(true)
+    expect([box.scrollTop, pages.page(), pages.first()]).toEqual([100, 1, 10])
+    expect(pages.move(1) && pages.move(1)).toBe(true)
+    expect([box.scrollTop, pages.page(), pages.move(1)]).toEqual([300, 3, false])
+    expect(pages.move(-1)).toBe(true)
+    pages.go(pages.pageOf(15)); expect([box.scrollTop, pages.first()]).toEqual([100, 10])
+    pages.go(0); expect(pages.move(-1)).toBe(false)
+  })
+  it('a scroll of the reader’s is told, Mote’s own is not', async () => {
+    const { pages, box, told } = await tall()
+    pages.go(1); box.dispatch('scroll'); expect(told).not.toHaveBeenCalled()
+    box.scrollTop = 220; box.dispatch('scroll')
+    expect(told.mock.calls).toEqual([[{ type: 'moved', scrolled: true }]])
+  })
+  it('the wheel scrolls by itself until the end, and what follows at once turns nothing', async () => {
+    const { pages, box, told, w } = await tall()
+    pages.go(0)
+    const wheel = (dy, t) => { const ev = { deltaX: 0, deltaY: dy, deltaMode: 0, timeStamp: t, preventDefault: vi.fn() }; w.inner.dispatch('wheel', ev); return ev.preventDefault.mock.calls.length }
+    expect([wheel(50, 0), told.mock.calls.length]).toEqual([0, 0])
+    box.scrollTop = 300
+    expect([wheel(50, 100), told.mock.calls.length]).toEqual([1, 0])
+    expect([wheel(50, 900), told.mock.calls.at(-1)[0].type]).toEqual([1, 'wheel'])
+    expect(wheel(-50, 1000)).toBe(0)
+  })
+})
+
 describe('what is done on a page', () => {
   const pane = opts => { const el = new El('div'); const told = vi.fn(() => true); hearPages(el, told, { size: () => ({ width: 300, height: 600 }), ...opts }); return { el, told, last: () => told.mock.calls.at(-1)?.[0], at: (x, y = 0, o) => ({ clientX: x, clientY: y, timeStamp: 0, pointerType: 'touch', target: el, preventDefault: vi.fn(), ...o }) } }
   it('a press, and not the one that ends a drag or chose words', () => {

@@ -350,6 +350,7 @@ describe('bridge', () => {
     expect(parseRoute('#/settings/network')).toEqual({ view: 'network', query: {} })
     expect(parseRoute('#/settings/network/x').view).toBe('home')
     expect(href.playback()).toBe('#/settings/playback')
+    expect([href.reading(), parseRoute(href.reading()).view, parseRoute('#/settings/reading/x').view]).toEqual(['#/settings/reading', 'reading', 'home'])
     expect(parseRoute('#/settings/playback/x').view).toBe('home')
     expect(pivotOf(parseRoute('#/settings/network'))).toBeNull()
   })

@@ -57,7 +57,7 @@ const DEVICE_LABEL = { libraries: 'libraries', nearby: 'nearby', sharing: 'shari
 const NO_BRIDGE_TABS = ['libraries', 'remotes']
 
 // Settings: how this Mote behaves. Each is a view of its own (routes.js) and says so itself without a bridge.
-export const SETTINGS_TABS = ['mote', 'plugins', 'playback', 'bridge', 'network', 'backup']
+export const SETTINGS_TABS = ['mote', 'plugins', 'playback', 'reading', 'bridge', 'network', 'backup']
 
 /**
  * The sub-pivots under apps, devices and settings. route: parseRoute(). tabs: plugin tabs. bridge: the page
