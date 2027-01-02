@@ -676,10 +676,10 @@ describe('books in the catalog', async () => {
     expect(deck({ 0: [20, 600, at] })).toEqual([])
     const [d] = deck({ 1: [300, 600, at] }, { 0: at - 9 })
     expect(d).toMatchObject({ kind: 'book', t: 300, d: 600, left: 900, done: 0.5, ref: { i: 1 } })
-    expect(labels.deckLine(d)).toBe('15 min left')
+    expect(labels.deckLine(d)).toBe('listening · 15 min left')
     expect(deck(undefined, { 0: at })[0]).toMatchObject({ t: 0, ref: { i: 1 } })
     expect(deck(undefined, { 0: at, 1: at, 2: at })).toEqual([])
-    expect(labels.deckLine(onDeck(build([entry(['A B - Emma.m4b'], { pos: { 0: [100, 0, at] } })]), now)[0])).toBe('in progress')
+    expect(labels.deckLine(onDeck(build([entry(['A B - Emma.m4b'], { pos: { 0: [100, 0, at] } })]), now)[0])).toBe('listening')
   })
   it('lines for the book page and its tile', () => {
     const at = 5

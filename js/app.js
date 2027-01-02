@@ -27,7 +27,7 @@ import { canCapture, createTap } from './soundtap.js'
 import { paletteOf } from './palette.js'
 import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, songMark } from './playing.js'
 import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
-import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
+import { bookRefs, bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
 import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, posterUrl, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
@@ -69,7 +69,10 @@ import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength,
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary, marks as bridgeMarks, onConnected } from './bridge.js'
 import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
-import { createMarkStore, createTexts, withMarks } from './markstore.js'
+import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './markstore.js'
+import { setFinished } from './bookmarks.js'
+import { mayBeOne, readState as readingOf } from './texts.js'
+import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
 import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
@@ -110,7 +113,7 @@ import { stateMessage, artOk, artParts } from './pad-wire.js'
 import { move as padSpatialMove, start as padSpatialStart, edge as padEdge, ringBox } from './spatial.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, defaultSeason, deckLine,
-  albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
+  albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL, TAB_LABEL,
   bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords,
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading, lineItem
 } from './labels.js'
@@ -696,11 +699,11 @@ const diskRoom = st => roomOf(C.state, { hashes: st.hashes, reading: hash => Obj
  * The line for one item, or null where there is nothing to say (no bridge, --no-cache). Before the bridge's state was
  * read it is drawn empty, so the page does not move when it arrives. again(): the item's files now.
  */
-function diskLine (refs, { name, noun = '', version = '', again = null }) {
+function diskLine (refs, { name, noun = '', version = '', again = null, parts = '', without = '' }) {
   DISK.line = null
   if (!refs?.length || !['controls', 'unknown'].includes(controls())) return null
   const el = h('div', { class: 'diskline' })
-  DISK.line = { el, refs, name, noun, version, again, id: refs.map(r => key(r.h, r.i)).join(), key: '' }
+  DISK.line = { el, refs, name, noun, version, again, parts, without, id: refs.map(r => key(r.h, r.i)).join(), key: '' }
   drawDiskLine()
   return el
 }
@@ -716,7 +719,7 @@ function drawDiskLine () {
   for (const hh of st.hashes) DISK.growth.see(hh, liveOf(hh), Date.now())
   const remote = remoteOnly(L.refs)
   const elsewhere = remote ? 0 : new Set(L.refs.filter(r => !acts(r.h)).map(r => r.u)).size
-  const w = lineWords(st, fitsDisk(st, diskRoom(st)), diskPeers(st.hashes), { noun: L.noun, version: L.version, origin: remote ? badgeFor({ refs: L.refs }) : '', elsewhere })
+  const w = lineWords(st, fitsDisk(st, diskRoom(st)), diskPeers(st.hashes), { noun: L.noun, version: L.version, parts: L.parts, without: L.without, origin: remote ? badgeFor({ refs: L.refs }) : '', elsewhere })
   // the finish is said once, to whoever is on the page; the player says its own
   if (DISK.was?.id === L.id && !tv) { const done = finishWords(DISK.was.state, st, L.name); if (done) say(done) }
   DISK.was = { id: L.id, state: st.state }
@@ -1779,9 +1782,19 @@ async function peekPass (t) {
       // a cover: it takes the place of a frame captured while the file played, never of another cover. A picture
       // that is no one file's cover (a box set's beside several films) only fills a file without a picture.
       cur?.files?.forEach((x, i) => {
-        if ((x.m.kind !== 'audio' && x.m.kind !== 'video') || dirOf(x.p) !== a.dir) return
+        if ((x.m.kind !== 'audio' && x.m.kind !== 'video' && x.m.type !== 'ebook') || dirOf(x.p) !== a.dir) return
         if (sidecarCover(cur.files, a, i)) { if (takesCover(!!x.th, lib.isCover(hash, i))) lib.setThumb(hash, i, th, { cover: true }) } else if (!x.th && sidecarFills(cur.files, a, i)) lib.setThumb(hash, i, th)
       })
+    }
+    for (const c of plan.cards ?? []) {
+      if (t.destroyed) return
+      await holdForPlayback()
+      const { saidByOpf } = await import('./peekbook.js')
+      const said = saidByOpf(await readerOf(c.i)(0, t.files[c.i].length))
+      // what the book's own file says later goes before this
+      for (const i of c.to) {
+        if (!/\.epub$/i.test(t.files[i].path)) learnText(hash, i, said ?? { learn: { tg: 2 } }); else if (said) learnText(hash, i, { ...said, learn: { ...said.learn, tg: undefined } })
+      }
     }
     for (const i of plan.files) {
       if (t.destroyed) return
@@ -1802,6 +1815,7 @@ async function peekFile (t, i, read) {
   let r = null
   let failed = null // what the transport threw (slow peers, a cap, a stream that broke): not the file's fault
   const tracked = (start, length) => read(start, length).catch(err => { failed = err; throw err })
+  if (/\.epub$/i.test(t.files[i].path || t.files[i].name)) return peekText(t, i, tracked, () => failed)
   try { r = await readTags(t.files[i], { read: tracked }) } catch (err) {
     if (err === failed && !(err instanceof PeekLimit && err.scope === 'file')) throw err
     // a file cap or a parser that choked on a stranger's bytes: that is what this file is
@@ -1815,6 +1829,29 @@ async function peekFile (t, i, read) {
   const type = imageType(bytes)
   const th = type ? await thumbnail(new Blob([bytes], { type }), 240, 0.75) : null
   if (th) { peekStats.pictures++; lib.setThumb(hash, i, th, { cover: true }) }
+}
+
+// A book to read: its details and its own cover, from its end, its package file and the picture.
+async function peekText (t, i, read, failed) {
+  const hash = t.infoHash
+  const { peekBook } = await import('./peekbook.js')
+  let r
+  try { r = await peekBook(read, t.files[i].length) } catch (err) {
+    if (err !== failed() || !(err instanceof PeekLimit && err.scope === 'file')) throw err
+    r = { learn: { tg: 2 }, details: null, cover: null } // too much for a look: it keeps the details from its name
+  }
+  if (!lib.get(hash)?.files?.[i]) return
+  peekStats.files++
+  learnText(hash, i, r)
+  const type = r.cover && imageType(r.cover)
+  const th = type ? await thumbnail(new Blob([r.cover], { type }), 320, 0.75) : null
+  if (th) { peekStats.pictures++; lib.setThumb(hash, i, th, { cover: true }) }
+}
+function learnText (hash, i, { learn, details }) {
+  lib.learn(hash, i, learn)
+  if (!details) return
+  RD.details.write(DETAILS.key(hash, i), { v: 1, at: Date.now(), ...details })
+  kept.details.delete(key(hash, i))
 }
 
 // The background: every torrent in the library that still has something to read, best first. It
@@ -3251,24 +3288,26 @@ async function fillArt () {
     }
   }))
 }
-const KIND_LABEL = { movie: 'movie', series: 'series', episode: 'episode', video: 'video', album: 'album', music: 'music', track: 'track', audiobook: 'audiobook', images: 'photos', other: 'files' }
+const KIND_LABEL = { movie: 'movie', series: 'series', episode: 'episode', video: 'video', album: 'album', music: 'music', track: 'track', audiobook: 'audiobook', images: 'photos', ebook: 'book', other: 'files' }
 const SECTION_VIEWS = new Set(['home', 'about', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'playlist', 'audiobooks', 'book', 'files', 'disk'])
 const REFRESH_VIEWS = SECTION_VIEWS
 
 // The catalog is rebuilt lazily: only when something reads it after the library changed.
 let catalog = null
 let catalogRev = -1
-const BI = { info: null, rev: 0, timer: null, drawn: 0 } // what was looked up about audiobooks (bookinfo.js)
+const BI = { info: null, rev: 0, timer: null, drawn: 0 } // what was looked up about books (bookinfo.js)
 // ... and about films, shows and albums (mediainfo.js); pics: the pictures that came from there, drawn whole
 // (shownPics: the same for the merged catalog the views draw)
 const MI = { info: null, rev: 0, timer: null, drawn: 0, pics: new Set(), shownPics: new Set(), wholePics: new Set() }
 // a file's picture that is its own cover (not a frame): a film or a show shows it before a poster (catalog.js pictureOf)
 const isCoverHere = (hh, i) => lib.isCover(hh, i)
+// what is kept of reading a file (markstore.js): the catalog takes it in, and is built anew when it changes (RD.rev)
+const readAt = (hh, i) => bookMarks.read({ b: hh, i })
 // The library's own catalog: playback, edits, lookups and the peek queue use only this one.
 function localCat () {
-  const rev = lib.revision() + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
+  const rev = lib.revision() + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev + ':' + RD.rev
   if (catalogRev !== rev) {
-    catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: (id, pick) => BI.info?.get(id, pick), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere })
+    catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: (id, pick) => BI.info?.get(id, pick), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, read: readAt })
     catalogRev = rev
     MI.pics = lookedPictures(catalog)
   }
@@ -3282,10 +3321,10 @@ let shownRev = ''
 function cat () {
   const m = merged()
   if (!m.origin) return localCat()
-  const rev = SRC.key + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
+  const rev = SRC.key + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev + ':' + RD.rev
   // looked-up records are drawn on merged items too (display only); only the library's own items are ever asked about
   if (shownRev !== rev) {
-    shownCat = buildCatalog(m.entries, { skip: claimSkip(), info: (id, pick) => BI.info?.get(id, pick), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, prefer: r => canAct(m.origin, r.h) })
+    shownCat = buildCatalog(m.entries, { skip: claimSkip(), info: (id, pick) => BI.info?.get(id, pick), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, read: readAt, prefer: r => canAct(m.origin, r.h) })
     shownRev = rev
     MI.shownPics = lookedPictures(shownCat)
   }
@@ -3301,10 +3340,10 @@ function wholeCat () {
     if (wholeRev) { wholeRev = ''; wholeC = null; MI.wholePics = new Set() }
     return cat()
   }
-  const rev = listsKey() + ':' + SRC.loud + ':' + SRC.seen + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
+  const rev = listsKey() + ':' + SRC.loud + ':' + SRC.seen + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev + ':' + RD.rev
   if (wholeRev !== rev) {
     const m = mergeSources({ local: lib.all(), ...sourcesOf(), filter: ALL })
-    wholeC = m.origin ? buildCatalog(m.entries, { skip: claimSkip(), info: (id, pick) => BI.info?.get(id, pick), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, prefer: r => canAct(m.origin, r.h) }) : localCat()
+    wholeC = m.origin ? buildCatalog(m.entries, { skip: claimSkip(), info: (id, pick) => BI.info?.get(id, pick), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, read: readAt, prefer: r => canAct(m.origin, r.h) }) : localCat()
     wholeRev = rev
     MI.wholePics = m.origin ? lookedPictures(wholeC) : MI.pics
   }
@@ -3377,7 +3416,7 @@ function remoteHits (q) {
   const m = merged()
   if (!m.remote?.size) return []
   if (SRC.indexKey !== SRC.remoteRev) { SRC.index = createIndex(); for (const e of m.remote.values()) SRC.index.put(e); SRC.indexKey = SRC.remoteRev }
-  return SRC.index.run(q, { disk: refMark, health: hh => healthScore(hh) })
+  return SRC.index.run(q, { disk: refMark, health: hh => healthScore(hh), ...booksNow() })
 }
 function renderTabs (r) {
   drawTabs(r)
@@ -3744,10 +3783,12 @@ function madeArt (title, seed, year) {
 }
 // The picture of a tile (cls 'art') or of an item's page (cls 'dart'): its own, else a made cover where the shape
 // takes one. -> { art: props for the element, made: madeArt() | false }
-function coverArt ({ th, own, seed, title, year, shape, cls = 'art' }) {
+// up: the cover of a book to read, upright and whole on a ground of its own, in the square its tile has
+function coverArt ({ th, own, seed, title, year, shape, up = false, cls = 'art' }) {
   const art = artProps(th, seed, own)
   // a picture key already read that holds nothing is drawn as if there were no picture
   const gone = !!th && !th.startsWith('data:') && !posterBackground(th) && lib.cachedThumb(th) === null
+  if (up && th && !gone) return { art: { class: cls + ' up' }, made: { kids: [h('span', { class: 'upc', ...art })] } }
   const made = wantsMadeCover(shape, gone ? null : th) && madeArt(title, seed, year)
   if (made) { art.style = { ...art.style, ...made.style }; art.class = cls + ' gen' }
   // a picture still to be read: if it cannot be (fillArt), it gets a made cover after all
@@ -3755,18 +3796,18 @@ function coverArt ({ th, own, seed, title, year, shape, cls = 'art' }) {
   return { art, made }
 }
 // An item's page: its picture as its tile has it (a film's or a show's 16:9, an album's or a book's square)
-function dartOf ({ th, own, seed, title, year, kind }) {
+function dartOf ({ th, own, seed, title, year, kind, up = false }) {
   const sq = kind === 'album' || kind === 'book'
-  const { art, made } = coverArt({ th, own, seed, title, year, shape: tileShape(kind), cls: sq ? 'dart sq' : 'dart' })
+  const { art, made } = coverArt({ th, own, seed, title, year, shape: tileShape(kind), up, cls: sq ? 'dart sq' : 'dart' })
   return h('div', { class: sq ? 'dart sq' : 'dart', ...art }, made && made.kids)
 }
 // caption: the line under the tile, when it is not the title (a linked library's torrent name)
-function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, here = !!disk, ph, badge, said, hh, need, src = null, corner = null }) {
+function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, here = !!disk, ph, badge, said, hh, need, src = null, corner = null, up = false, forms = null }) {
   // stream health at the right end of the line under it: never for what is on disk (it keeps the disk mark; a show or
   // an album shows none, here says its first part is on disk all the same)
   const mark = hh && healthMark(hh, { need, onDisk: here })
   if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
-  const { art, made } = coverArt({ th, own, seed, title, year, shape })
+  const { art, made } = coverArt({ th, own, seed, title, year, shape, up })
   if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
   // with the bridge's controls the corner says what is on disk, and is the way to warm and keep
   if (corner && controls() === 'controls') disk = null
@@ -3777,14 +3818,17 @@ function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq
         badge && h('span', { class: 'badge' }, badge),
         disk && h('span', { class: 'badge disk ' + disk, 'aria-hidden': 'true' }, MARK_LABEL[disk]),
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
+        forms && formMarks(forms),
         progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
       h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, caption, said && h('span', { class: 'sr' }, ', ' + said), unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
       tileLine(sub, mark, src && srcOf(src, true))))
   return corner ? withCorner(el, { k: k || link, name: title, ...corner }) : el
 }
+// which forms a book has, in the corner of its picture; the tile's own words say it to who does not see it
+const formMarks = f => h('span', { class: 'forms', title: formWords({ forms: f }), 'aria-hidden': 'true' }, f.read && icon('read'), f.listen && icon('listen'))
 // the line under a tile; with a stream-health glyph at its right end (its slot is kept while it is checked)
 const tileLine = (sub, mark, from) => mark || from ? h('div', { class: 's hs' }, h('span', { class: 'st' }, sub), from, mark) : sub && h('div', { class: 's' }, sub)
-const firstPart = item => item.versions?.[0]?.parts?.[0]
+const firstPart = item => item.versions?.[0]?.parts?.[0] ?? item.texts?.[0]?.ref
 const hashOf = item => item.refs?.[0]?.h || firstPart(item)?.h
 const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.i) : null }
 // a show's or an album's files of the torrent its glyph is for are all on this device: no stream health for it
@@ -3795,7 +3839,7 @@ const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', ti
 const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, src: hashesOf(s), ph: hashOf(s), hh: hashOf(s), here: allHere(s), corner: itemCorner(s, 'show', { noun: 'episode' }) })
 const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, src: hashesOf(al), ph: hashOf(al), hh: hashOf(al), here: allHere(al), corner: itemCorner(al, 'album', { noun: 'track' }) })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true, src: a.albums.flatMap(hashesOf) })
-const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), src: hashesOf(b), ph: hashOf(b), hh: hashOf(b), corner: itemCorner(b, 'book', { rs: b.versions?.[0]?.parts }) })
+const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, up: b.up, forms: b.forms, said: formWords(b), seed: b.id, sq, progress: farShare(b), disk: itemMark(b), src: hashesOf({ refs: bookRefs(b) }), ph: hashOf(b), hh: hashOf(b), corner: itemCorner(b, 'book', { rs: [...b.versions[0]?.parts ?? [], ...(b.texts ?? []).slice(0, 1).map(t => t.ref)] }) })
 
 /* ---- home ---- */
 
@@ -3844,16 +3888,21 @@ function deckTile (x, { sq = false } = {}) {
   const title = x.show ? x.show.title : x.item.title
   const f = lib.get(x.ref.h)?.files?.[x.ref.i]
   // what the tile goes on with: that episode, not the show; the version it was watched in
-  const v = book ? x.item.versions[0] : versionFor(x.item, x.ref)
-  const corner = { ...itemCorner({ versions: [v] }, x.kind === 'book' ? 'book' : 'movie', { rs: v.parts, version: book ? '' : versionWord(v) }), name: x.show ? title + ', ' + episodeCode(x.item) : title }
+  const read = x.form === 'read' && x.item.texts.find(t => t.ref.h === x.ref.h && t.ref.i === x.ref.i)
+  const v = read ? { parts: [read.ref] } : book ? x.item.versions[0] : versionFor(x.item, x.ref)
+  const corner = { ...itemCorner(read ? { versions: [], texts: [read] } : { versions: [v] }, x.kind === 'book' ? 'book' : 'movie', { rs: v.parts, version: book ? '' : versionWord(v) }), name: x.show ? title + ', ' + episodeCode(x.item) : title }
   return mediaTile({
-    link: book ? href.book(x.item.id) : href.torrent(x.ref.h, x.ref.i),
+    // a book that was read opens where it was left
+    link: read ? href.read(x.ref.h, x.ref.i) : book ? href.book(x.item.id) : href.torrent(x.ref.h, x.ref.i),
     k: 'deck:' + key(x.ref.h, x.ref.i),
     // a book plays in the dock, right here; its link still opens the book in a new tab
-    onclick: book ? ev => { if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return; ev.preventDefault(); playBook(x.item) } : rememberOrigin,
+    onclick: read ? null : book ? ev => { if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return; ev.preventDefault(); playBook(x.item) } : rememberOrigin,
     title,
-    sub: deckLine(x),
-    th: deckPicture({ file: f?.th, item: x.item, show: x.show }),
+    sub: deckLine(x, read && !x.next ? bookFacts(read) : null),
+    th: book && x.item.forms.read ? x.item.th : deckPicture({ file: f?.th, item: x.item, show: x.show }),
+    up: book && x.item.up,
+    forms: book ? x.item.forms : null,
+    said: book ? formWords(x.item) : null,
     own: f?.th || x.item.ownTh || x.show?.ownTh,
     seed: title,
     shape,
@@ -4066,6 +4115,7 @@ function findCtx () {
     motes: h => (m.origin?.get(h)?.from || []).filter(id => !FL.off.has('m:' + id)).map(id => motes.get(id)).filter(Boolean),
     isPrivate: h => entryAt(h)?.facts?.state === 'private' || HL.cache.get(h)?.facts.state === 'private',
     health: findHealth,
+    facts: bookFacts,
     plays: (h, i) => {
       const f = entryAt(h)?.files?.[i]
       return !f ? null : f.m?.kind === 'audio' ? (convertFirst(f.p, type => audio.canPlayType(type)) ? 'convert' : null) : f.m?.kind === 'video' && hintsUndecodableAudio(f.p) ? 'convert' : null
@@ -4082,7 +4132,7 @@ function findWorks (words) {
   if (emptyQuery(q)) return []
   const ask = askOf(q)
   const m = merged(); const c = cat()
-  const { hits } = lib.search(words, { disk: refMark, health: hh => healthScore(hh) })
+  const { hits } = lib.search(words, { disk: refMark, health: hh => healthScore(hh), ...booksNow() })
   const g = m.origin
     ? groupHits(c, mergeHits(hits, remoteHits(q)), hh => m.byHash.get(hh), q.sort, itemHealth, itemSeeders)
     : groupHits(c, hits, hh => lib.get(hh), q.sort, itemHealth, itemSeeders)
@@ -4118,6 +4168,14 @@ function askFindHealth (list, pressed = false) {
     }
   }
 }
+// What only this moment knows of the books a search asks for: how far one is read, and in which forms it is here.
+function booksNow () {
+  const book = (hh, i) => { const hit = cat().byRef.get(key(hh, i)); return hit?.kind === 'book' ? hit.item : null }
+  return {
+    read: (hh, i) => { const r = readingOf(readAt(hh, i)); return r.finished ? 'watched' : r.started ? 'progress' : 'unwatched' },
+    forms: (hh, i) => { const b = book(hh, i); return b && ['read', 'listen'].filter(f => b.forms[f]) }
+  }
+}
 function restFindHealth () { for (const hh of FL.asked) if (HL.seen.leave(hh)) healthQueue.drop(hh); FL.asked.clear() }
 // Details of at most 8 cards without a picture, once the search is over and rests: for this visit only, never stored
 function lookFind (v) {
@@ -4150,7 +4208,7 @@ function findArt (w, size) {
     return h('span', { class: cls, 'aria-hidden': 'true' }, img)
   }
   if (w.raw && !th) return h('span', { class: cls + ' nopic', 'aria-hidden': 'true' }, fileGlyph())
-  const { art, made } = coverArt({ th: th || lookedPicture(findInfo(w)), own: w.item?.item.ownTh, seed: w.item?.item.id || w.title, title: w.title, year: size === 'tile' ? undefined : w.year, shape: sq ? 'sq' : 'poster', cls })
+  const { art, made } = coverArt({ th: th || lookedPicture(findInfo(w)), own: w.item?.item.ownTh, up: !!w.item?.item.up, seed: w.item?.item.id || w.title, title: w.title, year: size === 'tile' ? undefined : w.year, shape: sq ? 'sq' : 'poster', cls })
   return h('span', { class: cls, 'aria-hidden': 'true', ...art }, made && made.kids)
 }
 function drawFind () {
@@ -4199,8 +4257,8 @@ function fillFindPictures (root, asks) {
   }
 }
 // "go on with": the three the home page would start with
-const findDeck = () => onDeck(localCat()).slice(0, 3).map(x => h('button', { class: 'ftile', type: 'button', data: { k: 'fdeck:' + key(x.ref.h, x.ref.i) }, onclick: () => { if (x.kind === 'book') playBook(x.item); else playRef(x.ref); if (x.kind === 'book') closeFind() } },
-  (() => { const sq = x.kind === 'book'; const t = x.show ? x.show.title : x.item.title; const { art, made } = coverArt({ th: x.show ? x.show.th : x.item.th, own: x.show?.ownTh || x.item.ownTh, seed: x.show?.id || x.item.id, title: t, shape: sq ? 'sq' : 'poster', cls: 'art' + (sq ? ' sq' : '') }); return h('span', { class: 'art' + (sq ? ' sq' : ''), 'aria-hidden': 'true', ...art }, made && made.kids) })(),
+const findDeck = () => onDeck(localCat()).slice(0, 3).map(x => h('button', { class: 'ftile', type: 'button', data: { k: 'fdeck:' + key(x.ref.h, x.ref.i) }, onclick: () => { if (x.form === 'read') return goFind(href.read(x.ref.h, x.ref.i)); if (x.kind === 'book') { playBook(x.item); closeFind() } else playRef(x.ref) } },
+  (() => { const sq = x.kind === 'book'; const t = x.show ? x.show.title : x.item.title; const { art, made } = coverArt({ th: x.show ? x.show.th : x.item.th, own: x.show?.ownTh || x.item.ownTh, up: !!x.item.up, seed: x.show?.id || x.item.id, title: t, shape: sq ? 'sq' : 'poster', cls: 'art' + (sq ? ' sq' : '') }); return h('span', { class: 'art' + (sq ? ' sq' : ''), 'aria-hidden': 'true', ...art }, made && made.kids) })(),
   h('span', { class: 'ft', dir: 'auto' }, x.show ? x.show.title : x.item.title)))
 
 /* what a card does */
@@ -4208,6 +4266,7 @@ async function playFind (w, c) {
   FL.find.remember()
   const l = c.lib
   if (l) {
+    if (c.reads) return goFind(href.read(l.text.ref.h, l.text.ref.i))
     if (c.opens) return goFind(l.kind === 'file' ? href.torrent(l.item.h, l.item.i ?? undefined) : findPage(w))
     if (l.kind === 'movie') return playRef(l.v.parts[0])
     if (l.kind === 'show') {
@@ -5246,35 +5305,38 @@ function deleteList (id) {
   }])
 }
 
-/* ---- audiobooks ---- */
+/* ---- books: to read, to listen to (the section's address is #/audiobooks) ---- */
 
 function booksView (c, query) {
   const st = listState('audiobooks', query)
   // the library's own books (one only another bridge has cannot be edited), and none while another bridge's are shown
   const look = remoteFilter() ? [] : needLook(localCat().books)
+  const pairs = remoteFilter() ? [] : mayBeOne(localCat().books)
+  const toLook = look.length + pairs.length
   const nf = noDetails('audiobooks')
-  const tabs = st.tabs.filter(t => t === st.tab || (t === 'series' ? c.books.some(b => b.series) : t === 'look' ? look.length : t === 'nf' ? nf.length : true))
+  const tabs = st.tabs.filter(t => t === st.tab || (t === 'series' ? c.books.some(b => b.series) : t === 'look' ? toLook : t === 'nf' ? nf.length : true))
   const grouped = st.tab === 'authors' || st.tab === 'series' || st.tab === 'look' || st.tab === 'nf' // in order already: nothing to sort by
-  listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, { look: look.length ? 'needs a look · ' + look.length : 'needs a look', nf: missingTab(nf.length) })
+  listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, { ...TAB_LABEL, look: toLook ? 'needs a look · ' + toLook : 'needs a look', nf: missingTab(nf.length) })
   if (st.tab === 'nf') return noDetailsList('audiobooks', nf)
   if (st.tab === 'look') {
-    return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h', data: { k: 'look-h' } }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
-      look.length ? h('div', { class: 'rows' }, look.map((b, n) => lookRow(b, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
+    return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h', data: { k: 'look-h' } }, 'needs a look'), toLook > 0 && h('span', { class: 'n' }, toLook)),
+      toLook ? h('div', { class: 'rows' }, pairs.map((p, n) => pairRow(p, (pairs[n + 1] || pairs[n - 1])?.text)), look.map((b, n) => lookRow(b, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
   }
-  if (!c.books.length) return [heading('audiobooks', 0), empty('No audiobooks.')]
+  if (!c.books.length) return [heading('books', 0), empty(BOOK_TEXT.none)]
   const grid = list => h('div', { class: 'grid sq' }, list.map(b => bookTile(b)))
   if (grouped) {
     return bookShelves(c.books, st.tab === 'series' ? 'series' : 'author').map(g => h('section', { class: 'shelf' }, heading(g.name, g.books.length), grid(g.books)))
   }
-  const list = sortItems(st.tab === 'unfinished' ? filterItems(c.books, { unwatched: true }) : c.books, st.sort)
+  const form = st.tab === 'read' || st.tab === 'listen' ? st.tab : null
+  const list = sortItems(filterItems(c.books, { unwatched: st.tab === 'unfinished', form }), st.sort)
   const going = st.tab === 'all' ? listening(c).slice(0, 6) : []
   return [
-    going.length > 0 && shelf('continue listening', going.map(x => deckTile(x, { sq: true })), { sq: true }),
-    heading('audiobooks', list.length),
-    st.tab === 'all' && look.length > 0 && h('p', { class: 'quietline' }, (look.length === 1 ? '1 book may be filed wrongly. ' : look.length + ' books may be filed wrongly. '),
+    going.length > 0 && shelf('continue', going.map(x => deckTile(x, { sq: true })), { sq: true }),
+    heading(TAB_LABEL[st.tab] || 'books', list.length),
+    st.tab === 'all' && toLook > 0 && h('p', { class: 'quietline' }, look.length > 0 && (look.length === 1 ? '1 book may be filed wrongly. ' : look.length + ' books may be filed wrongly. '), pairs.length > 0 && mayBeLine(pairs.length),
       h('a', { class: 'link', href: href.list('audiobooks', { f: 'look' }) }, 'have a look')),
     st.tab === 'all' && missingNote('audiobooks', nf),
-    list.length ? grid(list) : empty('Every book is finished.'),
+    list.length ? grid(list) : empty(form === 'read' ? BOOK_TEXT.noRead : form ? BOOK_TEXT.noListen : BOOK_TEXT.done),
     h('footer', { class: 'fine' }, (infoOn() ? INFO_TEXT.on : INFO_TEXT.off) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'bookinfo' }, onclick: () => { lib.setPref('bookinfo', infoOn() ? 0 : null); wantInfo(); refreshSection(true) } }, infoOn() ? 'turn off' : 'turn on'))
   ]
@@ -5282,54 +5344,144 @@ function booksView (c, query) {
 
 function bookView (c, id) {
   const b = find(c, 'book', id)
-  if (!b) return notFound('book', id, { href: href.list('audiobooks'), label: 'audiobooks' })
+  if (!b) return notFound('book', id, { href: href.list('audiobooks'), label: 'books' })
   if (itemOrigin(b, merged().origin).here) BI.info?.first(b.id) // a book only another bridge has is never looked up
   const p = b.progress
   const heard = heardLine(b)
-  const { summary } = bookSummary(b)
+  const said = b.texts && detailsHere(b.texts[0])
+  // what the file to read says of itself stands where the recording's own summary would
+  const { summary } = bookSummary(said?.about && !b.about?.summary ? { ...b, about: { summary: said.about } } : b)
   const going = p.started && !p.finished
   const here = inDock(b)
-  const place = resumePlace(b.chapters)
+  const place = b.forms.listen && resumePlace(b.chapters)
+  const refs = bookRefs(b)
   const cur = p.finished ? Infinity : p.started ? markAt(b.marks, p.at, p.t) : -1
   const next = p.finished && nextInSeries(c.books, b)
   const awake = going && !here && awakeAt(b)
   return [
-    h('a', { class: 'back', href: href.list('audiobooks') }, icon('back'), ' audiobooks'),
+    h('a', { class: 'back', href: href.list('audiobooks') }, icon('back'), ' books'),
     h('section', { class: 'detail album' },
-      dartOf({ th: b.th, seed: b.id, title: b.title, kind: 'book' }),
+      dartOf({ th: b.th, up: b.up, seed: b.id, title: b.title, kind: 'book' }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, b.title),
         b.series && h('p', { class: 'edition' }, seriesLine(b)),
         h('p', { class: 'small' }, bookLine(b)),
-        srcLine(hashesOf(b)),
-        heard && h('p', { class: 'small' }, heard),
-        b.versions[0]?.chapters[0] && healthLine(b.versions[0].chapters[0].ref.h, { local: !!refMark(b.versions[0].chapters[0].ref.h, b.versions[0].chapters[0].ref.i) }),
+        said && fileLine(said, b.texts[0].lang) && h('p', { class: 'small' }, fileLine(said, b.texts[0].lang)),
+        srcLine(hashesOf({ refs })),
+        !b.texts && heard && h('p', { class: 'small' }, heard),
+        healthLine(refs[0].h, { local: !!refMark(refs[0].h, refs[0].i) }),
         ...lookupLines('book', b, b.info ? (b.info.from === 'apple' ? 'from Apple Books' : 'from Open Library') : ''),
-        going && h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: { width: (p.done * 100).toFixed(1) + '%' } })),
+        b.texts && formsBlock(b),
+        !b.texts && going && h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: { width: (p.done * 100).toFixed(1) + '%' } })),
         h('div', { class: 'actions' },
-          here && dockOn()
+          b.texts ? null : here && dockOn()
             ? h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: pauseAudio }, [icon('pause'), 'pause'])
             : h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playBook(b) },
               [icon('play'), here ? 'resume' : going ? ['resume', fmtTime(bookTime(b.chapters, place.at, place.t) ?? NaN)].filter(x => x !== '0:00').join(' ') : p.finished ? 'listen again' : 'play']),
           awake != null && awake !== false && h('button', { class: 'btn sec', type: 'button', data: { k: 'awake' }, title: 'Where you were when the sleep timer stopped it: the last time you used a control', onclick: () => { forgetAwake(b); const w = placeAt(b.chapters, awake); playBookAt(b.chapters, w.at, w.t) } }, 'back to ' + fmtTime(awake)),
-          going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, 'start over'),
-          remoteOnly(b.refs) ? addButton(b.refs) : [
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(b.chapters[0].ref.h, null) }, [icon('share'), 'share']),
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(b.chapters.map(x => x.ref), !p.finished) }, p.finished ? 'mark unfinished' : 'mark finished'),
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }, b) }, 'edit')],
-          h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
+          going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, b.texts ? 'listen from the start' : 'start over'),
+          remoteOnly(refs) ? addButton(refs) : [
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(refs[0].h, null) }, [icon('share'), 'share']),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => finishBook(b) }, finishHere(b).done ? 'mark unfinished' : 'mark finished'),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => editItem('book', b) }, 'edit')],
+          b.forms.listen && h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
             rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))),
-        diskLine(diskRefs(b, 'book'), { name: b.title }))),
+        diskLine(diskRefs(b, 'book'), { name: b.title, ...(b.texts && { parts: b.forms.listen ? sizesLine(b) : '', without: b.forms.listen ? 'plays and opens without peers' : 'opens without peers' }) }))),
     next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
     // where it came from is said once, under the title (lookupLines)
     summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary)),
     // the pieces a book came in are files, and stay in the files view; only chapters with names are listed
     b.marks.length > 1 && h('section', { class: 'dsec' }, h('details', { class: 'chaps', open: openChapters.has(b.id), ontoggle: ev => { ev.target.open ? openChapters.add(b.id) : openChapters.delete(b.id) } },
       h('summary', { data: { k: 'chapters' } }, plural(b.marks.length, 'chapter')), h('div', { class: 'list' }, b.marks.map((m, n) => markRow(b, b, n, cur))))),
+    b.texts?.length > 1 && section('other files', b.texts.slice(1).map(t => otherFile(t, b.texts[0]))),
     b.versions.length > 1 && section('other recordings', b.versions.slice(1).map(v => recordingRow(v))),
-    sourceSection(b.refs)
+    sourceSection(refs)
   ]
 }
+
+// Read and heard in one place: a row for each, the one used last with the brighter button, and the line for the whole book.
+function formsBlock (b) {
+  const t = b.texts[0]
+  const facts = bookFacts(t)
+  const r = readRow(t, { facts, here: !!refMark(t.ref.h, t.ref.i) })
+  const l = b.forms.listen && listenRow(b)
+  const first = l && (b.last === 'listen' || r.save) ? 'listen' : 'read'
+  const line = l && wholeLine(b, facts)
+  const cls = f => f === first ? 'btn' : 'btn sec'
+  const start = f => f === first ? { padStart: '' } : {}
+  const row = (f, x, button) => h('div', { class: 'form' }, h('span', { class: 'w' }, f), h('div', { class: 'p' }, x.line, x.small && h('small', {}, x.small)), button)
+  const other = langLine(b)
+  return [
+    h('div', { class: 'two' },
+      row('read', r, r.save
+        ? !remoteOnly([t.ref]) && h('button', { class: cls('read'), type: 'button', data: { k: 'copy', ...start('read') }, onclick: () => saveFile(t.ref.h, t.ref.i) }, r.button)
+        : h('a', { class: cls('read'), href: href.read(t.ref.h, t.ref.i), data: { k: 'read', ...start('read') } }, r.button)),
+      l && row('listen', l, inDock(b) && dockOn()
+        ? h('button', { class: cls('listen'), type: 'button', data: { k: 'play', ...start('listen') }, onclick: pauseAudio }, [icon('pause'), 'pause'])
+        : h('button', { class: cls('listen'), type: 'button', data: { k: 'play', ...start('listen') }, onclick: () => playBook(b) }, [icon('play'), l.button]))),
+    line && h('div', { class: 'line2', role: 'img', 'aria-label': line.marks.map(m => m.text + ', ' + Math.round(m.at) + ' %').join('; ') },
+      h('span', { class: 'tr' }, line.ticks.map(x => h('i', { style: { left: x.toFixed(2) + '%' } }))),
+      h('span', { class: 'fill', style: { width: line.fill.toFixed(2) + '%' } }),
+      line.gap && h('span', { class: 'fill gap', style: { left: line.gap[0].toFixed(2) + '%', width: line.gap[1].toFixed(2) + '%' } }),
+      line.marks.map(m => h('span', { class: ['mk', m.below && 'b', m.side].filter(Boolean).join(' '), style: { left: m.at.toFixed(2) + '%' } }, h('span', {}, m.text)))),
+    other && h('p', { class: 'small' }, other)
+  ].filter(Boolean)
+}
+// A file of the book besides the one **read** opens: another format, or another edition.
+function otherFile (t, first) {
+  const w = otherWords(t, first, { here: !!refMark(t.ref.h, t.ref.i), f: bookFacts(t)?.f, mine: bookFacts(first)?.f })
+  const k = 'text:' + key(t.ref.h, t.ref.i)
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon ext', 'aria-hidden': 'true' }, t.ext),
+    h('div', { class: 'rmain' }, h('div', { class: 'rt' }, w.title), h('div', { class: 'rs' }, h('span', {}, w.small))),
+    h('div', { class: 'ract' }, canRead(t)
+      ? h('a', { class: 'link', href: href.read(t.ref.h, t.ref.i), data: { k } }, 'read this one')
+      : !remoteOnly([t.ref]) && h('button', { class: 'link', type: 'button', data: { k }, onclick: () => saveFile(t.ref.h, t.ref.i) }, 'save a copy')))
+}
+// A book is finished in both its forms at once: it is one book.
+// A form only a linked library has is not marked here, so it does not count either.
+const finishHere = b => finishWork(b, { listen: b.chapters.some(x => acts(x.ref.h)), read: !!b.texts?.some(t => acts(t.ref.h)) })
+// Only the forms that are not as the button says are touched: a place in a recording that is not finished stays. The undo
+// puts back both, each as it was, but not what was heard or read since.
+function finishBook (b) {
+  const { done, listen, read } = finishHere(b)
+  const texts = []
+  for (const { ref } of read ? b.texts : []) {
+    const t = readAt(ref.h, ref.i)
+    if (done ? !t?.w?.[0] : ref !== b.texts[0].ref || t?.w?.[0]) continue // of several files the one it is read in
+    texts.push({ b: ref.h, i: ref.i })
+  }
+  const heard = listen ? lib.marksOf(b.chapters.map(x => x.ref).filter(r => acts(r.h))) : []
+  const mark = (on, list) => { for (const f of list) bookMarks.change(f, (d, seen) => setFinished(d, on, Date.now(), seen)); if (b.forms.read) RD.rev++ }
+  mark(!done, texts)
+  if (listen) setWatchedAll(b.chapters.map(x => x.ref), !done)
+  const textNow = f => readAt(f.b, f.i)
+  const left = { heard: lib.marksOf(heard), texts: new Map(texts.map(f => [f, structuredClone(textNow(f) ?? null)])) }
+  const undo = () => {
+    mark(done, texts.filter(f => sameMark(textNow(f), left.texts.get(f))))
+    lib.putMarks(heard, left.heard)
+    refreshSection(true)
+  }
+  toast(done ? 'Marked as unfinished' : 'Marked as finished', '', { label: 'undo', run: undo })
+  refreshSection(true)
+}
+
+// What the reader worked out of a book while it was open (its length, its chapters), and what its file says of itself:
+// both are kept in this browser, read when a page first asks, and drawn when they are there.
+const kept = { facts: new Map(), details: new Map(), timer: null }
+function keptOf (map, k, read) {
+  if (map.has(k)) return map.get(k)
+  map.set(k, null)
+  read().then(x => {
+    if (!x) return
+    map.set(k, x)
+    clearTimeout(kept.timer)
+    kept.timer = setTimeout(() => refreshSection(), 30)
+  })
+  return null
+}
+const bookFacts = t => { const k = key(t.ref.h, t.ref.i); return keptOf(kept.facts, k, async () => { const r = await RD.texts.read(k); if (!r) return null; const { readText } = await import('./bookplace.js'); const x = readText(r, r.s?.length); return x && { n: x.n, f: x.f, toc: x.toc } }) }
+const detailsHere = t => keptOf(kept.details, key(t.ref.h, t.ref.i), async () => readDetails(await RD.texts.read(DETAILS.key(t.ref.h, t.ref.i))))
 
 const openChapters = new Set() // books whose chapter list is open: a redraw keeps it so
 
@@ -5343,13 +5495,40 @@ function lookRow (b, next) {
     ;(to || $('#look-h'))?.focus({ preventScroll: true })
   }
   return h('div', { class: 'row' },
-    h('div', { class: 'ficon audio' }, icon('audio')),
+    b.forms.listen ? h('div', { class: 'ficon audio' }, icon('audio')) : h('div', { class: 'ficon ext', 'aria-hidden': 'true' }, b.texts[0].ext),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.book(b.id) }, b.title),
       h('div', { class: 'rs' }, h('span', {}, b.author), ...unsureWords(b).map(w => h('span', {}, w)))),
     h('div', { class: 'ract' },
-      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-edit:' + b.id }, 'aria-label': 'edit ' + b.title, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }, b, { stay: true, then: done }) }, 'edit'),
-      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-ok:' + b.id }, 'aria-label': b.title + ' is fine as is', onclick: () => { lib.setOverrides(b.refs, { type: 'chapter' }); toast('Kept as it is'); done() } }, 'fine as is')))
+      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-edit:' + b.id }, 'aria-label': 'edit ' + b.title, onclick: () => editItem('book', b, done) }, 'edit'),
+      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-ok:' + b.id }, 'aria-label': b.title + ' is fine as is', onclick: () => { lib.setOverrides(b.refs, { type: b.forms.listen ? 'chapter' : 'ebook' }); toast('Kept as it is'); done() } }, 'fine as is')))
+}
+
+// A book to read that may be the same as a recording of nearly the same name: nothing is joined before its user says so.
+function pairRow ({ text, heard }, next) {
+  const done = () => {
+    refreshSection(true)
+    const to = next && view.querySelector(`[data-k="${CSS.escape('pair-one:' + next.id)}"]`)
+    ;(to || $('#look-h'))?.focus({ preventScroll: true })
+  }
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon ext', 'aria-hidden': 'true' }, text.texts[0].ext),
+    h('div', { class: 'rmain' },
+      h('a', { class: 'rt', href: href.book(text.id) }, text.title),
+      h('div', { class: 'rs' }, h('span', {}, pairWords(heard)))),
+    h('div', { class: 'ract' },
+      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pair-one:' + text.id }, onclick: () => { joinBooks(text, heard); done() } }, BOOK_TEXT.one),
+      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pair-apart:' + text.id }, onclick: () => { partBooks(text); done() } }, BOOK_TEXT.apart)))
+}
+// Both are written at the file to read alone; what stands at the recording is never touched.
+function joinBooks (text, heard) {
+  lib.joinText(text.textRefs, { title: heard.title, author: heard.ownFields.author })
+  toast(BOOK_TEXT.oneNow)
+}
+// Parted from a recording the file has its own name again; one that stood alone keeps what was said of it.
+function partBooks (b) {
+  lib.partText(b.textRefs)
+  toast(BOOK_TEXT.apartNow)
 }
 
 function recordingRow (v) {
@@ -5368,9 +5547,11 @@ function recordingRow (v) {
 function identifyAudio (refs, cur, book = null, { stay = false, then = null } = {}) {
   const own = refs.some(r => lib.get(r.h)?.ov?.[r.i]?.type) // a source choice alone is no edit
   const field = (label, name, value, attrs = {}) => h('label', { class: 'field' }, h('span', {}, label), h('input', { name, value: value ?? '', autocomplete: 'off', ...attrs }))
-  const type = h('select', { name: 'type' }, [['track', 'music'], ['chapter', 'audiobook']].map(([v, t]) => h('option', { value: v, selected: v === cur.type }, t)))
+  // nothing of it is heard: it stays a book, without who reads it aloud
+  const toRead = cur.type === 'ebook'
+  const type = h('select', { name: 'type' }, (toRead ? [['ebook', 'book']] : [['track', 'music'], ['chapter', 'audiobook']]).map(([v, t]) => h('option', { value: v, selected: v === cur.type }, t)))
   const box = h('div', { class: 'fields' },
-    field('title', 'title', cur.title), field('author', 'author', cur.author), field('read by', 'narrator', cur.narrator),
+    field('title', 'title', cur.title), field('author', 'author', cur.author), !toRead && field('read by', 'narrator', cur.narrator),
     field('series', 'series', cur.series), field('number', 'seriesIndex', cur.seriesIndex, { inputmode: 'decimal' }), field('year', 'year', cur.year, { inputmode: 'numeric' }))
   // a corrected author may be wrong on the torrent's other books too: offered, ticked, never forced
   const ownAuthor = r => Object.hasOwn(lib.get(r.h)?.ov?.[r.i] || {}, 'author')
@@ -5382,11 +5563,11 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
   // music: the album's artist, name and year for every track (no artist or loose singles are fixed here)
   const trackBox = h('div', { class: 'fields' },
     field('artist', 'tArtist', cur.artist), field('album', 'tAlbum', cur.album), field('year', 'tYear', cur.type === 'track' ? cur.year : '', { inputmode: 'numeric' }))
-  const sync = () => { box.hidden = type.value !== 'chapter'; trackBox.hidden = type.value !== 'track' }
+  const sync = () => { box.hidden = type.value !== 'chapter' && !toRead; trackBox.hidden = type.value !== 'track' }
   type.addEventListener('change', sync)
   const num = v => v.trim() === '' || isNaN(+v) ? '' : +v
   const apply = ov => {
-    const others = book && spread?.checked && ov?.type === 'chapter'
+    const others = book && spread?.checked && (ov?.type === 'chapter' || ov?.type === 'ebook')
       ? sameAuthorBooks(localCat().books, book, { author: ov.author, own: ownAuthor })
       : []
     lib.setOverrides(refs, ov)
@@ -5403,15 +5584,17 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
     onsubmit: ev => {
       ev.preventDefault()
       const d = Object.fromEntries(new FormData(ev.target))
-      apply(d.type === 'chapter'
-        ? { type: 'chapter', title: d.title.trim(), author: d.author.trim(), narrator: d.narrator.trim(), series: d.series.trim(), seriesIndex: num(d.seriesIndex), year: num(d.year) }
+      apply(d.type === 'chapter' || toRead
+        ? { type: toRead ? 'ebook' : d.type, title: d.title.trim(), author: d.author.trim(), ...(!toRead && { narrator: d.narrator.trim() }), series: d.series.trim(), seriesIndex: num(d.seriesIndex), year: num(d.year) }
         : trackOverride({ artist: d.tArtist, album: d.tAlbum, year: d.tYear }))
     }
   },
-  h('label', { class: 'field' }, h('span', {}, 'type'), type), trackBox, box,
+  !toRead && h('label', { class: 'field' }, h('span', {}, 'type'), type), trackBox, box,
   h('div', { class: 'foot' },
-    h('span', {}, own ? 'Set by hand.' : 'Read from names and tags.'),
+    h('span', {}, own ? 'Set by hand.' : toRead ? 'Read from the file and its name.' : 'Read from names and tags.'),
     h('div', { class: 'ract' },
+      // a book to read with a recording: they may be parted here too (reset joins them again)
+      book?.texts && book.forms.listen && !stay && book.textRefs.every(r => acts(r.h)) && h('button', { class: 'btn sec sm', type: 'button', onclick: () => { partBooks(book); close(); refreshSection(true) } }, BOOK_TEXT.apart),
       own && h('button', { class: 'btn sec sm', type: 'button', onclick: () => apply(null) }, 'reset'),
       h('button', { class: 'btn sm', type: 'submit' }, 'save'))))
   sync()
@@ -7091,7 +7274,7 @@ const KEY_ACTIONS = {
   held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
-  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
+  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
   'close-search': () => closeFind(),
   'leave-field': () => document.activeElement?.blur(),
   'close-menu': () => DK.menu ? closeChoice() : ROW.menu ? closeRowMenu() : closeScope()
@@ -8290,7 +8473,7 @@ let listed = {}
 function songsFor (order) {
   const { ctx, picks, at } = order
   if (ctx.startsWith(LIST_CTX)) return listSongsFor(order)
-  const rev = SRC.loud + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
+  const rev = SRC.loud + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev + ':' + RD.rev
   if (listed.rev !== rev || listed.ctx !== ctx || listed.picks !== picks || !listed.songs.some(s => s.id === at.id)) {
     const around = songsAround(localCat(), order)
     if (around.order !== order) setOrder(order = around.order)
@@ -9392,7 +9575,7 @@ function noDetails (viewName) {
   const kind = VIEW_KIND[viewName]
   const svc = lookupOf(kind)
   if (!svc || remoteFilter()) return []
-  if (kind === 'book') return svc.missing(localCat().books.filter(b => b.refs.some(r => lib.has(r.h))), { unknownAuthor: UNKNOWN_AUTHOR })
+  if (kind === 'book') return svc.missing(localCat().books.filter(b => bookRefs(b).some(r => lib.has(r.h))), { unknownAuthor: UNKNOWN_AUTHOR })
   return svc.missing(kind, lookupLists(localCat(), hh => lib.has(hh))[kind])
 }
 const missingNote = (viewName, nf) => nf.length > 0 && h('p', { class: 'quietline' }, missingLine(viewName, nf.length) + ' ',
@@ -9416,11 +9599,11 @@ function noDetailsRow (kind, item, next) {
     const to = next && view.querySelector(`[data-k="${CSS.escape('nf-again:' + k(next))}"]`)
     ;(to || $('#nf-h'))?.focus({ preventScroll: true })
   }
-  const audio = kind === 'album' || kind === 'book'
+  const audio = kind === 'album' || (kind === 'book' && item.forms.listen)
   const link = kind === 'movie' ? href.movie(item.id) : kind === 'show' ? href.show(item.id) : kind === 'album' ? href.album(item.artistId, item.id) : href.book(item.id)
   const sub = kind === 'movie' ? [item.year] : kind === 'show' ? [showLine(item)] : kind === 'album' ? [item.artist, item.year] : [item.author === UNKNOWN_AUTHOR ? '' : item.author]
   return h('div', { class: 'row' },
-    h('div', { class: 'ficon ' + (audio ? 'audio' : 'video') }, icon(audio ? 'audio' : 'video')),
+    kind === 'book' && !audio ? h('div', { class: 'ficon ext', 'aria-hidden': 'true' }, item.texts[0].ext) : h('div', { class: 'ficon ' + (audio ? 'audio' : 'video') }, icon(audio ? 'audio' : 'video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: link }, item.title),
       h('div', { class: 'rs' }, ...sub.filter(Boolean).map(w => h('span', {}, String(w))), h('span', {}, infoWords(kind, state)))),
@@ -9442,7 +9625,8 @@ function editItem (kind, item, then = null) {
   if (kind === 'movie') { const v = item.versions[0]; identify(v.parts[0], v.parts, then); return }
   if (kind === 'show') { identifyGroup(item, then); return }
   if (kind === 'album') { identifyAudio(item.refs, albumFields(item), null, then ? { stay: true, then } : {}); return }
-  identifyAudio(item.refs, { ...item, type: 'chapter', author: item.author === UNKNOWN_AUTHOR ? '' : item.author }, item, then ? { stay: true, then } : {})
+  // what is set is said for both forms: each file takes what is meant for it (library.js textEdit)
+  identifyAudio(bookRefs(item), { ...item, type: item.forms.listen ? 'chapter' : 'ebook', author: item.author === UNKNOWN_AUTHOR ? '' : item.author }, item, then ? { stay: true, then } : {})
 }
 // Which side goes first, for every file of the item that is here (library.js setSource); a choice, never an identify.
 function chooseSource (kind, item, to) {
@@ -14287,7 +14471,7 @@ const bookMarks = createMarkStore({
   storage: safeStorage(),
   channel: marksLine,
   onStamp: (id, kind) => sync.changed(id, kind),
-  onChange: () => { RD.rev++; paintReads() },
+  onChange: () => { RD.rev++; paintReads(); if (!RD.key) { clearTimeout(kept.timer); kept.timer = setTimeout(() => refreshSection(), 300) } },
   onFail: err => console.warn('places in books are kept in memory only', err)
 })
 function safeStorage () { try { return window.localStorage } catch { return null } }
@@ -14329,6 +14513,17 @@ await lib.load()
 await bookMarks.load(lib.indexedMarks(), idb)
 if (bookMarks.durable) lib.dropMarks(lib.indexedMarks()) // an older page put them in the library's index
 RD.texts = createTexts(idb)
+RD.details = createTexts(idb, DETAILS.max, DETAILS.mine)
+// Ebooks in torrents that were here before Mote listed them as books: their file lists are looked through when the page is
+// idle. What holds none is remembered in this browser alone, so nothing is looked at twice and nothing is stamped.
+;(window.requestIdleCallback || setTimeout)(async () => {
+  try {
+    const was = await RD.texts.read(LOOKED)
+    const looked = new Set(Array.isArray(was?.none) ? was.none : [])
+    const { none } = await lib.lookForTexts(looked)
+    if (none.length) await RD.texts.write(LOOKED, { at: Date.now(), none: [...looked, ...none].filter(hh => lib.has(hh)) })
+  } catch (err) { console.warn('the library could not be looked through for books', err) }
+})
 // Audiobooks indexed before .m4b was known as audio: their file lists are read again, once per browser.
 if (!lib.pref('m4b')) (window.requestIdleCallback || setTimeout)(() => lib.reindexOthers().then(() => { if (!lib.needsReindex()) lib.setPref('m4b', 1) }).catch(() => {}))
 // plugins: loaded (not started) before the first view, so their tabs and claims are in place; a
@@ -15303,6 +15498,7 @@ async function openReader ({ hash, idx }) {
   const take = RD.fetching?.hash === hash && RD.fetching.idx === idx ? RD.fetching : null // it was coming already
   if (take) { clearInterval(take.timer); RD.fetching = null }
   RD.fetch = take?.fetch ?? null
+  const pageOfBook = () => { const hit = cat().byRef.get(k); return hit?.kind === 'book' ? href.book(hit.item.id) : null }
   const leaveFor = to => { leaveReader(); setTimeout(() => { location.hash = to }, 60) } // the way back first
   RD.mounted = mountReader(readerLayer, {
     file,
@@ -15334,8 +15530,12 @@ async function openReader ({ hash, idx }) {
     onKey: ({ key, shiftKey, ctrlKey, altKey, metaKey }) => { const ev = new KeyboardEvent('keydown', { key, shiftKey, ctrlKey, altKey, metaKey, bubbles: true, cancelable: true }); readerLayer.dispatchEvent(ev); return ev.defaultPrevented },
     close: () => leaveReader(),
     browse: () => { const { fetch } = RD; const { title } = file; RD.fetch = null; bookComes({ hash, idx, title, fetch }); leaveReader() },
-    showFile: () => leaveFor(href.torrent(hash)),
+    // a file of a book in the library: its page there is the better place
+    showFile: () => leaveFor(pageOfBook() ?? href.torrent(hash)),
+    fileWords: pageOfBook() && 'the book\u2019s page',
     saveCopy: () => saveFile(hash, idx),
+    copy: text => navigator.clipboard.writeText(text).then(() => true, () => false),
+    site: location.hostname,
     onTitle: text => { document.title = text + ' \u00b7 Mote' },
     onPlace: () => { RD.rev++ }
   })
@@ -15345,6 +15545,7 @@ async function openReader ({ hash, idx }) {
 }
 function endReader () {
   RD.turn++
+  if (RD.key) kept.facts.delete(RD.key) // it may know more now
   RD.mounted?.destroy(); RD.mounted = null
   RD.fetch?.stop()
   if (RD.full && document.fullscreenElement) document.exitFullscreen().catch(() => {}) // what the reader asked for ends with it
@@ -15359,6 +15560,7 @@ function shutReader () {
   fitRemote()
   if (RD.under) document.title = RD.under
   paintReads()
+  refreshSection()
   gc()
   updateViewing()
   const from = RD.opener; RD.opener = null

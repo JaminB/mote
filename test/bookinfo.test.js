@@ -28,6 +28,8 @@ describe('book info: Open Library', () => {
     expect(searchUrl({ title: '03 - Emma (Unabridged)', author: 'Jane Austen' })).toBe('https://openlibrary.org/search.json?title=Emma&author=Jane%20Austen&limit=10&fields=key%2Ctitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Cedition_count')
     expect(searchUrl({ title: 'Emma', author: '' })).not.toContain('author=')
     expect(appleUrl({ title: 'Emma', author: 'Jane Austen' })).toContain('term=Emma%20Jane%20Austen&media=audiobook')
+    // a book there is no recording of: the same words, among the ebooks
+    expect(appleUrl({ title: 'Emma', author: 'Jane Austen', text: true })).toBe('https://itunes.apple.com/search?term=Emma%20Jane%20Austen&media=ebook&entity=ebook&limit=10')
     expect(coverUrl(7)).toBe('https://covers.openlibrary.org/b/id/7-M.jpg?default=false')
   })
   it('takes the most printed work with that title by that author', () => {
@@ -730,6 +732,15 @@ describe('book info: picked by hand (matchpick.js)', () => {
     await i2.want([b])
     expect(bare.mock.calls.at(-1)[0]).toBe(appleUrl({ title: 'A Field Guide', author: 'Bea Moor' }))
     expect(i2.get('a', 'book:OL9W')).toMatchObject({ summary: LONG + ' Apple.', from: 'apple' })
+  })
+  it('a book only to read: the same questions, Apple asked among its ebooks, whose titles stand under another name', async () => {
+    const get = vi.fn(async url => url.startsWith('https://itunes') ? ok({ results: [{ trackName: 'The Glass Orchard', artistName: 'Lena Ward', description: LONG }] }) : ok({ docs: [] }))
+    const info = make({ get })
+    const b = { id: 't', title: 'The Glass Orchard', author: 'Lena Ward', ownFields: { author: 'Lena Ward' }, forms: { read: true, listen: false }, isbn: '9780306406157' }
+    await info.want([b])
+    expect(get.mock.calls.map(c => c[0])).toEqual([searchUrl(b), appleUrl({ ...b, text: true })])
+    expect(get.mock.calls.join()).not.toContain('9780306406157')
+    expect(info.get('t')).toMatchObject({ summary: LONG, from: 'apple' })
   })
   it('another pick is asked again; back to automatic asks by name; tried per pick', async () => {
     const get = site({ byKey: [picked, doc('Other', 'Cy Rowe', { key: '/works/OL8W' })] })

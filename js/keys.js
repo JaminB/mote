@@ -33,8 +33,8 @@ const GLOBAL_KEYS = { '/': 'focus-search' }
 
 //   reader     a book is open to be read: its keys are the only ones, what each does is reading.js readerDoes's to say.
 //              { controls }: its controls or a card have the page, so Tab moves among them
-const READ_KEYS = { ArrowLeft: 'read-left', ArrowRight: 'read-right', ArrowUp: 'read-up', ArrowDown: 'read-down', ' ': 'read-next', PageDown: 'read-next', PageUp: 'read-prev', Enter: 'read-ok', Backspace: 'read-way', c: 'read-contents', t: 'read-type', f: 'read-full', '-': 'read-smaller' }
-const READ_SHIFT = { ArrowLeft: 'read-far-left', ArrowRight: 'read-far-right', ' ': 'read-prev' }
+const READ_KEYS = { ArrowLeft: 'read-left', ArrowRight: 'read-right', ArrowUp: 'read-up', ArrowDown: 'read-down', ' ': 'read-next', PageDown: 'read-next', PageUp: 'read-prev', Enter: 'read-ok', Backspace: 'read-way', c: 'read-contents', '/': 'read-search', t: 'read-type', f: 'read-full', '-': 'read-smaller' }
+const READ_SHIFT = { ArrowLeft: 'read-far-left', ArrowRight: 'read-far-right', ' ': 'read-prev', Enter: 'read-hit-prev' }
 function readerKey (ev, ctx) {
   if (ev.key === 'Tab') return ctx.reader.controls || ev.shiftKey ? null : 'read-up'
   if (ctx.onControl && (ev.key === ' ' || ev.key === 'Enter')) return null // the button's own
@@ -72,6 +72,8 @@ export function keyAction (ev, ctx = {}) {
   if (!key) return null
   // a modal (share, open) can sit above the theater: Escape closes the topmost layer
   if (key === 'Escape') return closes(ctx) || (ctx.reader && !ctx.typing ? 'read-escape' : null) || (ctx.remote ? (ctx.typing ? (ctx.remote === 'in' ? 'leave-field' : null) : 'close-remote') : null)
+  // the browser's own find sees only the piece of the book that is drawn: in a book, this is the book's search
+  if (ctx.reader && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && !ctx.modal && ctx.remote !== 'in' && key.toLowerCase() === 'f') return 'read-search'
   if (ev.ctrlKey || ev.metaKey || ev.altKey || ctx.typing || ctx.modal || ctx.remote === 'in') return null
   if (ctx.reader) return readerKey(ev, ctx)
   if (ctx.theater) {

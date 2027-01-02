@@ -1,15 +1,41 @@
 # Reading ebooks
 
-Mote opens EPUB files and shows them as pages. For a book that is read to you, see [Audiobooks](playing.md#audiobooks).
+Mote opens EPUB files and shows them as pages. For how a book that is read to you plays, see [Audiobooks](playing.md#audiobooks).
+
+## A book in your library
+
+The section **books** holds what you read and what you hear. A tile has a small mark for each: an open page for a book to read, headphones for a recording. **to read** and **to listen** above the tiles show only one kind.
+
+A book's page has a row for each form it has here:
+
+- **read** opens the book where you stopped. The row says the chapter, how far you are, about how long the rest takes and when you last read.
+- **listen** plays the recording, as [Audiobooks](playing.md#audiobooks) says.
+- **other files** lists the same book in other formats and copies. **read this one** opens one of them, **save a copy** gives you the file.
+
+With both forms, a line over the whole book shows how far you have read and how far you have heard. The two places are kept apart: reading on does not move the recording. **continue** goes on in the form you used last. **mark finished** is for the whole book: it marks the form that is not finished yet and leaves the other. Once both are, the button says **mark unfinished**. **undo** in the message puts your places back.
+
+### One book or two
+
+Mote joins a recording and a book to read when they are alone together in a folder, or have the same title and author. It never joins two that are known to be in different languages. When the titles are only nearly the same, **needs a look** shows the two with **they are one book** and **keep them apart**. You can also part them under **edit**, and what you had called the book before is there again, and join two languages by hand; the page then says that their places stay apart.
+
+### Title, author and cover
+
+These come from the file itself, then from its name. The page also shows what the file says of its publisher, its language and its ISBN. What a file does not say is [looked up](library.md#details-looked-up-online) by title and author; the ISBN is sent nowhere. **edit** puts right what is wrong.
+
+A library from before this version is looked through once for books. Nothing is fetched for that, and your audiobooks stay as they were. When your library fills about three quarters of the browser's storage, the list of ebooks is no longer kept there but made anew at each visit: the room is for your places, edits and playlists.
+
+### A book in a linked library
+
+**read** on a book of a [linked library](devices.md) first adds its torrent to yours, then opens it. Someone who may not add torrents here cannot open it.
 
 ## Open a book
 
-1. Open the torrent the book is in. Your torrents are under **files**.
-2. In its list of files, press the book, or **read** at the end of its row.
+1. Under **books**, press the book.
+2. Press **read**.
+
+A book also opens from its torrent's list of files, under **files**.
 
 A book opens when all of it is here. Until then a card says how much has arrived and from whom. Press **go on browsing** to do something else: a message with **read** comes when the book is here. Without the bridge, Mote fetches a book again each time the page was closed.
-
-For now a book opens from its torrent's list only. It has no section of its own, no cover and no details, and search finds it by its torrent and file name.
 
 ## Turn the pages
 
@@ -19,7 +45,7 @@ For now a book opens from its torrent's list only. It has no section of its own,
 
 A book that is read from right to left turns the other way: its left side is next.
 
-The controls show the title, the chapter, the time left and how far you are, with **contents**, **type**, **previous chapter** and **next chapter**. Under **⋯** are **full screen** (where the browser has it) and **about this file**, which says what the file is called, what the book says of itself and what Mote left out of it.
+The controls show the title, the chapter, the time left and how far you are, with **contents**, **search**, **type**, **previous chapter** and **next chapter**. Under **⋯** are **full screen** (where the browser has it) and **about this file**, which says what the file is called, what the book says of itself and what Mote left out of it.
 
 ## Type and paper
 
@@ -49,6 +75,29 @@ In **one long page**, the wheel or a finger scrolls the chapter. At its end, scr
 - After a jump (the contents, the line, a link, the next chapter) the foot of the page offers **‹ back to** where you were, and a hollow dot marks it on the line. The offer stays until you press it or turn three pages. `Backspace` goes back further, through the last eight places; the newest three are still there when you open the book again.
 
 A jump becomes your place in the book only after you turn a page there, or stay 20 seconds.
+
+## Search in the book
+
+Press **search**, or `/` or `Ctrl+F`, and type. The hits stand under the chapters they are in, each with its line. A line above says how many places there are: "17 places · nothing you type here leaves this device".
+
+- Capital letters and accents make no difference: `eleonore` finds `Éléonore`.
+- Whole words come first. Hits inside longer words follow, under **inside other words**.
+- Words that stand together are found together, not across two paragraphs.
+- At most 500 places are listed. Then it says **and more: add a word to narrow it.**
+- A note of yours that holds the words is listed too, as **your note**. Mote cannot make notes yet.
+
+Press a hit to go there. Every hit is marked on the page, the chosen one more strongly, and the foot of the page offers **‹ back to** where you were before. `Enter` goes to the next hit and `Shift+Enter` to the one before. `Esc` or a turn of the page takes the marks away. In an older browser the page opens at the hit and nothing is marked.
+
+The first search in a large book says **Reading the book for the first search…**. The search reads the book's own words on this device. Nothing you type is stored or sent, and it is gone when you close the book. The search at the top of Mote does not look inside books.
+
+## Notes, links, pictures and tables
+
+- **Notes**: press a note's mark, and a card shows the note, as "note 1", while your page stays where it is. **go to the notes** takes you to it. A press outside the card closes it. A long note scrolls inside the card. Mote knows a note by what the book says of it, or by a small raised or bracketed number or a sign such as `*` that leads to a short passage. A mark it does not know is an ordinary link.
+- **Links inside the book** are jumps, with the way back.
+- **Links to a website** ask first: "Open example.org in your browser?", with the whole address, **open**, **copy the address** and **no**. Nothing is fetched before you press **open**, and a phone used as a remote cannot answer.
+- **Links Mote does not open**: to Mote itself, to this computer, or into your home network (`localhost`, private addresses, names ending in `.local` or without a dot, and any address written as IPv6). It says so in one line. Mote judges by the address as written: it cannot tell where a public name leads.
+- **Pictures**: press one, and it is shown alone. The wheel, two fingers, or `+` and `-` look closer; drag to move; a press, `Esc` or back closes it. On a page that is nearly all picture, the sides still turn the page and the middle opens it. Very small pictures do not open.
+- **Wide tables** scroll sideways inside their own box, with a faded edge where more lies: swipe on the table, use a touchpad, hold `Shift` while you turn the wheel, or drag its scroll bar. The page does not move with it.
 
 ## The line at the foot, and time left
 
@@ -83,7 +132,7 @@ A book is a small website in a file. Mote shows its words, pictures, tables and 
 - programs in the book are not run, and nothing in it can reach the internet. A picture it wants from there is left out, with **not shown** in its place;
 - the book's own fonts, colors and layout are not used: the type and paper are yours;
 - sound, video and fields to fill in are not shown;
-- a link to a website asks first, and shows the address;
+- a link to a website asks first, and shows the address (see [Notes, links, pictures and tables](#notes-links-pictures-and-tables));
 - lines set from top to bottom, as in some Japanese books, are shown level.
 
 ## When a book does not open
@@ -95,7 +144,7 @@ A book is a small website in a file. Mote shows its words, pictures, tables and 
 | This book is made of fixed pages. | Each page was drawn for one size. **open it so** shows its words and pictures one after the other. |
 | This file is not a whole book. | A part is missing in the file. If it is one chapter, **read the rest** opens the others. |
 | This book is too large to open here. | Mote opens books up to 1 GB. |
-| This book did not open last time. | The page closed while the book was opening. **try again**, or **show the file**. |
+| This book did not open last time. | The page closed while the book was opening. **try again**, or **the book's page**. |
 
 > [!NOTE]
 > Reading has been run in headless Chrome only, with made-up books, at the sizes of a phone, a tablet, a computer and a TV. It has never been run in Firefox or Safari, on a real phone or TV, with a screen reader, or between two real browsers on one bridge. Full screen and keeping the screen awake have not been watched on a real screen.

@@ -402,3 +402,15 @@ describe('the backdrop of a dialog that must not go unseen', () => {
     expect(backdropSlip(0, 10)).toBe(false) // Escape
   })
 })
+
+describe('the search of a book', () => {
+  it('opens with /, Ctrl+F or Cmd+F while a book is open, and Shift+Enter goes back a hit', () => {
+    const book = { reader: {} }
+    expect([keyAction({ key: '/' }, book), keyAction({ key: 'f', ctrlKey: true }, book), keyAction({ key: 'F', metaKey: true }, book), keyAction({ key: 'Enter', shiftKey: true }, book)])
+      .toEqual(['read-search', 'read-search', 'read-search', 'read-hit-prev'])
+    for (const ev of [{ key: 'f', ctrlKey: true, altKey: true }, { key: 'f', ctrlKey: true, shiftKey: true }, { key: 'g', ctrlKey: true }]) expect(keyAction(ev, book)).toBe(null)
+    expect(keyAction({ key: 'f', ctrlKey: true }, {})).toBe(null)
+    expect(keyAction({ key: 'f', ctrlKey: true }, { ...book, modal: true })).toBe(null)
+    expect(keyAction({ key: 'Enter', shiftKey: true }, { ...book, onControl: true })).toBe(null)
+  })
+})

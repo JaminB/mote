@@ -34,16 +34,16 @@ When the browser has no room for the whole file, nothing is changed, and the pag
 
 ## Keep files on disk
 
-With the bridge, a film, a season, an album or an audiobook can be fetched whole without playing it first. Its page has a line under the buttons (a show's is under the season's name) that says what is on disk, how big it is, and offers two words:
+With the bridge, a film, a season, an album or a book can be fetched whole without opening it first. Its page has a line under the buttons (a show's is under the season's name) that says what is on disk, how big it is, and offers two words:
 
 - **warm** fetches it into the cache now, so it plays later without waiting for peers.
 - **keep** fetches it and moves it into your keep folder, where it stays until you delete it.
 
-One press starts it, and it goes on with the page closed. The same line then says how far it is, how long it will take and from how many peers it comes, with **stop warming** or **stop keeping** under the bar. Stopping deletes nothing: what is on disk stays in the cache, and pressing the word again carries on from there. Once it is whole the line says **cached** or **kept** and "plays without peers"; for something kept, **files** opens the torrent's page, where you can delete it.
+One press starts it, and it goes on with the page closed. The same line then says how far it is, how long it will take and from how many peers it comes, with **stop warming** or **stop keeping** under the bar. Stopping deletes nothing: what is on disk stays in the cache, and pressing the word again carries on from there. Once it is whole the line says **cached** or **kept** and "plays without peers" (or "opens without peers", for a book to read); for something kept, **files** opens the torrent's page, where you can delete it.
 
 What a press fetches:
 
-- For a film with several versions, the one **play** opens, named on the line ("1080p · 4.2 GB"). For an audiobook with several recordings, the one shown.
+- For a film with several versions, the one **play** opens, named on the line ("1080p · 4.2 GB"). For a book, the recording shown and the file **read** opens; the line names both sizes.
 - For a show, the season on the page. Episodes you already kept or cached are left alone, and each episode's row says how far it is. Episodes arrive in no particular order, not the first one first. When some of them are only in a linked library, the line says how many ("1 not in this library"), and the press adds those to yours.
 - Something larger than the whole cache cannot be warmed: the line says so and offers only **keep**.
 - What a disk has no room for is not offered here or on a tile, and the line says how much is free ("3.0 GB free on the keep disk"). Older cached files that would be cleared for it count as room. When the keep folder is on another drive than the cache, a kept file needs room on both. Each item is looked at alone, so several that fit one by one may not all fit, and the buttons on a torrent's page and in the player do not check. The bridge tells Mote how much is free from version 0.9.1 on; with an older one, a full disk shows as **stopped by an error**.

@@ -10,12 +10,13 @@
 // before it is read, a row can join one work only, and the joining looks at a bounded number of works.
 //
 // A copy: { id, hash, work fields it says itself (title, by, year, season, episode), quality, res, form, lang, size, dur,
-//   here, mote, health, seeds, plays, private, inLib, from: [source], lib | row: what app.js plays and adds }
+//   here, mote, health, seeds, plays, reads, private, inLib, from: [source], lib | row: what app.js plays and adds }
 // A source: { kind: 'here' | 'mote' | 'plugin', id, name, via } via: the Mote a plugin was borrowed from (none yet).
 import { identify, packOf } from './naming.js'
 import { LOSSLESS } from './catalog.js'
 import { tokens, normRes, normSource, normCodec } from './query.js'
 import { parseQuery, nameFit, rank, order, W } from './rank.js'
+import { canRead, foundWords } from './booklines.js'
 
 export const WORK_LIMITS = { copies: 200, twins: 50, name: 200, seeds: 1e7 }
 export const GROUPS = [['film', 'films'], ['show', 'shows'], ['music', 'music'], ['book', 'books'], ['other', 'other']]
@@ -105,9 +106,9 @@ export function libraryWork (hit, ctx, ask = {}) {
   }
   if (kind === 'book') {
     const heard = (item.versions || []).filter(v => v.chapters?.length).map(v => libCopy({ kind, item, v }, v.chapters.map(c => c.ref), v.size, v.dur, ctx, { quality: join([v.ext, v.narrator && 'read by ' + cut(v.narrator)]), form: formOf(v.ext) }))
-    // a book to be read, or what is known of it only by its files: opened on its own page
-    const copies = heard.length || !item.refs?.length ? heard : [libCopy({ kind, item, v: null }, item.refs, null, null, ctx, { quality: (item.forms || []).slice(0, 4).join(', '), opens: true })]
-    return { ...base, kind: 'book', by: cut(item.author) || null, dur: item.versions?.[0]?.dur || null, copies }
+    // its files to read: one the reader knows opens there, any other on the book's page
+    const read = (item.texts || []).map(t => libCopy({ kind, item, v: null, text: t }, [t.ref], t.size, null, ctx, { quality: join([cut(t.ext).toUpperCase(), 'to read']), lang: cut(t.lang) || null, reads: canRead(t), opens: !canRead(t) }))
+    return { ...base, kind: 'book', by: cut(item.author) || null, dur: item.versions?.[0]?.dur || null, len: read.length ? foundWords(item, ctx.facts?.(item.texts[0])) : '', copies: [...heard, ...read] }
   }
   // a file, or a torrent by its name: { h, i, name, size, media }
   return { ...base, id: 'file:' + item.h + ':' + (item.i ?? ''), item: { kind: 'file', item }, kind: 'other', raw: true, year: null, copies: [libCopy({ kind: 'file', item }, [{ h: item.h, i: item.i }], item.size, null, ctx, { id: item.h + ':' + (item.i ?? ''), quality: item.i == null ? 'a torrent' : 'a file', opens: !item.media })] }
@@ -291,7 +292,7 @@ export function gather (list) {
 /* ------------------------------------------------------------------ what was asked, and the order */
 
 // what only a library can answer: no plugin is asked then
-const LIBRARY_ONLY = new Set(['is', 'disk', 'added', 'played', 'health'])
+const LIBRARY_ONLY = new Set(['is', 'has', 'disk', 'added', 'played', 'health'])
 /** q: query.js parse -> does nobody but the library know? */
 export const libraryOnly = q => q.filters.some(f => LIBRARY_ONLY.has(f.field)) || q.terms.some(t => t.field === 'file')
 
@@ -302,12 +303,14 @@ export function askOf (q) {
   return { ...p, free: words, any: !p.words.length, q }
 }
 const inRange = (f, v) => typeof v === 'number' && v >= f.min && v <= f.max
-const QKIND = { film: 'movie', show: 'show', music: 'music', book: 'audiobook', other: 'other' }
+const QKIND = { film: ['movie'], show: ['show'], music: ['music'], other: ['other'] }
+// a book that does not say whether it is read or heard may be either
+const qkind = (w, f) => own(QKIND, w.kind) || ['book', ...(f.kind === 'ebook' || f.kind === 'audiobook' ? [f.kind] : ['ebook', 'audiobook'])]
 /** Does a plugin's copy keep to `kind:`, `year:`, `res:` … of the search? What it does not say is no reason to hide it. */
 export function keeps (w, c, q) {
   const f = c.row?.x.fields || {}
   for (const x of q.filters) {
-    const v = { kind: [QKIND[w.kind]], res: c.res && [normRes(c.res)], source: f.source && [normSource(f.source)], codec: f.videoCodec && [normCodec(f.videoCodec)], year: w.year, size: c.size }[x.field]
+    const v = { kind: qkind(w, f), res: c.res && [normRes(c.res)], source: f.source && [normSource(f.source)], codec: f.videoCodec && [normCodec(f.videoCodec)], year: w.year, size: c.size }[x.field]
     if (v == null) continue
     if ((x.values ? v.some(y => x.values.includes(y)) : inRange(x, v)) === x.neg) return false
   }

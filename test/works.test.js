@@ -72,10 +72,24 @@ describe('the library', () => {
     const a = libraryWork({ kind: 'album', item: c.albums[0] }, ctx())
     expect(a).toMatchObject({ kind: 'music', by: 'Tin Sparrows', len: '2 songs' })
     expect(a.copies[0]).toMatchObject({ form: 'lossless' })
-    const b = libraryWork({ kind: 'book', item: { id: 'b', title: 'The Lamp Room', author: 'Ada Example', versions: [], refs: [{ h: hash(1), i: 0 }], forms: ['EPUB'] } }, ctx())
-    expect(b.copies[0]).toMatchObject({ opens: true, quality: 'EPUB' })
     const f = libraryWork({ kind: 'file', item: { h: hash(2), i: 3, title: 'notes.txt', size: 9, media: false } }, ctx())
     expect(f).toMatchObject({ id: `file:${hash(2)}:3`, raw: true, kind: 'other' }); expect(f.copies[0].opens).toBe(true)
+  })
+  it('a book: to read and to listen are copies of one work, and a file the reader cannot open opens its page', () => {
+    const both = build([entry([['Ada Example - The Lamp Room.epub', 2e6]], { n: 'Ada Example - The Lamp Room' }), entry([['Ada Example - The Lamp Room/Ada Example - The Lamp Room.m4b', 3e8]], { n: 'Ada Example - The Lamp Room' })]).books
+    expect(both).toHaveLength(1)
+    const w = libraryWork({ kind: 'book', item: both[0] }, ctx({ disk: () => true }))
+    expect(w).toMatchObject({ kind: 'book', by: 'Ada Example', len: 'to read and to listen' })
+    expect(w.copies.map(c => [c.quality, !!c.reads, !!c.opens])).toEqual([['M4B', false, false], ['EPUB · to read', true, false]])
+    expect(ranked([w], ask('lamp room'))[0].copies.map(c => c.r.reason).sort()).toEqual(['opens at once', 'plays at once'])
+    const shut = libraryWork({ kind: 'book', item: { ...both[0], forms: { read: true, listen: false }, versions: [], texts: [{ ...both[0].texts[0], ext: 'mobi' }] } }, ctx())
+    expect(shut.copies).toMatchObject([{ quality: 'MOBI · to read', reads: false, opens: true }]); expect(shut.len).toBe('to read')
+  })
+  it('kind: of a book asks for a form only where a row says one', () => {
+    const kept = (kind, text) => keeps(plug('Ada Example - The Lamp Room EPUB', { fields: kind ? { kind } : null }), { row: { x: { title: '', fields: kind ? { kind } : {} } } }, parse(text))
+    expect(['book', 'ebook', 'audiobook'].map(k => kept('ebook', 'kind:' + k))).toEqual([true, true, false])
+    expect(['book', 'ebook', 'audiobook', 'movie'].map(k => kept(null, 'kind:' + k))).toEqual([true, true, true, false])
+    expect(libraryOnly(parse('has:read'))).toBe(true)
   })
   it('a linked Mote: on and lending plays as if here, off says so, private is never asked about', () => {
     const at = (on, lends, more) => libraryWork({ kind: 'movie', item: cat.movies[0] }, ctx({ has: () => false, motes: () => [{ id: 'm1', name: 'Attic', on, lends }], health: () => 50, ...more })).copies[0]

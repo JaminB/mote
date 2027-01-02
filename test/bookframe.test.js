@@ -23,7 +23,7 @@ describe('the frame, as text', () => {
 
 describe('the sources of the reader', () => {
   // every module for books from 0.12.0 on; the ones that are not there yet are held once they are
-  const NEW = /^(?:book(?:clean|css|frame|zip|place|marks|pair|name|page)|epub|reader|reading|texts)\.js$/
+  const NEW = /^(?:book(?:clean|css|frame|zip|place|marks|pair|name|page|link|note|find|picture)|epub|reader|reading|readsearch|texts)\.js$/
   const files = readdirSync('js').filter(f => NEW.test(f))
   const code = f => readFileSync('js/' + f, 'utf8').replace(/^\s*(?:\/\/|\/?\*).*$/gm, '')
   it('never let the browser parse a book, and carry no node over', () => {
@@ -81,7 +81,7 @@ class Node2 extends El {
     this.namespaceURI = ns
     this.rect = { left: 0, top: 0, right: 10, bottom: 10 }
     const has = () => (this.attrs.class ?? '').split(' ').filter(Boolean)
-    this.classList = { add: c => { this.attrs.class = [...new Set([...has(), c])].join(' ') }, remove: c => { this.attrs.class = has().filter(x => x !== c).join(' ') } }
+    this.classList = { contains: c => has().includes(c), add: c => { this.attrs.class = [...new Set([...has(), c])].join(' ') }, remove: c => { this.attrs.class = has().filter(x => x !== c).join(' ') } }
   }
 
   hasAttribute (k) { return k in this.attrs }
@@ -408,5 +408,64 @@ describe('what is done on a page', () => {
     told.mockReturnValue(false); el.dispatch('keydown', key); expect(key.preventDefault).toHaveBeenCalledTimes(1)
     el.dispatch('keydown', { ...at(7), key: 'Enter' }); expect(last()).toEqual({ type: 'link', to: '#a', out: null })
     el.dispatch('click', at(7)); expect(last()).toEqual({ type: 'link', to: '#a', out: null })
+  })
+})
+
+describe('tables, pictures and marks of a piece', () => {
+  it('a table stands in a box that scrolls only when it is wider than the column', async () => {
+    const p = await paged('<p>a</p><table><tr><td>one</td></tr></table>')
+    const box = () => p.flow.all().find(e => e.attrs.class?.startsWith('box'))
+    const table = () => box().children[0]
+    expect([box().tagName, table().tagName]).toEqual(['DIV', 'TABLE'])
+    p.pages.go(0)
+    expect(box().attrs.class).toBe('box')
+    await p.show('<table><tr><td>wide</td></tr></table>')
+    Object.assign(box(), { clientWidth: 100, scrollWidth: 300, scrollLeft: 0, clientHeight: 100, scrollHeight: 100, scrollTop: 0 })
+    box().rect = { left: 1, right: 99, top: 0, bottom: 10 }
+    Object.assign(table(), { offsetWidth: 300, offsetHeight: 50 })
+    p.pages.look({ size: 20, lead: 1.5, top: 1, foot: 2, cols: 1, gap: 20, column: 100, width: 100, left: 5, high: 300 }, { bg: 'x', text: 'x', dim: 'x', line: 'x', accent: 'x', plate: 'x', chosen: 'x' }, { face: 'serif' })
+    p.pages.go(0)
+    expect(box().attrs.class).toBe('box wide more')
+    // its words are on the box's page, however far they are scrolled
+    expect([p.pages.pageOf(0), p.pages.first()]).toEqual([0, 0])
+    box().scrollLeft = 200; p.inner.dispatch('scroll', { target: box() })
+    expect(box().attrs.class).toBe('box wide less')
+    const wheel = (target, over = {}) => { const ev = { target, deltaX: 0, deltaY: 0, deltaMode: 0, timeStamp: 5000, preventDefault: vi.fn(), ...over }; p.inner.dispatch('wheel', ev); return ev.preventDefault.mock.calls.length }
+    expect(wheel(box(), { deltaX: 40 })).toBe(0)
+    expect(wheel(box(), { deltaY: 40, shiftKey: true, timeStamp: 6000 })).toBe(0)
+    expect(wheel(box(), { deltaY: 40, timeStamp: 7000 })).toBe(1) // nothing to scroll down: a turn
+  })
+  it('a press on a picture says which, and whether it fills the page; a small or lost one is words', async () => {
+    const p = await paged('<p>x</p>')
+    await p.book.show(p.w.tree('<img src="a.png"/>'), p.w.source)
+    const img = p.flow.all().find(e => e.tagName === 'IMG')
+    const press = rect => {
+      img.rect = rect; img.parentNode = img.parent
+      p.told.mockClear()
+      p.inner.dispatch('click', { target: img, clientX: 7, timeStamp: 9000, preventDefault () {} })
+      return p.told.mock.calls[0][0]
+    }
+    const big = press({ left: 0, right: 390, top: 0, bottom: 580 })
+    expect([big.big, big.picture.tag, big.picture.pic]).toEqual([true, 'img', 'a.png'])
+    expect(press({ left: 0, right: 100, top: 0, bottom: 100 })).toMatchObject({ big: false })
+    expect(press({ left: 0, right: 20, top: 0, bottom: 20 }).picture).toBeUndefined()
+    p.w.under = img; img.rect = { left: 0, right: 100, top: 0, bottom: 100 }
+    expect(p.pages.shotAt(1, 1).picture).toBeTruthy()
+    img.attrs['data-lost'] = 'here'
+    expect(press({ left: 0, right: 390, top: 0, bottom: 580 }).picture).toBeUndefined()
+  })
+  it('marks stretches of the chapter, the chosen one apart; without the browser\'s highlights nothing is done', async () => {
+    const p = await paged('<p>abcde <i>fghij</i> klmno</p>')
+    p.pages.go(0)
+    expect(() => p.pages.mark([[0, 3]], 0)).not.toThrow()
+    const all = new Map()
+    p.inner.defaultView = { CSS: { highlights: all }, Highlight: class { constructor (...r) { this.ranges = r } } }
+    const made = []
+    p.inner.createRange = () => { const r = { setStart (n, i) { r.a = [n.text, i] }, setEnd (n, i) { r.b = [n.text, i] } }; made.push(r); return r }
+    p.pages.mark([[0, 3], [6, 11], [12, 17], [90, 95]], 1)
+    expect(all.get('mote-hit').ranges.map(r => [r.a, r.b])).toEqual([[['abcde ', 0], ['abcde ', 3]], [[' klmno', 1], [' klmno', 6]]])
+    expect(all.get('mote-cur').ranges[0].a).toEqual(['fghij', 0])
+    p.pages.mark([])
+    expect([...all]).toEqual([])
   })
 })

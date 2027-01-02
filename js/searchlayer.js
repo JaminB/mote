@@ -253,7 +253,7 @@ export function findView (h, on) {
   const quiet = (label, run, k, more) => h('button', { class: 'flink', type: 'button', data: { k: 'f' + k, ...more }, onclick: run }, label)
   const reason = r => h('span', { class: 'fwhy ' + tone(r.s) }, h('i', { class: 'fdot', 'aria-hidden': 'true' }), r.reason || LAYER_TEXT.unknown)
   const title = (w, words) => marked(w.title, words).map(p => p.hit ? h('mark', {}, p.t) : p.t)
-  const verb = c => c?.opens ? 'open' : 'play'
+  const verb = c => c?.opens ? 'open' : c?.reads ? 'read' : 'play'
   const kept = new Map() // work id -> { sig, el }: a tile that did not change is not made again, so its picture stays
 
   const veil = h('div', { class: 'fveil', hidden: true, onclick: () => on.close() })
@@ -285,7 +285,7 @@ export function findView (h, on) {
       h('span', { class: 'fq', dir: 'auto' }, [c.quality || 'not stated', c.lang && langWord(c.lang)].filter(Boolean).join(' · ')),
       h('span', { class: 'ff' }, !lone && reason(c.r), c.size != null && h('span', {}, fmtBytes(c.size)), h('span', { class: 'ffrom' }, c.from.map(s => s.name).join(', ')))]
     return lone ? h('div', { class: 'fver' }, inner)
-      : h('button', { class: 'fver', type: 'button', data: { k: 'fc:' + c.id }, onclick: () => on.play(w, c) }, inner, h('span', { class: 'fp', 'aria-hidden': 'true' }, on.icon('play')))
+      : h('button', { class: 'fver', type: 'button', data: { k: 'fc:' + c.id }, onclick: () => on.play(w, c) }, inner, h('span', { class: 'fp', 'aria-hidden': 'true' }, on.icon(c.reads ? 'read' : 'play')))
   }
   /** The chosen card, large: for the pane, and for the sheet on a phone. */
   function paneKids (w, m) {

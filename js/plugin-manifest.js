@@ -67,7 +67,7 @@ export const RESERVED_NAMES = ['mote', 'remotes', 'remote', 'home', 'movies', 's
   'apps', 'devices', 'libraries', 'nearby', 'sharing', 'everywhere', 'thisdevice']
 // Names Mote took once plugins could already have them: refused only where the plugin is not installed yet
 // (newNameProblems), so one that has such a name goes on working and updating, and can be restored.
-export const LATER_NAMES = ['network', 'backup', 'playback', 'thismote', 'reading']
+export const LATER_NAMES = ['books', 'network', 'backup', 'playback', 'thismote', 'reading']
 /** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
 export const RETIRED = {
   'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed',
@@ -91,7 +91,7 @@ export function newNameProblems (m, source = null) {
   ].filter(Boolean)
 }
 // Names that only ever mean "this machine" or "my network": never a host a plugin may reach.
-const LOCAL_SUFFIX = ['localhost', 'local', 'internal', 'lan', 'home', 'home.arpa', 'localdomain', 'intranet', 'corp', 'onion', 'test', 'invalid', 'example',
+export const LOCAL_SUFFIX = ['localhost', 'local', 'internal', 'lan', 'home', 'home.arpa', 'localdomain', 'intranet', 'corp', 'onion', 'test', 'invalid', 'example',
   // public names that answer with any address you write into them, loopback and LAN included
   'nip.io', 'sslip.io', 'xip.io', 'localtest.me', 'lvh.me', 'vcap.me', 'lacolhost.com', 'readme.localtest.me']
 // Wildcards over these would cover sites run by many unrelated people (a small curated list, not the

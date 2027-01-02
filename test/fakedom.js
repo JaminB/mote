@@ -28,6 +28,7 @@ export class El {
 
   set classList (own) { Object.defineProperty(this, 'classList', { value: own, configurable: true }) } // a test may bring its own
   get dataset () { return Object.fromEntries(Object.entries(this.attrs).filter(([k]) => k.startsWith('data-')).map(([k, v]) => [k.slice(5), v])) }
+  set dataset (own) { Object.defineProperty(this, 'dataset', { value: own, configurable: true }) }
   get ownerDocument () { let p = this; while (p.parent) p = p.parent; return p.tagName === '#DOCUMENT' ? p : null }
   get isConnected () { return !!this.ownerDocument }
   contains (el) { for (let p = el; p; p = p.parent) if (p === this) return true; return false }

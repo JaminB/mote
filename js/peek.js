@@ -18,6 +18,7 @@ export const LIMITS = {
   filesBridge: 3, // with it: each read keeps the bridge fetching that file for 30 s (API.md)
   filesOpen: 60, // the torrent the user has open: what opening it always read
   sidecars: 4, // cover.jpg-style pictures per torrent
+  cards: 20, // Calibre's metadata.opf files per torrent, per pass: each is a few KB
   metadataMs: 60000, // a torrent with no peers by then is tried again next visit
   readMs: 20000, // one read
   concurrencyInPage: 2,
@@ -86,6 +87,8 @@ export function metered (raw, file, t, fileLimit = LIMITS.fileBytes) {
 }
 
 const isMedia = f => (f?.m?.kind === 'audio' || f?.m?.kind === 'video') && !f.m.sample
+const isText = f => f?.m?.type === 'ebook'
+const isCard = f => /(?:^|\/)metadata\.opf$/i.test(f?.p || '') && f.l > 0 && f.l <= 256 << 10
 const learnedTags = x => TAG_KEYS.some(k => x?.[k] != null && x[k] !== '')
 
 const MARKED = /\.m4[ab]$/i // may hold chapter marks
@@ -96,6 +99,7 @@ const MARKED = /\.m4[ab]$/i // may hold chapter marks
  * when it taught nothing and gave no picture, so it is read once more.
  */
 export function needsPeek (f) {
+  if (isText(f)) return /\.epub$/i.test(f.p) && !f.x?.tg && f.l > 0 // the one kind of book Mote can look into (peekbook.js)
   if (!isMedia(f) || !readerFor(f.p)) return false
   const tg = f.x?.tg
   // tg 3: an m4b read since chapter marks are; one read before that (2) is read once more for them
@@ -106,8 +110,13 @@ export function needsPeek (f) {
 }
 
 /** Is there anything to read in this torrent? An entry without a file list needs its metadata first. */
-export const wantsPeek = e => !!e && !e.net && (!Array.isArray(e.files) || e.files.some(needsPeek))
+export const wantsPeek = e => !!e && !e.net && (!Array.isArray(e.files) || e.files.some(needsPeek) || (e.files.every(Boolean) && e.files.some(f => isCard(f) && cardFor(e.files, f).length > 0)))
 
+// The files a metadata.opf speaks of: of one book only, and those nothing was read of. What an EPUB says itself goes before it.
+function cardFor (files, c) {
+  const beside = files.flatMap((f, k) => isText(f) && dirOf(f.p) === dirOf(c.p) ? [k] : [])
+  return new Set(beside.map(k => files[k].m.bookId)).size === 1 ? beside.filter(k => !files[k].x?.tg) : []
+}
 const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 
@@ -132,12 +141,20 @@ const namedVideo = (files, art) => {
 }
 /** May a picture beside the media fill this file's place when it has none? Not one named after another video. */
 export function sidecarFills (files, art, i) {
+  if (isText(files?.[i])) return ofText(files, art)
   const named = namedVideo(files, art)
   return named < 0 || named === i
+}
+// Beside a book to read it is the book's, unless the folder is also the recording's (whose square cover it then is) or a
+// whole shelf: one picture for one book.
+function ofText (files, art) {
+  const there = files.filter(x => x && dirOf(x.p) === art.dir)
+  return !there.some(x => x.m?.kind === 'audio') && new Set(there.filter(isText).map(x => x.m.bookId)).size === 1
 }
 export function sidecarCover (files, art, i) {
   const f = files?.[i]; const pic = files?.[art?.i]
   if (!f || !pic) return false
+  if (isText(f)) return ofText(files, art)
   if (f.m?.kind !== 'video') return true
   if (stem(pic.p) === stem(f.p)) return true
   const named = namedVideo(files, art)
@@ -155,6 +172,7 @@ export function sidecarCover (files, art, i) {
  * media files }. limit: media files this pass. The first file of every folder comes first (it gives
  * the folder its picture), the biggest video before anything else. cover(i): the file's picture is
  * already its own cover (library.js isCover); a sidecar is read for a file whose picture is not.
+ * cards: [{ i, to: [i] }] the metadata.opf beside a book and the files it speaks of.
  * may(i): whether the file may be read at all. Reading makes the bridge fetch it, so of an item from a network only what is whole.
  */
 export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true, may = () => true } = {}) {
@@ -169,8 +187,16 @@ export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true
   const dense = files.every(Boolean)
   const art = !dense
     ? []
-    : artworkFor(files).filter(a => may(a.i)).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => isMedia(f) && dirOf(f.p) === a.dir && (f.th ? takesCover(true, cover(i)) && sidecarCover(files, a, i) : sidecarFills(files, a, i)))).slice(0, LIMITS.sidecars)
-  return { art, files: list }
+    : artworkFor(files).filter(a => may(a.i)).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => (isMedia(f) || isText(f)) && dirOf(f.p) === a.dir && (f.th ? takesCover(true, cover(i)) && sidecarCover(files, a, i) : sidecarFills(files, a, i)))).slice(0, LIMITS.sidecars)
+  const cards = []
+  if (dense) {
+    files.forEach((c, i) => {
+      if (!isCard(c) || cards.length >= LIMITS.cards || !may(i)) return
+      const to = cardFor(files, c)
+      if (to.length) cards.push({ i, to })
+    })
+  }
+  return { art, files: list, ...(cards.length && { cards }) }
 }
 
 const clean = (s, max = 300) => typeof s === 'string' && s.trim() ? s.trim().slice(0, max) : undefined
