@@ -155,8 +155,8 @@ import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { marksSection } from './markview.js'
 import { countMarks, stayWords } from './markwords.js'
-import { clearMarks, goneBooks, CLEAR_TEXT } from './markclear.js'
-import { createDrafts, withDrafts } from './markdraft.js'
+import { clearMarks, goneBooks, leftOf, CLEAR_TEXT } from './markclear.js'
+import { createDrafts, withDrafts, dropStored } from './markdraft.js'
 import { marksText, marksFileName } from './marktext.js'
 import { marksToFile, takeMarks } from './markfile.js'
 import { twoPlaces } from './otherplace.js'
@@ -5720,7 +5720,7 @@ const saveFirst = files => h('p', {}, h('button', { class: 'link', type: 'button
 /** place: the place in the book stays. */
 async function clearBooks (files, place) {
   let ok = true
-  for (const f of files) { noteDrafts.clear(f); if (!await clearMarks(bookMarks, f, { place })) ok = false }
+  for (const f of files) if (await clearMarks(bookMarks, f, { place })) noteDrafts.clear(f); else ok = false
   if (!ok) toast(CLEAR_TEXT.failed, 'bad')
   refreshSection(true)
 }
@@ -5728,9 +5728,9 @@ async function clearBooks (files, place) {
 function askClear (files, { gone = false, then = () => {} } = {}) {
   confirmBox(CLEAR_TEXT.title, [
     h('p', {}, gone ? CLEAR_TEXT.asksAll(files) : CLEAR_TEXT.asks(files[0].m, files[0].ti)),
-    h('p', {}, CLEAR_TEXT.everywhere + ' ' + (gone ? CLEAR_TEXT.placeToo : CLEAR_TEXT.place)),
+    h('p', {}, gone ? CLEAR_TEXT.everywhere + ' ' + CLEAR_TEXT.placeToo : CLEAR_TEXT.marks + ' ' + CLEAR_TEXT.place),
     saveFirst(files)
-  ], [{ label: CLEAR_TEXT.clear, danger: true, padNo: true, run: () => clearBooks(files, !gone).then(then) }])
+  ], [{ label: CLEAR_TEXT.clear, danger: true, padNo: true, run: () => clearBooks(gone ? leftOf(files, bookMarks.files(), hh => lib.has(hh)) : files, !gone).then(then) }])
 }
 const openChapters = new Set() // books whose chapter list is open: a redraw keeps it so
 
@@ -14307,7 +14307,7 @@ function showReading ({ quiet = false } = {}) {
     h('p', { class: 'small readnote' }, T.under),
     ...left.slice(0, 1).map(() => h('p', { class: 'small readnote' }, CLEAR_TEXT.kept(left.length) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'left-save' }, onclick: () => saveMarks(left) }, CLEAR_TEXT.saveAll), ' · ',
-      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => askClear(left, { gone: true, then: () => showReading({ quiet: true }) }) }, CLEAR_TEXT.clear))))
+      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => { const then = () => showReading({ quiet: true }); const still = leftOf(left, bookMarks.files(), hh => lib.has(hh)); if (still.length) askClear(still, { gone: true, then }); else then() } }, CLEAR_TEXT.clear))))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
 
@@ -14789,7 +14789,7 @@ const bookMarks = createMarkStore({
   onFail: err => console.warn('places in books are kept in memory only', err)
 })
 function safeStorage () { try { return window.localStorage } catch { return null } }
-if (marksLine) marksLine.onmessage = ev => bookMarks.heard(ev.data)
+if (marksLine) marksLine.onmessage = ev => bookMarks.heard(ev.data).then(() => dropStored(bookMarks, noteDrafts))
 const sync = createSync({
   transport: bridgeLibrary,
   lib: withMarks(lib, bookMarks),
@@ -14825,6 +14825,7 @@ lib.configure({
 })
 await lib.load()
 await bookMarks.load(lib.indexedMarks(), idb)
+await dropStored(bookMarks, noteDrafts) // before the bridge brings what other devices made of those notes
 if (bookMarks.durable) lib.dropMarks(lib.indexedMarks()) // an older page put them in the library's index
 RD.texts = createTexts(idb)
 RD.details = createTexts(idb, DETAILS.max, DETAILS.mine)

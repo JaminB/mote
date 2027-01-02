@@ -1,8 +1,8 @@
 // Notes that could not be stored yet: no room in the book's document, or a store that took nothing. Each is kept in this
 // browser under a key of its own, so two tabs never write over each other's, until its text is stored, its highlight is
 // removed or the book's marks are cleared. Written at once: a page that closes has no later. Never synced, never in a file.
-import { cleanMarks } from './bookmarks.js'
-import { joinNotes, noteIn, plainNote } from './markwords.js'
+import { cleanMarks, MARK_LIMITS } from './bookmarks.js'
+import { joinNotes, noteIn, notePieces, plainNote } from './markwords.js'
 
 const KEY = 'mote:note-waits:'
 const MOST = 70000 // letters: what one of them may be when it is read back
@@ -10,7 +10,8 @@ const keyOf = ({ b, i }, mark = '') => `${KEY}${b}:${i}:${mark}`
 
 /**
  * storages: those to try, the one that lasts longest first. What none takes is in memory, until the page is closed.
- * A draft: { text, was: the note it was written over, row: the mark [id, kind, c0, c1, at, quote], at: unix seconds }
+ * A draft: { text, was: the note it was written over, row: the mark [id, kind, c0, c1, at, quote], at: unix seconds,
+ * no: 1 when it is known not to be stored. Without it nobody knows: the page may have died right after storing it }
  */
 export function createDrafts (storages) {
   const here = storages.filter(Boolean)
@@ -22,7 +23,7 @@ export function createDrafts (storages) {
         const d = JSON.parse(s.getItem(key))
         const [b, i, mark] = key.slice(KEY.length).split(':')
         const row = cleanMarks({ h: '_bmaaaaaaaaaaaa', u: 0, k: 1, b, i: +i, m: [d.row] })?.m?.[0]
-        if (typeof d.text === 'string' && d.text.length <= MOST && typeof d.was === 'string' && Number.isFinite(d.at) && row?.[0] === mark) return { text: d.text, was: d.was, row: row.slice(0, 6), at: d.at }
+        if (typeof d.text === 'string' && d.text.length <= MOST && typeof d.was === 'string' && Number.isFinite(d.at) && row?.[0] === mark) return { text: d.text, was: d.was, row: row.slice(0, 6), at: d.at, ...(d.no === 1 && { no: 1 }) }
       } catch { /* none here, or not one of ours */ }
     }
     return null
@@ -47,13 +48,31 @@ export function createDrafts (storages) {
       return false
     },
     drop: (file, mark) => drop(keyOf(file, mark)),
-    /** Those of a book. cleared: when its marks were cleared as a whole (readTogether's c): what is not newer goes. */
-    of (file, cleared = 0) {
-      const all = keys(keyOf(file)).map(k => [k, read(k)]).filter(([, d]) => d)
-      for (const [k, d] of all) if (d.at <= cleared) drop(k)
-      return all.map(([, d]) => d).filter(d => d.at > cleared)
-    },
+    /** Those of a book. cleared: when everything of it was cleared (readTogether's c): only what is newer. */
+    of: (file, cleared = 0) => keys(keyOf(file)).map(read).filter(d => d && d.at > cleared),
+    /** The books that have one. */
+    files: () => [...new Set(keys(KEY).map(k => k.slice(KEY.length).split(':', 2).join(':')))].map(k => ({ b: k.split(':')[0], i: +k.split(':')[1] })),
     clear (file) { for (const k of keys(keyOf(file))) drop(k) }
+  }
+}
+
+/** Does the whole text of a draft stand in these rows: in its mark, and what was too long for one note in others on the same words? */
+export function stands (rows, { text, row }) {
+  const [first, ...rest] = notePieces(plainNote(text), MARK_LIMITS.note)
+  const at = rows.find(r => r[0] === row[0])
+  return !!at && plainNote(noteIn(at)) === first && rest.every(t => rows.some(r => r[0] !== at[0] && r[1] === at[1] && r[2] === at[2] && r[3] === at[3] && plainNote(noteIn(r)) === t))
+}
+
+/**
+ * Takes away the waiting copies of texts that are stored: their page died before it could. Before anything is synced, and when
+ * another tab has stored something: once the note is changed elsewhere, nobody can tell such a copy from a text that was never
+ * stored, and it would come back. Those from before a clearing go too. store: markstore.js.
+ */
+export async function dropStored (store, drafts, files = drafts.files()) {
+  for (const f of files) {
+    if (!await store.kept(f)) continue
+    const t = store.read(f)
+    for (const d of drafts.of(f)) if (d.at <= (t?.c ?? 0) || stands(t?.m ?? [], d)) drafts.drop(f, d.row[0])
   }
 }
 

@@ -53,14 +53,18 @@ const fromElsewhere = at => `From another device or tab, ${new Date(at * 1000).t
 /**
  * Two texts of one note, both written over `was`: what they share, what is only in this one, and what is only in the other under
  * a line that says so (at: when that was, unix seconds). By paragraphs; one that a side changed or took out does not come back
- * from the other, which only still had it. Where that would leave nothing, both stand whole.
+ * from the other, which only still had it. One that a text has twice is two. Where that would leave nothing, both stand whole.
  */
 export function joinNotes (there, mine, was, at) {
-  const parts = s => [...new Set(plainNote(s).split(/\n{2,}/).map(p => p.replace(ELSEWHERE, '').trim()).filter(Boolean))]
+  const parts = s => plainNote(s).split(/\n{2,}/).map(p => p.replace(ELSEWHERE, '').trim()).filter(Boolean)
   const [t, m, old] = [parts(there), parts(mine), parts(was)]
-  const news = (a, b) => a.filter(p => !b.includes(p) && !old.includes(p))
+  // what of a is in b, each of b's once, and what is not
+  const split = (a, b) => { const left = [...b]; const both = []; const only = []; for (const p of a) { const i = left.indexOf(p); if (i < 0) only.push(p); else { left.splice(i, 1); both.push(p) } } return { both, only } }
+  const shared = split(t, m).both
+  const gone = split(old, shared).only // what one of them took out
+  const news = (a, b) => split(split(a, b).only, gone).only
   const put = (shared, own, other) => [...shared, ...own, ...(own.length && other.length ? [fromElsewhere(at) + other[0], ...other.slice(1)] : other)].join('\n\n')
-  return put(t.filter(p => m.includes(p)), news(m, t), news(t, m)) || put([], m, t)
+  return put(shared, news(m, t), news(t, m)) || put([], m, t)
 }
 
 export const isBookmark = r => r[1] === 1

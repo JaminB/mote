@@ -7,7 +7,7 @@ import { h } from './ui.js'
 import { plural } from './format.js'
 import { putMark, takeAway, markId, MARK_LIMITS } from './bookmarks.js'
 import { putRows } from './markfile.js'
-import { withDrafts } from './markdraft.js'
+import { withDrafts, dropStored, stands } from './markdraft.js'
 import { shownText } from './bookfind.js'
 import { CLEAR_TEXT } from './markclear.js'
 import { MARK_TEXT, countMarks, countLine, markLine, isBookmark, noteIn, plainNote, notePieces, joinNotes } from './markwords.js'
@@ -314,15 +314,17 @@ export function createReaderMarks (env) {
     for (const d of waiters()) {
       const row = find(d.row[0])
       if (!row || note?.mark === row[0]) continue
+      // emptied since, and perhaps it was this text that was emptied: it waits for the reader, who finds it in the list
+      if (!d.no && row[4] > d.row[4] && !noteIn(row)) continue
       const got = await putDown({ mark: row[0], field: { value: d.text }, was: d.was, row }, true)
       if (got === 'kept' || got === 'parts') env.say(said(got)); else if (!got) env.say(MARK_TEXT.fits)
     }
     trying = false
   }
   /** What was typed is written down before it is stored, and until it is. */
-  function wait (mine, text, row) {
+  function wait (mine, text, row, no = false) { // no: it is known that it is not stored
     mine.whole = text
-    mine.waits = drafts.set(id, { text, was: mine.was, row: row.slice(0, 6), at: Math.max(Math.floor(now() / 1000), (store.read(id)?.c ?? 0) + 1) })
+    mine.waits = drafts.set(id, { text, was: mine.was, row: row.slice(0, 6), at: Math.max(Math.floor(now() / 1000), (store.read(id)?.c ?? 0) + 1), ...(no && { no: 1 }) })
   }
   async function putDown (mine, leaving = false) {
     const { mark, field } = mine
@@ -331,8 +333,7 @@ export function createReaderMarks (env) {
     const there = row ? plainNote(noteIn(row)) : mine.was
     if (typed === there || typed === mine.was) { drafts.drop(id, mark); return null }
     // all of it stands already: this tab said before that it goes, or went before it could take the draft away
-    const [first, ...rest] = notePieces(typed, NOTE.most)
-    if (row && rest.length && first === there && rest.every(t => rows().some(r => r[0] !== mark && r[1] === row[1] && r[2] === row[2] && r[3] === row[3] && plainNote(noteIn(r)) === t))) {
+    if (row && typed.length > NOTE.most && stands(rows(), { text: typed, row })) {
       field.value = mine.was = there
       drafts.drop(id, mark)
       return null
@@ -349,7 +350,7 @@ export function createReaderMarks (env) {
       field.value = text = joinNotes(there, typed, mine.was, row[4])
       mine.was = there
       if (text === there) { drafts.drop(id, mark); return leaving ? null : 'now' }
-      if (!leaving) { wait(mine, text, row); return 'meanwhile' }
+      if (!leaving) { wait(mine, text, row, true); return 'meanwhile' }
     }
     const texts = notePieces(text, NOTE.most)
     const before = mine.was
@@ -362,6 +363,7 @@ export function createReaderMarks (env) {
     const why = await putNote(mine.row, texts)
     if (!why) { if (drafts.get(id, mark)?.text === text) drafts.drop(id, mark) } else {
       mine.was = before
+      wait(mine, text, mine.row, true)
       if (texts.length > 1) field.value = field.value === texts[0] ? text : [field.value, ...texts.slice(1)].join('\n\n')
     }
     redraw()
@@ -403,7 +405,7 @@ export function createReaderMarks (env) {
     get wrote () { return wrote },
     /** The stored marks may be others. */
     news () {
-      waiters()
+      dropStored(store, drafts, [id])
       redraw()
       if (held?.row && !find(held.row[0])) shutBar()
       env.lists()

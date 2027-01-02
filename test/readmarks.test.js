@@ -6,6 +6,7 @@ import { createMarkStore } from '../js/markstore.js'
 import { putMark, takeAway, clearAll, setBook, setPlace, MARK_LIMITS } from '../js/bookmarks.js'
 import { createReaderMarks, wordsIn, barPlace, NOTE } from '../js/readmarks.js'
 import { MARK_TEXT, plainNote, joinNotes } from '../js/markwords.js'
+import { dropStored } from '../js/markdraft.js'
 import { createDrafts } from '../js/markdraft.js'
 import { MemStorage } from './storage.js'
 
@@ -342,7 +343,7 @@ describe('a note', () => {
     const el = new Node3('div'); el.append(...r.marks.list('highlights')); el.querySelectorAll('button')[0].click()
     expect(r.field().value).toBe('mine'); await r.press(r.card, 'save'); expect([r.rows()[0][6], r.storage.length]).toEqual(['mine', 0])
     r.marks.press(56, 110); await r.bar('note'); r.write('later'); r.db.fail = new Error('full'); r.shut(); await flush(); r.db.fail = null
-    expect(r.storage.length).toBe(1); r.store.change(ID, d => clearAll(d, NOW + 90000)); r.marks.news(); expect([r.storage.length, r.marks.list('highlights')[0].textContent]).toEqual([0, MARK_TEXT.noHighlights])
+    expect(r.storage.length).toBe(1); r.store.change(ID, d => clearAll(d, NOW + 90000)); r.marks.news(); await flush(); expect([r.storage.length, r.marks.list('highlights')[0].textContent]).toEqual([0, MARK_TEXT.noHighlights])
   })
   it('where the browser keeps nothing at all it is said, and the note can be copied', async () => {
     const storage = new MemStorage(); storage.quota = 0
@@ -371,6 +372,35 @@ describe('a note', () => {
     }
     expect(joinNotes('a\n\nb', 'a', '', at)).toBe('a\n\nb')
     expect(joinNotes('a', 'b', 'a\n\nb', at)).toBe(both('b', 'a')) // each took the other's away: neither goes
+  })
+  it('a paragraph that one text has twice on purpose stays twice; what the other took out of it does not come back', () => {
+    const at = NOW / 1000; const verse = 'a\n\n***\n\nb\n\n***\n\nc'
+    expect(joinNotes(verse + '\n\nT', verse + '\n\nM', verse, at)).toBe(both(verse + '\n\nM', 'T'))
+    expect(joinNotes('x\n\nx', 'x', 'x\n\nx', at)).toBe('x')
+    expect(joinNotes('x\n\nx', 'x\n\nM', 'x', at)).toBe(both('x\n\nM', 'x'))
+  })
+  // the page dies between the text being stored and its waiting copy being taken away; then the phone; then the book again
+  const died = async (note, { prune = true, was = '' } = {}) => {
+    const r = await noted(); if (was) { r.write(was); await r.press(r.card, 'save'); await again(r); r.clock.t += 1000 }
+    r.write('typed here'); r.marks.leave(); const keys = [...r.storage.m]; expect(keys).toHaveLength(1); await flush(); expect(r.rows()[0][6]).toBe('typed here')
+    const storage = new MemStorage(); for (const [k, v] of keys) storage.setItem(k, v)
+    if (prune) await dropStored(r.store, createDrafts([storage]))
+    r.clock.t += 60000; elsewhere(r, note, r.clock.t); await flush()
+    const s = await open({ db: r.db, storage, clock: { t: r.clock.t + 60000 } }); s.marks.start(); await flush()
+    return s
+  }
+  it('a stored text whose waiting copy was left behind does not come back over what the phone wrote, or emptied', async () => {
+    for (const note of ['from the phone', '']) { const s = await died(note); expect([s.rows()[0][6] ?? '', s.storage.length, s.log.say]).toEqual([note, 0, []]) }
+  })
+  it('where that could not be seen in time: both texts, and an emptied note stays empty, its text waits for the reader', async () => {
+    expect((await died('from the phone', { prune: false })).rows()[0][6]).toBe(both('typed here', 'from the phone'))
+    for (const was of ['', 'old']) { const s = await died('', { prune: false, was }); expect([s.rows()[0][6] ?? '', s.storage.length]).toEqual(['', 1]) }
+  })
+  it('a text that was never stored comes into a note that was emptied meanwhile', async () => {
+    const r = await noted(); r.write('old'); await r.press(r.card, 'save'); await again(r); r.clock.t += 1000
+    r.write('never stored'); r.db.fail = new Error('full'); r.shut(); await flush(); r.db.fail = null
+    r.clock.t += 60000; elsewhere(r, '', r.clock.t); await flush(); r.clock.t += 60000; r.marks.start(); await flush()
+    expect([r.rows()[0][6], r.storage.length]).toEqual(['never stored', 0])
   })
   it('**remove the highlight** takes both away', async () => {
     const r = await noted(); r.write('x'); r.clock.t += 1000; await r.press(r.card, 'remove'); expect([r.rows(), r.s.kind]).toEqual([[], null])
