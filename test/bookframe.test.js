@@ -266,6 +266,16 @@ describe('a piece as pages', () => {
     }
     expect((await paged('<hr/>')).pages.last()).toBe(null)
   })
+  it('these words alone: a box to each line on the open page, where they stand', async () => {
+    for (const rtl of [false, true]) {
+      const { pages } = await paged(`<p>${letters(15)}</p><p>${letters(20)}</p>`, { rtl, look: { top: 40, left: 5 } })
+      pages.go(1)
+      const [a, ...more] = pages.lines(12, 14, 'each')
+      expect([a.top, a.width < 100, a.edge >= 5 && a.edge + a.width <= 105, more]).toEqual([40, true, true, []])
+      expect(a.edge).toBe(pages.boxes(12, 14)[0].left + 5 + (rtl ? 120 - 100 + 100 : -120))
+      pages.go(0); expect(pages.lines(12, 14, 'each')).toEqual([])
+    }
+  })
   it('in two columns each has its own stretch', async () => {
     const { pages } = await paged(`<p>${letters(40)}</p>`, { look: { cols: 2, width: 220, gap: 20 } })
     pages.go(0)
@@ -453,6 +463,7 @@ describe('one long page', () => {
   it('lines are where they were scrolled to', async () => {
     const { pages } = await tall()
     pages.go(1)
+    expect(pages.lines(10, 20, 'each').length).toBeGreaterThan(0)
     expect([pages.lines(10, 20), pages.lines(0, 10), pages.last()]).toEqual([[{ edge: 0, top: 1, height: 99, width: 100, rtl: false }], [], null])
   })
   it('a scroll of the reader’s is told, Mote’s own is not', async () => {

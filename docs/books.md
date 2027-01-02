@@ -176,7 +176,8 @@ The two places stay apart: a switch never writes one from the other. What you le
 - **about here**: most likely in the lines marked at their side. A switch aims a little before the place.
 - **by chapter**: only the chapter is known, and you get its start. Also where the lengths leave a doubt about the chapters around it.
 
-- **in this paragraph**: only between two places you showed it, less than two minutes apart. The paragraph is tinted; Mote never claims the sentence.
+- **in this paragraph**: only between two places you showed it, less than two minutes apart. The paragraph is tinted; from places you showed Mote never claims the sentence.
+- **at the same sentence**: only where the book itself says which words are spoken when, see below. The sentence is tinted.
 
 A page that is not read aloud, such as the title page, says so and offers the next part that is.
 
@@ -189,9 +190,13 @@ The marked lines are where the place lay 9 times in 10, measured at the ends of 
 
 A bar at the foot has pause, 30 seconds back and on (in a wide window), the speed, how sure Mote is, and what the page does. When the span grows to a page or more, as in the middle of a long chapter, the page stays and the bar says so; the pages turn again where the span is small enough. A small window, large letters or several readers make that rarer. When a chapter begins and your page is still before it, the bar offers **turn to it**.
 
+When the recording cannot be played, the bar says so, with **try again**. No page turns by itself while a card about the open page stands.
+
 Turn a page yourself and the pages stop following; the sound goes on. **follow again** brings you to where it is. The **×** closes the bar and the recording plays on. A page that turned by itself is not a page you read: your place stays where you left it until you turn one yourself, and the foot of the page then leads back. The bar also comes when you open a book whose recording is playing.
 
 **When Mote asks.** Before the first switch it may ask whether the two go together, but only when it has a doubt: the numbers and the lengths disagree, only a part could be paired, or there are too few chapters or names to tell. A language that is not stated is no doubt by itself when the chapters agree. Answer **yes, the same words**, **the same book, but shortened or another edition** or **keep them apart**. **answer** and **they do go together** on the book's page ask again.
+
+**A book with its own timing.** Some EPUBs say themselves which words are spoken when (media overlays; there are tools that make such a book from an audiobook). Mote reads that when you open the book. It uses it for your recording only when every chapter it paired is as long in both, within a second, or two seconds an hour for a long one and never more than three, and when there are at least four such chapters. Credits in a file of their own do no harm; credits spoken inside the first chapter do. With fewer chapters, or a recording in one piece, the same length proves little: show Mote two places first, apart from each other and not near an end, each pressed as its first word is spoken. Then **listen from here** starts with the marked sentence, and **listen, and the text follows** tints the sentence being spoken. Else the book is treated like any other. Mote never plays or looks for the sound inside an EPUB.
 
 **When it does not work.** Two languages that are both known always stay apart. A recording in one piece without chapters gives Mote nothing to go by until you show it a place. A shortened recording, or another book's, is not paired unless you say so.
 

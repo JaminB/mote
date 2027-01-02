@@ -4,7 +4,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createHash } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import { El, doc } from './fakedom.js'
-import { epubOf, page } from './bookkit.js'
+import { epubOf, page, spokenEpub } from './bookkit.js'
+import { timingOf } from '../js/timingfit.js'
 import { createMarkStore } from '../js/markstore.js'
 import { putMark, setPlace, takeAway } from '../js/bookmarks.js'
 import { database } from './markkit.js'
@@ -870,6 +871,12 @@ describe('the recording plays with the pages open', () => {
     expect(r.at()).toMatchObject({ page: 0, card: 'contents' })
     await r.press('escape'); await r.heard(21); expect(r.at().page).toBe(1)
   })
+  it('no page turns under the card of **listen**: what it says is about the page that is open', async () => {
+    const r = await begun(); await r.press('listen'); const says = r.$('.rcard').textContent
+    await r.heard(20); await r.heard(45)
+    expect([r.at().item, r.at().page, r.at().card, r.$('.rcard').textContent]).toEqual([0, 0, 'listen', says])
+    await r.press('escape'); await r.heard(46); expect(r.at()).toMatchObject({ item: 1, page: 0, card: null })
+  })
   it('a book opened while it plays stays at its page until **follow again**', async () => {
     const r = await along({ T: 60, before: marks => marks.change(ID, d => setPlace(d, 300, 620, 5000)) })
     expect([r.at().place, r.bar()]).toEqual([300, 'Second \u00b7 0:20 of 0:40about here \u00b7 follow again'])
@@ -892,6 +899,43 @@ describe('the recording plays with the pages open', () => {
     const r = await along({ playing: false }); const all = high(r); expect(r.bar()).toBe(null)
     r.s.playing = true; await r.heard(3); expect([r.bar() != null, all - high(r)]).toEqual([true, 64])
     r.$('[data-k=along-play]').click(); expect([r.s.playing, r.$('[data-k=along-play]').attrs['aria-label'], r.bar() != null]).toEqual([false, 'Play', true])
+  })
+})
+
+describe('a book that says itself which words are spoken when', () => {
+  const LINES = Array.from({ length: 4 }, (_, c) => Array.from({ length: 24 }, (_, s) => 'abcdefghijklmnopqrstuvwx'[s] + ' lamp went out at the gate ' + 'of salt '.repeat((c + s) % 3) + 'again.'))
+  const begun = async ({ other = 0, kept = null, ...o } = {}) => {
+    const made = spokenEpub({ chapters: LINES }); let timing = kept; let t = 1e6
+    const v = soundOf(made.lens.map((x, i) => ['Chapter ' + (i + 1), x + other * (i % 2 ? -1 : 1)]), { narrator: 'Ada Finch' })
+    const s = { on: false, playing: false, T: 0, total: 99, rate: 1, rates: [1] }
+    const listen = { pair: (facts, lang) => createPair({ facts, v, lang: [lang, 'en'], row: [1, 5], timing: timingOf(timing, facts) }), time: vi.fn(async (facts, read) => { timing ??= await read() }), heard: () => ({ T: null, at: 0 }), sound: () => s, along: vi.fn(T => { s.on = s.playing = true; s.T = T }), toggle: vi.fn(), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: {}, arrive: null, ...o }
+    const r = await open({ bytes: made.bytes, over: { listen, now: () => t } })
+    return Object.assign(r, { s, listen, made, heard: async T => { s.T = T; t += 1000; r.reader.sound(); await flush() } })
+  }
+  it('**listen from the marked sentence**, and the text follows, each sentence washed', async () => {
+    const r = await begun(); expect(r.listen.time).toHaveBeenCalledOnce()
+    await r.press('next', 'listen')
+    expect(r.$('.rcard').textContent).toMatch(/at the same sentence.*Listen from the marked sentence.*This book says itself which words are spoken when\. The recording starts at 0:\d\d in chapter 1\./)
+    expect(r.$('.rspans').children.map(x => x.attrs.class)).toEqual(['wash'])
+    r.button('listen, and the text follows').click(); await flush()
+    const T = r.s.T; expect(r.$('.ralong').textContent).toContain('at the same sentence \u00b7 the text follows')
+    const wash = () => r.$('.rspans').children.map(x => x.style.top + ' ' + x.style.width)
+    const first = wash(); await r.heard(T + 4); expect([first.length, wash().length, first[0] === wash()[0]]).toEqual([1, 1, false])
+    const at = r.at(); await r.heard(r.made.lens[0] + 1); expect([at.item, r.at().item]).toEqual([0, 1])
+    expect(r.marks.read(ID).j).toEqual([])
+  })
+  it('comes from the recording to the sentence, says it in one line, and that goes with the next page', async () => {
+    const r = await begun({ arrive: 30 })
+    expect([r.at().card, r.$('.rcard').querySelector('.rtit').textContent, r.$('.rspans').children.length]).toEqual(['arrive', 'You were listening here.', 1])
+    await r.press('next'); expect([r.at().card, r.$('.rspans').children.length]).toEqual([null, 0])
+  })
+  it('another reading: as if the book said nothing', async () => {
+    const r = await begun({ other: 3 }); await r.press('next', 'listen')
+    expect(r.$('.rcard').textContent).not.toMatch(/sentence/)
+  })
+  it('a timing that cannot be read stops nothing', async () => {
+    const r = await begun({ time: async () => { throw new Error('gone') } }); await r.press('listen')
+    expect(r.at().card).toBe('listen')
   })
 })
 

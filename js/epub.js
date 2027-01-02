@@ -17,6 +17,7 @@
 //     book.version    2 or 3
 //     book.spine      [{ name, type, size, linear, there }] in reading order. there: false is a chapter that
 //                     is not in the file; it keeps its number. size: bytes as claimed, 0 when not there
+//     book.timings    names of the files that say which words are spoken when (media overlays), in reading order
 //     book.type(name) the media type the package file gives a file, '' when it names none
 //     book.hidden     Set of names that are scrambled or encrypted (fonts are scrambled in books that have
 //                     no lock): bytes() and head() refuse them with 'locked'
@@ -295,7 +296,7 @@ export async function openEpub (read, size, limits = {}) {
   for (const n of manifest ? all(manifest, 'item') : []) {
     const href = attr(n, 'href')
     const name = find(opfName, href)?.name ?? ''
-    const item = { name, type: attr(n, 'media-type').trim().toLowerCase(), props: attr(n, 'properties').split(/\s+/) }
+    const item = { name, type: attr(n, 'media-type').trim().toLowerCase(), props: attr(n, 'properties').split(/\s+/), timing: attr(n, 'media-overlay') }
     if (!items.has(attr(n, 'id'))) items.set(attr(n, 'id'), item)
     if (name && !types.has(name)) types.set(name, item.type)
     if (name && TEXT_TYPE.test(item.type)) charge(name)
@@ -311,6 +312,9 @@ export async function openEpub (read, size, limits = {}) {
     return { name: it.name, type: it.type, size: zip.info(it.name)?.size ?? 0, linear: attr(n, 'linear').toLowerCase() !== 'no', there: it.name !== '' }
   })
   if (!places.size) fail('damaged', 'the book has no chapters')
+
+  // the files that say which words are spoken when: counted as text already, so reading them costs the book nothing of its limit
+  const timings = [...new Set((spineNode ? all(spineNode, 'itemref') : []).slice(0, L.items).map(n => items.get(items.get(attr(n, 'idref'))?.timing)).filter(t => t?.name && t.type === 'application/smil+xml').map(t => t.name))]
 
   const meta = kids(pkg, 'metadata')[0]
   const metas = meta ? all(meta, 'meta') : []
@@ -428,6 +432,7 @@ export async function openEpub (read, size, limits = {}) {
     rtl: !!spineNode && attr(spineNode, 'page-progression-direction').toLowerCase() === 'rtl',
     version: /^\s*3/.test(attr(pkg, 'version')) ? 3 : 2,
     spine,
+    timings,
     hidden: locks.hidden,
     fonts: zip.names.filter(n => kindOfName(n) === 'font' && !locks.hidden.has(n) && !zip.info(n).locked),
     type: name => types.get(name) ?? '',

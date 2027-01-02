@@ -252,3 +252,29 @@ describe('a pairing that only the lengths made, where the reader said yes', () =
     expect([p.places.used.map(x => x.id), p.places.left.map(x => x.id)]).toEqual([['place000', 'place002', 'place003'], ['place001']])
   })
 })
+
+describe('several books in one recording', () => {
+  // the book is the one in the middle: what the whole recording takes says nothing about the pace it is read at
+  const r = seeded(5); const [A, B, C] = [0, 1, 2].map(() => lengths(r, 12, 0.35, 14000))
+  const secs = [...A, ...B, ...C].map(n => n / 13.9 * Math.exp(0.04 * r.wave()))
+  const book = bookOf(B); const before = secs.slice(0, 12).reduce((a, b) => a + b, 0)
+  const place = (v, i, k, when) => { const T = before + secs.slice(12, 12 + i).reduce((a, b) => a + b, 0) + B[i] / 2 / (B[i] / secs[12 + i]); return row('r' + k, book.toc[i][2] + Math.round(B[i] / 2), T, when, v) }
+  const names = { named: i => `Book ${1 + Math.floor(i / 12)} Chapter ${i % 12 + 1}`, nameless: () => '', whole: null }
+  for (const [how, name] of Object.entries(names)) {
+    const v = name ? soundOf(secs.map((s, i) => [name(i), s])) : soundOf([['', secs.reduce((a, b) => a + b, 0)]])
+    it('right places count, ' + how, () => {
+      const rows = [1, 4, 7, 10].map((i, k) => place(v, i, k, 10 + k))
+      for (const answer of name ? [null, [1, 1]] : [null]) {
+        const p = createPair({ facts: book, v, lang: EN, row: answer, shown: rows })
+        expect([p.state, left(p)]).toEqual(['go', []])
+        const c = book.toc[6][2]
+        expect(Math.abs(reckon(p, { c }).T - before - secs.slice(12, 18).reduce((a, b) => a + b, 0))).toBeLessThan(120)
+      }
+    })
+    it('and one that is wrong does not, ' + how, () => {
+      const rows = [1, 4, 7, 10].map((i, k) => place(v, i, k, 10 + k)); const f = fileAt(v, before / 2)
+      const p = createPair({ facts: book, v, lang: EN, row: name && [1, 1], shown: [...rows, ['wrong000', book.toc[6][2], f.file, f.t, 99]] })
+      expect(left(p)).toEqual(['wrong'])
+    })
+  }
+})
