@@ -405,13 +405,19 @@ export function withMarks (lib, marks) {
 }
 
 /** The store `texts`: read(key), write(key, record). At most TEXTS_MAX records, the oldest go; what fails is worked out again. */
-export const createTexts = (backend, max = TEXTS_MAX) => ({
+const ofText = k => !DETAILS.mine(k) && k !== LOOKED
+/** What an ebook says of itself beyond its name (peekbook.js detailsOf), in the same store under keys of its own. */
+export const DETAILS = { max: 1000, mine: k => k.startsWith('d:'), key: (h, i) => 'd:' + h + ':' + i }
+/** The torrents this browser looked through and found no ebook in (library.js lookForTexts): one record, never dropped. */
+export const LOOKED = 'looked'
+// mine(key): the records that count toward max, and may go
+export const createTexts = (backend, max = TEXTS_MAX, mine = ofText) => ({
   read: async key => { try { return await backend?.get(TEXTS, key) ?? null } catch { return null } },
   async write (key, record) {
     if (!backend || !record) return
     try {
       await backend.tx([TEXTS], 'readwrite', async t => {
-        const keys = (await t.keys(TEXTS)).filter(k => k !== key)
+        const keys = mine(key) ? (await t.keys(TEXTS)).filter(k => k !== key && mine(k)) : []
         if (keys.length >= max) {
           const ages = await Promise.all(keys.map(k => t.get(TEXTS, k).then(r => [k, r?.at ?? 0])))
           for (const [k] of ages.sort((a, b) => a[1] - b[1]).slice(0, keys.length - max + 1)) await t.del(TEXTS, k)

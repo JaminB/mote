@@ -279,7 +279,7 @@ describe('search: audiobooks', () => {
   }
   it('are a kind and a group of their own, with author, narrator, book and series fields', () => {
     const { find, book } = setupBooks()
-    expect(docsOf(book)[0].kind).toBe('audiobook')
+    expect(docsOf(book)[0].kind).toEqual(['audiobook', 'book'])
     for (const q of ['kind:audiobook', 'kind:books', 'author:austen', 'narrator:reader', 'book:emma', 'series:highbury']) {
       const g = find(q)
       expect([q, g.books.map(r => r.item.title), g.music.length]).toEqual([q, ['Emma'], 0])

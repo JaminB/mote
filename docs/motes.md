@@ -52,7 +52,7 @@ It never asks for a private torrent. Turned off, the bridge stops using your oth
 
 With bridge 0.11 on both, one of your other Motes can download something for you, on its own computer. Its owner allows it once, on that computer: **devices**, **sharing**, **can download on this Mote** beside this device (see [Download for another Mote](bridge.md#download-for-another-mote)). Until then nothing of it is shown here.
 
-- **download on Desk** (Desk being that Mote's name) stands beside **warm** and **keep** on a film's, season's, album's or audiobook's page, and in the choice on a tile. With several Motes the page says **download on…** and opens them.
+- **download on Desk** (Desk being that Mote's name) stands beside **warm** and **keep** on a film's, season's, album's or book's page, and in the choice on a tile. With several Motes the page says **download on…** and opens them.
 - One press is all. It starts on that computer at once, unless its owner wants to be asked each time; the line says which.
 - The line then says how far it is, or why it did not start. **take back** ends it. One episode or track of something larger that you asked for has no **take back** of its own: its line leads to that Mote's page. What was asked is also listed under **asked there** on that Mote's own page under **devices**.
 - A season in many torrents goes in many requests, and a Mote takes 30 new ones a minute and 64 at once. The page then says **30 of 33 asked** and sends the rest by itself while it is open.

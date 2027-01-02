@@ -119,7 +119,7 @@ function castish (s, spec = false) {
   return (spec ? /[&,;/]/ : /&/).test(t) && bits.length >= 2 && bits.every(b => personish(b, spec ? 1 : 2))
 }
 const PARTICLE = /^(?:van|von|de|der|den|du|di|da|del|della|la|le|bin|al|ten|ter)$/
-function personish (s, min = 2, loose = false) {
+export function personish (s, min = 2, loose = false) {
   const t = String(s ?? '').trim().slice(0, 60)
   if (!t || /[\d_{}[\](),;/&]/.test(t) || NOT_NAME.test(t) || NOT_PHRASE.test(t)) return false
   const words = t.split(/\s+/)
@@ -980,7 +980,7 @@ export function markLeft (marks, n, chapters, time) {
 export function nextInSeries (books, b) {
   if (!b.series || b.seriesIndex == null) return null
   const k = slug(b.series)
-  return books.filter(x => x.id !== b.id && x.seriesIndex > b.seriesIndex && !x.progress.finished && slug(x.series || '') === k)
+  return books.filter(x => x.id !== b.id && x.seriesIndex > b.seriesIndex && !x.progress.finished && !x.reading?.finished && slug(x.series || '') === k)
     .sort((x, y) => x.seriesIndex - y.seriesIndex)[0] || null
 }
 
@@ -1035,10 +1035,14 @@ export function bookProgress (chapters) {
 export function sameAuthorBooks (books, b, { author, own = () => false } = {}) {
   const k = slug(b.author || UNKNOWN_AUTHOR)
   if (author !== undefined && (!slug(author) || slug(author) === k)) return []
-  const torrents = new Set(b.refs.map(r => r.h))
-  return books.filter(x => x.id !== b.id && slug(x.author || UNKNOWN_AUTHOR) === k && x.refs.some(r => torrents.has(r.h)) && !x.refs.some(own))
-    .map(x => ({ ...x, refs: x.refs.filter(r => torrents.has(r.h)) }))
+  const all = x => x.textRefs ? bookRefs(x) : x.refs
+  const torrents = new Set(all(b).map(r => r.h))
+  return books.filter(x => x.id !== b.id && slug(x.author || UNKNOWN_AUTHOR) === k && all(x).some(r => torrents.has(r.h)) && !all(x).some(own))
+    .map(x => ({ ...x, refs: all(x).filter(r => torrents.has(r.h)) }))
 }
+
+/** Every file of a book, heard and read: what an edit, a choice of picture and the disk mean by "this book". */
+export const bookRefs = b => !b.textRefs?.length || b.refs === b.textRefs ? b.refs : [...b.refs, ...b.textRefs]
 
 /** Books grouped for a shelf, by 'author' or by 'series' (books outside any series last). */
 export function bookShelves (books, by) {

@@ -1,6 +1,6 @@
 # Mote documentation
 
-Mote is a small media center for BitTorrent, made for watching and listening. Paste a magnet link and it starts playing while it downloads. It sorts what you add into films, shows, music and audiobooks by itself, finds posters and details, remembers where you stopped and plays the next episode. These pages say how to use it, what it sends where, and what to do when something does not work.
+Mote is a small media center for BitTorrent, made for watching, listening and reading. Paste a magnet link and it starts playing while it downloads. It sorts what you add into films, shows, music and books by itself, finds posters and details, remembers where you stopped and plays the next episode. These pages say how to use it, what it sends where, and what to do when something does not work.
 
 Open Mote at [mote.watch](https://mote.watch/). Its front page is always at [`#/about`](https://mote.watch/#/about). Its first address, [jaminb.github.io/mote](https://jaminb.github.io/mote/), still works. These documents are also readable [on the site](https://mote.watch/docs/) and in the repository's `docs/` folder.
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { openIdb, STORES } from '../js/idb.js'
-import { createMarkStore, createTexts, withMarks, MARKS, TEXTS, MINE } from '../js/markstore.js'
+import { DETAILS, LOOKED, createMarkStore, createTexts, withMarks, MARKS, TEXTS, MINE } from '../js/markstore.js'
 import { setPlace, setFinished, putMark, takeAway, clearAll, MARK_LIMITS, fromFile } from '../js/bookmarks.js'
 import { createSync } from '../js/sync.js'
 import { MemStorage } from './storage.js'
@@ -325,6 +325,14 @@ describe('the store of what was worked out', () => {
     const none = createTexts(null); await none.write('a', { at: 1 })
     expect(await none.read('a')).toBe(null)
     expect(await createTexts({ get: async () => { throw new Error('x') } }).read('a')).toBe(null)
+  })
+  it('what a file says of itself and the note of a look through are counted apart, and take no place from a book that was read', async () => {
+    const db = database(); const t = createTexts(db, 2); const d = createTexts(db, 2, DETAILS.mine)
+    await t.write(LOOKED, { at: 1, none: [] })
+    for (const i of [0, 1, 2]) await d.write(DETAILS.key('a', i), { at: i })
+    for (const i of [0, 1]) await t.write('a:' + i, { at: 9 })
+    await t.write(LOOKED, { at: 2, none: ['x'] })
+    expect([...db.stores.get(TEXTS).keys()].sort()).toEqual(['a:0', 'a:1', 'd:a:1', 'd:a:2', LOOKED])
   })
   it('both stores are made in the database of a page from before them', async () => {
     const made = new Set(STORES.filter(s => s !== MARKS && s !== TEXTS)); let version = 2

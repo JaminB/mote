@@ -1048,6 +1048,7 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
 .qhint { margin: var(--s5) 0; color: var(--faint); font: var(--t-small)/1.6 var(--mono); white-space: pre-wrap; word-spacing: .2em; }
 .why { margin-top: 2px; color: var(--faint); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .why { padding: 0 2px; }
+.tile .why.whole { white-space: normal; padding: 0; }
 .qrows { margin-top: var(--s5); }
 .qrows h3 { margin: 0 0 var(--s2); font-size: var(--t-small); font-weight: var(--w-bold); color: var(--dim); }
 .syncline { margin: 0 0 var(--s1); }
@@ -1282,6 +1283,39 @@ p.wayline { display: flex; align-items: center; gap: var(--s2); font-size: var(-
   .iodrop { min-height: 96px; }
 }
 .iosave .btn { text-transform: none; } /* the label is already lowercase; the size unit (MB) must stay as written */
+
+/* ---- books to read and to hear (booklines.js) ---- */
+/* The cover of a book to read stands upright in the square its tile has, whole, on a quiet ground. */
+.art.up, .dart.up { background: #171b1d; }
+.dart.up { position: relative; overflow: hidden; }
+.up > .upc { position: absolute; left: 19.5%; bottom: 0; width: 61%; height: 91.5%; background: var(--surface) center top / cover no-repeat; box-shadow: 0 0 0 1px rgb(255 255 255 / .06), 8px 0 16px -8px rgb(0 0 0 / .7); }
+/* which forms a book has, in the corner of its picture */
+.forms { position: absolute; right: var(--s2); top: var(--s2); display: flex; gap: 2px; padding: 3px 5px; border-radius: var(--r); background: var(--bg); color: var(--dim); }
+.forms svg.i { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.ficon.ext { font-size: var(--t-micro); font-weight: var(--w-bold); letter-spacing: .04em; text-transform: uppercase; }
+/* a book's page: a row for each form */
+.two { display: grid; max-width: 760px; margin-top: var(--s4); border-top: 1px solid var(--line); }
+.form { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: var(--s1) var(--s4); align-items: center; padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+.form .w { color: var(--faint); font-size: var(--t-small); text-transform: lowercase; }
+.form .p { min-width: 0; line-height: 1.4; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.form .p small { display: block; color: var(--dim); font-size: var(--t-small); }
+.form .btn { min-width: 132px; justify-content: center; }
+/* one line for the whole book: "read to here" stands above it, "heard to here" below, so the two never meet; near an end
+   the word moves inwards and the stroke stays at the place (.l, .r) */
+.line2 { position: relative; height: 58px; max-width: 760px; margin-top: var(--s3); }
+.line2 .tr { position: absolute; left: 0; right: 0; top: 28px; height: 2px; background: var(--line); }
+.line2 .tr i { position: absolute; top: -3px; width: 1px; height: 8px; background: var(--ctl); opacity: .5; }
+.line2 .fill { position: absolute; left: 0; top: 28px; height: 2px; background: var(--accent); }
+.line2 .fill.gap { opacity: .4; }
+.line2 .mk { position: absolute; top: 14px; width: 0; height: 14px; border-left: 2px solid var(--accent); margin-left: -1px; }
+.line2 .mk span { position: absolute; top: -16px; left: 0; transform: translateX(-50%); padding: 0 var(--s1); font-size: var(--t-micro); line-height: 14px; white-space: nowrap; }
+.line2 .mk.b { top: 30px; } .line2 .mk.b span { top: 14px; }
+.line2 .mk.l span { transform: none; left: -3px; padding-left: 0; } .line2 .mk.r span { transform: translateX(-100%); left: 1px; padding-right: 0; }
+@media (max-width: 860px) {
+  .up > .upc { left: 8%; }
+  .forms { flex-direction: column; }
+  .form { grid-template-columns: minmax(0, 1fr) auto; } .form .w { grid-column: 1 / -1; } .form .btn { min-width: 0; }
+}
 
 /* ---- looked-up pictures and summaries of films, shows and albums (mediainfo.js) ---- */
 /* Looked-up pictures are posters (2:3) or squares: drawn whole over a blurred, darkened copy of themselves

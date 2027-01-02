@@ -204,8 +204,9 @@ function features (files) {
 }
 
 // Describe the whole torrent from its files. extra: counts by kind of files not in `files` (the
-// library index keeps only media files; it counts the rest).
-export function classifyTorrent (files, extra = null) {
+// library index keeps only media files; it counts the rest). texts: the books to read (texts.js) when `files` is
+// without them: a torrent with nothing to watch or hear is what they are.
+export function classifyTorrent (files, extra = null, texts = files.filter(f => f.m.type === 'ebook')) {
   // a sample is counted apart: it is neither a second video nor an episode, whether the full list
   // is here or only the index's media files and counts are
   const c = { video: 0, audio: 0, image: 0, other: 0, subtitle: 0, text: 0, sample: 0 }
@@ -236,6 +237,9 @@ export function classifyTorrent (files, extra = null) {
     const albums = new Set(audio.map(f => f.m.album || ''))
     kind = albums.size === 1 && c.audio > 1 ? 'album' : (c.audio === 1 ? 'track' : 'music')
     detail = `${c.audio} track${c.audio > 1 ? 's' : ''}`
+  } else if (texts.length) {
+    const n = new Set(texts.map(f => f.m.bookId)).size
+    kind = 'ebook'; detail = n > 1 ? `${n} books` : ''
   } else if (c.image) { kind = 'images'; detail = `${c.image} images` }
   return { kind, detail, media, counts: c, size }
 }
