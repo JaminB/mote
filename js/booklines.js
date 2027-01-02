@@ -24,6 +24,8 @@ export function finishWork (b, here = b.forms) {
   const done = (!here.listen || heard) && (!here.read || read)
   return { done, listen: here.listen && heard === done, read: here.read && read === done }
 }
+/** Whether a text's place and mark are still as they were left: only then may an undo put them back. What was read since stays. */
+export const sameMark = (a, b) => JSON.stringify([a?.place ?? null, a?.w ?? null]) === JSON.stringify([b?.place ?? null, b?.w ?? null])
 export const formWords = b => b.forms.read && b.forms.listen ? BOOK_TEXT.both : b.forms.read ? BOOK_TEXT.read : BOOK_TEXT.listen
 
 // A book page is about 1,800 characters with its spaces, and most people read some 250 words of 6 in a minute.

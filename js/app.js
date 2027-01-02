@@ -69,7 +69,7 @@ import { openAtStart } from './idb.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './markstore.js'
 import { setFinished } from './bookmarks.js'
 import { mayBeOne, readState as readingOf } from './texts.js'
-import { BOOK_TEXT, canRead, fileLine, finishWork, farShare, formWords, foundWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
+import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, foundWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
 import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
@@ -5058,7 +5058,7 @@ function otherFile (t, first) {
 // A form only a linked library has is not marked here, so it does not count either.
 const finishHere = b => finishWork(b, { listen: b.chapters.some(x => acts(x.ref.h)), read: !!b.texts?.some(t => acts(t.ref.h)) })
 // Only the forms that are not as the button says are touched: a place in a recording that is not finished stays. The undo
-// puts back both, each as it was.
+// puts back both, each as it was, but not what was heard or read since.
 function finishBook (b) {
   const { done, listen, read } = finishHere(b)
   const texts = []
@@ -5068,10 +5068,17 @@ function finishBook (b) {
     texts.push({ b: ref.h, i: ref.i })
   }
   const heard = listen ? lib.marksOf(b.chapters.map(x => x.ref).filter(r => acts(r.h))) : []
-  const mark = on => { for (const f of texts) bookMarks.change(f, (d, seen) => setFinished(d, on, Date.now(), seen)); if (b.forms.read) RD.rev++ }
-  mark(!done)
+  const mark = (on, list) => { for (const f of list) bookMarks.change(f, (d, seen) => setFinished(d, on, Date.now(), seen)); if (b.forms.read) RD.rev++ }
+  mark(!done, texts)
   if (listen) setWatchedAll(b.chapters.map(x => x.ref), !done)
-  toast(done ? 'Marked as unfinished' : 'Marked as finished', '', { label: 'undo', run: () => { mark(done); lib.putMarks(heard); refreshSection(true) } })
+  const textNow = f => readAt(f.b, f.i)
+  const left = { heard: lib.marksOf(heard), texts: new Map(texts.map(f => [f, structuredClone(textNow(f) ?? null)])) }
+  const undo = () => {
+    mark(done, texts.filter(f => sameMark(textNow(f), left.texts.get(f))))
+    lib.putMarks(heard, left.heard)
+    refreshSection(true)
+  }
+  toast(done ? 'Marked as unfinished' : 'Marked as finished', '', { label: 'undo', run: undo })
   refreshSection(true)
 }
 

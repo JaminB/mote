@@ -780,7 +780,7 @@ async function dropTexts (most) {
   for (const { h } of [...store.docs.values()].filter(d => d.tf).sort((a, b) => size(b) - size(a))) {
     if (inStorage() <= most) break
     store.put(h, omit(store.get(h), ['tf']))
-    try { takeMerged(await store.commit(metaOf, { only: [h] })) } catch (err) { if (!err.quota) throw err; takeMerged(err.merged) }
+    try { takeMerged(await store.commit(metaOf, { only: [h] })) } catch (err) { takeMerged(err.merged || []); if (!err.quota) throw err }
   }
   counted = null
 }
@@ -792,8 +792,13 @@ async function dropAllTexts () {
 async function commitAll () {
   try { return await store.commit(metaOf) } catch (err) {
     if (!err.quota || !hasTexts()) throw err
-    await dropAllTexts()
-    return err.merged.concat(await store.commit(metaOf))
+    // read from the disk already, so the next save does not see it as new: taken now, whatever happens below
+    const merged = err.merged || []
+    takeMerged(merged)
+    try {
+      await dropAllTexts()
+      return merged.concat(await store.commit(metaOf))
+    } catch (e) { e.merged = merged.concat(e.merged || []); throw e }
   }
 }
 
@@ -1231,11 +1236,15 @@ export function setWatched (h, idx, on) {
   tellWatched(h, idx, !!on)
 }
 
-/** The places and marks of these files, for an undo; and back. */
+/** The places and marks of these files, for an undo; and back. left: how they were after what is undone. A file that was
+    heard or marked since is not as it was left, and stays. */
 export const marksOf = refs => refs.map(({ h, i }) => ({ h, i, w: items.get(h)?.w?.[i], pos: items.get(h)?.pos?.[i] }))
-export function putMarks (list) {
+export function putMarks (list, left = null) {
+  const asLeft = left && new Map(left.map(m => [m.h + ':' + m.i, m]))
+  const said = m => D.canon([m?.w ?? null, m?.pos ?? null])
   for (const { h, i, w, pos } of list) {
     const e = items.get(h); if (!e) continue
+    if (asLeft && said(marksOf([{ h, i }])[0]) !== said(asLeft.get(h + ':' + i))) continue
     for (const [k, v] of [['w', w], ['pos', pos]]) if (v == null) { if (e[k]) delete e[k][i] } else e[k] = { ...e[k], [i]: v }
     changed(h)
     tellWatched(h, i, !!w)

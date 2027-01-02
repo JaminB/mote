@@ -5,8 +5,8 @@ import * as D from '../js/docs.js'
 import { build } from '../js/catalog.js'
 import { memoryBackend } from '../js/detail.js'
 import { ITEM_MAX_BYTES } from '../js/sync.js'
-import { finishWork } from '../js/booklines.js'
-import { MemStorage } from './storage.js'
+import { finishWork, sameMark } from '../js/booklines.js'
+import { MemStorage, QuotaExceededError } from './storage.js'
 import { oldPage } from './old-page.js'
 
 const H = c => c.repeat(40)
@@ -39,6 +39,25 @@ describe('finished, of two forms', () => {
     expect(lib.get(H('a')).pos).toEqual({})
     lib.putMarks([...marks, { h: H('f'), i: 0 }])
     expect([lib.get(H('a')).w, lib.get(H('a')).pos]).toEqual(was)
+  })
+})
+
+describe('an undo later on', () => {
+  it('leaves what was heard since, and puts back the rest', async () => {
+    await open()
+    lib.upsert(H('a'), { n: T, files: book() })
+    lib.setProgress(H('a'), 0, 300, 1800); lib.setProgress(H('a'), 1, 700, 1800)
+    const refs = [0, 1, 2].map(i => ({ h: H('a'), i })); const was = lib.marksOf(refs)
+    for (const r of refs) lib.setWatched(r.h, r.i, true)
+    const left = lib.marksOf(refs)
+    lib.setProgress(H('a'), 0, 900, 1800)
+    lib.putMarks(was, left)
+    expect([0, 1, 2].map(i => lib.get(H('a')).pos[i]?.[0])).toEqual([900, 700, undefined])
+    expect(Object.keys(lib.get(H('a')).w)).toEqual(['0'])
+  })
+  it('of a book that is read: only while its mark and its place are as the press left them', () => {
+    const left = { place: [5, 9, 1], w: [1, 2], more: 1 }
+    expect([sameMark({ place: [5, 9, 1], w: [1, 2] }, left), sameMark({ ...left, place: [6, 9, 3] }, left), sameMark({ ...left, w: [0, 3] }, left), sameMark(null, null), sameMark(null, left)]).toEqual([true, false, false, true, false])
   })
 })
 
@@ -172,6 +191,28 @@ describe('storage that is nearly full', { timeout: 30000 }, () => {
     localStorage.removeItem('ballast')
     await open(); await lib.lookForTexts(); await lib.flush()
     expect(await onDisk(lib)).toBe(20)
+  })
+  it.each(['busy', 'full'])('a place another tab saved is there after a save that failed twice: %s', async how => {
+    const two = await import('../js/library.js?merged' + how)
+    await open(); r = 1
+    lib.upsert(H('a'), { n: T, files: book() }); packs(lib, 3); await lib.flush()
+    await open(two)
+    two.setProgress(H('a'), 1, 600, 1800); await two.flush()
+    // full for this tab; then, after what the other one saved was read, busy or still full
+    const set = localStorage.setItem.bind(localStorage); let n = 0
+    localStorage.setItem = (k, v) => {
+      if (!k.startsWith('mote:db:')) return set(k, v)
+      if (how === 'busy' && n++) throw Object.assign(new Error('busy'), { busy: true })
+      throw new QuotaExceededError()
+    }
+    lib.touch(lib.all().find(e => e.n === 'Pack 1').h)
+    expect(await lib.flush()).toBe(false)
+    expect(lib.get(H('a')).pos?.[1]?.[0]).toBe(600)
+    localStorage.setItem = set
+    lib.setProgress(H('a'), 0, 500, 1800)
+    expect(await lib.flush()).toBe(true)
+    await open()
+    expect([0, 1].map(i => lib.get(H('a')).pos[i]?.[0])).toEqual([500, 600])
   })
   it.each([66e3, 80e3, 100e3])('the note of a closing page and the pairing fit, with %i left', async free => {
     await open(); r = 1
