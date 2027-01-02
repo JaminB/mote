@@ -25,6 +25,8 @@ export const PAD_TARGETS = [
   '.diskline:not(.diskbar) > .dacts > .link', // an item's disk line: warm, keep and the way back (its files link says data-pad="skip"); a torrent page's bar is for a pointer
   'button.hline', // an item's stream-health line: it opens why (its glyphs, on tiles and rows, are never targets)
   '.place .pmain', // a library on the devices view
+  '.ftile', '.fchip', '.fmore', '.fagain', '.flink', // the search: its cards, filters, and quiet lines
+  '.fgo > .btn', '.facts > .btn', 'button.fver', // what the chosen card does, and its copies
   '.scope-item', // the scope menu, when it is open
   '.row > .more', '#row-menu .di', // a song's menu, and what is in it
   '.qact > .ib', // the queue's own buttons: up, down, remove
@@ -54,6 +56,9 @@ export const PAD_GROUPS = [
   ['.apptabs', 'current'],
   ['.ptabs', 'current'],
   ['.dlg', 'nearest'],
+  ['.fchips', 'memory'],
+  ['.fgrid', 'memory'],
+  ['.fpane', 'nearest'],
   ['.shelf > .grid', 'nearest'], // home's shelves: down from one lands below, not on what was last there
   ['.grid', 'memory'],
   ['.list', 'memory'],
@@ -72,7 +77,7 @@ export const PAD_UNDER = ['#tabs a', '#subnav .stabs a', '.apptabs a', '.ptab']
  * A tile's ring is around its picture; a row's title stretches over its row, so the ring is around the row.
  * data-pad-ring="<selector>" (inside the target) overrides.
  */
-export const PAD_RINGS = [['.tile > a', '.art', 'in'], ['.tile > .ptile', '.art', 'in'], ['a.rt', '.row', 'up'], ['button.rt', '.row', 'up']]
+export const PAD_RINGS = [['.ftile', '.art', 'in'], ['.tile > a', '.art', 'in'], ['.tile > .ptile', '.art', 'in'], ['a.rt', '.row', 'up'], ['button.rt', '.row', 'up']]
 
 /** The scale a tile's picture lifts to while a remote is on it (style.css body.pad). */
 export const LIFT = 1.06

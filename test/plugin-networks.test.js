@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest'
 import { buildApi, BUDGETS, createActivation, createBudget } from '../js/plugin-api.js'
 import { NET_LIMITS, onlyTyped, wordsOf, createTyped, createArm } from '../js/plugin-networks.js'
 import { forPlugin, listingForPlugin, PATH_SHOWN } from '../js/networks.js'
-import { providerState } from '../js/plugin-page.js'
 import { fakeDeps, fakeNetworks, runPlugin } from './pluginkit.js'
 import { createNetworkBridge } from './network-bridge.js'
 
@@ -535,7 +534,7 @@ describe('the two example plugins, end to end', () => {
     const b = await p.search({ query: 'example', round: 1 }); expect(b.again).toBe(0); expect(b.items.map(x => x.title)).toEqual(['01 Example Song.flac', '02 Second Example.flac', 'Example Song.mp3']); expect(b.items[0].net).toBe(a.items[0].net)
     expect(await kit.nets.open(p.id, b.items[0].net)).toBe(true); expect(await p.call('event', {})).toContain('results')
     bridge.states.set('example', 'signed-out'); kit.states(); const c = await p.search({ query: 'example' })
-    expect(c).toMatchObject({ items: [], notice: 'signed-out' }); expect(providerState({ pages: [], notice: c.notice })).toBe('notice'); expect(kit.nets.notice(p.id, c.notice)).toBe('You are not signed in to Example.')
+    expect(c).toMatchObject({ items: [], notice: 'signed-out' }); expect(kit.nets.notice(p.id, c.notice)).toBe('You are not signed in to Example.')
     p.close(); expect(kit.nets.rowOk(p.id, b.items[0].net)).toBe(false)
   })
   it('a shelf of films and books on servers', async () => {

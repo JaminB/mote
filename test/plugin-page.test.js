@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { attributionOf, fromWords, createSharing, SHARING, playerMedia, playerActions, itemActions, panelArgs, readImage, providerPageDone, providerRound, AGAIN, providerPageFailed, PROVIDER_ROWS, settingInput, pictureStore, pictureAnswer, PICTURE_PAUSE, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, pluginTold, carriesOwn, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { attributionOf, createSharing, SHARING, playerMedia, playerActions, itemActions, panelArgs, readImage, providerPageDone, providerRound, AGAIN, providerPageFailed, PROVIDER_ROWS, settingInput, pictureStore, pictureAnswer, PICTURE_PAUSE, thumbPicture, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, pluginTold, carriesOwn, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, doneWords, librarySource, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -25,7 +25,6 @@ describe('plugin-page: words', () => {
   it('says once whose a tab is', () => {
     expect(attributionOf('free to share', 'Free to Share')).toBe(' a plugin')
     expect(attributionOf('films', 'Finder')).toBe(' films · from Finder, a plugin')
-    expect([fromWords('free to share', 'Free to Share'), fromWords('films', 'Finder')]).toEqual(['a plugin', 'from Finder'])
   })
   it('names sources', () => {
     expect(sourceText({ kind: 'zip', name: 'a.zip' })).toBe('zip file a.zip')
@@ -445,17 +444,6 @@ describe('plugin-page: pictures the page fetches itself', () => {
 })
 
 describe('plugin-page: a provider\'s section', () => {
-  it('offers "more" after an empty page when the provider says there are more', () => {
-    expect(providerState(undefined)).toBe('searching')
-    expect(providerState({ pages: [], again: 2000 })).toBe('searching') // answers still come
-    expect(providerState({ pages: [], notice: 'off' })).toBe('notice'); expect(providerState({ pages: [{}], notice: 'off', again: 2000 })).toBe('list')
-    expect(providerState({ loading: true, pages: [] })).toBe('searching')
-    expect(providerState({ err: 'down', pages: [] })).toBe('error')
-    expect(providerState({ pages: [], more: false })).toBe('empty')
-    expect(providerState({ pages: [], more: true })).toBe('list')
-    expect(providerState({ pages: [{}], more: false })).toBe('list')
-    expect(providerState({ loading: true, pages: [{}] })).toBe('list')
-  })
   // CodeRabbit on 572b795: a page of 50 lost rows 31-50; a stopped search was kept as an error; an
   // error after an empty page with more hid the button that retries it
   it('keeps the whole page a provider gives (up to the page limit), within the cap for one search', () => {
@@ -476,9 +464,6 @@ describe('plugin-page: a provider\'s section', () => {
     expect(rec).toMatchObject({ err: null, more: true, page: 1 })
     expect(providerPageFailed(rec, new Error('down'), 2)).toBe('keep')
     expect(rec.err).toBe('down')
-    const empty = { pages: [], more: true, page: 1, err: 'down' }
-    expect(providerState(empty)).toBe('list') // the error shows with the button that retries page 2
-    expect(providerState({ pages: [], more: false, err: 'down' })).toBe('error')
   })
 })
 

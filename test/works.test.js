@@ -1,0 +1,180 @@
+import { describe, it, expect } from 'vitest'
+import { build } from '../js/catalog.js'
+import { parse } from '../js/query.js'
+import { searchResults } from '../js/plugin-page.js'
+import { entry, GB } from './fixtures.js'
+import { askOf, formOf, gather, keeps, libraryOnly, libraryWork, metaWords, partWords, ranked, readName, resWord, rowWork, stand, WORK_LIMITS } from '../js/works.js'
+
+const hash = n => n.toString(16).padStart(40, '0')
+const PLUG = { id: 'finder', sid: 'films', name: 'Finder', via: null }
+const ask = text => askOf(parse(text))
+const row = (title, more = {}) => ({ title, hash: null, fields: null, size: null, year: null, image: null, link: null, resolvable: false, ...more })
+const ctx = (more = {}) => ({ self: { kind: 'here', id: 'here', name: 'this Mote', via: null }, has: () => true, disk: () => false, motes: () => [], isPrivate: () => false, health: () => null, ...more })
+const plug = (title, more, n) => rowWork(row(title, more), PLUG, n)
+
+describe('words', () => {
+  it('resolutions, seasons, forms', () => {
+    expect(['2160p', '4k', '1080p', 1080, 'x', null, 'a'.repeat(1e5)].map(resWord)).toEqual(['4k', '4k', '1080p', '1080p', null, null, null])
+    expect(partWords({ season: 2, episode: 5 })).toBe('season 2, episode 5')
+    expect(partWords({ seasons: [1, 2, 3] })).toBe('seasons 1 to 3')
+    expect(partWords({ seasons: [1, 3] })).toBe('seasons 1, 3')
+    expect([partWords({ seasons: [0] }), partWords({ seasons: [4] }), partWords({})]).toEqual(['specials', 'season 4', ''])
+    expect(['flac', 'LOSSLESS', 'mp3', 'ogg', null].map(formOf)).toEqual(['lossless', 'lossless', 'mp3', null, null])
+  })
+  it('the line under a name', () => {
+    expect(metaWords({ raw: true })).toBe('no details')
+    expect(metaWords({ year: 1998, dur: 6720 })).toBe('1998 · 1 h 52')
+    expect(metaWords({ by: 'Tin Sparrows', year: 2014, len: '11 songs', dur: 9 })).toBe('Tin Sparrows · 2014 · 11 songs')
+    expect(metaWords({ dur: 1500 })).toBe('25 min')
+  })
+})
+
+describe('a bare name', () => {
+  it.each([
+    ['The.Long.Harbor.1998.1080p.BluRay.x264-GRP', { kind: 'film', title: 'The Long Harbor', year: 1998, res: '1080p' }],
+    ['Paper Kites (2007)', { kind: 'film', title: 'Paper Kites', year: 2007 }],
+    ['Salt.Road.S02E05.720p.WEB-DL', { kind: 'show', title: 'Salt Road', season: 2, episode: 5 }],
+    ['Salt Road Season 2 1080p', { kind: 'show', title: 'Salt Road', season: 2, episode: null }],
+    ['Salt Road S01-S03 1080p', { kind: 'show', title: 'Salt Road', seasons: [1, 2, 3] }],
+    ['Tin Sparrows - Winter Fields (2014) [FLAC]', { kind: 'music', by: 'Tin Sparrows', title: 'Winter Fields', year: 2014, ext: 'FLAC' }],
+    ['Ada Example - The Lamp Room M4B', { kind: 'book', by: 'Ada Example', title: 'The Lamp Room' }],
+    ['harbor-tools.zip', { kind: 'other', raw: true, title: 'harbor-tools.zip' }],
+    ['long harbor something', { kind: 'other', raw: true }]
+  ])('%s', (name, want) => expect(readName(name)).toMatchObject(want))
+  it('a hostile name is cut before it is read', () => {
+    const at = performance.now()
+    for (const s of ['('.repeat(1e6), '['.repeat(1e6), 's1-'.repeat(3e5), ' - '.repeat(3e5), '1999 '.repeat(2e5), 'season '.repeat(1e5), '\u202e'.repeat(1e5), '', null, 7]) expect(readName(s).title.length).toBeLessThanOrEqual(WORK_LIMITS.name)
+    expect(performance.now() - at).toBeLessThan(500)
+  })
+})
+
+describe('the library', () => {
+  const film = entry([['The Long Harbor (1998) - 1080p.mkv', 4 * GB]]); const film4k = entry([['The.Long.Harbor.1998.2160p.BluRay.mkv', 30 * GB]])
+  const s1 = entry([['Salt Road/Season 1/Salt Road - S01E01.mkv', GB], ['Salt Road/Season 1/Salt Road - S01E02.mkv', GB], ['Salt Road/Season 2/Salt Road - S02E05.mkv', GB]])
+  const cat = build([film, film4k, s1, entry([['Salt Road - S02E05 720p.mkv', GB / 2]])])
+  it('a film: a copy for each version, each with what it is', () => {
+    const w = libraryWork({ kind: 'movie', item: cat.movies[0] }, ctx({ disk: h => h === film.h, health: () => 90 }))
+    expect(w).toMatchObject({ id: 'movie:' + cat.movies[0].id, kind: 'film', title: 'The Long Harbor', year: 1998 })
+    expect(w.copies.map(c => [c.res, c.here, c.health, c.inLib])).toEqual([['4k', null, 90, true], ['1080p', 'whole', null, true]])
+    expect(w.copies[0].from).toEqual([{ kind: 'here', id: 'here', name: 'this Mote', via: null }])
+  })
+  it('a show: a copy for each torrent, and the typed episode where it is', () => {
+    const all = libraryWork({ kind: 'show', item: cat.shows[0] }, ctx())
+    expect(all.copies).toHaveLength(2)
+    expect(all.copies.map(c => [c.quality.split(' · ')[0], c.season, c.episode]).sort()).toEqual([['season 2, episode 5', 2, 5], ['seasons 1 to 2', 1, null]])
+    const one = libraryWork({ kind: 'show', item: cat.shows[0] }, ctx({ disk: (h, i) => h === s1.h && i === 2 }), ask('salt road s02e05'))
+    expect(one.copies.map(c => [c.season, c.episode, c.refs.length])).toEqual([[2, 5, 1], [2, 5, 1]])
+    expect(one.copies.find(c => c.hash === s1.h).here).toBe('whole')
+    expect(one.len).toBe('2 seasons')
+  })
+  it('music, books, files', () => {
+    const c = build([entry([['Tin Sparrows/Winter Fields (2014)/01 One.flac', 1e7], ['Tin Sparrows/Winter Fields (2014)/02 Two.flac', 1e7]])])
+    const a = libraryWork({ kind: 'album', item: c.albums[0] }, ctx())
+    expect(a).toMatchObject({ kind: 'music', by: 'Tin Sparrows', len: '2 songs' })
+    expect(a.copies[0]).toMatchObject({ form: 'lossless' })
+    const b = libraryWork({ kind: 'book', item: { id: 'b', title: 'The Lamp Room', author: 'Ada Example', versions: [], refs: [{ h: hash(1), i: 0 }], forms: ['EPUB'] } }, ctx())
+    expect(b.copies[0]).toMatchObject({ opens: true, quality: 'EPUB' })
+    const f = libraryWork({ kind: 'file', item: { h: hash(2), i: 3, title: 'notes.txt', size: 9, media: false } }, ctx())
+    expect(f).toMatchObject({ id: `file:${hash(2)}:3`, raw: true, kind: 'other' }); expect(f.copies[0].opens).toBe(true)
+  })
+  it('a linked Mote: on and lending plays as if here, off says so, private is never asked about', () => {
+    const at = (on, lends, more) => libraryWork({ kind: 'movie', item: cat.movies[0] }, ctx({ has: () => false, motes: () => [{ id: 'm1', name: 'Attic', on, lends }], health: () => 50, ...more })).copies[0]
+    expect(at(true, true)).toMatchObject({ mote: { name: 'Attic', on: true }, health: null, inLib: false, from: [{ kind: 'mote', id: 'm1' }] })
+    expect(at(false, false).mote).toEqual({ name: 'Attic', on: false })
+    expect(at(true, false)).toMatchObject({ mote: null, health: 50 })
+    expect(at(true, false, { isPrivate: () => true })).toMatchObject({ private: true, health: null })
+  })
+})
+
+describe('a plugin\'s row', () => {
+  it('standard fields before the bare name', () => {
+    const w = plug('Salt.Road.S02E05.720p', { hash: hash(1), size: GB, fields: { kind: 'episode', show: 'Salt Road', season: 2, episode: 5, resolution: '720p', seeders: 1e12, language: 'de', runtime: 2700 } })
+    expect(w).toMatchObject({ kind: 'show', title: 'Salt Road', dur: null })
+    expect(w.copies[0]).toMatchObject({ season: 2, episode: 5, res: '720p', lang: 'de', seeds: WORK_LIMITS.seeds, opens: false, from: [{ kind: 'plugin', id: 'finder', via: null }] })
+  })
+  it('keeps the place of the Mote a plugin was borrowed from', () => {
+    expect(rowWork(row('A (1999)'), { ...PLUG, via: 'm1' }).copies[0].from[0].via).toBe('m1')
+  })
+  it('a name out of Object.prototype is no kind', () => {
+    for (const kind of ['constructor', '__proto__', 'toString']) expect(plug('Paper Kites (2007)', { fields: { kind } }).kind).toBe('film')
+  })
+  it('what is known of it here', () => {
+    const own = stand(plug('Paper Kites (2007)', { hash: hash(1), ownTrackers: true }), ctx({ has: () => false, health: () => 99 })).copies[0]
+    expect(own).toMatchObject({ private: true, health: null })
+    const known = stand(plug('Paper Kites (2007)', { hash: hash(1) }), ctx({ health: () => 99 })).copies[0]
+    expect(known).toMatchObject({ inLib: true, health: 99 }); expect(known.from.map(s => s.kind)).toEqual(['here', 'plugin'])
+    expect(stand(plug('Paper Kites (2007)'), ctx()).copies[0].inLib).toBe(false)
+  })
+  it('hostile rows come out as plain values, whatever they hold', () => {
+    const raw = { items: [null, 7, [], {}, { title: '<img src=x onerror=alert(1)>', year: 1e9, size: -1, link: 'javascript:alert(1)', image: 'http://127.0.0.1/x' }, { title: 'x'.repeat(1e6), fields: 'no' }, { title: 'A', fields: { title: { toString: 1 }, kind: [], seeders: NaN, season: -4 } }, { title: '\u202eevil' }] }
+    const items = searchResults(raw, [], 100).items
+    const list = ranked(gather(items.map((x, n) => stand(rowWork(x, PLUG, n), ctx()))), ask('img'), {})
+    for (const w of list) { expect(typeof w.title).toBe('string'); expect(w.link).toBeNull(); expect(w.pic).toBeNull() }
+    expect(items.length).toBeLessThanOrEqual(4)
+  })
+})
+
+describe('one work, one card', () => {
+  it('the same hash twice is one copy with two sources', () => {
+    const two = gather([plug('The.Long.Harbor.1998.1080p.BluRay', { hash: hash(1) }, 0), rowWork(row('Long Harbour something else', { hash: hash(1), size: GB, fields: { seeders: 9 } }), { ...PLUG, id: 'other', name: 'Other' }, 0)])
+    expect(two).toHaveLength(1)
+    expect(two[0].copies).toHaveLength(1)
+    expect(two[0].copies[0]).toMatchObject({ size: GB, seeds: 9 }); expect(two[0].copies[0].from.map(s => s.name)).toEqual(['Finder', 'Other'])
+  })
+  it('the same name and year, or the same number, is one work; a remake or another maker is not', () => {
+    const n = list => gather(list).length
+    expect(n([plug('Paper Kites (2007)', { hash: hash(1) }), plug('Paper.Kites.2007.720p.WEB-DL', { hash: hash(2) })])).toBe(1)
+    expect(n([plug('Paper Kites (2007)', { hash: hash(1) }), plug('Paper Kites (2019)', { hash: hash(2) })])).toBe(2)
+    expect(n([plug('A (2007)', { fields: { kind: 'movie', imdb: 'tt1' } }), plug('B (2007)', { fields: { kind: 'movie', imdb: 'tt1' } })])).toBe(1)
+    expect(n([plug('A - Hits FLAC'), plug('B - Hits FLAC')])).toBe(2)
+    expect(n([plug('A - Hits FLAC'), plug('A - Hits (2001) MP3')])).toBe(1)
+  })
+  it('the library\'s card takes a plugin\'s copy in; what came first keeps its id', () => {
+    const cat = build([entry([['Paper Kites (2007).mkv', GB]])])
+    const lib = libraryWork({ kind: 'movie', item: cat.movies[0] }, ctx())
+    const [w, ...rest] = gather([lib, plug('Paper.Kites.2007.1080p.BluRay', { hash: hash(5), link: 'https://site.example/1' })])
+    expect(rest).toEqual([]); expect(w.id).toBe(lib.id); expect(w.copies).toHaveLength(2); expect(w.link.href).toBe('https://site.example/1')
+  })
+  it('a work holds so many copies and no more', () => {
+    const list = Array.from({ length: WORK_LIMITS.copies + 50 }, (_, n) => plug('Paper Kites (2007)', { hash: hash(n + 1) }, n))
+    expect(gather(list)[0].copies).toHaveLength(WORK_LIMITS.copies)
+  })
+})
+
+describe('the order', () => {
+  it('a plugin is not asked for what only the library knows', () => {
+    expect(['is:watched harbor', 'added:<7d', 'file:x'].map(t => libraryOnly(parse(t)))).toEqual([true, true, true])
+    expect(['harbor', 'kind:movie harbor', 'year:1998 harbor'].map(t => libraryOnly(parse(t)))).toEqual([false, false, false])
+  })
+  it('rows keep to the query words', () => {
+    const w = plug('The.Long.Harbor.1998.1080p.BluRay', { size: 4 * GB })
+    const ok = t => keeps(w, w.copies[0], parse(t))
+    expect(['kind:movie harbor', 'kind:show harbor', '-kind:movie harbor', 'year:1998 harbor', 'year:<1990 harbor', 'res:1080p harbor', 'res:720p harbor', 'harbor -long', 'harbor -short'].map(ok)).toEqual([true, false, false, true, false, true, false, false, true])
+  })
+  it('the best copy first, whatever does not fit gone, the same order every time', () => {
+    const rows = [plug('Glass Orchard (2021)', { hash: hash(1), size: 58 * GB, fields: { kind: 'movie', runtime: 6600, seeders: 900 } }), plug('Glass.Orchard.2021.720p.WEB-DL', { hash: hash(2), size: 2 * GB, fields: { seeders: 40 } }), plug('Nothing Alike (1980)', { hash: hash(3) })]
+    const a = ranked(gather(rows), ask('glass orchard'), { peak: 3e6 })
+    expect(a).toHaveLength(1); expect(a[0].copies.map(c => c.hash)).toEqual([hash(2), hash(1)])
+    const b = ranked(gather([rows[1], rows[0], rows[2]]), ask('glass orchard'), { peak: 3e6 })
+    expect(b[0].copies.map(c => c.hash)).toEqual([hash(2), hash(1)])
+  })
+  it('what the library found by a file\'s name stays, in the last tier at least; `sort:` keeps its own order', () => {
+    const cat = build([entry([['Paper Kites (2007).mkv', GB]]), entry([['Glass Orchard (2021).mkv', GB]])])
+    const works = [1, 0].map((i, n) => libraryWork({ kind: 'movie', item: cat.movies[i], floor: true, n }, ctx()))
+    expect(ranked(gather(works), ask('zzzz'), {})).toHaveLength(2)
+    expect(ranked(gather(works), ask('sort:title kites'), {}).map(w => w.id)).toEqual(works.map(w => w.id))
+  })
+  it('10,000 rows in time', () => {
+    const rows = Array.from({ length: 10000 }, (_, n) => row(n % 3 ? `Long Harbor ${n % 900} (${1950 + n % 70})` : `Long.Harbor.S${n % 40}E${n % 20}.720p.WEB`, { hash: hash(n + 1), size: GB }))
+    const at = performance.now()
+    const out = ranked(gather(rows.map((x, n) => stand(rowWork(x, PLUG, n), ctx()))), ask('long harbor 12'), {})
+    expect(out.length).toBeGreaterThan(100)
+    expect(performance.now() - at).toBeLessThan(6000)
+  }, 20000)
+  it('a list all of one name is no slower', () => {
+    const rows = Array.from({ length: 10000 }, (_, n) => row(`Artist ${n} - Hits (${1900 + n % 120}) FLAC`, { hash: hash(n + 1) }))
+    const at = performance.now()
+    gather(rows.map((x, n) => rowWork(x, PLUG, n)))
+    expect(performance.now() - at).toBeLessThan(6000)
+  }, 20000)
+})

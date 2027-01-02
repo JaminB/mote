@@ -107,12 +107,16 @@ If the page was opened straight at the plugins section, it starts no plugin and 
 
 ## Searching with plugins
 
-Type in the search box as usual. After your library's results, each search plugin adds a section with its name. Each row has:
+Type in the search box as usual. What your search plugins find stands among your library's results: a copy of something you have joins its card, and each copy names the plugin it came from. Choose a card, then:
 
-- **add**, which adds the torrent to your library (it then says **in library**);
-- **open**, which adds it if needed and goes to its page, where you can play it.
+- **play** adds the torrent if needed and plays it;
+- **details** adds it if needed and goes to its page;
+- **add to the library** only adds it;
+- **its page** opens the site's own page, where the plugin gives one.
 
-With the bridge and its **stream health** setting on, the rows already in your library show the four bars of [stream health](playing.md#stream-health). Other rows are not checked on their own, because a check asks public trackers about torrents the plugin chose. Press **check health** on a section to check its rows, for this search only; a new search needs a new press. Then **sort: health** puts the ones that stream best first. A plugin with the **health** permission has its rows checked without the press. A row that keeps the plugin's own trackers is never checked until you add it, so **check health** does not appear on the Internet Archive's results.
+They are asked once you stop typing for a moment, with three letters or more, or when you press Enter. The same words are not sent again for 10 minutes. When one is slow or does not answer, a word beside the filters (at the foot on a phone) says so, with **try again**. Plugins are not asked for words only your library can answer, such as `is:watched`, nor while torrent traffic is stopped. **where it searches** turns one off for this search.
+
+With the bridge and its **stream health** setting on, copies in your library are checked for [stream health](playing.md#stream-health) by themselves. Others are not, because a check asks public trackers about torrents the plugin chose: until then **many sources** and **few sources** are the site's own word. Press **check the sources** to check what is shown, for this search only; a new search needs a new press. Then **show in order** sorts the cards anew. A plugin with the **health** permission has its copies checked without the press. One that keeps the plugin's own trackers is never checked until you add it.
 
 Most search plugins need the bridge's **plugin requests** setting (see [The bridge](bridge.md#plugins)): the sites they search usually do not answer a web page directly, so the bridge asks them instead. Those sites then see your address.
 

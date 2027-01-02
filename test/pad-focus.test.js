@@ -102,10 +102,10 @@ describe('the target table', () => {
   it('has nothing of the real header\'s first line: a remote\'s arrows start at the pivots', () => {
     const doc = parseDocument(readFileSync(new URL('../index.html', import.meta.url), 'utf8'))
     const els = selectAll(doc, '.bar1 a, .bar1 button, .bar1 input')
-    expect(els.map(n => attr(n, 'id'))).toEqual([undefined, 'scope', 'q', 'update', 'fetching', 'gate-mark', 'mode', 'net-mark', 'remote-mark', 'btn-open', 'settings-link', 'help-link', 'install'])
+    expect(els.map(n => attr(n, 'id'))).toEqual([undefined, 'scope', 'q', 'qx', 'update', 'fetching', 'gate-mark', 'mode', 'net-mark', 'remote-mark', 'btn-open', 'settings-link', 'help-link', 'install'])
     for (const n of els) expect(classify(facts(doc, n))).toBe('skip')
     // what a remote may not press at all stays marked so
-    expect(els.filter(n => facts(doc, n).no).map(n => attr(n, 'id'))).toEqual(['gate-mark', 'net-mark', 'btn-open', 'help-link'])
+    expect(els.filter(n => facts(doc, n).no).map(n => attr(n, 'id'))).toEqual(['qx', 'gate-mark', 'net-mark', 'btn-open', 'help-link'])
   })
   it('is one valid selector each, joined for the page', () => {
     const doc = parseDocument('<p></p>')
