@@ -68,6 +68,8 @@ export const RESERVED_NAMES = ['mote', 'remotes', 'remote', 'home', 'movies', 's
 // Names Mote took once plugins could already have them: refused only where the plugin is not installed yet
 // (newNameProblems), so one that has such a name goes on working and updating, and can be restored.
 export const LATER_NAMES = ['books', 'network', 'backup', 'playback', 'thismote', 'reading']
+// Those of them that Mote took after plugins could name networks: a network may have such a name already.
+const SINCE_NETWORKS = ['books', 'reading']
 /** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
 export const RETIRED = {
   'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed',
@@ -87,6 +89,7 @@ export function newNameProblems (m, source = null) {
   const c = m.contributes || {}
   return [
     among(LATER_NAMES, m.name) && `"name" must not be "${m.name.trim().slice(0, 40)}": that is one of Mote's own names`,
+    (m.networks || []).some(n => among(LATER_NAMES, n.name)) && '"networks.name" must not be one of Mote\'s own names',
     ...['search', 'media', 'tabs', 'actions'].map(k => (c[k] || []).some(e => among(LATER_NAMES, e.label)) && `"contributes.${k}.label" must not be one of Mote's own names`)
   ].filter(Boolean)
 }
@@ -185,7 +188,7 @@ function networksIn (v, P, api, errors, offered) {
     if (typeof e.id !== 'string' || !NET_ID.test(e.id)) errors.push('"networks" ids must be short lowercase names such as "example"')
     else if (out.some(n => n.id === e.id)) errors.push(`"networks" lists "${e.id}" twice`)
     if (!plainText(e.name, 40)) errors.push('"networks.name" must be text of at most 40 characters')
-    else if (imitates(e.name) || imitates(e.name, LATER_NAMES)) errors.push('"networks.name" must not be one of Mote\'s own names')
+    else if (imitates(e.name) || imitates(e.name, LATER_NAMES.filter(n => !SINCE_NETWORKS.includes(n)))) errors.push('"networks.name" must not be one of Mote\'s own names')
     if (!plainText(e.about, 160)) errors.push('"networks.about" must be text of at most 160 characters')
     const use = Array.isArray(e.use) ? e.use : []
     if (!use.length || use.some(u => !USES.includes(u)) || new Set(use).size !== use.length) errors.push(`"networks.use" must list some of: ${USES.join(', ')}`)

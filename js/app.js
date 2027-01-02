@@ -73,7 +73,7 @@ import { openAtStart } from './idb.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './markstore.js'
 import { setFinished } from './bookmarks.js'
 import { mayBeOne, readState as readingOf } from './texts.js'
-import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
+import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, unshownLine, wholeLine } from './booklines.js'
 import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
@@ -5392,7 +5392,9 @@ function booksView (c, query) {
     return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h', data: { k: 'look-h' } }, 'needs a look'), toLook > 0 && h('span', { class: 'n' }, toLook)),
       toLook ? h('div', { class: 'rows' }, pairs.map((p, n) => pairRow(p, (pairs[n + 1] || pairs[n - 1])?.text)), look.map((b, n) => lookRow(b, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
   }
-  if (!c.books.length) return [heading('books', 0), empty(BOOK_TEXT.none)]
+  const unshown = st.tab === 'listen' ? 0 : lib.unshownBooks()
+  const unshownNote = unshown > 0 && h('p', { class: 'quietline' }, unshownLine(unshown))
+  if (!c.books.length) return [heading('books', 0), unshownNote, empty(BOOK_TEXT.none)]
   const grid = list => h('div', { class: 'grid sq' }, list.map(b => bookTile(b)))
   if (grouped) {
     return bookShelves(c.books, st.tab === 'series' ? 'series' : 'author').map(g => h('section', { class: 'shelf' }, heading(g.name, g.books.length), grid(g.books)))
@@ -5406,6 +5408,7 @@ function booksView (c, query) {
     st.tab === 'all' && toLook > 0 && h('p', { class: 'quietline' }, look.length > 0 && (look.length === 1 ? '1 book may be filed wrongly. ' : look.length + ' books may be filed wrongly. '), pairs.length > 0 && mayBeLine(pairs.length),
       h('a', { class: 'link', href: href.list('audiobooks', { f: 'look' }) }, 'have a look')),
     st.tab === 'all' && missingNote('audiobooks', nf),
+    unshownNote,
     list.length ? grid(list) : empty(form === 'read' ? BOOK_TEXT.noRead : form ? BOOK_TEXT.noListen : BOOK_TEXT.done),
     h('footer', { class: 'fine' }, (infoOn() ? INFO_TEXT.on : INFO_TEXT.off) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'bookinfo' }, onclick: () => { lib.setPref('bookinfo', infoOn() ? 0 : null); wantInfo(); refreshSection(true) } }, infoOn() ? 'turn off' : 'turn on'))

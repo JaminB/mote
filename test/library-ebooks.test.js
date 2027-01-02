@@ -65,6 +65,29 @@ describe('the ebooks of a torrent', () => {
   })
 })
 
+describe('ebooks there is no room to list, where no file lists are kept', () => {
+  const full = () => lib.setPref('full', 1000)
+  const add = () => lib.upsert(H, { n: 'Quill', files: structuredClone(files) })
+  const reload = async () => { await lib.flush(); await start(lib) }
+  it('are counted after a reload, and nothing else is taken out of storage', async () => {
+    await start(lib); full(); add()
+    lib.setProgress(H, 1, 60, 600); lib.touch(H)
+    await reload()
+    expect([lib.unshownBooks(), lib.get(H).nm.ebook, lib.get(H).pos[1][0], 'tf' in doc(lib)]).toEqual([2, 2, 60, false])
+    add() // the torrent was opened: its files are known again
+    expect(lib.unshownBooks()).toBe(0)
+  })
+  it('are none where they had room, or where the file lists are kept', async () => {
+    await start(lib); add(); await reload()
+    expect(lib.unshownBooks()).toBe(0)
+    const backend = { ...memoryBackend(), durable: true }
+    const open = async () => { lib.configure({ backend }); await lib.load() }
+    vi.stubGlobal('localStorage', new MemStorage())
+    await open(); full(); add(); await lib.flush(); await open()
+    expect([lib.unshownBooks(), 'tf' in doc(lib)]).toEqual([0, false])
+  })
+})
+
 describe('a book to read in the library', () => {
   const T = 'Mara Vell - The Salt Road'
   const song = { p: `${T}/01 - Chapter 1.mp3`, l: 2e7 }

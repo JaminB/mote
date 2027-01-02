@@ -86,6 +86,14 @@ describe('what stands beside a book', () => {
     const two = lib(['x/Ina Holt - Night Ferry.mobi', 'x/Odo Brant - Long Jetty.mobi', 'x/metadata.opf'])
     expect([wantsPeek(two), planTorrent(two).cards]).toEqual([false, undefined])
   })
+  it('a metadata.opf is not read for one book in two languages', () => {
+    const named = lib([dir + 'Night Ferry [German].mobi', dir + 'Night Ferry [English].mobi', dir + 'metadata.opf'])
+    expect([wantsPeek(named), planTorrent(named).cards]).toEqual([false, undefined])
+    const read = lib([dir + 'a.epub', dir + 'b.epub', dir + 'c.mobi', dir + 'metadata.opf'], { x: { 0: { tg: 2, lang: 'de' }, 1: { tg: 2, lang: 'eng' } } })
+    expect([wantsPeek(read), planTorrent(read).cards]).toEqual([false, undefined])
+    const one = lib([dir + 'Night Ferry [German].mobi', dir + 'Night Ferry.azw3', dir + 'metadata.opf'])
+    expect(planTorrent(one).cards).toEqual([{ i: 2, to: [0, 1] }])
+  })
   it('only an EPUB is opened for it', () => {
     const e = lib(['Ina Holt - Night Ferry.epub', 'Ina Holt - Night Ferry.azw3'])
     expect(e.files.map(needsPeek)).toEqual([true, false])

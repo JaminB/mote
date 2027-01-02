@@ -17,6 +17,10 @@ export const BOOK_TEXT = {
   apartNow: 'Kept apart',
   oneNow: 'One book now'
 }
+/** The line for the ebooks that are in the library and not listed (library.unshownBooks). */
+export const unshownLine = n => (n === 1 ? '1 ebook is not listed here' : n + ' ebooks are not listed here') +
+  ': this browser had no room for ' + (n === 1 ? 'it' : 'them') + ' and keeps no file lists between visits. Open the torrent under files to see ' + (n === 1 ? 'it' : 'them') + ' again.'
+
 /** What a book's marks mean, in words: for who cannot see them, and on hover. */
 /** What the button for the whole book does: it is finished when every form of it is. -> { done, listen, read }: the forms a press changes. here: the forms that can be marked (one only a linked library has cannot). */
 export function finishWork (b, here = b.forms) {

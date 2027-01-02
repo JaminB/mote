@@ -187,7 +187,7 @@ bridge such a plugin installs, its calls are refused with `unavailable`, and Mot
 | key | rule |
 |---|---|
 | `id` | the bridge's word for the network: a lowercase letter, then 1 to 15 lowercase letters or digits; each network once |
-| `name` | at most 40 characters, the text rules of the plugin's own `name`, and none of Mote's own names |
+| `name` | at most 40 characters, the text rules of the plugin's own `name`, and none of Mote's own names; `books` and `reading` are refused only where the plugin is not installed yet, as `network` is for a plugin's own name |
 | `about` | at most 160 characters: one sentence that says what the network is |
 | `use` | one or more of `search`, `browse` (look through what one person or server offers) and `fetch`, each once |
 
