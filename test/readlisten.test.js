@@ -37,7 +37,8 @@ const good = createPair({ facts, v: readBy(S), lang: EN })
 const NAMES = ['The Lower Gate', 'The Long Jetty', 'The Lamp Room']; const LONG = [66000, 78000, 59000]
 const longFacts = textOf(LONG.map((n, i) => [NAMES[i], n])); const longSound = soundOf(LONG.map((n, i) => [NAMES[i], n / 13.9]), { narrator: 'Various' })
 const long = createPair({ facts: longFacts, v: longSound, lang: EN })
-const blind = createPair({ facts, v: readBy(S, () => ''), lang: EN })
+const few = { facts: bookOf(L.slice(0, 8)), v: readBy(S.slice(0, 8), () => '') }
+const blind = createPair({ ...few, lang: EN })
 const short = createPair({ facts, v: readBy(S.map(x => x * 0.35)), lang: EN })
 const german = createPair({ facts, v: readBy(S), lang: ['de', 'en'] })
 const piece = { facts: bookOf(Array(20).fill(35000)), v: soundOf([['', 700000 / 13.9]]), lang: EN }
@@ -50,6 +51,15 @@ describe('the words', () => {
     expect(W.listenWords(good, { ...at, exact: 'paragraph' })).toMatchObject({ label: 'in this paragraph' })
     const w = W.listenWords(long, listenAt(long, 66000 + 39000, 66000 + 40000))
     expect([w.label, w.title, w.text, w.go, w.other]).toEqual(['by chapter', 'Listen from the start of this chapter', 'Here Mote can only pair chapters. The recording starts at the beginning of The Long Jetty, 26 pages back from here.', 'listen from the start', 'choose the place in the recording'])
+  })
+  it('a page that is not read aloud, and a part that is not in the book', () => {
+    const at = { degree: 'beside', T: sec(3), c: 5, next: good.pairs[3], lost: false }
+    expect(W.listenWords(good, at)).toEqual({ label: '', title: 'This page is not read aloud.', text: 'The recording goes on with chapter 4.', go: 'listen from there', other: 'choose the place in the recording', T: sec(3) })
+    expect(W.listenWords(good, { ...at, lost: true }).title).toBe('Mote did not find this page in the recording.')
+    expect(W.listenWords(good, { ...at, next: null })).toMatchObject({ text: 'Nothing after it is read aloud either.', go: '', T: null })
+    expect(W.listenWords(good, { ...at, next: null, lost: true }).text).toBe('')
+    expect(W.readWords(good, at, 65)).toEqual({ label: '', title: 'You were listening at 1:05 in chapter 1.', text: 'That part is not in the book. This is where the next one begins.' })
+    expect(W.readWords(good, { ...at, next: null, lost: true }, 65).text).toBe('Mote did not find that part in the book. So this page stays.')
   })
   it('from the recording: where it was, and how far in', () => {
     expect(W.readWords(good, readAt(good, sec(0) + 65), 65)).toEqual({ label: 'about here', title: 'You were listening at 1:05 in chapter 1.', text: 'That is most likely in the marked lines.' })
@@ -74,7 +84,7 @@ describe('the words', () => {
   })
   it('on the book\'s page', () => {
     expect(W.standLine(good)).toEqual({ tone: 'go', strong: '', text: 'Read and listen go together here: Mote paired 14 of 14 chapters by their names. Inside a chapter the place is an estimate.', act: 'check' })
-    expect(W.standLine(blind)).toEqual({ tone: 'ask', strong: 'Do the book and the recording go together?', text: 'The recording has 14 parts without names, the book 14 chapters.', act: 'answer' })
+    expect(W.standLine(blind)).toEqual({ tone: 'ask', strong: 'Do the book and the recording go together?', text: 'The recording has 8 parts without names, the book 8 chapters.', act: 'answer' })
     expect(W.standLine(short)).toMatchObject({ tone: 'apart', strong: 'The book and the recording keep their own places.', act: 'together' })
     expect(W.standLine(german).act).toBe(null)
     expect(W.standLine(createPair(piece))).toMatchObject({ strong: 'The recording is one piece without chapters.', act: null })
@@ -105,7 +115,7 @@ async function kept () {
 }
 describe('what is kept', () => {
   it('only the answer, beside the recording\'s torrent and first file; neither place is ever written', async () => {
-    const { marks, pairs } = await kept(); const v = readBy(S, () => '')
+    const { marks, pairs } = await kept(); const { v, facts } = few
     const change = vi.spyOn(marks, 'change')
     expect([pairs.of(v, REF, null), pairs.of(null, REF, facts), pairs.of(v, REF, facts, EN).state]).toEqual([null, null, 'ask'])
     expect(change).not.toHaveBeenCalled()
@@ -128,7 +138,7 @@ describe('the question and check', () => {
   it('asks once, with both sides\' facts, and gives the answer that was chosen', () => {
     const done = vi.fn(); const shut = vi.fn()
     const box = new Node3('div', {}, askKids({ p: blind, info: { title: 'The Salt Road', kind: 'EPUB' }, button, done, shut }))
-    expect(box.querySelectorAll('dd')[1].textContent).toMatch(/^14 parts without names/)
+    expect(box.querySelectorAll('dd')[1].textContent).toMatch(/^8 parts without names/)
     expect(box.querySelectorAll('input')).toHaveLength(3)
     press(box, 'go on'); expect(done).toHaveBeenLastCalledWith(1)
     box.querySelectorAll('input')[1].dispatch('change', {}); press(box, 'go on'); expect(done).toHaveBeenLastCalledWith(2)

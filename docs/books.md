@@ -124,16 +124,18 @@ When a book has both forms, you can read on where you heard, and hear on where y
 - On the book's page, **read from where you heard** and **listen from where you read** do the same. Open the book once before; Mote counts its words then.
 - When you open a book you heard further than you read, Mote offers **read from there** or **stay here**.
 
-The two places stay apart: a switch never writes one from the other. What you left is one press away: **back to** in the dock, **back to where you last read** or the foot of the page in the book.
+The two places stay apart: a switch never writes one from the other. What you left is one press away: **back to** in the dock, **back to where you last read** or the foot of the page in the book. The place you heard changes only once the recording plays on from the new one. **back to** stays until you have listened for ten minutes, also when you close Mote; after several switches it leads to the first place you left. A recording you had finished offers **back to finished**.
 
 **What Mote can tell.** It pairs the chapters by their names, numbers, order and lengths. It does not listen to the recording, and nothing is sent anywhere. Inside a chapter it reckons the place from the lengths, so it is never exact, and each time a card says how sure it is:
 
 - **about here**: most likely in the lines marked at their side. A switch aims a little before the place.
 - **by chapter**: only the chapter is known, and you get its start.
 
+A page that is not read aloud, such as the title page, says so and offers the next part that is.
+
 The marked lines are where the place lay 9 times in 10, measured at the ends of chapters of public-domain recordings. In the middle of a chapter of 20 minutes that is 30 seconds to either side when one person reads, and more than a minute when several do. The worst miss was 19 minutes, about 11 pages, in a recording by several readers with more than five hours between two known points. A bought audiobook may behave differently.
 
-**When Mote asks.** Before the first switch it may ask whether the two go together: when one of them does not say its language, the recording has no chapter names, the numbers and the lengths disagree, or only a part could be paired. Answer **yes, the same words**, **the same book, but shortened or another edition** or **keep them apart**. **answer** and **they do go together** on the book's page ask again.
+**When Mote asks.** Before the first switch it may ask whether the two go together, but only when it has a doubt: the numbers and the lengths disagree, only a part could be paired, or there are too few chapters or names to tell. A language that is not stated is no doubt by itself when the chapters agree. Answer **yes, the same words**, **the same book, but shortened or another edition** or **keep them apart**. **answer** and **they do go together** on the book's page ask again.
 
 **When it does not work.** Two languages that are both known always stay apart. A recording in one piece without chapters gives Mote nothing to go by. A shortened recording, or another book's, is not paired unless you say so.
 

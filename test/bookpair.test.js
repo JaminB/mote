@@ -62,8 +62,9 @@ describe('what goes together', () => {
     for (const p of many(30, r => { const l = lengths(r, 30); return pair(bookOf(l), readBy(aloud(r, l, { rate: i => paces[(i * 5) % 7] }))) })) { expect(p.verdict).toBe('good'); all += p.pairs.length; wrong += p.pairs.filter(q => q.i0 !== q.j0).length }
     expect(wrong / all).toBeLessThan(0.01)
   })
-  it('without names: by order and length, and the reader is asked', () => {
-    for (const p of many(30, r => { const l = lengths(r, 30); return pair(bookOf(l), readBy(aloud(r, l), () => '')) })) expect([p.verdict, p.ask, p.by, same(p)]).toEqual(['good', ['names'], 'order', true])
+  it('without names: by order and length, and not asked about where those follow each other closely over many chapters', () => {
+    for (const p of many(30, r => { const l = lengths(r, 30); return pair(bookOf(l), readBy(aloud(r, l), () => '')) })) expect([p.verdict, p.ask, p.by, same(p)]).toEqual(['good', [], 'order', true])
+    for (const p of many(30, r => { const l = lengths(r, 9); return pair(bookOf(l), readBy(aloud(r, l), () => '')) })) expect([p.verdict === 'none', p.ask]).not.toEqual([false, []])
   })
   it('front and back matter on both sides has no partner', () => {
     const r = seeded(); const l = lengths(r, 20); const s = aloud(r, l)
@@ -96,7 +97,7 @@ describe('what goes together', () => {
   })
   it('half a recording is part of the book, not a shortened one', () => {
     const r = seeded(4); const l = lengths(r, 40)
-    expect(pair(bookOf(l), readBy(aloud(r, l).slice(0, 22)))).toMatchObject({ verdict: 'partial', reason: null, ask: ['partial'] })
+    expect(pair(bookOf(l), readBy(aloud(r, l).slice(0, 22)))).toMatchObject({ verdict: 'partial', reason: null, ask: expect.arrayContaining(['partial']) })
   })
   it('parts that begin to count again, against a recording that counts on', () => {
     const r = seeded(6); const l = lengths(r, 20)
@@ -113,9 +114,28 @@ describe('what goes together', () => {
     const p = pair(bookOf(l), soundOf([['', s.reduce((a, b) => a + b)]], { marks: s.map((x, i) => { const m = [0, t, chapter(i)]; t += x; return m }) }))
     expect([p.verdict, same(p)]).toEqual(['good', true])
   })
-  it('an unknown language is asked about, on either side', () => {
+  it('an unknown language is asked about only where the lengths leave a doubt', () => {
     const r = seeded(); const l = lengths(r, 12); const s = aloud(r, l)
-    for (const lang of [['', 'en'], ['en', ''], ['', '']]) expect(pair(bookOf(l), readBy(s), { lang })).toMatchObject({ verdict: 'good', ask: ['language'] })
+    for (const lang of [['', 'en'], ['en', ''], ['', '']]) {
+      expect(pair(bookOf(l), readBy(s), { lang })).toMatchObject({ verdict: 'good', ask: [] })
+      expect(pair(bookOf(l.slice(0, 6)), readBy(s.slice(0, 6), () => ''), { lang })).toMatchObject({ ask: ['language', 'names'] })
+    }
+  })
+  it('a part counted as a chapter, or a chapter left out and the rest counted on: asked about, and the lengths pair them', () => {
+    for (const kind of ['interlude', 'left out']) {
+      for (const n of [12, 24, 40]) {
+        for (const sd of [0.2, 0.3, 0.5]) {
+          for (let k = 1; k <= 12; k++) {
+            const r = seeded(k * 7919 + n); const l = lengths(r, n, sd); const s = aloud(r, l, { noise: 0.03 }); const at = n / 2
+            const mid = kind === 'interlude'
+            const facts = textOf([...l.slice(0, at).map((x, i) => [chapter(i), x]), ...(mid ? [['Interlude', 7000]] : []), ...l.slice(at).map((x, i) => [chapter(at + i), x])])
+            const p = pair(facts, readBy(mid ? [...s.slice(0, at), 520, ...s.slice(at)] : s.filter((_, i) => i !== at)))
+            if (p.verdict !== 'none') expect([kind, n, sd, k, p.ask.includes('numbers')]).toEqual([kind, n, sd, k, true])
+            if (p.verdict === 'good' && n > 12) expect(p.pairs.filter(q => q.i0 !== q.j0 + (!mid && q.j0 >= at ? 1 : 0)).length).toBeLessThan(4)
+          }
+        }
+      }
+    }
   })
 })
 

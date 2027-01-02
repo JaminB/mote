@@ -83,7 +83,7 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
     }
     const to = readAt(p, T)
     const w = readWords(p, to, T)
-    if (to.degree === 'guess') { show('arrive', w, null, [button('close', shut, { k: 'not' })]); return }
+    if (to.degree === 'guess' || (to.degree === 'beside' && !to.next)) { show('arrive', w, null, [button('close', shut, { k: 'not' })]); return }
     const had = own()
     jump(to.c, moved => show('arrive', w, to, [moved && had && button('back to where you last read', () => { shut(); back() }, { k: 'back' }), button('close', shut, { link: moved && !!had, k: 'not' })].filter(Boolean)))
   }
@@ -103,7 +103,9 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
       if (!heard || heard.T == null || heard.finished || !(heard.at > (own()?.[2] ?? 0))) return
       const p = env.pair(facts, lang())
       if (p?.state !== 'go' || compare(p, at.c, heard.T)?.is !== 'heard') return
-      say('form', offerText(chapter(readAt(p, heard.T).c)), button('read from there', () => { shut(); arrive(heard.T) }, { go: true, k: 'go' }), button(PAIR_TEXT.stay, shut, { link: true, k: 'not' }))
+      const to = readAt(p, heard.T)
+      if (to.degree === 'beside' && !to.next) return
+      say('form', offerText(chapter(to.c)), button('read from there', () => { shut(); arrive(heard.T) }, { go: true, k: 'go' }), button(PAIR_TEXT.stay, shut, { link: true, k: 'not' }))
     }
   }
 }

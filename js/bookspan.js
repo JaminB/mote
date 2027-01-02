@@ -7,7 +7,7 @@
 import { PAIR, pairBook } from './bookpair.js'
 import { placeAt, timeline } from './books.js'
 
-export const SPAN = { at: 3.7, power: 0.7, many: 2.5, pages: 3, near: 120, slip: 1.5 }
+export const SPAN = { at: 3.7, power: 0.7, many: 2.5, pages: 3, near: 120, slip: 1.5, pad: 8, most: 120 }
 const MANY = /,|;|&|\/|\band\b|\bund\b|\bet\b|various|full cast|several|volunteers|librivox|multiple|divers/i
 /** Is it one person who reads it aloud, as far as its own tags say? */
 export const oneReader = name => !!name && !MANY.test(name)
@@ -24,9 +24,12 @@ export function pointsOf (pairs, shown = [], ends = null) {
   const out = []
   const put = p => {
     let lo = 0; let hi = out.length
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (out[mid].c < p.c) lo = mid + 1; else hi = mid }
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (out[mid].c < p.c || (out[mid].c === p.c && out[mid].T < p.T)) lo = mid + 1; else hi = mid }
     const a = out[lo - 1]; const b = out[lo]
-    if ((a && a.T >= p.T) || (b && (b.c === p.c || b.T <= p.T))) return
+    // one time may stand at two places, and one place at two times: a chapter that is not read aloud, a part that is not in the book
+    if ((a && a.T > p.T) || (b && (b.T < p.T || (b.c === p.c && b.T === p.T)))) return
+    if (p.by === 'pairing' && [a, b].some(q => q?.by === 'shown' && (q.c === p.c || q.T === p.T))) return
+    if (p.by === 'shown' && [a, b].some(q => q && (q.c === p.c || q.T === p.T))) return
     out.splice(lo, 0, p)
   }
   for (const p of [...shown].sort((x, y) => y.at - x.at)) put({ c: p.c, T: p.T, by: 'shown' })
@@ -39,10 +42,30 @@ export function pointsOf (pairs, shown = [], ends = null) {
 }
 
 /**
+ * Seconds of every part that are not in the book: music, or "chapter one, read by". All parts together show it, as the time that
+ * is there however short a chapter is. 0 where they are too few, or where it could as well be nothing.
+ */
+export function padOf (pairs) {
+  const of = pairs.filter(q => q.i1 - q.i0 === 1 && q.j1 - q.j0 === 1 && q.secs >= 60)
+  if (of.length < 8) return 0
+  // a long chapter strays further from its line than a short one, and counts less
+  const w = of.map(q => q.chars ** (-2 * SPAN.power)); const all = w.reduce((a, b) => a + b, 0)
+  const mean = f => of.reduce((n, q, i) => n + w[i] * f(q), 0) / all
+  const mc = mean(q => q.chars); const ms = mean(q => q.secs)
+  const wide = mean(q => (q.chars - mc) ** 2)
+  if (!wide) return 0
+  const slope = mean(q => (q.chars - mc) * (q.secs - ms)) / wide
+  const pad = ms - slope * mc
+  const left = mean(q => (q.secs - pad - slope * q.chars) ** 2) * of.length / (of.length - 2)
+  const unsure = Math.sqrt(left / of.length * (1 + mc * mc / wide))
+  return pad > SPAN.pad && pad > 2 * unsure ? Math.min(pad, SPAN.most) : 0
+}
+
+/**
  * A book and its recording, as far as Mote knows them now.
  * facts: { n, toc, s } (bookplace.js); v: the recording (catalog.js); lang: [the book's, the recording's]; row: what the reader
  * answered, [answer, at, changes?] of bookmarks.js `p`; shown: its `a`, the places the reader showed.
- * -> { state, lang, reason, ask, book (pairBook()), one: one person reads it, total: seconds, points, answer }
+ * -> { pad: padOf(), state, lang, reason, ask, book (pairBook()), one: one person reads it, total: seconds, points, answer }
  *   state 'go'     a place in one has a place in the other
  *         'ask'    the reader has to say first whether the two go together
  *         'apart'  each keeps its own place; reason: also 'by-hand'
@@ -51,7 +74,7 @@ export function createPair ({ facts, v, lang = ['', ''], row = null, shown = [] 
   const book = pairBook({ facts, v, lang, hand: row?.[2] })
   const line = timeline(v.chapters)
   const answer = row?.[0] ?? null
-  const out = { state: 'apart', lang, hand: row?.[2] ?? '', reason: book.reason, ask: book.ask, book, one: oneReader(v.narrator), total: line?.total ?? 0, points: [], answer, v, n: facts.n, shown: 0 }
+  const out = { state: 'apart', lang, hand: row?.[2] ?? '', reason: book.reason, ask: book.ask, book, one: oneReader(v.narrator), total: line?.total ?? 0, points: [], answer, v, n: facts.n, shown: 0, pad: 0 }
   // no answer lifts these
   if (book.reason === 'language' || book.reason === 'unknown') return out
   if (answer === 0) return { ...out, reason: 'by-hand' }
@@ -66,7 +89,7 @@ export function createPair ({ facts, v, lang = ['', ''], row = null, shown = [] 
   }
   // another edition: only what a name pairs. The same words: what is paired, or, where that is nothing, both ends
   const pairs = answer === 2 ? book.pairs.filter(p => p.name === 1 || p.byHand) : book.pairs
-  return { ...out, state: 'go', reason: null, pairs, points: pointsOf(pairs, answer === 2 ? [] : places, pairs.length || answer === 2 ? null : ends) }
+  return { ...out, state: 'go', reason: null, pairs, pad: padOf(pairs), points: pointsOf(pairs, answer === 2 ? [] : places, pairs.length || answer === 2 ? null : ends) }
 }
 
 // The two points around a place. key: 'c' or 'T'
@@ -74,14 +97,14 @@ function around (points, key, x) {
   let lo = 0; let hi = points.length
   while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid][key] <= x) lo = mid + 1; else hi = mid }
   // the end of everything still belongs to the stretch before it
-  if (lo === points.length && points[lo - 1]?.[key] === x) lo--
+  if (lo === points.length) while (lo > 1 && points[lo - 1][key] === x) lo--
   return [points[lo - 1] ?? null, points[lo] ?? null]
 }
 
 /**
  * A place, given by { c } characters into the book or { T } seconds into the recording, in both.
- * -> { degree: 'about' | 'chapter' | 'guess', exact?: 'paragraph', c, T, half: seconds, halfChars, pair: the pair it lies in or null, c0, t0: where that begins }, null when the two are not together.
- * 'chapter': the nearest beginning is all that is known, and c or T is that beginning. 'guess': there is not even that.
+ * -> { degree: 'about' | 'chapter' | 'beside' | 'guess', exact?: 'paragraph', c, T, half: seconds, halfChars, pair: the pair it lies in or null, c0, t0: where that begins }, null when the two are not together.
+ * 'beside': what is there has no place in the other; c and T are where the next begins. 'chapter': the nearest beginning is all that is known, and c or T is that beginning. 'guess': there is not even that.
  */
 export function reckon (p, { c = null, T = null }) {
   if (p.state !== 'go') return null
@@ -90,20 +113,28 @@ export function reckon (p, { c = null, T = null }) {
   const pairs = p.pairs ?? []
   const pair = pairs.find(q => key === 'c' ? x >= q.c0 && x < q.c1 : x >= q.t0 && x < q.t1) ?? pairs.findLast(q => key === 'c' ? x === q.c1 : x === q.t1) ?? null
   const [a, b] = around(p.points, key, x)
-  const known = a && b && (pair || a.by === 'shown' || b.by === 'shown' || !pairs.length)
+  const known = a && b && b.c > a.c && b.T > a.T && (pair || a.by === 'shown' || b.by === 'shown' || !pairs.length)
   if (known) {
-    const f = (x - a[key]) / (b[key] - a[key])
-    const rate = (b.c - a.c) / (b.T - a.T)
-    const half = halfAt((b.T - a.T) / 60, f, p.one)
-    const at = { c: Math.round(a.c + f * (b.c - a.c)), T: a.T + f * (b.T - a.T), half, halfChars: half * rate, pair, c0: a.c, t0: a.T, lo: a, hi: b }
+    // what is not in the book stands before the words or behind them, nobody knows which: half of it is taken for before
+    const pad = pair && a.T === pair.t0 && b.T === pair.t1 ? Math.min(p.pad, (b.T - a.T) / 4) : 0
+    const t0 = a.T + pad / 2
+    const f = key === 'c' ? (x - a.c) / (b.c - a.c) : Math.max(0, (x - t0) / (b.T - t0))
+    const rate = (b.c - a.c) / (b.T - t0)
+    const half = halfAt((b.T - a.T) / 60, f, p.one) + pad / 2
+    const at = { c: Math.round(a.c + f * (b.c - a.c)), T: t0 + f * (b.T - t0), half, halfChars: half * rate, pair, c0: a.c, t0: a.T, lo: a, hi: b }
     const close = a.by === 'shown' && b.by === 'shown' && b.T - a.T < SPAN.near && Math.abs(Math.log(rate / p.book.rate)) <= Math.log(SPAN.slip)
     if (p.answer !== 2 && 2 * at.halfChars <= SPAN.pages * PAIR.page) return { degree: 'about', ...(close && { exact: 'paragraph' }), ...at }
     if (pair) return { ...at, degree: 'chapter', c: pair.c0, T: pair.t0, c0: pair.c0, t0: pair.t0 }
     return { ...at, degree: 'guess' }
   }
-  // beside every pair: the beginning of the one before, or of the first
-  const near = pair ?? pairs.findLast(q => (key === 'c' ? q.c0 : q.t0) <= x) ?? pairs[0]
-  return near ? { degree: 'chapter', c: near.c0, T: near.t0, c0: near.c0, t0: near.t0, half: 0, halfChars: 0, pair: near } : { degree: 'guess', c: null, T: null, half: 0, halfChars: 0, pair: null }
+  // beside every pair: it goes on with the next one. lost: on the other side too something stands there that nothing was paired with,
+  // and it may be that; else this is not in it
+  const n = pairs.findIndex(q => (key === 'c' ? q.c0 : q.t0) > x)
+  const next = pairs[n] ?? null; const last = n < 0 ? pairs.at(-1) : pairs[n - 1]
+  if (!next && !last) return { degree: 'guess', c: null, T: null, half: 0, halfChars: 0, pair: null }
+  const [list, i0, i1] = key === 'c' ? [p.book.A, last?.j1 ?? 0, next?.j0 ?? p.book.A.length] : [p.book.T, last?.i1 ?? 0, next?.i0 ?? p.book.T.length]
+  const lost = list.slice(i0, i1).some(y => y.kind === 'body')
+  return { degree: 'beside', c: next?.c0 ?? last.c1, T: next?.t0 ?? last.t1, half: 0, halfChars: 0, pair: null, next, lost, nth: (n < 0 ? pairs.length : n) - 0.5 }
 }
 
 /**
@@ -115,7 +146,7 @@ export function reckon (p, { c = null, T = null }) {
  */
 export function listenAt (p, c, end = c) {
   const at = reckon(p, { c })
-  if (!at || at.degree === 'guess') return at
+  if (!at || at.degree === 'guess' || at.degree === 'beside') return at
   if (at.degree === 'chapter') return { ...at, from: null, to: null, back: c - at.c }
   const floor = at.pair?.c0 ?? at.c0
   const want = Math.max(floor, Math.min(c, Math.round((c + end) / 2 - at.halfChars)))
@@ -126,8 +157,8 @@ export function listenAt (p, c, end = c) {
 /** From the recording to the page. -> { degree, exact, c: where the book is opened, the start of the span, from, to, part: how far into the chapter, 0 to 1 } */
 export function readAt (p, T) {
   const at = reckon(p, { T })
-  if (!at || at.degree === 'guess') return at
-  if (at.degree === 'chapter') return { ...at, from: null, to: null, part: T >= at.pair.t0 && T <= at.pair.t1 ? (T - at.pair.t0) / (at.pair.t1 - at.pair.t0) : null }
+  if (!at || at.degree === 'guess' || at.degree === 'beside') return at
+  if (at.degree === 'chapter') return { ...at, from: null, to: null, part: (T - at.pair.t0) / (at.pair.t1 - at.pair.t0) }
   const from = Math.max(at.c0, Math.round(at.c - at.halfChars))
   return { ...at, c: from, from, to: Math.min(at.hi.c, Math.round(at.c + at.halfChars)), part: null }
 }
@@ -144,8 +175,14 @@ export function compare (p, c, T) {
   if (!at || at.degree === 'guess') return null
   const mine = reckon(p, { c })
   const pairs = p.pairs ?? []
-  const nth = x => x?.pair ? pairs.indexOf(x.pair) : -1
+  const nth = x => x.nth ?? (x.pair ? pairs.indexOf(x.pair) : -1)
   const [a, b] = [nth(mine), nth(at)]
+  if (mine.degree === 'beside' || at.degree === 'beside') {
+    // one of them in what the other does not have
+    const d = mine.c - at.c
+    if (a === b || Math.abs(d) <= PAIR.page) return { is: 'same' }
+    return { is: a > b ? 'read' : 'heard', chapters: Math.floor(Math.abs(a - b)), pages: Math.max(1, Math.round(Math.abs(d) / PAIR.page)) }
+  }
   if (at.degree === 'chapter' || mine.degree === 'chapter') {
     if (a < 0 || b < 0) return null
     if (a === b) {

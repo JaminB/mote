@@ -56,7 +56,9 @@ describe('the switch', () => {
     const p = made(); const c = facts.toc[2][2] + 3000
     const at = listenAt(p, c, c + 900)
     expect([at.degree, at.T <= reckon(p, { c }).T, at.T >= sec(2), at.from <= at.c, at.to >= at.c]).toEqual(['about', true, true, true, true])
-    expect(listenAt(p, facts.toc[2][2], facts.toc[2][2] + 900).T).toBeCloseTo(sec(2), 0)
+    // every part has 20 s that are not in the book: they may stand before the words
+    const first = listenAt(p, facts.toc[2][2], facts.toc[2][2] + 900)
+    expect([first.T - sec(2) > 0, first.T - sec(2) <= p.pad / 2 + 0.01, first.half >= p.pad / 2]).toEqual([true, true, true])
     expect(listenAt(long(), 66000 + 39000, 66000 + 40000)).toMatchObject({ degree: 'chapter', from: null, back: 39000, T: 66000 / 13.9 })
   })
   it('to the page: the start of the span, or of the chapter and how far in it was', () => {
@@ -74,8 +76,10 @@ describe('the switch', () => {
 describe('whether they go together', () => {
   it('good: at once; unsure: once it was answered', () => {
     expect(made()).toMatchObject({ state: 'go', reason: null })
-    expect(made({ lang: ['', 'en'] })).toMatchObject({ state: 'ask', ask: ['language'] })
-    expect(made({ lang: ['', 'en'], row: [1, 5] }).state).toBe('go')
+    expect(made({ lang: ['', 'en'] })).toMatchObject({ state: 'go', ask: [] })
+    const few = { facts: bookOf(L.slice(0, 6)), v: readBy(S.slice(0, 6), () => '') }
+    expect(made(few)).toMatchObject({ state: 'ask', ask: ['names'] })
+    expect(made({ ...few, row: [1, 5] }).state).toBe('go')
     expect(made({ row: [0, 5] })).toMatchObject({ state: 'apart', reason: 'by-hand' })
     expect(reckon(made({ row: [0, 5] }), { c: 5 })).toBe(null)
   })
@@ -105,9 +109,32 @@ describe('whether they go together', () => {
   it('shown places of a file the recording has no more, or past the end, count for nothing', () => {
     expect(createPair({ ...ONE, shown: [['aaaaaaaa', 350000, 7, 25000, 9], ['bbbbbbbb', 9e6, 0, 5, 9]] }).state).toBe('apart')
   })
-  it('beside every pair: the beginning that is nearest, and nothing where there is none', () => {
+  it('a chapter that is not in the recording: it goes on with the next, never with the one before', () => {
+    const v = readBy(S.filter((_, i) => i !== 6), i => 'Chapter ' + (i + (i >= 6) + 1))
+    const p = createPair({ facts, v, lang: EN, row: [1, 1] }); const t7 = sec(6)
+    expect(listenAt(p, facts.toc[6][2] + 2000)).toMatchObject({ degree: 'beside', T: t7, c: facts.toc[7][2], lost: false })
+    expect(listenAt(p, facts.toc[7][2] + 3000).degree).toBe('about')
+    // the chapter after the gap is reckoned from its own beginning
+    expect(reckon(p, { c: facts.toc[7][2] }).T - t7).toBeLessThanOrEqual(p.pad / 2 + 0.01)
+    expect(compare(p, facts.toc[6][2] + 2000, sec(2))).toMatchObject({ is: 'read' })
+    expect(compare(p, facts.toc[6][2] + 2000, sec(9))).toMatchObject({ is: 'heard', chapters: 3 })
+    expect(compare(p, facts.toc[7][2] - 100, sec(6) + 20)).toEqual({ is: 'same' })
+  })
+  it('a part that nothing was paired with may be what stands beside it, and behind the last there is nothing', () => {
+    const p = made(); const q = { ...p, pairs: p.pairs.filter((_, i) => i !== 3), points: [] }
+    expect(reckon(q, { c: facts.toc[3][2] + 5 })).toMatchObject({ degree: 'beside', lost: true, next: p.pairs[4] })
+    expect(reckon({ ...q, pairs: p.pairs.slice(0, 3) }, { c: facts.n - 5 })).toMatchObject({ degree: 'beside', next: null, T: p.pairs[2].t1 })
+    const more = createPair({ facts, v: readBy([...S, 900], i => i < 14 ? 'Chapter ' + (i + 1) : 'A talk with the author'), lang: EN, row: [1, 1] })
+    expect(readAt(more, sec(14) + 300)).toMatchObject({ degree: 'beside', next: null, lost: false })
+  })
+  it('music at the head of every part is seen in the lengths, and the span is as much wider', () => {
+    const r = seeded(11); const l = lengths(r, 24); const s = l.map(x => x / 13.9 * Math.exp(0.02 * r.wave()))
+    const pad = x => createPair({ facts: bookOf(l), v: readBy(s.map(y => y + x)), lang: EN, row: [1, 1] }).pad
+    expect([pad(0), pad(45) > 25, pad(45) < 65]).toEqual([0, true, true])
+  })
+  it('beside every pair: the next beginning, and nothing where there is no pair', () => {
     const p = made()
-    expect(reckon({ ...p, points: p.points.slice(4), pairs: p.pairs.slice(2) }, { c: 10 })).toMatchObject({ degree: 'chapter', c: facts.toc[2][2] })
+    expect(reckon({ ...p, points: p.points.slice(4), pairs: p.pairs.slice(2) }, { c: 10 })).toMatchObject({ degree: 'beside', c: facts.toc[2][2] })
     expect(reckon({ ...p, points: [], pairs: [] }, { c: 10 })).toMatchObject({ degree: 'guess', T: null })
   })
 })

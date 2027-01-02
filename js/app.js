@@ -25,7 +25,7 @@ import { paletteOf } from './palette.js'
 import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, songMark } from './playing.js'
 import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookRefs, bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
-import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
+import { rewindFor, backFrom, resumePlace, newerPlace, lastHeard, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
 import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, posterUrl, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT } from './matchpick.js'
@@ -70,7 +70,8 @@ import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './mark
 import { setFinished } from './bookmarks.js'
 import { langCode, mayBeOne, readState as readingOf } from './texts.js'
 import { compare, listenAt } from './bookspan.js'
-import { createPairs, heardTo } from './pairkeep.js'
+import { createPairs, heardTo, recordingKey } from './pairkeep.js'
+import { createHeardBack } from './heardback.js'
 import { askKids, checkKids } from './pairview.js'
 import { PAIR_TEXT, furtherWords, standLine } from './pairwords.js'
 import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, foundWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
@@ -5058,7 +5059,13 @@ function formsBlock (b) {
 const pairs = { made: null, get now () { return (pairs.made ??= createPairs({ marks: bookMarks })) } } // bookMarks is made further down
 // the recording that is heard: the dock's, else the one the page plays
 const heardOf = b => inDock(b) ? versionFor(b, { h: S.play.hash, i: S.play.idx }) : b.versions[0]
-const heardNow = b => inDock(b) ? { ...heardTo(b), T: bookNow(), started: true, finished: false, ...(dockOn() && { at: nowSec() }) } : heardTo(b)
+const heardNow = b => {
+  if (!inDock(b)) return heardTo(b)
+  // paused here, and heard on another device meanwhile: that place counts (resumeDock goes there too)
+  const fresh = bookAt(S.play.hash, S.play.idx)
+  if (fresh && !dockOn() && !(heardBack.pending && backHere()) && lastHeard(fresh.chapters) > (S.play.kept || 0) + 1) return heardTo(fresh.b)
+  return { ...heardTo(b), T: bookNow(), started: true, finished: false, ...(dockOn() && { at: nowSec() }) }
+}
 const pairOf = (b, { t = b.texts[0], facts = bookFacts(t), lang = '' } = {}) => b.forms.listen && canRead(t) ? pairs.now.of(heardOf(b), t.ref, facts, [langCode(lang) || t.lang, b.lang]) : null
 const pairInfo = (b, t = b.texts[0]) => ({ title: t.title || b.title, kind: t.ext.toUpperCase(), sound: b.title })
 function bothPlaces (b, p) {
@@ -5098,15 +5105,12 @@ function checkPair (b) {
 function listenFrom (b, T) {
   if (T == null) return playBook(b)
   const was = heardNow(b)
-  const { at, t } = placeAt(heardOf(b).chapters, T)
-  const back = was.started && !was.finished ? was.T : null
-  if (inDock(b)) {
-    moveBook(at, t, { hold: false, quiet: true })
-    if (back != null) { wayBack.keep(back); drawTime() }
-  } else {
-    playBookAt(heardOf(b).chapters, at, t)
-    if (back != null) S.wayBack = { id: b.id, time: back }
-  }
+  const here = inDock(b)
+  if (here) savePlace() // the place that is left, to the second
+  const v = heardOf(here ? bookAt(S.play.hash, S.play.idx)?.b ?? b : b)
+  const { at, t } = placeAt(v.chapters, T)
+  heardBack.switched(recordingKey(v), was, lastHeard(v.chapters))
+  if (here) { wayBack.clear(); moveBook(at, t, { hold: false, quiet: true, switched: true }) } else playBookAt(v.chapters, at, t, { switched: true })
 }
 function readHeard (b, T) {
   const { ref } = b.texts[0]
@@ -7052,8 +7056,13 @@ const nowSec = () => Math.floor(Date.now() / 1000)
 
 const sleeper = createSleep()
 const wayBack = createWayBack()
+const heardBack = createHeardBack({ pref: () => lib.pref('back'), setPref: v => lib.setPref('back', v), now: nowSec })
+const backHere = () => !!S.play && !!dk?.book && recordingKey(dk.book) === heardBack.key // it is about the book in the dock
 let pausedAt = 0 // when the dock's book was paused (ms); 0 once the listener chose a place themselves
 let heardAt = 0 // the last tick of listening (ms)
+
+// Something else is asked for: what was switched to and never heard is forgotten.
+function forgetSwitch (hash, idx) { const b = bookAt(hash, idx); if (!b || recordingKey(b) !== heardBack.key) heardBack.clear() }
 
 // Play a book from where the listener was, a little before it after a while away (or from its start).
 function playBook (b, { fromStart = false } = {}) {
@@ -7066,8 +7075,9 @@ function playBook (b, { fromStart = false } = {}) {
   if (awake) S.wayBack = { id: b.id, time: awake }
 }
 // t seconds into file `at`. hold: moving through a paused book leaves it paused. alone: the file before it came to its end.
-function playBookAt (chapters, at, t, { hold = false, alone = false } = {}) {
+function playBookAt (chapters, at, t, { hold = false, alone = false, switched = false } = {}) {
   const { ref } = chapters[at]
+  if (!switched) heardBack.plays(recordingKey({ chapters }), bookTime(chapters, at, t), lastHeard(bookAt(ref.h, ref.i)?.chapters ?? chapters), backHere())
   if (!alone) started(ref.h, ref.i)
   adoptRemote(ref.h) // before its place is kept: the library has nowhere to keep it otherwise
   const k = key(ref.h, ref.i)
@@ -7077,9 +7087,9 @@ function playBookAt (chapters, at, t, { hold = false, alone = false } = {}) {
     return
   }
   S.exact.set(k, t)
-  // the place is kept now, not when the file has loaded: the page may be closed before that
-  lib.setProgress(ref.h, ref.i, Math.max(1, t), 0)
-  lib.flush()
+  // the place is kept now, not when the file has loaded: the page may be closed before that. Not after a switch from reading: the
+  // place that was heard stays until this one is
+  if (!switched) { lib.setProgress(ref.h, ref.i, Math.max(1, t), 0); heardBack.saved(); lib.flush() }
   S.going = k // until it is there, the file being left keeps no place of its own (goingWithin)
   if (hold) S.hold.add(k); else S.hold.delete(k)
   openFile(ref.h, ref.i)
@@ -7088,13 +7098,13 @@ function playBookAt (chapters, at, t, { hold = false, alone = false } = {}) {
 const playhead = () => audio.readyState ? audio.currentTime : S.play?.from || 0
 const bookNow = () => dk?.book ? bookTime(dk.book.chapters, dk.book.at, playhead()) : null
 // The listener goes somewhere in the book in the dock: a big jump can be taken back.
-function moveBook (at, t, { hold = !dockOn(), quiet = false } = {}) {
+function moveBook (at, t, { hold = !dockOn(), quiet = false, switched = false } = {}) {
   const { chapters, marks } = dk.book
   const to = bookTime(chapters, at, t)
   if (!quiet) wayBack.jump(bookNow(), to)
   pausedAt = 0
   sleeper.touch({ time: to, chapter: markAt(marks, at, t) })
-  playBookAt(chapters, at, t, { hold })
+  playBookAt(chapters, at, t, { hold, switched })
   drawTime()
 }
 function seekBook (time) { const { at, t } = placeAt(dk.book.chapters, time); moveBook(at, t) }
@@ -7132,6 +7142,7 @@ function resumeDock () {
   sleeper.touch({ time: bookNow(), chapter: dk.mark })
   if (moved) {
     const from = bookNow(); const to = bookTime(book.chapters, moved.at, moved.t)
+    if (backHere()) heardBack.take()
     wayBack.jump(from, to)
     toast(`Moved to ${to == null ? 'the newer place' : fmtTime(to)}, heard on another device.`)
   }
@@ -7144,11 +7155,12 @@ const goingWithin = () => !!S.going && localCat().byRef.get(S.going)?.item?.id =
 // few seconds in between. A place that did not change is not kept again: its new stamp would pass a
 // page left paused for a day off as newer than what was heard since on another device.
 function savePlace () {
-  if (!S.play || !dk?.book || !audio.readyState || audio.ended || S.play.from != null || goingWithin()) return
+  if (!S.play || !dk?.book || !audio.readyState || audio.ended || S.play.from != null || goingWithin() || (heardBack.pending && backHere())) return
   audioSaved = Date.now()
   if (Math.abs(audio.currentTime - (S.play.place ?? -9)) < 0.5) return
   S.play.place = audio.currentTime; S.play.kept = nowSec()
   lib.setProgress(S.play.hash, S.play.idx, Math.max(1, audio.currentTime), audio.duration, { tail: chapterTail(dk.book.at, dk.book.chapters.length) })
+  if (backHere()) heardBack.saved()
 }
 
 /* the sleep timer (listening.js) */
@@ -7157,8 +7169,17 @@ function savePlace () {
 const awakeAt = b => { const [, id, t] = /^(.*)\|(\d+)$/.exec(lib.pref('awake') || '') || []; return id === b.id ? +t : null }
 function forgetAwake (b = dk.book.b) { wayBack.clear(); if (awakeAt(b) != null) lib.setPref('awake', null) } // another book keeps its own
 function goBack () {
-  const time = wayBack.time
+  const first = wayBack.time == null && backHere() ? heardBack.take() : null
+  if (first?.done) {
+    const { chapters } = dk.book
+    stopAudio()
+    setWatchedAll(chapters.map(x => x.ref), true)
+    toast('Marked as finished')
+    return refreshSection(true)
+  }
+  const time = first ? first.T : wayBack.time
   forgetAwake()
+  if (time == null) return
   const { at, t } = placeAt(dk.book.chapters, time)
   moveBook(at, t, { quiet: true })
 }
@@ -7181,6 +7202,7 @@ function tickBook () {
   const heard = heardAt ? Math.min(5, (t - heardAt) / 1000) : 0
   heardAt = t
   if (wayBack.tick(heard)) forgetAwake()
+  if (backHere() && !convHeld() && heardBack.heard(heard, bookNow())) savePlace()
   const { chapters, marks } = dk.book
   const left = markLeft(marks, dk.mark, chapters, bookNow())
   const r = sleeper.tick({ chapter: dk.mark, chapterLeft: left == null ? Infinity : left / (audio.playbackRate || 1) })
@@ -7217,7 +7239,7 @@ function chapterMenu () {
 /* a finished book: the dock says so and leads on, when its series does */
 function bookOver () {
   const { b } = dk.book
-  forgetAwake()
+  forgetAwake(); if (backHere()) heardBack.take()
   const done = find(localCat(), 'book', b.id) || b
   const next = nextInSeries(localCat().books, done)
   stopAudio()
@@ -7312,7 +7334,7 @@ function startOpening (hash, idx, order = orderOf(hash, idx)) {
   if (S.play && !sameRecording({ hash, idx })) {
     savePlace(); lib.flush()
     if (!fader.own) fader.leave(!!order)
-    sleeper.set(0); wayBack.clear(); decks.level = 1
+    sleeper.set(0); wayBack.clear(); forgetSwitch(hash, idx); decks.level = 1
     dk = null // the paused dock's handlers must not act on the book coming in
   }
   S.over = null
@@ -7800,7 +7822,7 @@ async function playAudio (t, idx, opening = null) {
   const f = t.files[idx]
   const book = bookAt(hash, idx)
   // leaving for something else keeps the place; within a book the place is where it goes next
-  if (dk?.book && dk.book.b.id !== book?.b.id) { savePlace(); sleeper.set(0); wayBack.clear(); decks.level = 1 }
+  if (dk?.book && dk.book.b.id !== book?.b.id) { savePlace(); sleeper.set(0); wayBack.clear(); forgetSwitch(hash, idx); decks.level = 1 }
   S.over = null
   S.going = null
   pausedAt = 0
@@ -8135,8 +8157,9 @@ function drawBook (now) {
     setText(dk.chapLeft, left == null ? '' : fmtDuration(Math.max(1, left / (audio.playbackRate || 1))) + ' left in chapter')
   }
   if (dk.drag == null && n !== dk.mark) { dk.mark = n; markNowPlaying() }
-  const back = wayBack.time
-  const words = back != null ? 'back to ' + fmtTime(back) : sleepText(sleeper)
+  const first = wayBack.time == null && backHere() ? heardBack.first : null
+  const back = wayBack.time ?? (first?.done ? 'finished' : first?.T)
+  const words = back != null ? 'back to ' + (first?.done ? back : fmtTime(back)) : sleepText(sleeper)
   if (dk.note.textContent !== words) dk.note.replaceChildren(back != null ? h('button', { class: 'link', type: 'button', onclick: goBack }, words) : words)
   dk.moon.classList.toggle('on', !!sleeper.choice)
   dk.moon.title = sleepText(sleeper) || 'Sleep timer'
@@ -8600,7 +8623,7 @@ function drawQueue () {
   const k = queueFocus(had, at, S.queue)
   ;((k && QP.querySelector(`[data-k="${CSS.escape(k)}"]`)) || QP.parentElement).focus()
 }
-function stopAudio () { audio.pause(); fader.end(); dud = early = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); decks.level = 1; audioAsk++; dropConversion(false); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); gc(true); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
+function stopAudio () { audio.pause(); fader.end(); dud = early = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); heardBack.clear(); decks.level = 1; audioAsk++; dropConversion(false); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); gc(true); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 hear('play', syncPlayIcon)
 // a converted file's stand-in started by something else (the OS, a plugin) while no converter runs: start one,
 // which holds the element until there is sound
@@ -8727,7 +8750,7 @@ addEventListener('pagehide', () => {
   if (engine.mode === 'bridge' && VW.sender.holds()) engine.releaseViewing(VW.client)
   VW.sender.released()
 })
-hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1, true) } } })
+hear('ended', () => { if (S.play) { if (backHere()) heardBack.settle(); lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (backHere()) heardBack.saved(); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1, true) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
 function nextInBook () {
   if (!dk?.book) return false

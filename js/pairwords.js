@@ -64,6 +64,16 @@ function backWords (chars) {
 /** From the page to the recording. at: bookspan.js listenAt(). -> { label, title, text, go, other, T } */
 export function listenWords (p, at) {
   if (at.degree === 'guess') return { label: p.shown ? PAIR_TEXT.far : '', title: 'Mote can only guess here.', text: p.shown ? 'The place you showed is far from this page.' : 'It knows no place near this page.', go: '', other: 'choose the place in the recording', T: null }
+  if (at.degree === 'beside') {
+    return {
+      label: '',
+      title: at.lost ? 'Mote did not find this page in the recording.' : 'This page is not read aloud.',
+      text: at.next ? `The recording goes on with ${soundName(p, at.next.j0)}.` : at.lost ? '' : 'Nothing after it is read aloud either.',
+      go: at.next ? 'listen from there' : '',
+      other: 'choose the place in the recording',
+      T: at.next ? at.T : null
+    }
+  }
   if (at.degree === 'chapter') {
     return {
       label: PAIR_TEXT.chapter,
@@ -81,6 +91,9 @@ export function listenWords (p, at) {
 /** From the recording to the page. at: bookspan.js readAt(); T: where it was heard. -> { label, title, text } */
 export function readWords (p, at, T) {
   if (at.degree === 'guess') return { label: p.shown ? PAIR_TEXT.far : '', title: `You were listening at ${timeIn(p, T)}.`, text: 'Mote can only guess which page that is, so this one stays.' }
+  if (at.degree === 'beside') {
+    return { label: '', title: `You were listening at ${timeIn(p, T)}.`, text: (at.lost ? 'Mote did not find that part in the book. ' : 'That part is not in the book. ') + (at.next ? 'This is where the next one begins.' : 'So this page stays.') }
+  }
   if (at.degree === 'chapter') {
     const where = soundName(p, partAt(p, T))
     const one = at.pair.i1 - at.pair.i0 === 1 && at.part != null
@@ -145,8 +158,8 @@ export function furtherWords (how, p, c, T) {
   const by = how.chapters ? many(how.chapters, 'chapter') : many(Math.max(1, how.pages), 'page')
   const heard = how.is === 'heard'
   const at = heard ? reckon(p, { T }) : reckon(p, { c })
-  if (!at || at.degree === 'guess') return null
-  const there = at.degree === 'chapter' ? 'at the start of that chapter' : 'about there'
+  if (!at || at.degree === 'guess' || (at.degree === 'beside' && !at.next)) return null
+  const there = at.degree === 'beside' ? 'where the next chapter begins' : at.degree === 'chapter' ? 'at the start of that chapter' : 'about there'
   return heard
     ? { strong: `You heard further than you read, by about ${by}.`, go: 'read', label: 'read from where you heard', text: `opens the book ${there}, and the place you read to stays one press away.` }
     : { strong: `You read further than you heard, by about ${by}.`, go: 'listen', label: 'listen from where you read', text: `starts ${there}, and the place you heard to stays one press away.` }

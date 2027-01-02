@@ -15,12 +15,15 @@ export const PAIR = {
   split: 4, // files of one chapter
   sure: 0.6, // a pair is taken from here on
   good: 0.9, // of the text and of the time: paired as a whole
+  most: 0.75, // where the lengths speak against the numbers
   some: 0.4,
   rate: 13.9, // characters read aloud in a second, in the middle
   slow: 8,
   short: 0.6, // a recording under this share of what the words would take is shortened
   page: 1500, // characters
   agree: 0.75, // lengths that go together so well are no accident
+  close: 0.95, // and so well that they need no names, over this many:
+  many: 12,
   hand: 200 // characters the changes made by hand may take (bookmarks.js MARK_LIMITS.extra, of JSON)
 }
 // written with a sign for a syllable or a word: fewer are read in a second (a guess, none was measured)
@@ -392,6 +395,24 @@ function pairOnce (T, A, hand) {
   return { trust: said.trust, T, A, pairs: taken, rate, share, all: chars / Math.max(1, secs), chapters: body.length, paired: body.filter(t => inText.has(t)).length }
 }
 
+/** The same two lists by order and length alone -> { is: 'same' chapters, 'other' ones, or 'unclear' where the lengths do not say, q: that pairing, r: how well its lengths agree } */
+function byLength ({ T, A, pairs }, over) {
+  const bare = list => list.map(x => ({ ...x, ch: null, seq: null, part: null, words: [] }))
+  const q = pairOnce(bare(T), bare(A), [])
+  const long = q.pairs.filter(x => x.secs >= 60)
+  const r = long.length > 2 ? together(long.map(x => x.chars), long.map(x => x.secs)) : 0
+  const at = new Map(q.pairs.map(x => [x.j0, x.i0]))
+  const both = pairs.filter(x => at.has(x.j0))
+  const other = both.filter(x => at.get(x.j0) !== x.i0).length
+  // over: one of them is without a partner
+  const out = is => ({ is, r, q: { ...q, T, A, pairs: q.pairs.map(x => judge(T, A, x, q.rate, [], false)) } })
+  if (r < PAIR.agree) return out('unclear')
+  // several readers, each at a pace of their own: fewer are paired so, but all of those as the numbers say
+  if (over && q.share >= PAIR.most && other >= 2) return out('other')
+  if (q.share < PAIR.good) return out(!other && both.length >= Math.max(5, pairs.length * 0.6) ? 'same' : 'unclear')
+  return out('same')
+}
+
 /**
  * Pairs the chapters of a book with the parts of a recording.
  * facts: bookplace.js readText(); v: a recording of the catalog; lang: [the book's, the recording's], '' where not known;
@@ -447,14 +468,30 @@ export function pairBook ({ facts, v, lang = ['', ''], hand = '' }) {
   if (!reason && p.share < PAIR.some) reason = 'coverage'
   const verdict = reason ? 'none' : p.share >= PAIR.good ? 'good' : 'partial'
   const ask = []
+  let instead = null
   if (!reason) {
-    if (!lang[0] || !lang[1]) ask.push('language')
-    if (!byNames) ask.push('names')
-    if (against >= Math.max(2, p.pairs.length / 10)) ask.push('numbers')
+    // is a chapter, or a part, left without a partner, or two taken together that no name holds together
+    const joined = x => (x.i1 - x.i0 > 1 && !(p.A[x.j0].ch?.[1] > p.A[x.j0].ch?.[0])) || (x.j1 - x.j0 > 1 && !p.A[x.j0].piece && p.A[x.j0].ch?.[0] !== p.A[x.j0 + 1].ch?.[0])
+    const over = p.pairs.some(joined) || p.paired < p.chapters || sum(p.pairs, x => x.j1 - x.j0) < p.A.filter(a => a.kind === 'body').length
+    // numbers can be one off for half a book, by an interlude that was counted or a chapter that was left out, and still look
+    // right: the lengths are paired without them, and have to come to the same
+    const plain = !given.length && byNames && words <= p.pairs.length / 2 ? byLength(p, over) : null
+    const by = plain?.is
+    if (by === 'other' || (by === 'unclear' && over)) ask.push('numbers')
+    // where the reader says they go together, what the lengths say is the better pairing
+    if (by === 'other' && plain.r > r) instead = plain.q
+    // two languages that are not known are no doubt of their own where everything else agrees
+    // without names: lengths that follow each other so closely, over so many chapters, are no other book's
+    const alone = !byNames && verdict === 'good' && long.length >= PAIR.many && r >= PAIR.close
+    const agree = given.length || alone || by === 'same' || (by === 'unclear' && !over && p.trust === true && r >= PAIR.agree) || (byNames && words > p.pairs.length / 2 && r >= PAIR.agree)
+    if ((!lang[0] || !lang[1]) && !agree) ask.push('language')
+    if (!byNames && !alone) ask.push('names')
+    if (ask.includes('numbers')) { /* said */ } else if (against >= Math.max(2, p.pairs.length / 10)) ask.push('numbers')
     // numbers that fit, over lengths that are all the same: another book's would fit as well
     else if (byNames && words <= p.pairs.length / 2 && (r < 0.5 || p.trust === 'weak')) ask.push('numbers')
     if (verdict === 'partial') ask.push('partial')
     if (!single && spread > 0.12) ask.push('readers')
   }
-  return { verdict, reason, ask, by: given.length ? 'hand' : byNames ? 'names' : 'order', T: p.T, A: p.A, pairs: p.pairs, rate: p.rate, chapters: p.chapters, paired: p.paired }
+  const q = instead ?? p
+  return { verdict, reason, ask, by: given.length ? 'hand' : byNames && !instead ? 'names' : 'order', T: p.T, A: p.A, pairs: q.pairs, rate: q.rate, chapters: p.chapters, paired: q.paired }
 }
