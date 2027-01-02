@@ -38,7 +38,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 const PER = 100
 const kids = n => n.children ?? []
-function fakeFrame (told, log, { hears = true } = {}) {
+function fakeFrame (told, log, { hears = true, hides = () => false } = {}) {
   let texts = []; let ids = new Map(); let open = 0
   const walk = n => { if (n.text != null) { texts.push({ at: n.at ?? 0, text: n.text }); return } if (n.attrs?.id) ids.set(n.attrs.id, texts.reduce((a, t) => a + t.text.length, 0)); kids(n).forEach(walk) }
   const length = () => texts.reduce((a, t) => a + t.text.length, 0)
@@ -57,14 +57,14 @@ function fakeFrame (told, log, { hears = true } = {}) {
     shotAt: () => null,
     mark: (ranges, chosen) => { if (ranges.length) log.push(['mark', ranges, chosen]) }
   }
-  return { hears, pages, destroy: () => log.push(['destroy']), update: () => {}, show: async tree => { texts = []; ids = new Map(); open = 0; walk(tree); log.push(['show', texts.map(t => t.text).join('').trim().slice(0, 12), tree]) }, told }
+  return { hears, pages, destroy: () => log.push(['destroy']), update: () => {}, show: async (tree, source, style) => { texts = []; ids = new Map(); open = 0; walk(tree); log.push(['show', texts.map(t => t.text).join('').trim().slice(0, 12), tree, style]); return hides(log) ? 'hidden' : undefined }, told }
 }
 
 const words = (n, c) => c.repeat(n)
 const three = { files: { 'one.xhtml': page(`<p>${words(250, 'a')}</p>`), 'two.xhtml': page(`<p>${words(150, 'b')}</p><p id="note">${words(100, 'n')}</p>`), 'three.xhtml': page(`<p>${words(120, 'c')}</p>`), 'nav.xhtml': page('<nav epub:type="toc"><ol><li><a href="one.xhtml">First</a></li><li><a href="two.xhtml">Second</a></li><li><a href="three.xhtml">Third</a></li></ol></nav>') }, props: { 'nav.xhtml': 'nav' }, spine: ['one', 'two', 'three'] }
 
 /** opens a book. over: of env; before(marks): what is stored already; files, whole… */
-async function open ({ book = three, bytes = epubOf(book), name = 'The Paper Lighthouse.epub', before = () => {}, over = {}, hears, settle = true, store = new Map() } = {}) {
+async function open ({ book = three, bytes = epubOf(book), name = 'The Paper Lighthouse.epub', before = () => {}, over = {}, hears, hides, settle = true, store = new Map() } = {}) {
   const layer = new Node3('div'); root.body.append(layer)
   const marks = createMarkStore({}); await marks.load()
   before(marks)
@@ -87,7 +87,7 @@ async function open ({ book = three, bytes = epubOf(book), name = 'The Paper Lig
     vertical: () => false,
     start: vi.fn(), close: vi.fn(), browse: vi.fn(), showFile: vi.fn(), saveCopy: vi.fn(), onTitle: vi.fn(), onPlace: vi.fn(), onKey: vi.fn(() => true),
     view: { width: () => 400, height: () => 600, still: () => false },
-    frame: async (_, { pages: told, onGone }) => { frame = { ...fakeFrame(told, log, { hears }), onGone }; return frame },
+    frame: async (_, { pages: told, onGone }) => { frame = { ...fakeFrame(told, log, { hears, hides }), onGone }; return frame },
     ...over
   }
   const reader = mountReader(layer, env)
@@ -426,6 +426,53 @@ describe('type and paper', () => {
   it('a press on either side turns forward when chosen', async () => {
     const r = await open({ book: long, over: { prefs: held({ read: 'forward=1;slide=0' }) } })
     await r.tell({ type: 'press', x: 10, width: 400 }); expect([r.at().page, r.log.at(-1)]).toEqual([1, ['go', 1, false]])
+  })
+})
+
+describe('the book’s own layout and letters', () => {
+  const styled = { ...long, files: { ...long.files, 'one.xhtml': long.files['one.xhtml'].replace('<title>', '<link rel="stylesheet" href="s.css"/><title>').replace('<p>', '<p style="float:none">'), 's.css': '@font-face{font-family:f;src:url(f.ttf)}p{margin-left:2em;font-family:f}', 'f.ttf': 'x' } }
+  const keep = (first, lay = false) => { const p = held({ read: first }); return Object.assign(p, { lay: () => lay, setLay: vi.fn() }) }
+  const last = (r, what) => r.log.filter(x => x[0] === what).at(-1)
+  const toggle = r => r.$('.rcard').querySelectorAll('button').find(b => b.attrs['data-k'] === 'layout')
+  it('off at first: no sheet is read and nothing of it reaches the page', async () => {
+    const r = await open({ book: styled, over: { prefs: keep() } })
+    expect([last(r, 'show')[3], last(r, 'look')[3].own]).toEqual([null, { layout: false, letters: false, colors: false }])
+    expect(r.$('.rcard').textContent).toBe('')
+  })
+  it('the switch changes the page in place, with the same words on it, and is kept for this book', async () => {
+    const prefs = keep()
+    const r = await open({ book: styled, over: { prefs } })
+    await r.press('next', 'next', 'type')
+    const place = r.at().place; const stored = r.place()
+    expect(toggle(r).attrs['aria-checked']).toBe('false')
+    toggle(r).click(); await flush()
+    expect([r.at().place, r.place(), prefs.setLay.mock.calls, prefs.m.read, toggle(r).attrs['aria-checked'], r.at().card]).toEqual([place, stored, [[true]], '', 'true', 'type'])
+    expect([last(r, 'look')[3].own.layout, last(r, 'show')[3].layout]).toEqual([true, '#own p{margin-left:2em}\n#own#own .m-0{float:none}'])
+    r.button('back to Mote’s choice').click(); await flush()
+    expect([prefs.setLay.mock.calls.at(-1), last(r, 'show')[3], r.at().place]).toEqual([[false], null, place])
+  })
+  it('on from the start where it was chosen; colors on light paper alone', async () => {
+    const r = await open({ book: styled, over: { prefs: keep('paper=paper', true) } })
+    expect([last(r, 'look')[3].own, last(r, 'show')[3].faces]).toEqual([{ layout: true, letters: false, colors: true }, [{ name: 'OEBPS/f.ttf', family: 'm-f1', weight: 'normal', style: 'normal', range: '' }]])
+  })
+  it('book’s own letters are offered where the book has some, and mean serif elsewhere', async () => {
+    const r = await open({ book: styled, over: { prefs: keep() } })
+    await r.press('type'); r.button('book\u2019s own').click(); await flush()
+    expect([last(r, 'look')[3].own.letters, last(r, 'show')[3].fonts, r.button('book\u2019s own').attrs['aria-pressed']]).toEqual([true, '#own p{font-family:"m-f1",var(--face)}', 'true'])
+    const other = await open({ book: long, over: { prefs: keep('letters=own') } })
+    await other.press('type')
+    expect([last(other, 'look')[3].own.letters, other.button('book\u2019s own'), other.button('serif').attrs['aria-pressed']]).toEqual([false, undefined, 'true'])
+  })
+  it('a layout that hides the words is turned off for this book, with a line', async () => {
+    const prefs = keep('', true)
+    const r = await open({ book: styled, over: { prefs }, hides: log => log.filter(x => x[0] === 'look').at(-1)[3].own.layout })
+    expect([r.at().card, r.text('.rcard'), prefs.setLay.mock.calls, last(r, 'show')[3], r.at().place]).toEqual(['lay', 'This book’s own layout hides its words, so Mote shows them in its own.', [[false]], null, 0])
+  })
+  it('presses one after the other end at the last one', async () => {
+    const r = await open({ book: styled, over: { prefs: keep() } })
+    await r.press('type')
+    for (let i = 0; i < 5; i++) toggle(r).click()
+    await flush(); expect(last(r, 'show')[3].layout).toContain('margin-left')
   })
 })
 

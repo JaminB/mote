@@ -20,6 +20,7 @@
 //     book.type(name) the media type the package file gives a file, '' when it names none
 //     book.hidden     Set of names that are scrambled or encrypted (fonts are scrambled in books that have
 //                     no lock): bytes() and head() refuse them with 'locked'
+//     book.fonts      the names of its font files that are not scrambled
 //     book.contents() -> Promise<{ contents: [{ title, depth, name, hash, at }], pages: [{ label, name, hash, at }] }>
 //                     the contents in order, nested by depth (0 to 7), and the printed pages. name: '' leads
 //                     nowhere (a heading, or a place that is not in the book); at: the first spine item that
@@ -420,6 +421,7 @@ export async function openEpub (read, size, limits = {}) {
     version: /^\s*3/.test(attr(pkg, 'version')) ? 3 : 2,
     spine,
     hidden: locks.hidden,
+    fonts: zip.names.filter(n => kindOfName(n) === 'font' && !locks.hidden.has(n) && !zip.info(n).locked),
     type: name => types.get(name) ?? '',
     size: name => zip.info(name)?.size ?? 0,
     find,

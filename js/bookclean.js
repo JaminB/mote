@@ -153,7 +153,7 @@ function attrsOf (node) {
   return out
 }
 
-function cleaner (entry, drawingName = n => `b-${n}~`) {
+function cleaner (entry, drawingName = n => `b-${n}~`, inline = null) {
   const left = noLeft()
   const ids = new Set() // every id is written once: the first element that has it
   const pictures = new Set()
@@ -194,6 +194,9 @@ function cleaner (entry, drawingName = n => `b-${n}~`) {
     if (a.title) attrs.title = a.title.slice(0, 1000)
     // what a part is: a note, a print page's start
     if (a['epub:type'] && /^[\w:.\s-]{1,200}$/.test(a['epub:type'])) attrs['data-type'] = a['epub:type'].trim().replace(/\s+/g, ' ')
+    // the book's own layout (bookcss.js): what a `style` attribute says stands in Mote's sheet, under a class of Mote's
+    const look = inline && a.style ? inline(a.style, tag === 'body') : null
+    if (look) attrs.class = attrs.class ? attrs.class + ' ' + look : look
     return attrs
   }
 
@@ -403,10 +406,10 @@ export function bodyIn (doc) {
   return { html, head: body === html || body === inHead ? null : head, body }
 }
 
-/** cleanChapter for a chapter that is parsed already (parseDocument). */
-export function cleanParsed (doc, { entry = () => null } = {}) {
+/** cleanChapter for a chapter that is parsed already (parseDocument). inline(text, body): bookcss.js; null: `style` is read for its meaning alone. */
+export function cleanParsed (doc, { entry = () => null, inline = null } = {}) {
   const { html, head, body } = bodyIn(doc)
-  return cleaner(entry).chapter(html, head, body)
+  return cleaner(entry, undefined, inline).chapter(html, head, body)
 }
 
 /**
