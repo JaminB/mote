@@ -267,5 +267,5 @@ describe('sheets made to be slow', () => {
       const [, in2] = await timed(() => write(`p{margin:${s.repeat(400 / s.length)};float:none}${s.repeat(240 / s.length)}{float:none}`.repeat(1000)))
       expect([s, in2 < BOUND]).toEqual([s, true])
     }
-  })
+  }, 60_000) // thirty passes, each with its own bound: together they take longer than one test has on a slow runner
 })
