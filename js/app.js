@@ -70,6 +70,7 @@ import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength,
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary, marks as bridgeMarks, onConnected } from './bridge.js'
 import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
+import { createKeptBooks, KEPT_ROOM, KEPT_TEXT } from './keptbooks.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, TIMINGS, LOOKED } from './markstore.js'
 import { timingOf } from './timingfit.js'
 import { setFinished } from './bookmarks.js'
@@ -14353,6 +14354,7 @@ function showReading ({ quiet = false } = {}) {
   const left = goneBooks(markedBooks(), hh => lib.has(hh))
   const T = SETTINGS_TEXT
   const fk = focusKeyOf(document.activeElement)
+  const keptHost = h('section', { class: 'keptbooks' })
   const tick = (k, label, note) => h('div', { class: 'bfield' },
     h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: set[k] || null, data: { k: 'set-' + k }, 'aria-describedby': `set-${k}-n`, onchange: ev => { chooseReading(k, ev.target.checked); showReading({ quiet: true }) } }), ' ' + label),
     h('small', { id: `set-${k}-n` }, h('span', { class: 'bnote' }, note)))
@@ -14373,8 +14375,29 @@ function showReading ({ quiet = false } = {}) {
     h('p', { class: 'small readnote' }, T.under),
     ...left.slice(0, 1).map(() => h('p', { class: 'small readnote' }, CLEAR_TEXT.kept(left.length) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'left-save' }, onclick: () => saveMarks(left) }, CLEAR_TEXT.saveAll), ' · ',
-      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => { const then = () => showReading({ quiet: true }); const still = goneBooks(markedBooks(), hh => lib.has(hh)); if (still.length) askClear(still, { gone: true, then }); else then() } }, CLEAR_TEXT.clear))))
-  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => { const then = () => showReading({ quiet: true }); const still = goneBooks(markedBooks(), hh => lib.has(hh)); if (still.length) askClear(still, { gone: true, then }); else then() } }, CLEAR_TEXT.clear))),
+    keptHost)
+  const ours = fk?.startsWith('kept:')
+  if (fk && !ours) byFocusKey(fk)?.focus({ preventScroll: true })
+  drawKeptBooks(keptHost, ours && fk)
+}
+
+// The books this browser keeps for itself (keptbooks.js). With a bridge only what is left from before is shown, to remove it.
+async function drawKeptBooks (el, focus) {
+  const list = await keptBooks.list()
+  if (!keptBooks.on || (!list.length && engine.mode === 'bridge') || !el.isConnected) return
+  const T = KEPT_TEXT
+  const again = () => drawKeptBooks(el, 'kept:')
+  el.replaceChildren(h('h2', {}, T.title),
+    h('p', { class: 'small' }, list.length ? T.total(list.length, list.reduce((sum, b) => sum + b.size, 0)) : T.none),
+    ...(list.length ? [h('div', { class: 'list' }, list.map(b => {
+      const name = b.title || b.path.split('/').pop()
+      return h('div', { class: 'row' },
+        h('div', { class: 'ficon' }, icon('file')),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), h('div', { class: 'rs' }, h('span', {}, [lib.get(b.h)?.n, fmtBytes(b.size)].filter(Boolean).join(' \u00b7 ')))),
+        h('div', { class: 'ract' }, h('button', { class: 'btn sec sm', type: 'button', data: { k: 'kept:' + key(b.h, b.i) }, 'aria-label': `${T.remove} ${name}`, onclick: () => keptBooks.remove(b.h, b.i).then(again) }, T.remove)))
+    })), h('p', {}, h('button', { class: 'link', type: 'button', data: { k: 'kept:all' }, onclick: () => keptBooks.clear().then(again) }, T.all))] : []))
+  if (focus) (byFocusKey(focus) ?? el.querySelector('button') ?? view).focus({ preventScroll: true })
 }
 
 /* ------------------------------------------------------------------- backup */
@@ -14845,6 +14868,7 @@ lib.onPushedOut(names => {
 // Above the start: from here on the module waits, and what runs meanwhile finds every const and let ready (lint:
 // names/ready-before-start).
 const SY = { status: null, reported: false }
+let keptBooks = createKeptBooks(null) // until the database is open
 // What is kept of each ebook (bookmarks.js): in a store of its own, read before the first view. Another tab says what it wrote.
 const marksLine = typeof BroadcastChannel === 'function' ? new BroadcastChannel('mote:marks') : null
 const bookMarks = createMarkStore({
@@ -14894,6 +14918,8 @@ await bookMarks.load(lib.indexedMarks(), idb)
 await dropStored(bookMarks, noteDrafts) // before the bridge brings what other devices made of those notes
 if (bookMarks.durable) lib.dropMarks(lib.indexedMarks()) // an older page put them in the library's index
 RD.texts = createTexts(idb)
+keptBooks = createKeptBooks(idb, { estimate: navigator.storage?.estimate && (() => navigator.storage.estimate()) })
+if (lib.all().length) keptBooks.prune(lib.has)
 RD.details = createTexts(idb, DETAILS.max, DETAILS.mine)
 RD.timings = createTexts(idb, TIMINGS.max, TIMINGS.mine)
 // Ebooks in torrents that were here before Mote listed them as books: their file lists are looked through when the page is
@@ -14967,6 +14993,7 @@ LINKS.resume()
 // covers and tags from inside the files: whatever is in the library and still has something to read
 lib.onChange(schedulePeekScan)
 lib.onChange(() => heardBack.tidy(lib.has)) // removed here or on another device
+lib.onChange(() => keptBooks.prune(lib.has)) // a torrent that left the library takes its kept book along
 schedulePeekScan()
 lib.onChange(wantInfo)
 wantInfo()
@@ -15774,7 +15801,7 @@ function paintReads () { for (const el of view.querySelectorAll('[data-book]')) 
  * Has all of a book's file brought here. -> { way(): how far it is, as reading.js wayWords asks, with `whole` and `fail`; file():
  * the torrent's file; stop() }. Through the bridge the file is warmed; where nothing is kept on a disk, it is read once.
  */
-function fetchBook (hash, idx) {
+function fetchBook (hash, idx, known) {
   const over = new AbortController()
   const mine = { fail: null, asked: null, since: Date.now() }
   const file = () => { const t = S.live.get(hash); return t?.ready ? t.files[idx] : null }
@@ -15788,6 +15815,9 @@ function fetchBook (hash, idx) {
   }
   ;(async () => {
     try {
+      // a book kept here from before needs no torrent at all (never with a bridge, which has its own disk)
+      if (known && engine.mode !== 'bridge') mine.kept = await keptBooks.get(hash, idx, { path: known.p, size: known.l })
+      if (over.signal.aborted || mine.kept) return
       const t = await connect(hash)
       await whenReady(t)
       if (over.signal.aborted) return
@@ -15803,7 +15833,9 @@ function fetchBook (hash, idx) {
   })()
   return {
     file,
+    kept: () => mine.kept ?? null,
     way () {
+      if (mine.kept) return { whole: true, fail: null, size: mine.kept.length, have: mine.kept.length, peers: 0, waited: 0, held: null, net: null }
       const t = S.live.get(hash); const f = file(); const now = Date.now()
       const fs = engine.mode === 'bridge' ? fileCache(hash, idx) : null
       const row = netOf(hash) ? dlRow(hash, idx) : null
@@ -15828,6 +15860,17 @@ function fetchBook (hash, idx) {
       if (mine.asked && !whole()) setMode(hash, idx, mine.asked)
     }
   }
+}
+// A book that stands in the reader without a bridge is kept for the next visit (keptbooks.js) -> the line to say, or nothing.
+async function keepOpened (hash, idx, fetch, title) {
+  const f = fetch?.file()
+  if (engine.mode === 'bridge' || !f || fetch.kept()) return
+  const said = await keptBooks.keep({
+    h: hash, i: idx, path: f.path, size: f.length, title,
+    alive: h => lib.has(h) && engine.mode !== 'bridge',
+    read: () => readRange(f, 0, f.length - 1, 600000)
+  })
+  return said === 'too-large' ? KEPT_TEXT.large : undefined
 }
 // One book comes while the user does something else (**go on browsing**): said once it is here.
 function bookComes (b) {
@@ -15887,9 +15930,9 @@ async function openReader ({ hash, idx }) {
   const leaveFor = to => { leaveReader(); setTimeout(() => { location.hash = to }, 60) } // the way back first
   RD.mounted = mountReader(readerLayer, {
     file,
-    start: () => { if (!RD.fetch || RD.fetch.way().fail) { RD.fetch?.stop(); RD.fetch = fetchBook(hash, idx) } updateViewing() },
+    start: () => { if (!RD.fetch || RD.fetch.way().fail) { RD.fetch?.stop(); RD.fetch = fetchBook(hash, idx, known) } updateViewing() },
     way: () => RD.fetch.way(),
-    read: (start, length, signal) => { const file = RD.fetch.file(); return file ? readRange(file, start, start + length - 1, 60000, signal) : Promise.reject(new Error('the torrent is gone')) },
+    read: (start, length, signal) => { const held = RD.fetch.kept(); if (held) return Promise.resolve(held.slice(start, start + length)); const file = RD.fetch.file(); return file ? readRange(file, start, start + length - 1, 60000, signal) : Promise.reject(new Error('the torrent is gone')) },
     marks: bookMarks,
     drafts: noteDrafts,
     saveMarks: known => { const t = bookMarks.read({ b: hash, i: idx }); saveMarks([{ b: hash, i: idx, ti: t?.ti || file.title, au: t?.au, facts: known }]) },
@@ -15900,7 +15943,8 @@ async function openReader ({ hash, idx }) {
     tell: () => lib.setPref('readhint', 1),
     vertical: () => { const was = lib.pref('readlines'); lib.setPref('readlines', 1); return !!was },
     memory: !bookMarks.durable,
-    again: engine.mode !== 'bridge',
+    get again () { return engine.mode !== 'bridge' && keptBooks.on ? (file.size > KEPT_ROOM ? KEPT_TEXT.large : KEPT_TEXT.again) : '' },
+    opened: title => keepOpened(hash, idx, RD.fetch, title),
     crashed: RD.broke === k,
     prefs: {
       read: () => lib.pref('read'),

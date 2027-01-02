@@ -13,6 +13,7 @@ import { MemStorage } from './storage.js'
 import { createDrafts } from '../js/markdraft.js'
 import { createSign, SIGN } from '../js/bookstart.js'
 import { mountReader } from '../js/reader.js'
+import { KEPT_TEXT } from '../js/keptbooks.js'
 import { createPair } from '../js/bookspan.js'
 import { soundOf } from './pairbooks.js'
 
@@ -124,6 +125,21 @@ async function open ({ book = three, bytes = epubOf(book), name = 'The Paper Lig
 }
 
 describe('a book opens', () => {
+  it('and says so once it stands, and what could not be kept is said at the foot', async () => {
+    const opened = vi.fn(async () => KEPT_TEXT.large)
+    const r = await open({ over: { opened } })
+    expect([opened.mock.calls, r.text('.rmid'), r.layer.textContent.includes(KEPT_TEXT.large)]).toEqual([[['The Paper Lighthouse']], '', true])
+    r.button('fine').click()
+    expect(r.layer.textContent.includes(KEPT_TEXT.large)).toBe(false)
+    const quiet = vi.fn(async () => undefined)
+    const q = await open({ over: { opened: quiet } })
+    expect([quiet.mock.calls.length, q.at().card]).toEqual([1, null])
+  })
+  it('is not told as opened when it cannot be read', async () => {
+    const opened = vi.fn()
+    await open({ bytes: new Uint8Array([1, 2, 3, 4]), over: { opened } })
+    expect(opened).not.toHaveBeenCalled()
+  })
   it('at its first page, with its title, and writes nothing by that', async () => {
     const r = await open()
     expect(r.at()).toMatchObject({ open: true, item: 0, piece: 0, page: 0, place: 0, percent: 0, counted: true, card: null, controls: false })
@@ -147,7 +163,7 @@ describe('a book opens', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       let t = 0
-      const r = await open({ settle: false, over: { now: () => t, again: true } })
+      const r = await open({ settle: false, over: { now: () => t, again: KEPT_TEXT.again } })
       r.way.whole = false; Object.assign(r.way, { size: 1000, have: 400 })
       // the first look is made at once: again for a fresh one
       r.reader.destroy()
@@ -156,7 +172,7 @@ describe('a book opens', () => {
       vi.advanceTimersByTime(500); expect(layer.querySelector('.rmid').textContent).toBe('')
       t = 700; vi.advanceTimersByTime(500)
       const mid = () => layer.querySelector('.rmid').textContent
-      expect(mid()).toBe('×The Paper Lighthousefetching the book400 of 1000 B · from 2 peersIt opens when all of it is here. go on browsing and Mote tells you.Without the bridge, Mote fetches a book again each time the page was closed.')
+      expect(mid()).toBe('×The Paper Lighthousefetching the book400 of 1000 B · from 2 peersIt opens when all of it is here. go on browsing and Mote tells you.Without the bridge, Mote keeps the books you open in this browser, up to 64 MB in all.')
       expect(layer.querySelector('.rway i').style.width).toBe('40.0%')
       const go = layer.querySelectorAll('button').find(b => b.textContent === 'go on browsing')
       go.click(); expect(r.env.browse).toHaveBeenCalled()

@@ -19,7 +19,7 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 - **books**: all, **to read**, **to listen**, authors, series and unfinished. A book in many files plays as one, and a book you have as an ebook and as a recording is one book with both (see [Books](books.md#a-book-in-your-library)). Small marks on a tile say which it is. This section was called audiobooks; old links to it still work.
 - **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
 
-When you remove a torrent, your [marks in its books](books.md#bookmarks-highlights-and-notes) stay, unless you tick **remove them too**.
+When you remove a torrent, your [marks in its books](books.md#bookmarks-highlights-and-notes) stay, unless you tick **remove them too**. A [book kept in this browser](books.md#books-kept-in-this-browser) is removed with its torrent.
 
 Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
 

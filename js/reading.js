@@ -46,7 +46,6 @@ export function wayWords (s) {
 export const READ_TEXT = {
   opening: 'opening',
   browse: 'go on browsing',
-  again: 'Without the bridge, Mote fetches a book again each time the page was closed.',
   crashed: 'This book did not open last time.',
   memory: 'This browser’s storage did not open, so places in books are kept only until you close or reload Mote.',
   vertical: 'This book is set in vertical lines. Mote shows it in horizontal lines for now.',

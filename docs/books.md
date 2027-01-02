@@ -46,7 +46,13 @@ Places, bookmarks, highlights, search and [read and listen](#read-and-listen) wo
 
 A book also opens from its torrent's list of files, under **files**.
 
-A book opens when all of it is here. Until then a card says how much has arrived and from whom. Press **go on browsing** to do something else: a message with **read** comes when the book is here. Without the bridge, Mote fetches a book again each time the page was closed.
+A book opens when all of it is here. Until then a card says how much has arrived and from whom. Press **go on browsing** to do something else: a message with **read** comes when the book is here. Without the bridge, Mote keeps the books you open in this browser, so that one opens again without peers. With the bridge nothing is kept this way: the bridge has its own disk.
+
+### Books kept in this browser
+
+Without the bridge, an ebook you have opened in the reader stays in this browser: books only, never another file, up to 64 MB and 200 books in all. When there is no room, the book you opened longest ago goes first. A book larger than 64 MB is not kept, and the page says so. A browser that has little room left, refuses it or clears it keeps nothing, and the book is fetched again.
+
+Under **settings**, **reading**, **books kept in this browser** says how much is kept; **remove** takes one book away and **remove all** takes all. Removing the torrent removes its book. A kept book is never synced, never in a library file, and never told to a plugin or a linked Mote.
 
 ## Turn the pages
 

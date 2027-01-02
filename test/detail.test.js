@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createDetail, memoryBackend, picOf, withPic, thumbKey, isQuota, STORES } from '../js/detail.js'
-import { openIdb, openAtStart, START_TEXT, START_WAIT } from '../js/idb.js'
+import { openIdb, openAtStart, START_TEXT, START_WAIT, STORES as ALL_STORES } from '../js/idb.js'
+import { KEPT } from '../js/keptbooks.js'
+
+const STORES_BEFORE = ALL_STORES.filter(s => s !== KEPT)
 
 const H = 'a'.repeat(40)
 
@@ -131,7 +134,7 @@ function fakeIndexedDB ({ fail = null, blocked = false, throwOpen = false, failT
             close () { this.closed = true },
             transaction (store, mode) {
               if (failTx || this.closed) throw new Error('InvalidStateError')
-              const data = stores.get(store)
+              const data = stores.get([store].flat()[0]) // one store is all a test here needs of a tx
               const tx = { error: null }
               const request = fn => { const r = {}; later(() => { r.result = fn(); later(() => tx.oncomplete?.()) }); return r }
               tx.objectStore = () => ({
@@ -142,6 +145,7 @@ function fakeIndexedDB ({ fail = null, blocked = false, throwOpen = false, failT
                   return request(() => { data.set(k, v); return k })
                 },
                 delete: k => request(() => data.delete(k)),
+                clear: () => request(() => data.clear()),
                 getAllKeys: () => request(() => [...data.keys()])
               })
               return tx
@@ -211,6 +215,32 @@ describe('idb: the IndexedDB backend', () => {
     await expect(be.put('art', H, { boom: true })).rejects.toMatchObject({ name: 'QuotaExceededError' })
     const bad = await openIdb(fakeIndexedDB({ failTx: true }))
     await expect(bad.get('files', H)).rejects.toThrow('InvalidStateError')
+  })
+
+  it('a full store costs the kept books first, never the write that asked for the room', async () => {
+    const f = fakeIndexedDB()
+    const be = await openIdb(f)
+    const once = () => { let n = 0; return { get boom () { return n++ === 0 } } }
+    await be.put(KEPT, 'm:x', { n: 1 })
+    await be.put('files', H, once())
+    expect([await be.keys(KEPT), await be.keys('files')]).toEqual([[], [H]])
+    await be.put(KEPT, 'm:x', { n: 1 })
+    const v = once()
+    await be.tx(['marks'], 'readwrite', async t => { await t.put('marks', 'one', v) })
+    expect([await be.keys(KEPT), await be.keys('marks')]).toEqual([[], ['one']])
+    // nothing kept to give up, or the kept store's own write: the error is the caller's
+    await expect(be.put('files', 'b', once())).rejects.toMatchObject({ name: 'QuotaExceededError' })
+    await be.put(KEPT, 'm:x', { n: 1 })
+    await expect(be.put(KEPT, 'd:x', once())).rejects.toMatchObject({ name: 'QuotaExceededError' })
+    expect(await be.keys(KEPT)).toEqual(['m:x'])
+  })
+
+  it('adds the store for kept books to a database from before it, keeping its data', async () => {
+    let version = 7
+    const made = new Set(STORES_BEFORE)
+    const factory = { open (_, v) { const r = {}; queueMicrotask(() => { r.result = { get version () { return version }, close () {}, objectStoreNames: { contains: s => made.has(s) }, createObjectStore: s => made.add(s) }; if (v > version) { version = v; r.onupgradeneeded() } r.onsuccess() }); return r } }
+    await openIdb(factory)
+    expect([version, made.has(KEPT), STORES_BEFORE.every(s => made.has(s))]).toEqual([8, true, true])
   })
 
   it('resolves null when IndexedDB is missing, refuses, throws or stays blocked', async () => {

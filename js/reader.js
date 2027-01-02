@@ -40,7 +40,8 @@ const isSvg = (book, name) => book.type(name) === 'image/svg+xml' || (!book.type
  *   file { hash, idx, name, ext, title, torrent, size } (the last five may be known later), way() -> the facts of wayWords, with `whole` once it can be read, and `fail`, a sentence
  *   read(start, length, signal), marks (markstore.js), texts (createTexts), sign (bookstart.js createSign), digest or undefined
  *   drafts (markdraft.js); saveMarks({ n, toc } or null): the marks as a text file
- *   told(), tell(): was the first-time card seen; memory: places are not kept; again: no bridge, so the book is fetched each time
+ *   told(), tell(): was the first-time card seen; memory: places are not kept; again: without a bridge, what becomes of the book once Mote is closed
+ *   opened(title): the first page stands -> a promise of a line to say, or nothing
  *   vertical(): said once; onKey(ev): a key pressed in the book, as the page's own keys are heard -> was it used
  *   start(): fetch what is missing (again); close(), browse(), showFile() (fileWords: what its button says), saveCopy(), onTitle(text), onPlace()
  *   crashed: this book broke the page the last time. view: { width(), height(), still() }, timers, now, frame: a stand-in in tests
@@ -314,7 +315,7 @@ export function mountReader (layer, env) {
         w.part != null && !w.warn && h('div', { class: 'rway' }, h('i', {})),
         w.retry && acts(button('try again', () => begin(), { k: 'retry' })),
         w.foot && h('p', { class: 'small' }, w.foot + ' ', w.browse && button(R.READ_TEXT.browse, () => env.browse(), { link: true, k: 'browse' }), w.after),
-        env.again && h('p', { class: 'small' }, R.READ_TEXT.again)]
+        env.again && h('p', { class: 'small' }, env.again)]
       screen('way', ...box)
     }
     setText(mid.querySelector('.num'), w.detail)
@@ -445,6 +446,8 @@ export function mountReader (layer, env) {
     drawn = ''
     mid.hidden = true; mid.replaceChildren()
     env.sign.done('page')
+    // it stands: only now is it a book that was opened (the page may keep it, and says here when it cannot)
+    Promise.resolve(env.opened?.(book.details.title || file.title)).then(said => { if (said && !gone) sayLine('kept', said, button('fine', shutCard)) }, () => {})
     keeper.open(placeNow() ?? from?.[0] ?? 0)
     opening(t, from)
     notes.redraw()
@@ -1105,7 +1108,7 @@ export function mountReader (layer, env) {
     if (!book) return
     const rows = R.aboutRows({ file: file.name, size: file.size, version: book.version, format: book.format, torrent: file.torrent, details: book.details, language: languageName(book.details.language), left: known?.left })
     showCard('about', true, 'about this file', h('dl', {}, ...rows.map(r => h('div', {}, h('dt', {}, r.name), h('dd', {}, r.text, r.note && h('small', {}, r.note))))),
-      env.again && h('p', { class: 'small' }, R.READ_TEXT.again),
+      env.again && h('p', { class: 'small' }, env.again),
       acts(button(toFile, () => env.showFile()), button('save a copy', () => env.saveCopy()), button('close', shutCard, { link: true })))
   }
 
