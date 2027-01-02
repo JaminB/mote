@@ -85,7 +85,9 @@ function wrap (first, reconnect) {
     let tx; let r
     try { tx = d.transaction(store, mode); r = fn(tx.objectStore(store)) } catch (err) { return reject(err) }
     tx.oncomplete = () => resolve(r?.result)
-    tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB request failed'))
+    // a full store may be said by the request first, while the transaction has no error yet
+    tx.onerror = e => reject(e?.target?.error || tx.error || new Error('IndexedDB request failed'))
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB request failed'))
   }))
   // Opened books are kept only so that they need not be fetched again (keptbooks.js), so they are the first thing to go: a
   // write that finds the browser full takes them away and runs once more. It changed nothing the first time.

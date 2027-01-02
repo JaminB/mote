@@ -14385,7 +14385,8 @@ function showReading ({ quiet = false } = {}) {
 // The books this browser keeps for itself (keptbooks.js). With a bridge only what is left from before is shown, to remove it.
 async function drawKeptBooks (el, focus) {
   const list = await keptBooks.list()
-  if (!keptBooks.on || (!list.length && engine.mode === 'bridge') || !el.isConnected) return
+  if (!keptBooks.on || !el.isConnected) return
+  if (!list.length && engine.mode === 'bridge') { el.replaceChildren(); if (focus) view.focus({ preventScroll: true }); return }
   const T = KEPT_TEXT
   const again = () => drawKeptBooks(el, 'kept:')
   el.replaceChildren(h('h2', {}, T.title),
@@ -14919,7 +14920,7 @@ await dropStored(bookMarks, noteDrafts) // before the bridge brings what other d
 if (bookMarks.durable) lib.dropMarks(lib.indexedMarks()) // an older page put them in the library's index
 RD.texts = createTexts(idb)
 keptBooks = createKeptBooks(idb, { estimate: navigator.storage?.estimate && (() => navigator.storage.estimate()) })
-if (lib.all().length) keptBooks.prune(lib.has)
+if (!lib.status().readOnly) keptBooks.prune(lib.has) // a library that could not be read says nothing of what left it
 RD.details = createTexts(idb, DETAILS.max, DETAILS.mine)
 RD.timings = createTexts(idb, TIMINGS.max, TIMINGS.mine)
 // Ebooks in torrents that were here before Mote listed them as books: their file lists are looked through when the page is

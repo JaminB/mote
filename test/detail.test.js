@@ -140,6 +140,7 @@ function fakeIndexedDB ({ fail = null, blocked = false, throwOpen = false, failT
               tx.objectStore = () => ({
                 get: k => request(() => data.get(k)),
                 put: (v, k) => {
+                  if (v?.late) { later(() => tx.onerror?.({ target: { error: Object.assign(new Error('full'), { name: 'QuotaExceededError' }) } })); return {} }
                   if (v?.boom) { later(() => { tx.error = Object.assign(new Error('full'), { name: 'QuotaExceededError' }); tx.onabort?.() }); return {} }
                   if (mode !== 'readwrite') throw new Error('ReadOnlyError')
                   return request(() => { data.set(k, v); return k })
@@ -228,6 +229,11 @@ describe('idb: the IndexedDB backend', () => {
     const v = once()
     await be.tx(['marks'], 'readwrite', async t => { await t.put('marks', 'one', v) })
     expect([await be.keys(KEPT), await be.keys('marks')]).toEqual([[], ['one']])
+    // the request's own error, before the transaction has one
+    await be.put(KEPT, 'm:x', { n: 1 })
+    let late = 0
+    await be.put('files', 'c', { get late () { return late++ === 0 } })
+    expect(await be.keys(KEPT)).toEqual([])
     // nothing kept to give up, or the kept store's own write: the error is the caller's
     await expect(be.put('files', 'b', once())).rejects.toMatchObject({ name: 'QuotaExceededError' })
     await be.put(KEPT, 'm:x', { n: 1 })

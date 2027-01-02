@@ -83,10 +83,12 @@ export function createKeptBooks (backend, { now = Date.now, estimate, room = KEP
       try {
         const [m, bytes] = await tx('readonly', t => Promise.all([t.get(KEPT, meta(h, i)), t.get(KEPT, data(h, i))]))
         if (m === undefined && bytes === undefined) return null
-        const good = ok(m) && bytes instanceof Uint8Array && bytes.length === m.n && (size == null || m.n === size) &&
+        const sound = (m, bytes) => ok(m) && bytes instanceof Uint8Array && bytes.length === m.n && (size == null || m.n === size) &&
           (!path || m.p === path) && crc32(bytes) === m.c
+        const good = sound(m, bytes)
         await tx('readwrite', async t => {
-          if (!good) return drop(t, h, i)
+          // looked at again: another tab may have written it anew meanwhile
+          if (!good && !sound(await t.get(KEPT, meta(h, i)), await t.get(KEPT, data(h, i)))) return drop(t, h, i)
           const there = await t.get(KEPT, meta(h, i))
           if (there) await t.put(KEPT, meta(h, i), { ...there, at: now() }) // not one another tab has removed meanwhile
         }).catch(() => {})

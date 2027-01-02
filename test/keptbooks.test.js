@@ -100,6 +100,17 @@ describe('books kept without the bridge', () => {
     expect(await s.read(H, 1, 40)).toBe(null)
     expect([...s.db.stores.get(KEPT).keys()]).toEqual([])
   })
+  it('the drop of a damaged one leaves the copy another tab wrote meanwhile', async () => {
+    const s = setup()
+    await s.keep(H, 1, 40)
+    const store = s.db.stores.get(KEPT)
+    const good = store.get(`d:${H}:1`)
+    store.set(`d:${H}:1`, bytes(40, 9))
+    const tx = s.db.tx
+    s.db.tx = async (...a) => { const out = await tx(...a); if (a[1] === 'readonly') store.set(`d:${H}:1`, good); return out }
+    expect(await s.read(H, 1, 40)).toBe(null)
+    expect(await names(s.kept)).toEqual(['a1'])
+  })
   it('another file or another length than the library knows is not given', async () => {
     const s = setup()
     await s.keep(H, 1, 40)
