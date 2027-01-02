@@ -147,3 +147,10 @@ describe('on the disk', () => {
     expect(lineWords(st, undefined, null, { without: 'opens without peers' }).words).toBe('9 B · opens without peers')
   })
 })
+
+describe('the line for ebooks that are not listed', () => {
+  it('says how many, why, and what to do', () => {
+    expect(L.unshownLine(1)).toBe('1 ebook is not listed here: this browser had no room for it and keeps no file lists between visits. Open the torrent under files to see it again.')
+    expect(L.unshownLine(3)).toMatch(/^3 ebooks are not listed here.*room for them.*see them again\.$/)
+  })
+})

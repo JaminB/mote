@@ -73,9 +73,9 @@ afterEach(() => run?.close())
 // "network" and "backup" became Mote's own words in 0.10.1: a plugin that already had one keeps it
 describe('names Mote took later', () => {
   const tab = (id, label) => ({ contributes: { tabs: [{ id, label }] } })
-  const cases = { 'a plugin named Network': { name: 'Network' }, 'a plugin named net-work': { name: 'net-work' }, 'a tab labelled Backup': tab('backup', 'Backup') }
+  const cases = { 'a plugin named Network': { name: 'Network' }, 'a plugin named net-work': { name: 'net-work' }, 'a tab labelled Backup': tab('backup', 'Backup'), 'a network named Books': { api: 10, permissions: ['media', 'library.read', 'ui', 'networks'], networks: [{ id: 'example', name: 'Books', about: 'An example.', use: ['search'] }] } }
   const open = async store => { const h = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) }); await h.load(); return h }
-  const put = (host, pkg) => host.install(pkg, { source: { kind: 'zip' }, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+  const put = (host, pkg) => host.install(pkg, { source: { kind: 'zip' }, granted: grantOf(pkg.manifest) })
   for (const [what, over] of Object.entries(cases)) {
     it(`${what}: not installed anew`, async () => {
       const store = createPluginStore(null); const host = await open(store); const pkg = await packageOf(files(over))
@@ -87,7 +87,7 @@ describe('names Mote took later', () => {
     it(`${what}: restored from a library file or the bridge's copy, still only as agreed to`, async () => {
       for (const kind of ['library', 'disk']) {
         const host = await open(createPluginStore(null)); const pkg = await packageOf(files(over))
-        const granted = { permissions: pkg.manifest.permissions, hosts: [] }
+        const granted = grantOf(pkg.manifest)
         expect(newNameProblems(pkg.manifest, { kind })).toEqual([])
         await expect(host.install(pkg, { source: { kind }, granted: { permissions: [], hosts: [] } })).rejects.toThrow('did not agree')
         await host.install(pkg, { source: { kind }, granted })
@@ -100,7 +100,7 @@ describe('names Mote took later', () => {
       const store = createPluginStore(null); const old = await packageOf(files(over))
       const first = await open(store)
       const rec = await put(first, await packageOf(files()))
-      await store.put({ ...rec, name: old.manifest.name, manifest: old.manifest, zip: old.zip, sha256: old.sha256 }) // as an earlier Mote stored it
+      await store.put({ ...rec, granted: grantOf(old.manifest), name: old.manifest.name, manifest: old.manifest, zip: old.zip, sha256: old.sha256 }) // as an earlier Mote stored it
       const host = await open(store)
       expect(await host.call(rec.id, 'hello', ['you'])).toBe('hi you!')
       await host.update(await packageOf(files({ ...over, version: '1.1.0' })), { source: { kind: 'repo' } })
@@ -403,7 +403,7 @@ describe('plugin host: lifecycle', () => {
     const pkg = await packageOf(files())
     const host = createPluginHost({ store, held: true, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
     await host.load()
-    await host.install(pkg, { source: { kind: 'test' }, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await host.install(pkg, { source: { kind: 'test' }, granted: grantOf(pkg.manifest) })
     expect(host.held()).toBe(true)
     await expect(host.start(pkg.manifest.id)).rejects.toThrow('plugins wait')
     host.release()
@@ -419,7 +419,7 @@ describe('plugin host: lifecycle', () => {
     const store = createPluginStore(null)
     const host = createPluginHost({ store, sandbox: () => ({ port: { postMessage () {}, close () {} }, destroy () {} }), workerSource, makeApi: () => ({}), timers })
     const pkg = await packageOf(files())
-    await host.install(pkg, { source: { kind: 'test' }, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await host.install(pkg, { source: { kind: 'test' }, granted: grantOf(pkg.manifest) })
     await expect(host.start(pkg.manifest.id)).rejects.toThrow('did not start in time')
     expect(host.list()[0].state).toBe('crashed')
   })
@@ -471,7 +471,7 @@ describe('plugin host: lifecycle', () => {
     const host = createPluginHost({ store: createPluginStore(null), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
     const pkg = await packageOf(files())
     await expect(host.install(pkg, { source: {}, granted: { permissions: [], hosts: [] } })).rejects.toThrow('did not agree')
-    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await host.install(pkg, { source: {}, granted: grantOf(pkg.manifest) })
     await expect(host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })).rejects.toThrow('already installed')
   })
 
@@ -480,7 +480,7 @@ describe('plugin host: lifecycle', () => {
     const pkg = await packageOf(files())
     const changes = []
     const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}), onChange: () => changes.push(1) })
-    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await host.install(pkg, { source: {}, granted: grantOf(pkg.manifest) })
     const rec = await store.get(pkg.manifest.id)
     await store.put({ ...rec, sha256: '0'.repeat(64) })
     await host.load()
@@ -529,7 +529,7 @@ describe('plugin host: lifecycle', () => {
   it('stops a start that is still checking the package', async () => {
     const host = createPluginHost({ store: createPluginStore(null), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
     const pkg = await packageOf(files())
-    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await host.install(pkg, { source: {}, granted: grantOf(pkg.manifest) })
     await host.load() // forget the checked package
     const p = host.start(pkg.manifest.id)
     host.stop(pkg.manifest.id)
@@ -1076,7 +1076,7 @@ describe('plugin host: memory follows what was stored', () => {
     const store = createPluginStore(null)
     const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
     const pkg = await packageOf(files())
-    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await host.install(pkg, { source: {}, granted: grantOf(pkg.manifest) })
     store.put = store.replace = async () => { throw new Error('disk full') }
     const next = await packageOf(files({ version: '1.1.0' }))
     await expect(host.update(next, { source: {} })).rejects.toThrow('disk full')
@@ -1086,7 +1086,7 @@ describe('plugin host: memory follows what was stored', () => {
     const store = createPluginStore(null)
     const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
     const pkg = await packageOf(files())
-    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await host.install(pkg, { source: {}, granted: grantOf(pkg.manifest) })
     const real = store.remove
     store.remove = async () => { throw new Error('disk full') }
     await expect(host.remove(pkg.manifest.id)).rejects.toThrow('disk full')
@@ -1111,7 +1111,7 @@ describe('plugin host: memory follows what was stored', () => {
     const sandboxes = []
     const host = createPluginHost({ store, sandbox: nodeSandbox(sandboxes), workerSource, makeApi: () => ({}) })
     const pkg = await packageOf(files())
-    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await host.install(pkg, { source: {}, granted: grantOf(pkg.manifest) })
     let fail
     const real = store.remove
     store.remove = () => new Promise((resolve, reject) => { fail = reject })

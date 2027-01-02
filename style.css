@@ -1047,8 +1047,7 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
 .qbox input { width: 100%; height: 40px; padding: 0 64px 0 44px; border: 0; border-radius: 20px; background: var(--raised); font-size: var(--t-body); }
 .qbox input::placeholder { color: var(--faint); }
 .qbox input::-webkit-search-cancel-button { display: none; }
-.qbox input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
-body.finding .qbox input:focus-visible { outline: 0; box-shadow: none; } /* the open layer under it says where one is */
+.qbox input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; box-shadow: none; }
 .qglass { position: absolute; left: 16px; top: 12px; width: 16px; height: 16px; fill: none; stroke: var(--faint); stroke-width: 1.6; pointer-events: none; }
 .qx { position: absolute; right: var(--s1); top: 0; height: 40px; min-width: 44px; padding: 0 var(--s3); background: none; border: 0; color: var(--dim); font-size: var(--t-small); }
 .qx:hover { color: var(--text); }
@@ -2150,7 +2149,7 @@ body.finding { overflow: hidden; }
 .fgl:first-child, .fsay + .fgl, .ftop + .fgl { margin-top: 0; }
 .fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: var(--s5) var(--s4); align-items: start; }
 .fgrid.fmix { align-items: end; } /* square and tall covers in one row: their names stand on one line */
-.ftile { display: block; width: 100%; min-width: 0; padding: 0; background: none; border: 0; text-align: left; }
+.ftile { display: block; color: inherit; text-decoration: none; width: 100%; min-width: 0; padding: 0; background: none; border: 0; text-align: left; }
 .ftile:focus-visible { outline: 0; }
 .find .art, .fsheet .art { position: relative; display: block; width: 100%; aspect-ratio: 2 / 3; border-radius: var(--r); overflow: hidden; background: var(--raised) center / cover no-repeat; }
 .find .art.sq, .fsheet .art.sq { aspect-ratio: 1; }

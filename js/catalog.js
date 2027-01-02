@@ -698,7 +698,7 @@ function index (cat, id, t) {
   const item = cat.byId.get('book:' + id)
   for (const r of t.part.textRefs ?? []) cat.byRef.set(refKey(r.h, r.i), { kind: 'book', item })
 }
-const langHeard = list => { for (const x of list.slice(0, 3)) { const l = spokenLang({ p: x.f.p, m: x.m }); if (l) return l } return '' }
+const langHeard = list => { for (const x of list) { const l = spokenLang({ p: x.f.p, m: x.m }); if (l) return l } return '' }
 
 // The files of a book to read, as its page lists them (texts.js textOrder), how far it is read, and what they say of it.
 function textsOf (list = [], { prefer, cover, read }) {
@@ -787,15 +787,19 @@ function sameBooks (groups) {
   // what each joined set of books holds: the readers named in it, the work it was matched with
   const readers = new Map(ids.map(id => [id, new Set(groups.get(id).map(x => slug(x.m.narrator || '')).filter(Boolean))]))
   const picked = new Map()
+  // the languages in each joined set of books to read (a recording says none here), but for what was named by hand
+  const tongues = new Map(ids.map(id => [id, new Set(groups.get(id).filter(x => x.m.how !== 'by-hand').map(x => x.m.lang).filter(Boolean))]))
+  const twoTongues = (a, b) => { const x = tongues.get(find(a)); const y = tongues.get(find(b)); return x.size > 0 && y.size > 0 && new Set([...x, ...y]).size > 1 }
   // one work, but read by others (an abridged reading beside a dramatisation): books of their own; a reader known on
   // one side only is no difference
   // (two sets that name readers are apart unless they name the same: one read by both is no bridge between them)
-  const apart = (a, b) => { const x = readers.get(find(a)); const y = readers.get(find(b)); return x.size > 0 && y.size > 0 && (x.size !== y.size || [...x].some(r => !y.has(r))) }
+  const apart = (a, b) => { const x = readers.get(find(a)); const y = readers.get(find(b)); return twoTongues(a, b) || (x.size > 0 && y.size > 0 && (x.size !== y.size || [...x].some(r => !y.has(r)))) }
   const join = (keep, other) => {
     const a = find(keep); const b = find(other)
     if (a === b) return
     up.set(b, a)
     for (const r of readers.get(b)) readers.get(a).add(r)
+    for (const l of tongues.get(b)) tongues.get(a).add(l)
     if (!picked.has(a) && picked.has(b)) picked.set(a, picked.get(b))
   }
   const byPick = new Map() // author|pick -> the roots of its sets, each read by others

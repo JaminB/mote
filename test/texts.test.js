@@ -110,6 +110,28 @@ describe('the same book, heard and read', () => {
     const both = ov => build([entry([...rec(`[English]/${T}`), [`[English]/${T}/x.epub`, 9]], { n: T, x: { 3: { lang: 'de', tg: 2 } }, ov })]).books.length
     expect([both({}), both({ 3: { type: 'ebook', title: 'The Salt Road', author: 'Mara Vell' } })]).toEqual([2, 1])
   })
+  it('a language said only after the third chapter counts', () => {
+    const dir = (...last) => entry([...rec(T), ...last.map(p => [p, 20 * MB])], { n: T })
+    const b = text({ x: { 0: { lang: 'de', tg: 2 } } })
+    expect(build([dir(`${T}/04 - Chapter 4 [English].mp3`), b]).books.map(x => x.lang)).toEqual(['en', 'de'])
+    expect(build([dir(`${T}/04 - Chapter 4 [German].mp3`), b]).books).toHaveLength(1)
+  })
+  it('the same work picked for two languages of it does not join them', () => {
+    const two = (a, b) => {
+      const pick = 'book:OL9W'
+      const list = [['Cold Sand', a], ['Sable Froid', b]].map(([t, lang]) => entry([[`Ina Holt - ${t}.epub`, 9]], { x: { 0: { lang, tg: 2 } }, ov: { 0: { pick } } }))
+      for (const e of list) e.files[0].m.pick = pick
+      return build(list).books
+    }
+    expect(two('en', 'de').map(x => [x.title, x.lang])).toEqual([['Cold Sand', 'en'], ['Sable Froid', 'de']])
+    expect([two('en', 'en').length, two('en', '').length]).toEqual([1, 1])
+  })
+  it('a book called after its series is not joined to the other language of it', () => {
+    const two = lang => build([
+      entry([['x/a.epub', 9]], { x: { 0: { title: 'Long Jetty', artist: 'Ina Holt', series: 'Coast', si: 4, lang: 'de', tg: 2 } } }),
+      entry([['y/b.epub', 9]], { x: { 0: { title: 'Coast IV - Long Jetty', artist: 'Ina Holt', lang, tg: 2 } } })]).books
+    expect([two('de').length, two('en').length]).toEqual([1, 2])
+  })
   it('kept apart by hand they are two, and nobody asks again', () => {
     const list = build([heard(), text({ ov: { 0: { type: 'ebook', apart: 1 } } })]).books
     expect(list.map(b => [b.title, b.forms.read])).toEqual([['The Salt Road', false], ['The Salt Road', true]])
