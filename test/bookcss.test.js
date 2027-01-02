@@ -260,12 +260,11 @@ describe('sheets made to be slow', () => {
     expect(await text('p:before{content:"abc"}', { body: many })).toBe('')
     expect(await text('p{float:left}b{float:left}', { body: '<p>a</p>'.repeat(301) + '<b>a</b>'.repeat(300) })).toBe('@media (min-width:600px){#own b{float:left}}')
   })
-  it('brackets, quotes and signs without an end are read once', async () => {
-    for (const s of ['(', '[', '{', '"', '\'', '\\', '/*', 'p{', '@media screen{', 'url(', '-', ',', ':', '#', 'a b>']) {
-      const [, ms] = await timed(() => write(s.repeat(Math.floor(CSS_LIMITS.sheet / s.length))))
-      expect([s, ms < BOUND]).toEqual([s, true])
-      const [, in2] = await timed(() => write(`p{margin:${s.repeat(400 / s.length)};float:none}${s.repeat(240 / s.length)}{float:none}`.repeat(1000)))
-      expect([s, in2 < BOUND]).toEqual([s, true])
-    }
+  // one test for each sign: a megabyte of each, and twice, is more than one test's time on a busy machine with coverage on
+  it.each(['(', '[', '{', '"', '\'', '\\', '/*', 'p{', '@media screen{', 'url(', '-', ',', ':', '#', 'a b>'])('brackets, quotes and signs without an end are read once: %j', async s => {
+    const [, ms] = await timed(() => write(s.repeat(Math.floor(CSS_LIMITS.sheet / s.length))))
+    expect([s, ms < BOUND]).toEqual([s, true])
+    const [, in2] = await timed(() => write(`p{margin:${s.repeat(400 / s.length)};float:none}${s.repeat(240 / s.length)}{float:none}`.repeat(1000)))
+    expect([s, in2 < BOUND]).toEqual([s, true])
   })
 })
