@@ -656,7 +656,7 @@ function pagesOf (doc, env, told) {
     width: shape.width,
     high: shape.high,
     x: long ? 0 : (rtl ? 1 : -1) * open * step(),
-    y: long ? 0 - box.scrollTop : 0,
+    y: long ? flow.getBoundingClientRect().top - shape.top : 0,
     slide: flow.classList.contains('slide')
   })
   function shows (at) {

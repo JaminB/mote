@@ -26,6 +26,7 @@ describe('marks in words', () => {
     expect(markLine(rows[0], { n: 1000, toc: [] }, { now: NOW })).toEqual({ words: 'It was late…', note: '', small: '1 % · today' })
     expect(markLine(rows[2], null, { now: NOW }).small).toBe('11 December')
     expect(markLine(['e', 1, 0, 0, SEC, ''], null, { now: NOW }).words).toBe('bookmark')
+    expect(markLine(['e', 1, 0, 0, SEC, 'word '.repeat(15) + 'broke'], null, { now: NOW }).words).toBe('word '.repeat(15).trim() + '…')
     expect(newestMarks(rows.slice(0, 4)).map(r => r[0])).toEqual(['b', 'd', 'a'])
   })
 })

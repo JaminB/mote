@@ -42,12 +42,15 @@ export function stayWords (c, books = 1) {
 /** The newest marks, for the book's page. */
 export const newestMarks = (rows, n = 3) => [...rows].sort((a, b) => b[4] - a[4] || a[2] - b[2]).slice(0, n)
 
+// a bookmark keeps the first 80 letters of its page: a word broken by that is left out
+const cut = s => s.length < 78 ? s : s.replace(/\s+\S*$/, '')
+
 /** One mark in a list. facts: { n, toc } or null. kind: say what it is as well. -> { words, note, small } */
 export function markLine (r, facts, { now = Date.now(), kind = false } = {}) {
   const where = chapterWords(facts, r[2], { short: true }) || (facts?.n ? percent(r[2], facts.n) + ' %' : '')
   const what = isBookmark(r) ? 'bookmark' : 'highlight'
   return {
-    words: r[5] ? (isBookmark(r) ? r[5] + '…' : r[5]) : what,
+    words: r[5] ? (isBookmark(r) ? cut(r[5]).replace(/[\s.,;:…]+$/, '') + '…' : r[5]) : what,
     note: noteIn(r),
     small: [kind && what, where, dayWords(r[4], now).replace(/^on (?=\d)/, '')].filter(Boolean).join(' · ')
   }

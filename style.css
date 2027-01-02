@@ -1228,6 +1228,7 @@ p.wayline { display: flex; align-items: center; gap: var(--s2); font-size: var(-
 .iomosaic { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: var(--s2); margin-top: var(--s4); }
 .iomosaic i { aspect-ratio: 16/9; border-radius: var(--r); background: var(--raised) center / cover no-repeat; }
 .ioparts { border: 0; padding: 0; margin: 0; min-width: 0; }
+.iomarks { margin: var(--s4) 0; }
 .ioparts .opt { display: grid; grid-template-columns: 16px 1fr auto auto; gap: var(--s3); border-bottom: 1px solid var(--line); min-height: 36px; }
 .ioparts .opt small { display: block; margin-top: 2px; line-height: 1.4; }
 .ioparts .n, .ioparts .sz { color: var(--dim); font-size: var(--t-small); font-variant-numeric: tabular-nums; text-align: right; min-width: 6ch; }
@@ -1976,7 +1977,7 @@ body.remote-open .reader { visibility: hidden; }
 .rtabs button { min-height: 40px; padding: 0; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--p-dim); white-space: nowrap; }
 .rtabs button[aria-pressed=true] { color: var(--p-text); border-bottom-color: var(--p-acc); }
 .rcard.mine .rquote { font-family: "Sitka Text", Georgia, serif; font-size: 16px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-bottom: var(--s3); }
-.rcard.mine h3 { font-size: var(--t-small); color: var(--p-dim); margin-bottom: var(--s2); }
+.rcard.mine h3 { font: var(--w-reg) var(--t-small)/1.4 var(--font); color: var(--p-dim); margin-bottom: var(--s2); }
 .rcard textarea.rfield { display: block; height: 7.5em; padding: var(--s2) var(--s3); line-height: 1.45; resize: none; }
 .rleft:not(:empty) { display: block; margin-top: var(--s2); font-variant-numeric: tabular-nums; }
 .rcard p.rfail { margin-top: var(--s2); color: var(--p-text); }
@@ -1989,15 +1990,15 @@ body.remote-open .reader { visibility: hidden; }
 .rl .now > span { font-weight: var(--w-bold); }
 .rl button:focus-visible { outline-offset: -2px; }
 .rl.rml button, .ymarks li button { display: block; line-height: 1.45; overflow-wrap: anywhere; }
-.rml .q, .ymarks .q { display: block; font-family: "Sitka Text", Georgia, serif; }
-.rml .nt, .ymarks .nt { display: block; margin-top: var(--s1); padding-left: var(--s3); border-left: 2px solid var(--p-acc); font-size: var(--t-small); white-space: pre-line; }
+.rl.rml button { padding-left: 0; padding-right: 0; }
+.rml .q, .ymarks .q { display: block; font-weight: var(--w-reg); font-family: "Sitka Text", Georgia, serif; }
+.rml .nt, .ymarks .nt { display: block; margin-top: var(--s1); padding-left: var(--s3); border-left: 2px solid var(--p-acc, var(--accent)); font-size: var(--t-small); white-space: pre-line; }
 .rml small, .ymarks li small { display: block; margin-top: var(--s1); }
 /* **your marks** on a book's page */
 .ymarks ul { list-style: none; margin: 0 0 var(--s3); padding: 0; max-width: 760px; border-top: 1px solid var(--line); }
 .ymarks li { border-bottom: 1px solid var(--line); }
 .ymarks li button { width: 100%; padding: var(--s3) 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
 .ymarks li button:hover .q { color: var(--accent); }
-.ymarks .nt { border-left-color: var(--accent); }
 .ymarks li small { color: var(--dim); font-size: var(--t-small); }
 .readset .opt { color: var(--text); }
 .readnote { max-width: 72ch; }

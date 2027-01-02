@@ -369,7 +369,7 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
     total: plural(p.total, 'torrent').replace(/^\d+/, num(p.total)),
     kinds: kindsLine(p.kinds),
     left: left.length ? `Left out: ${left.length > 1 ? left.slice(0, -1).join(', ') + ' and ' + left.at(-1) : left[0]} that ${left.length === 1 && /^1 /.test(left[0]) ? 'was' : 'were'} not usable.` : null,
-    lead: nothing ? (p.marks && !p.marks.on && p.marks.fresh + p.marks.gone ? 'Everything else in this file is already here.' : 'Everything in this file is already here.') : 'in this library it would',
+    lead: nothing || (p.mode === 'add' && !rows.length) ? (marks || (p.marks && !p.marks.on && p.marks.fresh + p.marks.gone) ? 'Everything else in this file is already here.' : 'Everything in this file is already here.') : 'in this library it would',
     rows,
     take,
     // drawn apart from what is taken unasked: its ticks start off
@@ -377,7 +377,7 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
       ? {
           line: FILE_TEXT.brings(p.marks),
           add: p.marks.fresh || p.marks.gone ? { label: FILE_TEXT.add, note: FILE_TEXT.note } : null,
-          here: p.marks.fresh || p.marks.gone ? null : FILE_TEXT.here,
+          here: nothing || p.marks.fresh || p.marks.gone ? null : FILE_TEXT.here,
           back: p.marks.gone ? { line: FILE_TEXT.gone(p.marks.gone), label: FILE_TEXT.back } : null
         }
       : null,

@@ -92,14 +92,15 @@ describe('in the plan and its words', () => {
     expect([off.marks.on, marksTaken(off), model(off).button.label, model(off).lead]).toEqual([false, 0, 'nothing to import', 'Everything else in this file is already here.'])
     expect(model(off).marks).toEqual({ line: 'This file brings 2 marks for 1 book.', add: { label: 'add them to mine', note: 'They join yours. None of yours is replaced.' }, here: null, back: null })
     const on = plan(payload, file, { parts: { marks: true }, marksHere: f => s.read(f) })
-    expect([marksTaken(on), model(on).button.label]).toEqual([2, 'import 2 marks'])
+    expect([marksTaken(on), model(on).button.label, model(on).lead]).toEqual([2, 'import 2 marks', 'Everything else in this file is already here.'])
     expect(resultModel(on, true, 0, { added: 2, left: 0, unsaved: 0 })).toMatchObject({ line: 'Imported. 2 marks.', note: IO_TEXT.undoNote + ' ' + IO_TEXT.undoMarks })
     expect(resultModel({ ...on, books: [{}] }, true, 0, { added: 1, left: 0, unsaved: 0 })).toMatchObject({ line: 'Imported. 1 place in a book · 1 mark.', note: IO_TEXT.undoNote + ' ' + IO_TEXT.undoBoth })
   })
   it('a file without marks says nothing of them; one whose marks are all here says so', async () => {
     const { s } = await shop(row('a'))
     expect(model(plan(payload, payload)).marks).toBe(null)
-    expect(model(plan(payload, { ...payload, marks: [entry(row('a'))] }, { marksHere: f => s.read(f) })).marks).toEqual({ line: 'This file brings 1 mark for 1 book.', add: null, here: FILE_TEXT.here, back: null })
+    expect(model(plan(payload, { ...payload, marks: [entry(row('a'))] }, { marksHere: f => s.read(f) })).marks).toEqual({ line: 'This file brings 1 mark for 1 book.', add: null, here: null, back: null })
+    expect(model(plan(payload, { ...payload, items: [{ h: 'c'.repeat(40), u: 1 }], marks: [entry(row('a'))] }, { marksHere: f => s.read(f) })).marks.here).toBe(FILE_TEXT.here)
   })
   it('removed ones are counted once, and asked about', async () => {
     const { s } = await shop(row('a'))

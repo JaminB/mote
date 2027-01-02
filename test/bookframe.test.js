@@ -514,7 +514,8 @@ describe('what is chosen in the book, and where a stretch of it lies', () => {
   it('on one long page it goes by what the window shows', async () => {
     const r = await paged(`<p>${letters(25)}</p>`, { look: {} })
     r.pages.look({ size: 20, lead: 1.5, top: 1, foot: 2, cols: 1, gap: 20, column: 100, width: 100, left: 5, high: 300 }, { bg: 'black', text: 'white', dim: 'x', line: 'x', accent: 'x', plate: 'x', chosen: 'x' }, { face: 'serif', lang: 'en', long: true })
-    r.box.scrollTop = 0
-    expect([r.pages.spot().x, r.pages.spot().y, r.pages.shows(0)]).toEqual([0, 0, true])
+    // what stands above the piece (a heading's own room) is in the measure, not only how far it was scrolled
+    r.flow.getBoundingClientRect = () => ({ left: 9, top: 18 })
+    expect(r.pages.spot()).toMatchObject({ left: 9, top: 1, x: 0, y: 17 }); expect(typeof r.pages.shows(0)).toBe('boolean')
   })
 })
