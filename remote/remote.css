@@ -109,6 +109,17 @@
 .rmt .ring .ok { width: 38%; height: 38%; left: 31%; top: 31%; background: var(--raised); border: 1px solid var(--line); color: var(--text); font-weight: var(--w-bold); letter-spacing: .04em; }
 .rmt .ring .dir svg { width: 28px; height: 28px; fill: currentColor; }
 
+/* a book open on the TV: its strip, two large buttons and the rest in a wrapping row */
+.rmt .bookpad { display: flex; flex-direction: column; gap: var(--s2); flex: none; }
+.rmt .bookpad[hidden] { display: none; }
+.rmt .bookpad .bk { margin: 0; display: flex; gap: var(--s2); align-items: baseline; min-width: 0; color: var(--dim); }
+.rmt .bookpad .bk > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rmt .bookpad .bk b { color: var(--text); }
+.rmt .bookpad .pages { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+.rmt .bookpad .pages .key { min-height: 64px; }
+.rmt .bookpad .more { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.rmt .bookpad .more .key { flex: 1 1 auto; min-height: 44px; padding: 0 var(--s3); }
+
 /* the section strip: the TV's own sections, the one it is in underlined in teal */
 .rmt .strip { display: flex; gap: var(--s1); overflow-x: auto; scrollbar-width: none; flex: none; margin: 0 calc(-1 * var(--s2)); }
 .rmt .strip::-webkit-scrollbar { display: none; }

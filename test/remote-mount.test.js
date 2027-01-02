@@ -245,6 +245,31 @@ describe('shuffle and repeat of a song', () => {
   })
 })
 
+describe('a book open on the TV', () => {
+  const state = (more = {}) => tries[0].opts.onMessage({ t: 'state', ack: 0, view: 'home', focus: '', typing: null, play: null, gesture: false, others: [], pivot: 'home', layer: 'reader', ...more })
+  const pad = () => S().el.bookpad
+  const book = { title: 'The Paper Lighthouse', chapter: 'First', pct: 12 }
+  it('brings the book’s strip in place of the sections, and each press goes out as its key', async () => {
+    const t = await connected(); S().f = 4
+    state({ book })
+    expect([pad().hidden, S().el.strip.hidden]).toEqual([false, true])
+    expect(pad().textContent).toContain('The Paper Lighthouse')
+    expect(pad().textContent).toContain('First \u00b7 12 %')
+    t.sess.sent.length = 0
+    const buttons = pad().querySelectorAll('button')
+    for (const b of buttons) b.dispatch('click', { detail: 0 })
+    expect(t.sess.sent.map(m => m.k)).toEqual(['page-prev', 'page-next', 'contents', 'larger', 'smaller', 'listen', 'shut'])
+  })
+  it('goes with the book; a TV that tells of none keeps the sections', async () => {
+    const t = await connected(); S().f = 4
+    state({ book }); state({ layer: 'page' })
+    expect([pad().hidden, S().el.strip.hidden]).toEqual([true, false])
+    t.sess.sent.length = 0
+    pad().querySelector('button').dispatch('click', { detail: 0 })
+    expect(t.sess.sent).toEqual([])
+  })
+})
+
 describe('the keyboard inside Mote', () => {
   it('a held arrow steps as often as a held button; quick presses all count', async () => {
     const { sess } = await connected()

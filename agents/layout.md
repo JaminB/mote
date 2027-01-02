@@ -196,7 +196,7 @@ js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plai
 js/docsite.js   the docs page: nav.json checked, routes (#/<page>/<heading>), links on the site, search, the tree built
                 into elements with createElement and text nodes only (tested)
 js/pad-pair.js  remotes ("pads": "remotes" means other bridges): pairing links #p=, the page's and the phone's records, claiming (tested)
-js/pad-wire.js  remotes: every message checked, the handshake MACs over both DTLS fingerprints, rate buckets (tested)
+js/pad-wire.js  remotes: every message checked, the handshake MACs over both DTLS fingerprints, rate buckets; an open book is told as title, chapter, percent and nothing else (tested)
 js/pad-signal.js remotes: one offer (in copies, one per peer the room can hold) and one answer through the WebSocket trackers, the room's hash as info-hash (tested, fake tracker)
 js/ip.js        which IPv4 addresses are private or Tailscale's (tested)
 js/pad-meet.js  remotes: the bridge as the meeting point: the hint in the link, private addresses sealed for the SDP (tested)

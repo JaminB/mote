@@ -58,7 +58,7 @@ Under **settings**, **reading**, **books kept in this browser** says how much is
 
 - **Touch or mouse**: press the right side for the next page, the left side for the one before, and the middle for the controls. A swipe and the wheel turn too. A mouse resting at the top or the foot brings the controls, and they go when it leaves.
 - **Keyboard**: the keys are in the table under [Keyboard shortcuts](playing.md#keyboard-shortcuts).
-- **A [remote](remotes.md) or a TV's arrows**: left and right turn. Up, or ok, shows the controls; back puts them away, and then closes the book.
+- **A [remote](remotes.md) or a TV's arrows**: left and right turn. Up, or ok, shows the controls; back puts away what is open, then the controls, and then closes the book. What a phone as the remote shows while you read is under [Remotes](remotes.md#while-a-book-is-open).
 
 A book that is read from right to left turns the other way: its left side is next.
 
@@ -228,6 +228,14 @@ Mote keeps the place while you read, and the book opens there again. The place i
 - The place goes into a [library file](files.md#back-up-your-library) with **progress and watched**.
 
 A book that is only pictures has no words, so its place is not kept.
+
+### Send a place to somebody
+
+To send somebody the page you are on, press **share** on the book's page, or **Share link** on the book's file, and keep **Start at your place** ticked. **Open the book** makes the link open the reader at once. On the page of a book that also has a recording, the box is not ticked at first. A finished book has no place to send.
+
+The link says which torrent, which file and how many characters come before your place, and stays short. It carries no bookmarks, highlights or notes. The other person's Mote opens the book there without counting it as their reading: their own place, **finished** and marks stay as they were, and **‹ back to** returns to their place. Once they turn a page from the link's page, that becomes their place, and the old one stays a way back. A place past the end of their copy opens the last page.
+
+A link without a place opens as before. An older Mote ignores the place.
 
 ## What Mote leaves out
 

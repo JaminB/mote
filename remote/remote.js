@@ -17,7 +17,7 @@ import { connectPad } from '../js/pad-client.js'
 import { lifetime, headAction, menuRows, isOwn, firstMote, sideBySide, stepKey, otherWindow, turns, remoteAble } from '../js/pad-mount.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, askTwice, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  modesOf, modeWanted, spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
+  modesOf, modeWanted, BOOK_KEYS, bookLine, spokenTime, statusLine, failState, RETRIED, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, pace, hintKeeper, REFUSED_BUZZ, wordsFor, lineWords, REMOTE_HELP, REMOTE_CHECK,
   PIVOTS, IDLE_MS, screenOf, autoSwitch, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
@@ -230,7 +230,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     drop()
     // the skew is this page's clock against the phone's: another page starts from its own first state
     S.tv = t; S.wasLive = false; S.play = null; S.tvPlay = null; S.skew = null; S.typing = null; S.others = []; S.gesture = false
-    S.f = 1; S.tvPivot = ''; S.layer = 'page'; S.arts = []; S.held = null; S.pivot = 'remote'
+    S.f = 1; S.tvPivot = ''; S.layer = 'page'; S.book = null; S.arts = []; S.held = null; S.pivot = 'remote'
     drawPad()
     claim()
     connect()
@@ -269,7 +269,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     if (!m.play || m.play.art !== was?.art) S.held = null
     S.typing = m.typing
     S.gesture = m.gesture; S.others = m.others
-    S.tvPivot = m.pivot; S.layer = m.layer
+    S.tvPivot = m.pivot; S.layer = m.layer; S.book = m.book || null
     autoPivot(was, m.play, !wasTyping && m.typing ? m.typing : null, now) // against the quiet as it stood before this state
     if (m.play) S.seenPlay = true
     // something open again ends the quiet; nothing open starts it (and looks again once it has lasted)
@@ -279,7 +279,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     }
     if (m.focus && m.focus !== S.said && now - S.saidAt > 2000) { S.said = m.focus; S.saidAt = now; say(m.focus) }
     drawTyping(!wasTyping && !!m.typing)
-    drawStrip(); drawNp(); drawKeys(); drawStatus()
+    drawBook(); drawStrip(); drawNp(); drawKeys(); drawStatus()
   }
 
   function autoPivot (was, now, typing, t) {
@@ -314,7 +314,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }
 
   function press (k, repeat = false) {
-    if (!live() || !liveKeys(S.play, S.f).has(k)) { refusedBuzz(); return false }
+    if (!live() || !liveKeys(S.play, S.f, S.book).has(k)) { refusedBuzz(); return false }
     const to = modeWanted(S.play, k)
     if (!send({ t: 'key', k, r: repeat || undefined, to })) return false
     buzz(repeat ? 4 : 8)
@@ -505,12 +505,29 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   function drawStrip () {
     const el = S.el.strip
     if (!el) return
-    el.hidden = S.f < 2 // a level-1 Mote knows no go
+    el.hidden = S.f < 2 || !!S.book // a level-1 Mote knows no go; an open book has its own strip
     for (const s of sectionStrip(S.tvPivot, S.layer)) {
       const b = el.querySelector(`[data-go="${s.to}"]`)
       b.setAttribute('aria-current', s.on ? 'page' : 'false')
       b.classList.toggle('rests', s.rests)
     }
+  }
+
+  /* ---- a book open on the TV: its own strip where the sections are ---- */
+  function bookPad () {
+    const [prev, next, ...rest] = BOOK_KEYS.map(({ k, label }) => key(k, label, label))
+    const el = h('div', { class: 'bookpad', role: 'group', 'aria-label': 'the book', hidden: true },
+      h('p', { class: 'bk' }, h('b', {}), h('span', {})),
+      h('div', { class: 'pages' }, prev, next),
+      h('div', { class: 'more' }, ...rest))
+    S.el.bookpad = el
+    return el
+  }
+  function drawBook () {
+    const el = S.el.bookpad
+    if (!el) return
+    el.hidden = !S.book
+    if (S.book) { el.querySelector('b').textContent = S.book.title; el.querySelector('span').textContent = bookLine(S.book) }
   }
 
   /* ---- the pivots ---- */
@@ -712,7 +729,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
   }
 
   function drawKeys () {
-    const on = live() ? liveKeys(S.play, S.f) : new Set()
+    const on = live() ? liveKeys(S.play, S.f, S.book) : new Set()
     for (const [k, bs] of S.el.keys || []) for (const b of bs) b.setAttribute('aria-disabled', String(!on.has(k)))
   }
 
@@ -791,6 +808,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     const remotePane = h('section', { class: 'pane remote', role: 'tabpanel', 'aria-label': 'remote' },
       surface,
       strip(),
+      bookPad(),
       h('div', { class: 'keys navrow' }, key('back', 'back', [icon('back'), h('span', { class: 'w' }, 'back')]), searchbar(), key('home', 'home', [icon('home'), h('span', { class: 'w' }, 'home')])),
       h('p', { class: 'searchnote' }, TEXT.searchNote),
       miniBar())
@@ -803,7 +821,7 @@ export function mountRemote (box, { shell = 'app', own = () => [], onClose = () 
     Object.assign(S.el, { pad, panes, down })
     put(head, pad, down, liveEl)
     setPivot(S.pivot, false)
-    drawHead(); drawNp(); drawTyping(false); drawStatus()
+    drawHead(); drawBook(); drawNp(); drawTyping(false); drawStatus()
   }
 
   function tvMenu () {

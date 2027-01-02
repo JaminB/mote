@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { LOCAL, canon, isMarksId, isSingletonId, isPlaylistId, changeKind } from '../js/docs.js'
-import { MARK_LIMITS as L, cleanMarks, joinSame, readTogether, afterOthers, newMarks, marksId, markId, quoteOf, bytesOf, setPlace, setFinished, setFresh, addBack, setBook, setAnswer, putMark, takeAway, clearAll, useCopy, copyOffer, toFile, fromFile, takeFile, sizeOf, inProgress, fileOf } from '../js/bookmarks.js'
+import { MARK_LIMITS as L, cleanMarks, joinSame, readTogether, afterOthers, newMarks, marksId, markId, quoteOf, bytesOf, setPlace, setFinished, setFresh, addBack, setBook, setAnswer, putMark, takeAway, clearAll, useCopy, copyOffer, sharePlace, toFile, fromFile, takeFile, sizeOf, inProgress, fileOf } from '../js/bookmarks.js'
 
 const T = 1_800_000_000 // seconds
 const ms = s => s * 1000
@@ -495,5 +495,18 @@ describe('whether a book and its recording go together', () => {
   it('the longest row by hand is within what one may hold', () => {
     const long = 'z'.repeat(196)
     expect(clean(setAnswer(doc('one', T - 50), REC, 1, long, ms(T - 40))).p[REC]).toEqual([1, T - 40, long])
+  })
+})
+
+describe('the place a share link takes', () => {
+  const T = 1.7e12
+  const doc = (extra) => ({ own: [400, 620, 1.7e9, ''], w: null, ...extra })
+  it('is this browser\'s own, and none where there is none or the book is finished', () => {
+    expect(sharePlace(doc())).toBe(400)
+    expect([sharePlace(null), sharePlace(doc({ own: null })), sharePlace(doc({ own: [0, 620, 1] })), sharePlace(doc({ w: [1, T] }))]).toEqual([0, 0, 0, 0])
+    expect(sharePlace(doc({ w: [0, T] }))).toBe(400)
+  })
+  it('another browser\'s place is not sent', () => {
+    expect(sharePlace({ own: null, place: [400, 620, 1] })).toBe(0)
   })
 })

@@ -296,6 +296,9 @@ export function readTogether (docs, mine = null) {
   }
 }
 
+/** The place a share link takes, as read() gives the book: this browser's own, 0 for none or a finished book. */
+export const sharePlace = t => t?.own?.[0] > 0 && !t.w?.[0] ? t.own[0] : 0
+
 /** In progress: it has a place, and the last word on it is not that it is finished. */
 export const inProgress = t => !!t.place && !t.w?.[0]
 

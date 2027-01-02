@@ -25,7 +25,7 @@ class Node3 extends El {
   get className () { return this.attrs.class ?? '' }
   get dataset () { return new Proxy({}, { set: (_, k, v) => { this.attrs['data-' + k] = String(v); return true } }) }
   get hidden () { return !!this._hidden }
-  set hidden (v) { this._hidden = !!v }
+  set hidden (v) { this._hidden = !!v; if (v) this.attrs.hidden = ''; else delete this.attrs.hidden }
   removeAttribute (k) { delete this.attrs[k] }
   click () { this.dispatch('click', {}) }
 }
@@ -997,7 +997,9 @@ describe('marks in the reader', () => {
     expect([root.activeElement.textContent, r.reader.controlled()]).toEqual(['note', true])
     for (const b of r.$('.rsel').querySelectorAll('button')) b.offsetParent = r.$('.rsel')
     await r.press('right'); expect(root.activeElement.textContent).toBe('remove')
-    await r.press('ok'); expect(r.marks.read(ID).m).toEqual([])
+    // it takes something away: a remote's ok leaves it, the device's own press does it
+    await r.press('ok'); expect(r.marks.read(ID).m).toHaveLength(1)
+    root.activeElement.click(); await flush(); expect(r.marks.read(ID).m).toEqual([])
   })
   it('a mark that cannot be stored is said at once, also over another line, and after the book was closed', async () => {
     const db = database(); const r = await open({ db, over: { told: () => false, lost: vi.fn(), drafts: createDrafts([new MemStorage()]), saveMarks: vi.fn() } })
@@ -1099,5 +1101,178 @@ describe('the place on another device', () => {
   it('marks of another device are drawn while the book is open', async () => {
     const r = await open(); r.marks.applyRemote([{ ...theirs(1, SEC - 60), m: putMark({}, { id: 'theirs00', kind: 2, c0: 4, c1: 9, quote: 'x' }, Date.now()).doc.m }]); await flush()
     expect(r.$('.rmarks').querySelectorAll('i')).toHaveLength(1)
+  })
+})
+
+// A share link's place (#341): shown as a jump, and the reader's own place, finished and marks stay as they were until they read on.
+describe('a place from a share link', () => {
+  const T = Date.now() - 100000
+  const mine = c => m => m.change(ID, d => putMark(setPlace(d, c, 620, T), { id: 'mark0001', kind: 1, c0: 10, c1: 10 }, T).doc)
+  const kept = r => structuredClone(r.marks.read(ID))
+  const timed = async fn => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); try { await fn() } finally { vi.useRealTimers() } }
+  const wait = async () => { vi.advanceTimersByTime(60000); await flush() }
+  const link = async (r, c, done) => { r.reader.openAt(c, { link: true, done }); await flush() }
+
+  it('is shown; nothing is written, however long it stands or the reader goes back', () => timed(async () => {
+    const r = await open({ settle: false, before: mine(100) }); const done = vi.fn()
+    await link(r, 400, done); const was = kept(r)
+    expect([r.at().place, done.mock.calls.length, r.text('.rway2')]).toEqual([400, 1, expect.stringContaining('where you were')])
+    await wait(); expect(kept(r)).toEqual(was)
+    await r.press('way'); expect(r.at().place).toBe(100)
+    await wait(); r.reader.destroy(); expect(kept(r)).toEqual(was)
+  }))
+  it('read on from there: the new place is kept, and the own one stays a way back', () => timed(async () => {
+    const r = await open({ settle: false, before: mine(100) })
+    await link(r, 300); await r.press('next'); await wait()
+    const t = r.marks.read(ID)
+    expect([t.own[0], t.j.map(x => x[0]), t.m.length, t.w]).toEqual([350, [100], 1, null])
+  }))
+  it('a jump elsewhere from there keeps the own place too', () => timed(async () => {
+    const r = await open({ settle: false, before: mine(100) })
+    await link(r, 300); r.reader.openAt(550); await flush(); await wait()
+    const t = r.marks.read(ID)
+    expect(t.j.map(x => x[0])).toContain(100)
+    expect(t.own[0]).toBe(550)
+  }))
+  it('beyond the end of the book leads to its last page, and finishes nothing', () => timed(async () => {
+    for (const c of [621, 2 ** 40, 1e300]) {
+      const r = await open({ settle: false, before: mine(100) })
+      await link(r, c); const was = kept(r)
+      expect([r.at().item, r.at().page, r.at().card]).toEqual([2, 1, null])
+      await wait(); r.reader.destroy(); expect(kept(r)).toEqual(was)
+      expect(was.w).toBe(null)
+    }
+  }))
+  it('what is no place does nothing', async () => {
+    for (const c of [0, -5, NaN, Infinity]) {
+      const r = await open({ before: mine(100) }); await link(r, c)
+      expect([r.at().place, r.env.lost]).toEqual([100, undefined])
+    }
+  })
+  it('for someone who never opened the book, nothing is written', () => timed(async () => {
+    const r = await open({ settle: false })
+    await link(r, 400); await wait(); r.reader.destroy()
+    expect(r.marks.read(ID)).toBe(null)
+  }))
+  it('is on a page that can be seen, also after the reader was closed at the end of a book with its controls up', async () => {
+    const r = await open()
+    await r.press('next', 'next', 'next', 'next', 'next', 'next', 'next', 'next')
+    expect([r.at().card, r.layer.attrs['data-end']]).toEqual(['end', ''])
+    r.layer.setAttribute('data-ui', 'on')
+    r.reader.destroy()
+    expect([r.layer.attrs['data-end'], r.layer.attrs['data-ui']]).toEqual([undefined, undefined])
+  })
+  it('the end card left by a remote’s keys leaves the page to be seen, here and in the next book', async () => {
+    for (const leave of [['escape'], ['close'], ['prev']]) {
+      let reader = null
+      const r = await open({ over: { close: () => reader.destroy() } }); reader = r.reader
+      await r.press('next', 'next', 'next', 'next', 'next', 'next', 'next', 'next')
+      expect([r.at().card, r.layer.attrs['data-end']]).toEqual(['end', ''])
+      await r.press(...leave)
+      expect(r.layer.attrs['data-end']).toBe(undefined)
+    }
+  })
+  it('comes with the book still being counted', async () => {
+    const r = await open({ settle: false, before: mine(100) }); const done = vi.fn()
+    r.reader.openAt(400, { link: true, done }); expect(done).not.toHaveBeenCalled()
+    await flush(); expect([r.at().place, done.mock.calls.length]).toEqual([400, 1])
+  })
+})
+
+describe('from a remote: the arrows, ok and back alone', () => {
+  const book = {
+    files: {
+      'one.xhtml': page(`<p>Michaelmas<a epub:type="noteref" href="#n1">1</a> ${words(250, 'a')}</p><aside epub:type="footnote" id="n1"><p>A quarter day.</p></aside>`),
+      'two.xhtml': page(`<p>${words(150, 'b')}</p>`),
+      'nav.xhtml': page('<nav epub:type="toc"><ol><li><a href="one.xhtml">First</a></li><li><a href="two.xhtml">Second</a></li></ol></nav>')
+    },
+    props: { 'nav.xhtml': 'nav' },
+    spine: ['one', 'two']
+  }
+  const at = () => root.activeElement
+  const label = () => at().textContent
+
+  it('says the title, the chapter and the percent of the open book, and nothing else', async () => {
+    const moved = vi.fn()
+    const r = await open({ over: { moved } })
+    expect(r.reader.told()).toEqual({ title: 'The Paper Lighthouse', chapter: 'First', pct: 0 })
+    moved.mockClear()
+    await r.press('next', 'next', 'next')
+    expect(r.reader.told()).toEqual({ title: 'The Paper Lighthouse', chapter: 'Second', pct: 40 })
+    expect(moved).toHaveBeenCalled()
+    r.reader.destroy(); expect(r.reader.told()).toBe(null)
+  })
+  it('**close the book** closes it whatever is open', async () => {
+    const r = await open()
+    await r.press('contents', 'close')
+    expect(r.env.close).toHaveBeenCalledTimes(1)
+  })
+  it('a line with no button does not keep the controls out of reach', async () => {
+    const r = await open({ over: { site: 'pages.example.net' } })
+    await r.tell({ type: 'link', to: null, out: 'http://192.168.1.1/' })
+    await r.press('up'); expect([r.at().controls, label()]).toEqual([true, 'previous chapter'])
+  })
+  it('in a line at the foot the arrows stay in it, and back leaves the line, not the book', async () => {
+    const tell = vi.fn()
+    const r = await open({ over: { told: () => false, tell } })
+    await r.press('up'); expect(label()).toBe('fine')
+    await r.press('down', 'up'); expect(label()).toBe('fine')
+    await r.press('escape'); expect([r.at().card, at(), r.env.close.mock.calls.length, tell.mock.calls.length]).toEqual([null, r.layer, 0, 1])
+  })
+  it('a control that goes with its own press leaves the focus on one that is there', async () => {
+    const r = await open({ book })
+    await r.tell({ type: 'link', to: '#n1', out: null })
+    r.button('go to the notes').click(); await flush()
+    await r.press('up')
+    const way = r.layer.querySelectorAll('.rbar')[1].querySelector('.rway2')
+    way.focus(); await r.press('ok')
+    expect([way.hidden, label()]).toEqual([true, 'previous chapter'])
+  })
+  it('the controls that take something away are not a remote’s to press', async () => {
+    const r = await open({ db: database() })
+    await r.tell({ type: 'select', from: 5, to: 9, touch: false })
+    r.$('[data-k=note]').click(); await flush()
+    const remove = r.button('remove the highlight'); expect(remove.attrs['data-pad']).toBe('no')
+    remove.focus()
+    expect([r.reader.act('ok'), r.at().card, r.marks.read(ID).m.length]).toEqual(['no', 'mine', 1])
+    await r.press('escape'); await r.tell({ type: 'select', from: 5, to: 9, touch: false })
+    const bar = r.$('[data-k=remove]'); expect(bar.attrs['data-pad']).toBe('no')
+    bar.focus(); expect(r.reader.act('ok')).toBe('no')
+  })
+  it('a link to the web is refused, and so is said', async () => {
+    const r = await open({ book, over: { site: 'pages.example.net' } })
+    await r.tell({ type: 'link', to: null, out: 'https://example.org/' })
+    r.$('.rcard a').focus(); expect([r.reader.act('ok'), r.at().card]).toEqual(['no', 'out'])
+    await r.press('escape'); expect([r.at().card, at()]).toEqual([null, r.layer])
+  })
+  it('without a recording, **listen from here** only ticks', async () => {
+    const r = await open()
+    expect(r.reader.act('listen')).toBe('edge')
+  })
+  it('ok on a list to choose from goes to the next choice', async () => {
+    const listen = { pair: () => null, heard: () => ({ T: null, at: 0 }), sound: () => ({ on: true, playing: true, T: 1, total: 9, rate: 1, rates: [1, 1.2] }), along: vi.fn(), toggle: vi.fn(), skip: vi.fn(), setRate: vi.fn(), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: {}, arrive: null }
+    const r = await open({ over: { listen } })
+    const rate = r.$('select'); const changed = vi.fn()
+    rate.addEventListener('change', changed)
+    rate.dispatchEvent = ev => rate.dispatch(ev.type, ev)
+    await r.press('up')
+    for (let i = 0; i < 12 && at() !== rate; i++) await r.press('right')
+    expect(at()).toBe(rate)
+    await r.press('ok'); expect([rate.value, listen.setRate.mock.calls]).toEqual(['1.2', [[1.2]]])
+    await r.press('ok'); expect(rate.value).toBe('1')
+    // the bar's own cross takes the bar away: the focus stays on something that is there
+    r.$('[data-k=along-close]').focus(); await r.press('ok')
+    expect([r.$('.ralong').hidden, label()]).toEqual([true, 'previous chapter'])
+  })
+  it('the search field lets go downwards, onto what was found', async () => {
+    const r = await open({ book })
+    await r.press('search')
+    const field = r.$('.rfield')
+    const key = { key: 'ArrowDown', preventDefault: vi.fn(), stopPropagation: vi.fn() }
+    field.dispatch('keydown', key); expect(key.preventDefault).not.toHaveBeenCalled()
+    field.value = 'Michaelmas'; field.dispatch('input', {})
+    await new Promise(resolve => setTimeout(resolve, 300)); await flush()
+    field.dispatch('keydown', key)
+    expect([key.preventDefault.mock.calls.length, at()]).toEqual([1, r.$('.rsl2').querySelector('button')])
   })
 })
