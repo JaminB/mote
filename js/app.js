@@ -155,7 +155,7 @@ import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { marksSection } from './markview.js'
 import { countMarks, stayWords } from './markwords.js'
-import { clearMarks, goneBooks, leftOf, CLEAR_TEXT } from './markclear.js'
+import { clearMarks, goneBooks, goesWhole, leftOf, CLEAR_TEXT } from './markclear.js'
 import { createDrafts, withDrafts, dropStored } from './markdraft.js'
 import { marksText, marksFileName } from './marktext.js'
 import { marksToFile, takeMarks } from './markfile.js'
@@ -5751,20 +5751,26 @@ async function saveMarks (asked) {
   } catch (err) { toast(saver ? saveFailed(err) : 'Not saved. ' + (err.message || err), 'bad') }
 }
 const saveFirst = files => h('p', {}, h('button', { class: 'link', type: 'button', onclick: () => saveMarks(files) }, files.length === 1 ? CLEAR_TEXT.first : 'save them as text files first'))
-/** place: the place in the book stays. */
-async function clearBooks (files, place) {
-  let left = 0
-  for (const f of files) if (await clearMarks(bookMarks, f, { place })) noteDrafts.clear(f); else left++
-  if (left) toast(CLEAR_TEXT.failed(left, files.length), 'bad')
+/** files: with the marks (m) that were counted when it was asked: no others go. place: the place in the book stays. whole: as it was said. */
+async function clearBooks (files, place, whole = false) {
+  let left = 0; let stay = 0; let ask = false
+  for (const f of files) {
+    const only = f.m.map(r => r[0])
+    const r = await clearMarks(bookMarks, f, { only, place, whole })
+    if (r.ok) { noteDrafts.clear(f, only, bookMarks.read(f)?.c); stay += r.stay } else if (r.whole) ask = true; else left++
+  }
+  if (left) toast(CLEAR_TEXT.failed(left, files.length), 'bad'); else if (stay) toast(CLEAR_TEXT.stay(stay))
   refreshSection(true)
+  if (ask) askClear(files) // it has come to that while it was asked
 }
 /** files: markstore.js files(), or markedFile(). gone: their torrents are not here any more, so nothing of them is kept. */
 function askClear (files, { gone = false, then = () => {} } = {}) {
+  const whole = !gone && goesWhole(bookMarks, files[0], files[0].m.map(r => r[0]))
   confirmBox(CLEAR_TEXT.title, [
     h('p', {}, gone ? CLEAR_TEXT.asksAll(files) : CLEAR_TEXT.asks(files[0].m, files[0].ti)),
-    h('p', {}, gone ? CLEAR_TEXT.everywhere + ' ' + CLEAR_TEXT.placeToo : CLEAR_TEXT.marks + ' ' + CLEAR_TEXT.place),
+    h('p', {}, gone ? CLEAR_TEXT.everywhere + ' ' + CLEAR_TEXT.placeToo : CLEAR_TEXT.goes(whole)),
     saveFirst(files)
-  ], [{ label: CLEAR_TEXT.clear, danger: true, padNo: true, run: () => clearBooks(gone ? leftOf(files, markedBooks(), hh => lib.has(hh)) : files, !gone).then(then) }])
+  ], [{ label: CLEAR_TEXT.clear, danger: true, padNo: true, run: () => clearBooks(gone ? leftOf(files, markedBooks(), hh => lib.has(hh)) : files, !gone, whole).then(then) }])
 }
 const openChapters = new Set() // books whose chapter list is open: a redraw keeps it so
 
@@ -14346,7 +14352,7 @@ function showReading ({ quiet = false } = {}) {
     h('p', { class: 'small readnote' }, T.under),
     ...left.slice(0, 1).map(() => h('p', { class: 'small readnote' }, CLEAR_TEXT.kept(left.length) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'left-save' }, onclick: () => saveMarks(left) }, CLEAR_TEXT.saveAll), ' · ',
-      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => { const then = () => showReading({ quiet: true }); const still = leftOf(left, markedBooks(), hh => lib.has(hh)); if (still.length) askClear(still, { gone: true, then }); else then() } }, CLEAR_TEXT.clear))))
+      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => { const then = () => showReading({ quiet: true }); const still = goneBooks(markedBooks(), hh => lib.has(hh)); if (still.length) askClear(still, { gone: true, then }); else then() } }, CLEAR_TEXT.clear))))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
 

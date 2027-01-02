@@ -52,7 +52,10 @@ export function createDrafts (storages) {
     of: (file, cleared = 0) => keys(keyOf(file)).map(read).filter(d => d && d.at > cleared),
     /** The books that have one. */
     files: () => [...new Set(keys(KEY).map(k => k.slice(KEY.length).split(':', 2).join(':')))].map(k => ({ b: k.split(':')[0], i: +k.split(':')[1] })),
-    clear (file) { for (const k of keys(keyOf(file))) drop(k) }
+    /** The marks with these ids were cleared. cleared: the book's `c`. What waits for another one is not from before that. */
+    clear (file, ids, cleared = 0) {
+      for (const d of this.of(file)) if (ids.includes(d.row[0])) this.drop(file, d.row[0]); else if (d.at <= cleared) this.set(file, { ...d, at: cleared + 1 })
+    }
   }
 }
 
