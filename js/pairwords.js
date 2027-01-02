@@ -16,7 +16,7 @@ export const PAIR_TEXT = {
   why: 'Mote can take you from a page to the same place in the recording, and back. For that it has to know whether both hold the same words.',
   change: 'You can change this on the book\u2019s page.',
   answers: [
-    { id: 1, label: 'yes, the same words', small: 'Mote reckons the place from the lengths. It says \u201cabout here\u201d.' },
+    { id: 1, label: 'yes, the same words', small: 'Mote reckons the place from the lengths. It says \u201cabout here\u201d, and gets surer each time you show it the true place.' },
     { id: 2, label: 'the same book, but shortened or another edition', small: 'Mote pairs only what it can tell by name, and says \u201cby chapter\u201d.' },
     { id: 0, label: 'keep them apart', small: 'One book in the library, two places. Nothing is offered.' }
   ],
@@ -31,7 +31,18 @@ export const PAIR_TEXT = {
   full: 'There is no room for more changes. Take back some of them first.',
   back: 'take back my changes',
   saved: 'Changed',
-  stay: 'stay here'
+  stay: 'stay here',
+  tie: 'this is the place',
+  ties: 'ties this second to the page you last read',
+  find: 'When you have found the sentence, select it and choose \u201cthis is the place\u201d: Mote is surer from then on.',
+  show: 'show a place',
+  shown: 'places you showed',
+  forget: 'forget',
+  out: 'does not fit, left out',
+  other: 'not used: another edition',
+  kept: 'Kept. Near this place Mote is surer from now on.',
+  unfit: 'This does not fit the chapters or the other places, so Mote leaves it out.',
+  unkept: 'This place could not be kept.'
 }
 const cut = s => s.length > 60 ? s.slice(0, 59).trimEnd() + '\u2026' : s
 const small = s => cut(s.trim()).replace(/^(Chapter|Part|Book) (?=\d+$)/, x => x.toLowerCase())
@@ -84,8 +95,9 @@ export function listenWords (p, at) {
       T: at.T
     }
   }
-  const how = at.exact ? 'You showed Mote two places close by.' : at.pair ? 'Mote paired the chapters and reckons the place inside this one from its length.' : p.shown ? 'Mote reckons the place from the one you showed.' : 'Mote reckons the place from the lengths.'
-  return { label: at.exact ? PAIR_TEXT.paragraph : PAIR_TEXT.about, title: 'Listen from about here', text: `${how} The recording starts most likely in the marked lines: at about ${timeIn(p, at.T)}.`, go: 'listen', other: '', T: at.T }
+  const shown = at.lo?.by === 'shown' || at.hi?.by === 'shown'
+  const how = at.exact ? 'You showed Mote two places close by.' : at.pair && shown ? 'Mote reckons the place from its chapter and from what you showed.' : at.pair ? 'Mote paired the chapters and reckons the place inside this one from its length.' : p.shown ? 'Mote reckons the place from the one you showed.' : 'Mote reckons the place from the lengths.'
+  return { label: at.exact ? PAIR_TEXT.paragraph : PAIR_TEXT.about, title: 'Listen from about here', text: `${how} The recording starts most likely ${at.exact ? 'in the tinted paragraph' : 'in the marked lines'}: at about ${timeIn(p, at.T)}.`, go: 'listen', other: '', T: at.T }
 }
 
 /** From the recording to the page. at: bookspan.js readAt(); T: where it was heard. -> { label, title, text } */
@@ -99,7 +111,7 @@ export function readWords (p, at, T) {
     const one = at.pair.i1 - at.pair.i0 === 1 && at.part != null
     return { label: PAIR_TEXT.chapter, title: `You were listening in ${where}${one ? ', ' + shareWords((T - p.book.A[partAt(p, T)].t0) / (p.book.A[partAt(p, T)].t1 - p.book.A[partAt(p, T)].t0)) : ''}.`, text: 'This is the chapter\u2019s start.' }
   }
-  return { label: at.exact ? PAIR_TEXT.paragraph : PAIR_TEXT.about, title: `You were listening at ${timeIn(p, T)}.`, text: 'That is most likely in the marked lines.' }
+  return { label: at.exact ? PAIR_TEXT.paragraph : PAIR_TEXT.about, title: `You were listening at ${timeIn(p, T)}.`, text: `That is most likely in the ${at.exact ? 'tinted paragraph' : 'marked lines'}.` }
 }
 
 /** Why the two are apart: a whole sentence. */
@@ -116,10 +128,12 @@ export function apartWords (p) {
 }
 function aboutHours (s) { return s >= 5400 ? Math.round(s / 3600) + 'h' : fmtDuration(Math.max(300, Math.round(s / 300) * 300)) }
 /** May the reader answer that away? Not two languages, and not a length nobody knows. */
+/** May a place be shown? Where the two go together as the same words, and in a recording in one piece, which has no other way in. */
+export const mayShow = p => !!p && (p.reason === 'one-piece' || (p.state === 'go' && p.answer !== 2))
 export const mayAnswer = p => !['language', 'unknown', 'one-piece'].includes(p.reason)
 /** The card where **listen from here** is pressed and the two are apart. heard: seconds, 0 when it was not begun. */
 export function apartCard (p, heard) {
-  if (p.reason === 'one-piece') return { title: 'This recording is one piece without chapters, so Mote cannot find this page in it.', text: '', go: 'open the recording', again: '' }
+  if (p.reason === 'one-piece') return { title: 'This recording is one piece without chapters, so Mote cannot find this page in it.', text: 'Find the place in the recording once, then press \u201cthis is the place\u201d.', go: 'open the recording', again: '' }
   const still = heard > 0 ? `You can still listen: it goes on at ${fmtTime(heard)}, where you last heard it.` : 'You can still listen: it starts at the beginning.'
   const lang = p.reason === 'language'
   return {
@@ -138,9 +152,11 @@ const BY = { names: 'by their names', order: 'by their order and length', hand: 
 const paired = p => `Mote paired ${p.book.paired} of ${plural(p.book.chapters, 'chapter')} ${BY[p.book.by]}.`
 /** What the pairing rests on. */
 export function howWords (p) {
-  if (p.shown && p.answer !== 2) return `${p.pairs?.length ? paired(p) + ' ' : ''}Mote reckons ${p.pairs?.length ? 'also ' : ''}from ${plural(p.shown, 'place')} you showed it.`
+  const out = p.answer === 2 ? 0 : p.places.left.length
+  const no = out ? ` ${out === 1 ? 'A place' : plural(out, 'place')} you showed ${out === 1 ? 'does' : 'do'} not fit and ${out === 1 ? 'is' : 'are'} left out.` : ''
+  if (p.shown) return `${p.pairs?.length ? paired(p) + ' ' : ''}Mote reckons ${p.pairs?.length ? 'also ' : ''}from ${plural(p.shown, 'place')} you showed it.` + no
   if (!p.pairs?.length) return 'Mote reckons the place from the lengths alone.'
-  return paired(p) + (p.answer === 2 ? ' It tells the place by chapter.' : ' Inside a chapter the place is an estimate.')
+  return paired(p) + (p.answer === 2 ? ' It tells the place by chapter.' : ' Inside a chapter the place is an estimate.') + no
 }
 const sounds = p => p.book.A.some(a => a.title) ? plural(p.book.A.length, 'chapter') : plural(p.book.A.length, 'part') + ' without names'
 /** Why Mote asks. */
@@ -164,11 +180,11 @@ export function furtherWords (how, p, c, T) {
     ? { strong: `You heard further than you read, by about ${by}.`, go: 'read', label: 'read from where you heard', text: `opens the book ${there}, and the place you read to stays one press away.` }
     : { strong: `You read further than you heard, by about ${by}.`, go: 'listen', label: 'listen from where you read', text: `starts ${there}, and the place you heard to stays one press away.` }
 }
-/** The line under the two rows: { tone: 'go' | 'ask' | 'apart', strong, text, act: 'check' | 'answer' | 'together' | null } */
+/** The line under the two rows: { tone: 'go' | 'ask' | 'apart', strong, text, act: 'check' | 'answer' | 'together' | 'show' | null } */
 export function standLine (p) {
-  if (p.state === 'go') return { tone: 'go', strong: '', text: 'Read and listen go together here: ' + howWords(p), act: p.pairs?.length ? 'check' : 'answer' }
+  if (p.state === 'go') return { tone: 'go', strong: '', text: 'Read and listen go together here: ' + howWords(p), act: p.pairs?.length || p.shown ? 'check' : 'answer' }
   if (p.state === 'ask') return { tone: 'ask', strong: 'Do the book and the recording go together?', text: askWords(p), act: 'answer' }
-  if (p.reason === 'one-piece') return { tone: 'apart', strong: 'The recording is one piece without chapters.', text: 'Mote cannot find a page in it.', act: null }
+  if (p.reason === 'one-piece') return { tone: 'apart', strong: 'The recording is one piece without chapters.', text: p.places.left.length ? 'The place you showed does not fit its length, so it is left out.' : 'Mote cannot find a page in it until you have shown it one place.', act: p.places.left.length ? 'check' : 'show' }
   return { tone: 'apart', strong: 'The book and the recording keep their own places.', text: apartWords(p), act: mayAnswer(p) ? 'together' : null }
 }
 
@@ -213,4 +229,11 @@ export function checkRows (p) {
   }
   rest(T.length, A.length)
   return out
+}
+
+/** The places that were shown, in the book's order: [{ id, left: where in the book, right: where in the recording, out: '' or why it is left out }] */
+export function placeRows (p) {
+  const chapter = c => { const t = p.book.T.findLast(t => t.kind !== 'never' && t.c0 <= c); return t ? textName(t) + ', ' : '' }
+  const row = out => x => ({ id: x.id, c: x.c, left: chapter(x.c) + Math.round(100 * x.c / Math.max(1, p.n)) + ' %', right: timeIn(p, x.T), out })
+  return [...p.places.used.map(row('')), ...p.places.left.map(row(p.answer === 2 ? PAIR_TEXT.other : PAIR_TEXT.out))].sort((a, b) => a.c - b.c)
 }

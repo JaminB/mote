@@ -507,8 +507,8 @@ const SHAPE = { top: '--top', left: '--left', width: '--width', high: '--high', 
  *   shows(at)              is this character on the open page?
  *   unselect()             nothing is selected any more
  *   mark(ranges, chosen)   marks stretches [from, to) of the chapter's characters, one of them as the chosen one
- *   lines(from, to)        where the lines that hold these characters stand on the open page, one stretch a column: [{ edge: where the
- *                          lines begin, top, height, rtl }], in px of the window. For a mark Mote draws beside them, outside the frame
+ *   lines(from, to, whole) where the lines that hold these characters stand on the open page, one stretch a column: [{ edge: where the
+ *                          lines begin, top, height, width, rtl }]; whole: all of the paragraphs they are in, in px of the window. For a mark Mote draws beside them, outside the frame
  *   shotAt(x, y)           the picture at a point, for a plate above the frame
  *   breaks(lang)           does this browser break words of that language at the end of a line?
  *   linkAt(x, y)           the link at a point, for a plate above the frame
@@ -772,8 +772,14 @@ function pagesOf (doc, env, told, wear) {
     }
   }
 
-  function lines (from, to) {
+  function lines (from, to, whole = false) {
     fit()
+    if (whole) { // the paragraphs these characters are in; a book that has all its text in one box says nothing by it
+      const block = at => texts[Math.max(0, texts.findLastIndex(t => t.at <= at))]?.node.parentNode?.closest?.('p, li, blockquote, h1, h2, h3, h4, h5, h6, td, div')
+      const [a, b] = [block(from), block(to - 1)]
+      const of = texts.filter(t => a?.contains(t.node) || b?.contains(t.node))
+      if (of.length && of.at(-1).at + of.at(-1).len - of[0].at <= 6000) { from = of[0].at; to = of.at(-1).at + of.at(-1).len }
+    }
     const own = flow.getBoundingClientRect() // it moves with a page that slides, so this holds at once
     const wide = step() / shape.cols
     const down = long ? own.top : shape.top
@@ -791,7 +797,7 @@ function pagesOf (doc, env, told, wear) {
       }
     }
     const left = long ? own.left : shape.left
-    return [...cols].map(([k, c]) => ({ edge: rtl ? left + shape.width - (k % shape.cols) * wide : left + (k % shape.cols) * wide, top: c.top, height: c.end - c.top, rtl }))
+    return [...cols].map(([k, c]) => ({ edge: rtl ? left + shape.width - (k % shape.cols) * wide : left + (k % shape.cols) * wide, top: c.top, height: c.end - c.top, width: shape.cols === 1 ? shape.width : wide - shape.gap, rtl }))
   }
 
   return {

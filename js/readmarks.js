@@ -8,6 +8,7 @@ import { plural } from './format.js'
 import { putMark, takeAway, markId, MARK_LIMITS } from './bookmarks.js'
 import { putRows } from './markfile.js'
 import { shownText } from './bookfind.js'
+import { PAIR_TEXT } from './pairwords.js'
 import { MARK_TEXT, countMarks, countLine, markLine, isBookmark, noteIn, plainNote, notePieces } from './markwords.js'
 
 const LIST = 5000 // characters of a choice that **copy** takes
@@ -46,6 +47,7 @@ export function barPlace (box, bar, view, touch) {
  *   page(): { pages (bookframe.js), tree: the open piece, start: characters before its chapter, place: of the open page } or null
  *   facts(): { n, toc } once the book is counted, else null; goTo(c, then), search(text), copy(text)
  *   card(kind, title, onShut, ...kids), shut(), say(text, undo): a line at the foot, with **undo** where that is given, told(text): for a screen reader
+ *   tie(c): null, or what to do when the words at c are **the place** of the recording (readlisten.js)
  *   button(label, run, { go, link, k }), lists(): the sheet with the lists is drawn again if it is open
  */
 export function createReaderMarks (env) {
@@ -207,6 +209,7 @@ export function createReaderMarks (env) {
     const c0 = p.start + words.from; const c1 = p.start + words.to
     const same = rows().find(r => r[1] === 2 && r[2] === c0 && r[3] === c1)
     if (same) { aboutRow(same, touch); return }
+    const tie = env.tie?.(c0)
     const keep = async () => { release(); return make(2, c0, c1, words.text) }
     const copy = async () => {
       const done = await Promise.resolve(env.copy(words.text.slice(0, LIST))).catch(() => false)
@@ -219,7 +222,8 @@ export function createReaderMarks (env) {
       ['highlight', () => { keep() }, 'highlight'],
       ['note', async () => { const mark = await keep(); if (mark) openNote(mark) }, 'note'],
       ['copy', copy, 'copy'],
-      ['search', () => { release(); env.search(words.text.replace(/\s+/g, ' ').slice(0, 200)) }, 'search'])
+      ['search', () => { release(); env.search(words.text.replace(/\s+/g, ' ').slice(0, 200)) }, 'search'],
+      ...(tie ? [[PAIR_TEXT.tie, () => { release(); tie() }, 'tie']] : []))
   }
   function aboutRow (row, touch = false) {
     const p = env.page()

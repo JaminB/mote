@@ -360,6 +360,19 @@ export function putMark (d, { id, kind, c0, c1 = c0, quote = '', note = '', was 
   return sizeOf(doc) > L.doc - L.held || doc.m?.length !== others.length + 1 ? { ok: false, why: 'full' } : { ok: true, doc }
 }
 
+/**
+ * A place of a recording that the reader showed: characters into the book, the file by its index in the torrent, seconds into it.
+ * A later place of more than MARK_LIMITS.shown takes the oldest one's. -> as putMark
+ */
+export function putShown (d, rec, { id, c, file, t }, now, seen = null) {
+  const rows = (d.a?.[rec] ?? []).filter(r => r[0] !== id)
+  if (!d.a?.[rec] && Object.keys(d.a ?? {}).length >= L.recordings) return { ok: false, why: 'many' }
+  // newer than every other one here: the oldest goes first where there is no room
+  const row = [id, c, file, t, after(now, d.c, seen?.c, seen?.gone.get(id), ...Object.values(d.a ?? {}).flat().map(MARK_AT), ...Object.values(seen?.a ?? {}).flat().map(MARK_AT))]
+  const doc = tidy({ ...d, a: { ...d.a, [rec]: [...rows, row] } })
+  return doc.a?.[rec]?.some(r => r[0] === id) ? { ok: true, doc } : { ok: false, why: 'full' }
+}
+
 /** Marks or shown places taken away, each { id, at }: at is the `at` it has now. -> as putMark, why: 'gone' (only clearing helps). */
 export function takeAway (d, things, now) {
   const ids = new Set(things.map(t => t.id))
