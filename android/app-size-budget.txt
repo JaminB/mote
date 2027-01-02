@@ -12,4 +12,5 @@
 # Both raised with a network's own links on the page (the card and its words): main was already at the limit, 164 and 334 bytes over in that pull request's run; its size + 1 %.
 # Raised with networks and the first driver in it (#440): 995,095 bytes over in that pull request's run; its size + 1 %.
 # Raised with linked Motes that keep in step (#446): 107,361 bytes over in that pull request's run; its size + 1 %.
-mote.apk 22660587
+# Raised with a book and its recording going together (#334, #335), on top of the books that came into main: 10,130 bytes over in that pull request's run; its size + 1 %.
+mote.apk 22897425
