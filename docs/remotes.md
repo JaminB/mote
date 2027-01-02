@@ -98,6 +98,24 @@ It shows the picture, the title and the time of what plays on the TV, and its co
 
 When nothing plays it says "Nothing playing."
 
+## While a book is open
+
+When a [book](books.md) is open on the TV, the phone shows the book's title, the chapter and how far you are, and these buttons where the sections are: **previous page**, **next page**, **contents**, **larger**, **smaller**, **listen from here** and **close the book**. **listen from here** does nothing for a book that has no recording. The arrows, **ok** and **back** work in the book too: up, or ok, shows the controls, the arrows move among them and in a sheet or a card, and back leaves what is open, then closes the book. A list to choose from, such as the speed of the recording, goes to its next choice with **ok**. This needs a Mote on the TV as new as the remote; with an older one the phone has the arrows.
+
+The phone is told the title, the chapter's name and the percent of the open book, and nothing else of it: no words of the book, no highlight and no note.
+
+From a remote you cannot:
+
+- answer whether to open a link to a website, or copy its address;
+- **remove** a highlight or **start fresh**;
+- write a note or type in the search of the book;
+- choose words in the text, so no new highlight and no **this is the place**;
+- drag the line for the whole book. **previous chapter**, **next chapter** and **contents** move instead.
+
+A TV's own remote, or a gamepad, works in the reader when the browser turns its buttons into arrow keys and Enter. Mote has no gamepad code of its own.
+
+This was run only in headless Chrome, between tabs of one browser.
+
 ## What a remote cannot do
 
 A remote can do what a keyboard in the next room could, and no more. It cannot bring anything new onto the TV:

@@ -201,7 +201,7 @@ export function createReaderMarks (env) {
   }
   function showBar (about, boxes, touch, ...buttons) {
     held = about
-    bar.replaceChildren(...buttons.map(([label, run, k]) => h('button', { type: 'button', data: { k }, onclick: run }, label)))
+    bar.replaceChildren(...buttons.map(([label, run, k, pad]) => h('button', { type: 'button', data: { k, ...(pad && { pad }) }, onclick: run }, label)))
     bar.hidden = false
     const view = { width: env.view.width(), height: env.view.height() }
     const at = barPlace(inWindow(boxes) ?? { left: 0, right: view.width, top: view.height, bottom: view.height }, { width: bar.offsetWidth || 0, height: bar.offsetHeight || 0 }, view, touch)
@@ -238,7 +238,7 @@ export function createReaderMarks (env) {
     const p = env.page()
     showBar({ row }, p.pages.boxes(row[2] - p.start, row[3] - p.start), touch,
       ['note', () => { release(); openNote(row[0]) }, 'note'],
-      ['remove', () => { release(); const r = find(row[0]); if (r) remove([r]) }, 'remove'],
+      ['remove', () => { release(); const r = find(row[0]); if (r) remove([r]) }, 'remove', 'no'],
       ...tieButton(tie))
   }
   /** A press on the page at x, y. -> was it on a highlight, or did it only put the bar away */
@@ -267,6 +267,8 @@ export function createReaderMarks (env) {
     const why = h('p', { class: 'small rfail', role: 'alert', hidden: true })
     const save = env.button('save', () => { settle() }, { go: true, k: 'save' })
     const mine = { mark, field, was, row, from: draft?.text }
+    const drop = env.button('remove the highlight', () => { mine.over = true; drafts.drop(id, mark); env.shut(); const r = find(mark); if (r) remove([r]) }, { link: true, k: 'remove' })
+    drop.setAttribute('data-pad', 'no') // what is gone is gone: not from a remote
     const count = () => {
       const n = field.value.length
       left.replaceChildren(n >= NOTE.count ? `${n.toLocaleString('en-US')} of ${NOTE.most.toLocaleString('en-US')} letters` : '')
@@ -289,7 +291,7 @@ export function createReaderMarks (env) {
       if (!mine.over) leaveNote(mine)
     },
     h('p', { class: 'rquote' }, row[5]), field, left, why,
-    h('div', { class: 'acts' }, save, env.button('remove the highlight', () => { mine.over = true; drafts.drop(id, mark); env.shut(); const r = find(mark); if (r) remove([r]) }, { link: true, k: 'remove' })))
+    h('div', { class: 'acts' }, save, drop))
     note = mine
   }
   /**

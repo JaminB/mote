@@ -1889,6 +1889,8 @@ body.remote-open .reader { visibility: hidden; }
 .reader[data-paper=paper] { --p-bg: #f7f5ef; --p-text: #1e1d1a; --p-dim: #63615a; --p-faint: #6e6c64; --p-line: #dcd8cc; --p-raised: #fffefa; --p-acc: #0f766e; --p-ink: #fff; --p-ctl: #8c897f; color-scheme: light; }
 .reader[data-paper=sepia] { --p-bg: #f0e6cf; --p-text: #3b2f20; --p-dim: #6a5c48; --p-faint: #71634e; --p-line: #d8caaa; --p-raised: #f8f0dc; --p-acc: #0e6b64; --p-ink: #fff; --p-ctl: #9a8a70; color-scheme: light; }
 .reader :focus-visible { outline: 2px solid var(--p-acc); outline-offset: 2px; }
+/* a phone as the remote (body.pad takes outlines away for its ring, which does not go into the reader) */
+body.pad .reader button:focus, body.pad .reader a:focus, body.pad .reader select:focus, body.pad .reader input:not([type=range]):focus, body.pad .reader textarea:focus { outline: 2px solid var(--p-acc); outline-offset: 2px; }
 /* the reader's highlights: drawn over the frame, in boxes it measured. The whole layer is blended, so the letters under it stay as they are */
 .rmarks { position: absolute; overflow: hidden; pointer-events: none; mix-blend-mode: lighten; }
 .rmarks .in { position: absolute; inset: 0; }
