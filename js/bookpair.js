@@ -245,7 +245,8 @@ function align (T, A, rate, hand, trust) {
   const most = Math.max(M > 400 ? 200 : M, Math.floor(PAIR.cells / (N + 1)))
   const band = Math.min(M + 1, most + 1)
   // where the table is too large, only what lies near the line from corner to corner
-  const lo = i => band > M ? 0 : Math.max(0, Math.min(M + 1 - band, Math.round(i * M / N) - (band >> 1)))
+  const low = Int32Array.from({ length: N + 1 }, (_, i) => band > M ? 0 : Math.max(0, Math.min(M + 1 - band, Math.round(i * M / N) - (band >> 1))))
+  const lo = i => low[i]
   const best = new Float64Array((N + 1) * band).fill(-Infinity)
   const from = new Uint8Array((N + 1) * band)
   const names = new Float32Array((N + 1) * band)
@@ -264,7 +265,12 @@ function align (T, A, rate, hand, trust) {
     }
   }
   const named = (i, j) => { const k = j - lo(i); return k >= 0 && k < band ? names[i * band + k] : -1 }
-  const fit = (chars, secs) => { const x = off(chars, secs, rate) / wide(secs); return 1.5 - Math.min(8, x * x / 2) }
+  // the logarithms of every stretch once, not in every cell: off() and wide(), by how many are in one
+  const logT = Array.from({ length: PAIR.join + 1 }, (_, g) => Float64Array.from({ length: N + 1 }, (_, i) => g && i >= g ? Math.log(C[i] - C[i - g]) : 0))
+  const heard = f => Array.from({ length: PAIR.split + 1 }, (_, g) => Float64Array.from({ length: M + 1 }, (_, j) => g && j >= g ? f(S[j] - S[j - g]) : 0))
+  const logA = heard(s => Math.log(rate * spoken(s))); const wideA = heard(wide)
+  const fit = (gi, i, gj, j) => { const x = (logT[gi][i] - logA[gj][j]) / wideA[gj][j]; return 1.5 - Math.min(8, x * x / 2) }
+  const gain = 5.5 + (hand.length ? 50 : 0) // more than this no pair can add: 1.5 for its length, 4 for its name
   const byHand = (i0, i1, j0, j1) => {
     let n = 0
     for (let i = i0; i < i1; i++) if (own[i] !== -2) n += own[i] === j0 && i === i0 ? 50 : -50
@@ -274,34 +280,34 @@ function align (T, A, rate, hand, trust) {
   const some = hand.length > 0
   // a chapter whose number another part has is no part of this one
   const taken = new Set(trust ? A.filter(a => a.ch).map(a => a.ch[0]) : [])
+  const before = (a, b) => { const q = b - low[a]; return q >= 0 && q < band ? best[a * band + q] : -Infinity }
   for (let i = 0; i <= N; i++) {
     const l = lo(i)
     for (let k = 0; k < band; k++) {
       const j = l + k
       if (j > M) break
       let top = i || j ? -Infinity : 0; let how = 0
-      const before = (a, b) => { const q = b - lo(a); return q >= 0 && q < band ? best[a * band + q] : -Infinity }
       if (i) { const v = before(i - 1, j) + skipT[i - 1]; if (v > top) { top = v; how = 1 } }
       if (j) { const v = before(i, j - 1) + skipA[j - 1]; if (v > top) { top = v; how = 2 } }
       if (i && j) {
         for (let g = 1; g <= PAIR.join && g <= i; g++) {
           const was = before(i - g, j - 1)
-          if (was === -Infinity) continue
+          if (was + gain <= top) continue
           let n = named(i - g, j - 1)
           if (g > 1) {
             const r = trust && A[j - 1].ch; const last = T[i - 1].ch
             if (r && r[1] > r[0]) n = T[i - g].ch?.[0] === r[0] && last?.[0] === r[1] ? 4 : -2
             else for (let x = 1; x < g; x++) { const y = names[(i - x) * band + j - 1 - lo(i - x)]; if (y >= 2 || T[i - x].kind !== 'body') n -= 2; else if (T[i - x].ch && (taken.has(T[i - x].ch[0]) || taken.has(T[i - x].seq))) n -= 3 }
           } else if (trust && A[j - 1].ch && A[j - 1].ch[1] > A[j - 1].ch[0]) n -= 2
-          const v = was + fit(C[i] - C[i - g], S[j] - S[j - 1]) + n - 0.3 * (g - 1) + (some ? byHand(i - g, i, j - 1, j) : 0)
+          const v = was + fit(g, i, 1, j) + n - 0.3 * (g - 1) + (some ? byHand(i - g, i, j - 1, j) : 0)
           if (v > top) { top = v; how = 2 + g }
         }
         for (let g = 2; g <= PAIR.split && g <= j; g++) {
           const was = before(i - 1, j - g)
-          if (was === -Infinity) continue
+          if (was + gain + 2 <= top) continue
           let n = named(i - 1, j - g)
           for (let x = 1; x < g; x++) { const a = A[j - x]; n += a.kind !== 'body' ? -2 : trust && a.ch && T[i - 1].ch ? a.ch[0] === T[i - 1].ch[0] ? 0.5 : -2 : a.words.length && !a.piece && named(i - 1, j - x) < 2 ? -1 : 0 }
-          const v = was + fit(C[i] - C[i - 1], S[j] - S[j - g]) + n - 0.3 * (g - 1) + (some ? byHand(i - 1, i, j - g, j) : 0)
+          const v = was + fit(1, i, g, j) + n - 0.3 * (g - 1) + (some ? byHand(i - 1, i, j - g, j) : 0)
           if (v > top) { top = v; how = 10 + g }
         }
       }
