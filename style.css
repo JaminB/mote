@@ -2162,6 +2162,6 @@ body.finding { overflow: hidden; }
   .dlg:has(> .fsheet) { width: 100%; max-height: 88dvh; border-width: 0; border-radius: 12px 12px 0 0; padding: var(--s4) var(--gutter) calc(var(--s5) + var(--safe-b)); }
   .fsheet .art { width: 112px; }
 }
-@media (pointer: coarse) { .fchip { height: 34px; border-radius: 17px; } .ffoot .flink, .ftail .flink { padding-block: var(--s1); } .fline { gap: var(--s4); } .fline .flink { min-height: 36px; } }
+@media (pointer: coarse) { .fchip { height: 34px; border-radius: 17px; } .ffoot .flink, .ftail .flink { padding-block: var(--s1); } .fline { gap: var(--s4); } .fline .flink { display: inline-flex; align-items: center; min-height: 36px; } }
 /* a remote's ring goes around the picture; the page's own stays away */
 body.pad .ftile.cur .art { outline: 0; }

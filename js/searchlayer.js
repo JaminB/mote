@@ -177,6 +177,16 @@ export function nextChange (recs, now) {
 }
 /** May the same words be asked of it again? Not within 10 minutes, unless it failed. */
 export const askAgain = (rec, now) => !rec || !!rec.err || !!rec.off || now - rec.at >= FIND_MS.again
+/** Whose answers are too old to keep, and in how many ms the next ones are. map: key -> { at } */
+export function nextSweep (map, now) {
+  const old = []; let wait = null
+  for (const [k, { at }] of map) { const left = at + FIND_MS.again - now; if (left <= 0) old.push(k); else wait = Math.min(wait ?? left, left) }
+  return { old, wait }
+}
+/** A plugin's row that is a page at its site and nothing else. */
+export const linkOnly = c => !c.lib && !c.row.x.hash && !c.row.x.resolvable
+/** What only a hand at this device opens, never a remote: a network's find, a stranger's site. */
+export const barred = c => !c.lib && (!!c.row.x.net || linkOnly(c))
 /** The one quiet word about them, or null while all is well. list: [{ name, state }] -> { text, bad, again, turn } */
 export function statusLine (list) {
   const bad = list.filter(s => s.state === 'failed' || s.state === 'late')

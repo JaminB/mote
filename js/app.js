@@ -12,7 +12,7 @@ import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItem
 import * as PO from './playorder.js'
 import { W as RANK_W, nameFit, nearest } from './rank.js'
 import { askOf, gather, libraryOnly, libraryWork, ranked, rowWork, stand } from './works.js'
-import { createFind, findView, askAgain as askAfresh, emptyWords, nextChange, sayings, sourceState, statusLine, troubles, stepTo, stillAsking, wantsDetails, FIND_MS, LAYER_TEXT, MIN_LETTERS } from './searchlayer.js'
+import { barred, createFind, findView, linkOnly, nextSweep, askAgain as askAfresh, emptyWords, nextChange, sayings, sourceState, statusLine, troubles, stepTo, stillAsking, wantsDetails, FIND_MS, LAYER_TEXT, MIN_LETTERS } from './searchlayer.js'
 import { readTyped } from './filters.js'
 import { rowMenu, actAfter } from './rowmenu.js'
 import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
@@ -4022,7 +4022,7 @@ function closeFind ({ left = false } = {}) {
   FL.job++ // what was pressed and is not open yet stays closed, and does not start on the page that is coming
   if (!left && FL.auto && S.autoplay === FL.auto) S.autoplay = null
   PL.host?.stopRuns(); restFindHealth()
-  clearTimeout(FL.old); FL.old = setTimeout(() => { if (!FL.find.open) clearResults() }, FIND_MS.again) // the same words within 10 minutes ask nobody again
+  sweepFind()
   MARKS.rows = false
   LAYERS.shut(backFind)
   document.body.classList.remove('finding'); view.inert = false
@@ -4298,14 +4298,11 @@ async function playFind (w, c) {
     if (l.kind === 'book') { closeFind(); return l.v === l.item.versions[0] ? playBook(l.item) : playBookAt(l.v.chapters, 0, 0) }
     return playRef({ h: l.item.h, i: l.item.i })
   }
-  if (barredRow(c)) return toast('Open it on this device.', 'bad')
+  if (padPresses && barred(c)) return toast('Open it on this device.', 'bad')
   if (c.row.x.net) return openNet(c.row.pid, c.row.x.net)
   if (linkOnly(c)) { if (c.row.x.link) window.open(c.row.x.link, '_blank', 'noopener,noreferrer'); return }
   return openRow(c, !c.opens)
 }
-const linkOnly = c => !c.lib && !c.row.x.hash && !c.row.x.resolvable
-// a network's find and a stranger's site are opened by hand only
-const barredRow = c => padPresses && !c.lib && (!!c.row.x.net || linkOnly(c))
 /** A plugin's row: its torrent's page, or play. Closing the search before it is there calls it off. */
 async function openRow (c, play) {
   const { x, pid, sid } = c.row; const job = ++FL.job
@@ -4457,7 +4454,7 @@ const FINDV = findView(h, {
   tail: findTail,
   acts: findActs,
   seeds: findSeeds,
-  barred: c => !c.lib && (!!c.row.x.net || linkOnly(c)),
+  barred,
   rows: findRows,
   // what matched, where the card does not say it already
   why: w => whyText(w.why.filter(x => !['title', 'artist', 'author', 'name'].includes(x.field)))
@@ -10051,6 +10048,14 @@ async function pluginAction (r, a, values) {
 /* ---- search providers: what each answered for the words of the search (askPlugins, findWorks) ---- */
 // a search's results leave memory with their pictures
 function dropResult (k) { PL.results.get(k)?.blobs?.clear(); PL.results.delete(k) }
+/** With the search closed, answers stay until they are 10 minutes old: the same words ask nobody again. */
+function sweepFind () {
+  clearTimeout(FL.old); FL.old = 0
+  if (FL.find.open) return // closing it comes back here
+  const { old, wait } = nextSweep(PL.results, Date.now())
+  old.forEach(dropResult)
+  if (wait != null) FL.old = setTimeout(sweepFind, wait)
+}
 function clearResults () { for (const k of [...PL.results.keys()]) dropResult(k) }
 // round: of a plugin whose answers come bit by bit (`again`): the first page is asked for once more, and its rows replace the ones there
 // agreed: the user pressed Mote's own button for words that came with the address

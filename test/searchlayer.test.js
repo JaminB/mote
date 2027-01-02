@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { h } from './fakedom.js'
-import { askAgain, createFind, emptyWords, findView, marked, nextChange, sayings, sourceState, statusLine, stepTo, stillAsking, troubles, wantsDetails, FIND_MAX, FIND_MS, LAYER_TEXT } from '../js/searchlayer.js'
+import { askAgain, barred, createFind, linkOnly, nextSweep, emptyWords, findView, marked, nextChange, sayings, sourceState, statusLine, stepTo, stillAsking, troubles, wantsDetails, FIND_MAX, FIND_MS, LAYER_TEXT } from '../js/searchlayer.js'
 
 const MOTES = [{ id: 'm1', name: 'Attic' }]
 let uid = 0
@@ -110,6 +110,17 @@ describe('the sources', () => {
   })
   it('the same words again only after ten minutes, unless it failed', () => {
     expect([askAgain(null, 1), askAgain(rec, 1), askAgain(rec, FIND_MS.again), askAgain({ at: 0, err: 'x' }, 1)]).toEqual([true, false, true, true])
+  })
+  it('answers go ten minutes after they came, and it is known when the next one does', () => {
+    const map = new Map([['a', { at: 0 }], ['b', { at: 5000 }], ['c', { at: 9000 }]])
+    expect(nextSweep(map, 1000)).toEqual({ old: [], wait: FIND_MS.again - 1000 })
+    expect(nextSweep(map, FIND_MS.again + 5000)).toEqual({ old: ['a', 'b'], wait: 4000 })
+    expect(nextSweep(new Map(), 1)).toEqual({ old: [], wait: null })
+  })
+  it('a remote opens no network\'s row and no row that is a link only', () => {
+    const row = x => ({ lib: false, row: { x } })
+    const all = [row({ hash: 'a' }), row({ resolvable: true }), row({ link: 'https://site.example/' }), row({}), row({ net: {}, hash: 'a' }), { lib: true }]
+    expect(all.map(barred)).toEqual([false, false, true, true, true, false]); expect(all.map(linkOnly)).toEqual([false, false, true, true, false, false])
   })
   it('one quiet word, or none', () => {
     const s = (...l) => statusLine(l.map((state, n) => ({ name: 'P' + n, state })))?.text
