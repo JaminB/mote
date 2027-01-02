@@ -203,24 +203,25 @@ export class Store {
    * Write every change. meta: the manifest's meta (prefs), or a function that makes it of the one stored now (undefined: none). -> [[id, doc | null]] merged in from
    * another tab on the way, also as `merged` on what it throws. Throws (with nothing changed in storage)
    * when it cannot be written; { quota: true } when storage is full.
+   * only: ids, whose segments alone are written (what else changed in them goes along).
    */
-  async commit (meta = {}, { all = false } = {}) {
+  async commit (meta = {}, { all = false, only = null } = {}) {
     let merged = []
     return this.lock(async () => {
       for (let attempt = 0; ; attempt++) {
         const cur = this.readManifest()
         if (cur && cur.id !== this.token) merged = merged.concat(await this.merge(cur))
         else if (!cur && this.token) { this.token = null; this.segs = {}; all = true } // manifest gone: write everything
-        const bits = bitsFor(this.total, this.bits)
+        const bits = only ? this.bits : bitsFor(this.total, this.bits)
         const rebucket = all || bits !== this.bits
-        const buckets = new Set(rebucket ? [] : [...this.dirty].map(id => bucketOf(id, bits)))
+        const buckets = new Set(rebucket ? [] : [...(only ?? this.dirty)].map(id => bucketOf(id, bits)))
         const members = new Map()
         for (const id of this.docs.keys()) {
           const b = bucketOf(id, bits)
           if (rebucket || buckets.has(b)) { if (!members.has(b)) members.set(b, {}); members.get(b)[id] = this.docs.get(id); buckets.add(b) }
         }
         // what this commit writes: a change made while it compresses stays pending for the next
-        const snap = new Map([...this.dirty].map(id => [id, this.ver.get(id)]))
+        const snap = new Map([...this.dirty].filter(id => rebucket || buckets.has(bucketOf(id, bits))).map(id => [id, this.ver.get(id)]))
         const gen = this.now().toString(36) + '-' + Math.floor(this.rand() * 36 ** 4).toString(36)
         const writes = []
         for (const b of buckets) if (members.has(b)) writes.push([b, segKey(b, gen), await encode(members.get(b))])

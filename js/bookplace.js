@@ -28,8 +28,9 @@ import { parseDocument, DomError } from './source-dom.js'
 import { PLACE } from './bookmarks.js'
 import { plainText } from './playlists.js'
 import { bodyIn, cleanParsed, noLeft, addLeft, CHAPTER_LIMITS } from './bookclean.js'
+import { chapterAt, percent } from './bookstart.js'
 
-export { PLACE }
+export { PLACE, chapterAt, percent }
 
 const PAGE_TYPE = /^(?:application\/(?:xhtml\+xml|xml)|text\/(?:html|xml|x-oeb1-document))$/
 const OTHER_TYPE = /^(?:image|audio|video|font)\/|^text\/css$/
@@ -167,16 +168,6 @@ export function readPlace (pos, f, known) {
   const fits = (!f || !known.f || f === known.f) && (!n || n === known.n) && c <= known.n
   if (fits) return { c, about: false }
   return { c: n ? Math.min(known.n, Math.round(Math.min(1, c / n) * known.n)) : Math.min(c, known.n), about: true }
-}
-
-/** How far into the book, in whole percent: 100 only at its very end, and no number while the book is not counted. */
-export const percent = (c, n) => n > 0 ? Math.max(0, Math.min(100, Math.floor(100 * c / n))) : null
-
-/** The chapter a place is in, of toc [[depth, title, c], …]: the last entry that begins at it or before, or null. */
-export function chapterAt (toc, c) {
-  let now = null
-  for (const e of toc ?? []) if (e[2] <= c && (!now || e[2] >= now[2])) now = e
-  return now
 }
 
 /** Where the chapter after (by 1) or before (by -1) begins, or null. Back goes to the start of this one first. */

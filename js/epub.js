@@ -29,6 +29,7 @@
 //     book.text(name, max?) -> Promise<string>: a file as text (chapter's cap when max is left out).
 //                     'too-large' over its cap, or when all text read passes the whole book's limit
 //     book.bytes(name, max?), book.head(name, n) -> Promise<Uint8Array>: as of openZip, for pictures, fonts
+//   packageDetails(bytes) -> details as above, of a package file that stands alone (Calibre's metadata.opf), or null
 //   resolvePath(base, href) -> { name, hash } or null: where a link in the file `base` leads; null for an
 //                     address with a scheme or a host, and for one that leaves the book's root
 //   decodeText(bytes) -> string: by its mark, else by what its XML line says, else UTF-8
@@ -195,6 +196,13 @@ function detailsOf (meta, L) {
     series,
     seriesIndex: series && no ? +no[0] : null
   }
+}
+
+export function packageDetails (bytes) {
+  try {
+    const pkg = first(parseDocument(decodeText(bytes), 'xml'), 'package')
+    return pkg ? detailsOf(kids(pkg, 'metadata')[0], EPUB_LIMITS) : null
+  } catch (err) { if (!(err instanceof DomError)) throw err; return null }
 }
 
 // ---- locks: only whether there is one, and whose ----

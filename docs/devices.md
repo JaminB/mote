@@ -102,7 +102,7 @@ The code works for one device, once: the first that opens it gets in, so show it
 
 ## What a linked library shows
 
-Under **devices**, then **libraries**, each linked library has a tile beside this device's. Its page shows how many torrents it has, its address, and its films, shows, music and audiobooks, sorted as your own library is. Items you already have say **in your library**. **rename** gives it another name here, and **remove** forgets it; what you opened from it stays in your library.
+Under **devices**, then **libraries**, each linked library has a tile beside this device's. Its page shows how many torrents it has, its address, and its films, shows, music and books, sorted as your own library is. Items you already have say **in your library**. **rename** gives it another name here, and **remove** forgets it; what you opened from it stays in your library.
 
 Its items also appear in your own sections, marked with that library's name. The switch beside the views chooses **everywhere**, **this device**, or one library.
 

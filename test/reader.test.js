@@ -344,6 +344,17 @@ describe('the place', () => {
     const s = await open({ book: long, before: copy }); s.button('start fresh').click(); await flush()
     expect([s.at().card, s.marks.read(ID).s[0], s.marks.read(ID).place]).toEqual([null, f, null])
   })
+  it('where the library has a page for the book, its buttons lead there', async () => {
+    const words = 'the book\u2019s page'; const over = { fileWords: words }
+    const tried = async r => { expect(r.text('.rmid') + r.text('.rcard')).not.toContain('show the file'); r.button(words).click(); expect(r.env.showFile).toHaveBeenCalledTimes(1) }
+    await tried(await open({ over: { ...over, crashed: true } }))
+    await tried(await open({ over, bytes: new Uint8Array(50) }))
+    const end = await open({ over, before: at(480) })
+    for (let i = 0; i < 3; i++) await end.press('next')
+    await tried(end)
+    const about = await open({ over }); about.$('[data-k=about]').click()
+    await tried(about)
+  })
   it('turning to the last page finishes it; the end sheet says so, and can take it back', async () => {
     const r = await open({ before: at(480) })
     await r.press('next'); expect(r.marks.read(ID).w).toBe(null)

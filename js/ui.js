@@ -21,7 +21,10 @@ export function h (tag, props, ...kids) {
   return el
 }
 
+// the two marks of a book's forms are drawn as lines (style.css .forms)
 const PATHS = {
+  read: 'M3 5.5h6a3 3 0 0 1 3 3v12a2.3 2.3 0 0 0-2.3-2.3H3zM21 5.5h-6a3 3 0 0 0-3 3v12a2.3 2.3 0 0 1 2.3-2.3H21z',
+  listen: 'M4.5 16v-4a7.5 7.5 0 0 1 15 0v4M3 15h4.5v6H3zM16.5 15H21v6h-4.5z',
   play: 'M8 5v14l11-7z',
   pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   prev: 'M6 6h2v12H6zM9.5 12 18 18V6z',
