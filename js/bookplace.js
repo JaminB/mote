@@ -22,6 +22,7 @@
 // hashes, 32 bytes each, one after the other; the first 32 hex digits. The same fingerprint is the same characters.
 //
 // A change to any of this, or to what 'xhtml' or 'xml' gives, is a change of stored data: it needs a migration.
+// A plain text or HTML file has its items from booktext.js, which states what rules 1 and 3 are for it.
 // test/bookplace.test.js has made-up books with their numbers written out. Pure; the hash is crypto.subtle's.
 import { BookError } from './bookzip.js'
 import { parseDocument, DomError } from './source-dom.js'
@@ -66,7 +67,7 @@ const ours = err => err instanceof DomError || (err instanceof BookError && err.
 /** One item of the spine, parsed: { doc } or null (rule 5). What reading the file throws comes through. */
 export async function itemDoc (book, item, check) {
   if (!item?.there || !countable(item)) return null
-  try { return parseDocument(await book.text(item.name), 'xhtml', check, CHAPTER_LIMITS) } catch (err) { if (ours(err)) return null; throw err }
+  try { return parseDocument(await book.text(item.name), item.mode ?? 'xhtml', check, CHAPTER_LIMITS) } catch (err) { if (ours(err)) return null; throw err }
 }
 
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')

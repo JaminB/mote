@@ -72,14 +72,14 @@ import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './markstore.js'
 import { setFinished } from './bookmarks.js'
-import { langCode, mayBeOne, readState as readingOf } from './texts.js'
+import { langCode, mayBeOne, readState as readingOf, mayFile, readsInRow } from './texts.js'
 import { compare, listenAt } from './bookspan.js'
 import { createPairs, heardTo, recordingKey } from './pairkeep.js'
 import { createHeardBack } from './heardback.js'
 import { askKids, checkKids } from './pairview.js'
 import { PAIR_TEXT, furtherWords, mayShow, standLine } from './pairwords.js'
 import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, unshownLine, wholeLine } from './booklines.js'
-import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
+import { createSign, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
 import { MANIFEST } from './db.js'
@@ -6076,14 +6076,15 @@ function fileRow (hash, idx, f) {
   else if (m.kind === 'ebook') main = h('a', { class: 'rt', title: f.p, href: href.read(hash, idx) }, title)
   else if (m.kind === 'audio') main = h('button', { class: 'rt', type: 'button', title: f.p, onclick: play }, title)
   else main = h('a', { class: 'rt', title: f.p, href: href.torrent(hash, idx) }, title)
-  const read = m.kind === 'ebook' ? h('span', { class: 'rread', data: { book: key(hash, idx) } }, readSaid(hash, idx)) : null
+  const read = m.kind === 'ebook' || readsInRow(f) ? h('span', { class: 'rread', data: { book: key(hash, idx) } }, readSaid(hash, idx)) : null
   const rc = h('div', { class: 'rc', hidden: true })
   const row = h('div', { class: 'row', data: { idx } },
     h('div', { class: 'ficon ' + m.kind, ...artProps(f.th) }, !f.th && icon(m.kind in { video: 1, audio: 1, image: 1, text: 1 } ? m.kind : 'file')),
     h('div', { class: 'rmain' }, main,
       h('div', { class: 'rs' }, title !== name && h('span', {}, name), h('span', {}, fmtBytes(f.l)), subs, read), rc),
     h('div', { class: 'ract' },
-      m.kind === 'ebook' && !otherFormat(extOf(f.p)) && h('a', { class: 'btn sec sm', href: href.read(hash, idx), 'aria-label': 'Read ' + title }, 'read'),
+      readsInRow(f) && h('a', { class: 'btn sec sm', href: href.read(hash, idx), 'aria-label': 'Read ' + title }, 'read'),
+      mayFile(f) && h('button', { class: 'btn sec sm', type: 'button', 'aria-label': 'Add ' + title + ' to books', data: { k: 'to-books' }, onclick: () => { lib.setOverride(hash, idx, { type: 'ebook' }); updateRow(hash, idx); toast('Added to books') } }, 'add to books'),
       playable && m.kind !== 'ebook' && ib(media ? 'play' : 'image', (media ? 'Play ' : 'Preview ') + title, play, { cls: 'go', tip: media ? 'Play' : 'Preview' }),
       ib('link', 'Share link to ' + name, () => openShare(hash, idx), { tip: 'Share link' }),
       ib('download', 'Download ' + name, () => saveFile(hash, idx), { tip: 'Download' })),

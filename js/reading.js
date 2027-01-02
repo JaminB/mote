@@ -64,18 +64,19 @@ const B = { file: { id: 'file', label: 'show the file' }, save: { id: 'save', la
 
 /**
  * Why a book is not shown -> { title, text, buttons: [{ id, label, go }] }; the first is the button, the others are links.
- * reason: 'format' | 'locked:…' | 'locked' | 'incomplete' | 'damaged' | 'not-epub' | 'chapter' | 'fixed-layout' | 'too-large' | 'read'.
+ * reason: 'format' | 'locked:…' | 'locked' | 'incomplete' | 'damaged' | 'not-epub' | 'not-text' | 'chapter' | 'fixed-layout' | 'too-large' | 'read'.
  */
 export function cannotRead (reason, { ext = '', size = 0, have = 0, chapter = 0, letters = false } = {}) {
   const [what, by] = String(reason).split(':')
   const card = (title, text, ...buttons) => ({ title, text, buttons })
   switch (what) {
-    case 'format': return card('Mote cannot read this kind of book yet.', `This is ${FORMATS[ext] ?? 'another kind of file'}. Mote reads EPUB. You can save a copy and open it with another program.`, B.save, B.file)
+    case 'format': return card('Mote cannot read this kind of book yet.', `This is ${FORMATS[ext] ?? 'another kind of file'}. Mote reads EPUB, plain text and HTML. You can save a copy and open it with another program.`, B.save, B.file)
     case 'locked': return card('This book is locked by its seller.', `The file is protected with ${Object.hasOwn(LOCKS, by ?? '') ? LOCKS[by] : LOCKS.other}. Mote does not open locked books and does not unlock them. The program or device of the shop it came from can read it.`, B.file)
     case 'incomplete': return card('This file is not all here yet.', size > have && have > 0 ? `${fmtBytes(size - have)} of ${fmtBytes(size)} are missing.` : 'Some of it has not arrived.', B.retry, B.file)
     case 'chapter': return card('This file is not a whole book.', `Chapter ${chapter} is not in the file. The rest can be read.`, B.rest, B.file)
     case 'fixed-layout': return card('This book is made of fixed pages.', 'Its pages are laid out like pictures, and Mote cannot show them as they were drawn yet. It can show their words and pictures one after the other.', B.so, B.file)
     case 'too-large': return card('This book is too large to open here.', letters ? 'It holds more text than Mote can open. You can save a copy and open it with another program.' : `It has ${fmtBytes(size)}; Mote opens books up to 1 GB. You can save a copy and open it with another program.`, B.save, B.file)
+    case 'not-text': return card('This file is not a book.', 'It is not text, whatever its name says, or it holds no words.', B.save, B.file)
     case 'not-epub': return card('This file is not a whole book.', 'It is not an EPUB inside, whatever its name says.', B.save, B.file)
     case 'damaged': return card('This file is not a whole book.', 'Its list of chapters is missing or damaged, so Mote cannot tell in which order the pages come. Another copy may be whole.', B.save, B.file)
     default: return card('This book could not be read just now.', 'The file did not answer. What you read before is kept.', B.retry, B.file)
@@ -87,7 +88,7 @@ export const reasonOf = (err, started = true) => {
   const code = err?.name === 'AbortError' ? null : err?.code
   if (/^locked/.test(code ?? '')) return code
   if (code === 'damaged' && !started) return 'not-epub'
-  return ['incomplete', 'damaged', 'too-large'].includes(code) ? code : code === 'missing' ? 'damaged' : 'read'
+  return ['incomplete', 'damaged', 'too-large', 'not-text'].includes(code) ? code : code === 'missing' ? 'damaged' : 'read'
 }
 
 /** What was left out of a book, as sentences. left: bookclean.js noLeft(). */
@@ -105,10 +106,10 @@ export function leftWords (left) {
 }
 
 /** The rows of **about this file**: [{ name, text, note }]. */
-export function aboutRows ({ file, size, version, torrent, details, language, left }) {
+export function aboutRows ({ file, size, version, format, torrent, details, language, left }) {
   const self = [details.title, details.authors.join(', '), language, details.year].filter(Boolean).join(' · ')
   return [
-    { name: 'file', text: [file, fmtBytes(size), 'EPUB ' + version].join(' · '), note: torrent ? `from the torrent “${torrent}”` : '' },
+    { name: 'file', text: [file, fmtBytes(size), format ?? 'EPUB ' + version].join(' · '), note: torrent ? `from the torrent “${torrent}”` : '' },
     { name: 'says of itself', text: self || 'nothing', note: '' },
     { name: 'what Mote did', text: READ_TEXT.promise, note: left ? leftWords(left).join(' ') : 'Mote is still looking through the book for what it left out.' }
   ]

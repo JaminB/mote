@@ -1,7 +1,7 @@
 // What the library says of a book that can be read, heard or both: its marks, the rows **read** and **listen** on its
 // page, the line for the whole book, its other files, and how it stands on "continue". Pure; app.js draws it.
 import { fmtBytes, fmtDuration, fmtTime, plural } from './format.js'
-import { FORMATS, chapterAt, percent } from './bookstart.js'
+import { FORMATS, chapterAt, percent, textKind } from './bookstart.js'
 import { bookTime, markAt } from './books.js'
 
 export const BOOK_TEXT = {
@@ -104,7 +104,7 @@ export function langLine (b) {
 
 const named = t => t.ext.toUpperCase()
 /** Can the reader open it, by what is known before it is opened? */
-export const canRead = t => t.ext === 'epub' && !t.lock
+export const canRead = t => (t.ext === 'epub' || !!textKind(t.ext)) && !t.lock
 /**
  * The row **read**. t: the book's first text; facts: see above; here: all of it is on this device; now: ms.
  * -> { line, small, button, save: the button saves a copy, since Mote cannot read the file }
@@ -174,7 +174,7 @@ export function otherRow (t, first, { here = false, f = '', mine = '' } = {}) {
   return {
     title: same ? t.title + ' (' + named(t) + ')' : t.title,
     small: join([named(t), fmtBytes(t.size), here ? 'here' : 'not here', t.lock ? 'locked by its seller'
-      : t.ext !== 'epub' ? 'Mote cannot read this kind of book yet'
+      : !canRead(t) ? 'Mote cannot read this kind of book yet'
         : f && mine ? (f === mine ? 'the same words: your place fits it too' : 'another edition: its pages and yours do not share a place')
           : same ? '' : 'another copy, with a place of its own'])
   }
