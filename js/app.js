@@ -7584,7 +7584,7 @@ const KEY_ACTIONS = {
   held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
-  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'bookmark', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
+  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'bookmark', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller', 'listen', 'close'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
   'close-search': () => closeFind(),
   // a film whose files are not known yet: it does not start, and one is back in the search that opened it
   'stop-opening': () => { S.autoplay = null; if (FL.back) history.back() },
@@ -15495,8 +15495,11 @@ function padKey (k, to) {
     return true
   }
   if (PAD_ACTIONS[act]) return PAD_ACTIONS[act](to)
-  if (KEY_ACTIONS[act]) { KEY_ACTIONS[act](); return true }
-  return false
+  if (!KEY_ACTIONS[act]) return false
+  if (!act.startsWith('read-')) { KEY_ACTIONS[act](); return true }
+  document.body.classList.add('pad') // its ring in the reader (style.css)
+  const said = KEY_ACTIONS[act]() // reader.js act: 'no' refused, 'edge' nothing to do
+  return said === 'no' ? false : said === NOPE_EDGE ? said : true
 }
 
 // The whole value of the field, as the phone has it now: into the focused field, or the search box.
@@ -15529,6 +15532,8 @@ function padDo (s, m) {
 function padCarry (m) {
   let ok = true
   if (RM.at.open() && !padPastLayer(m)) ok = false
+  // under an open book nothing is typed or searched: the words would land in the page behind it
+  else if (readerKeys() && (m.t === 'text' || m.t === 'search' || m.t === 'submit')) ok = false
   else if (m.t === 'key') ok = padKey(m.k, m.to)
   else if (m.t === 'text') ok = padText(m.v)
   else if (m.t === 'search') { if (!fieldKind(padField(document.activeElement)) && !REFUSED_VIEWS.has(viewNow())) KEY_ACTIONS['focus-search']() }
@@ -15636,7 +15641,8 @@ function padFocusName (el) {
 }
 function padState (s) {
   const a = document.activeElement
-  const f = padField(a); const kind = fieldKind(f)
+  const reading = readerKeys()
+  const f = padField(a); const kind = reading ? null : fieldKind(f) // a book's fields are not the phone's to fill
   return {
     ack: PAD.acks.get(s.id) || 0,
     view: pageRoute().view,
@@ -15647,7 +15653,8 @@ function padState (s) {
     others: (PAD.host?.sessions() || []).filter(x => x.id !== s.id).map(padName),
     pivot: stripOf(pivotOf(pageRoute())),
     layer: layerOf(padCtx()),
-    offer: !theater.hidden && !!tv?.upCard
+    offer: !theater.hidden && !!tv?.upCard,
+    book: reading ? RD.mounted?.told() : null
   }
 }
 // force: a heartbeat or an answer to a press (the ack moves); otherwise only a change is worth a message.
@@ -15914,6 +15921,7 @@ async function openReader ({ hash, idx }) {
     screen: document.fullscreenEnabled
       ? { is: () => !!document.fullscreenElement, toggle: () => { const p = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); RD.full = !document.fullscreenElement; p?.catch?.(() => {}) } }
       : null,
+    moved: () => padSoon(),
     view: { width: () => readerLayer.clientWidth, height: () => readerLayer.clientHeight, still: () => matchMedia('(prefers-reduced-motion: reduce)').matches },
     // a key pressed while the book's own words have the focus is the page's all the same
     onKey: ({ key, shiftKey, ctrlKey, altKey, metaKey }) => { const ev = new KeyboardEvent('keydown', { key, shiftKey, ctrlKey, altKey, metaKey, bubbles: true, cancelable: true }); readerLayer.dispatchEvent(ev); return ev.defaultPrevented },
@@ -15943,6 +15951,7 @@ function endReader () {
   RD.fetch?.stop()
   if (RD.full && document.fullscreenElement) document.exitFullscreen().catch(() => {}) // what the reader asked for ends with it
   Object.assign(RD, { key: null, hash: null, idx: null, fetch: null, full: false })
+  padSoon()
 }
 function shutReader () {
   if (readerLayer.hidden) return
