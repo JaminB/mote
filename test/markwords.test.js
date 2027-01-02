@@ -32,7 +32,7 @@ describe('marks in words', () => {
 })
 
 describe('your marks, on the page of a book', () => {
-  const make = (files, whole = new Set()) => { const open = vi.fn(); const again = vi.fn(); return { whole, open, again, el: marksSection({ files, whole, open, again, now: NOW }) } }
+  const make = (files, whole = new Set()) => { const open = vi.fn(); const again = vi.fn(); const save = vi.fn(); const clear = vi.fn(); return { whole, open, again, save, clear, el: marksSection({ files, whole, open, again, save, clear, now: NOW }) } }
   it('is not there without marks', () => { expect([make([]).el, make([{ key: 'k', rows: [rows[4]] }]).el]).toEqual([null, null]) })
   it('shows the newest three, and all of them in the order of the book', () => {
     const files = [{ key: 'k', name: 'x', rows, facts }]
@@ -49,6 +49,11 @@ describe('your marks, on the page of a book', () => {
   it('names the files where two of them have marks', () => {
     const r = make([{ key: 'k', name: 'One (EPUB)', rows: [rows[0]], facts }, { key: 'l', name: 'Two (EPUB)', rows: [rows[1]], facts: null }])
     expect(r.el.textContent).toContain('One (EPUB)'); expect(r.el.textContent).toContain('Two (EPUB)')
-    expect(r.el.querySelector('.link')).toBe(null)
+    expect(r.el.querySelectorAll('.link').map(e => e.textContent)).toEqual(['save as a text file', 'clear them', 'save as a text file', 'clear them'])
+    r.el.querySelectorAll('.link')[2].dispatch('click'); r.el.querySelectorAll('.link')[1].dispatch('click')
+    expect([r.save.mock.calls, r.clear.mock.calls]).toEqual([[['l']], [['k']]])
+  })
+  it('a note that waits for room says so', () => {
+    expect(make([{ key: 'k', rows: [rows[1]], facts, waits: new Set(['b']) }]).el.textContent).toContain('today · not stored yet')
   })
 })
