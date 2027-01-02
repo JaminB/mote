@@ -507,7 +507,7 @@ const SHAPE = { top: '--top', left: '--left', width: '--width', high: '--high', 
  *   shows(at)              is this character on the open page?
  *   unselect()             nothing is selected any more
  *   mark(ranges, chosen)   marks stretches [from, to) of the chapter's characters, one of them as the chosen one
- *   lines(from, to, whole) where the lines that hold these characters stand on the open page, one stretch a column: [{ edge: where the
+ *   lines(from, to, 'each') a box to each line of these characters, as wide as they are; lines(from, to, whole) where the lines that hold these characters stand on the open page, one stretch a column: [{ edge: where the
  *                          lines begin, top, height, width, rtl }]; whole: all of the paragraphs they are in, in px of the window. For a mark Mote draws beside them, outside the frame
  *   shotAt(x, y)           the picture at a point, for a plate above the frame
  *   breaks(lang)           does this browser break words of that language at the end of a line?
@@ -774,6 +774,17 @@ function pagesOf (doc, env, told, wear) {
 
   function lines (from, to, whole = false) {
     fit()
+    if (whole === 'each') { // these words alone, a box to each line
+      const own = flow.getBoundingClientRect(); const wide = step() / shape.cols
+      return boxes(from, to).flatMap(b => {
+        const side = rtl ? own.right - own.left - b.left - b.width : b.left
+        if (!long && Math.floor(Math.floor((side + 1) / wide) / shape.cols) !== open) return []
+        const x = side - (long ? 0 : open * step())
+        const left = long ? own.left + b.left : rtl ? shape.left + shape.width - x - b.width : shape.left + x
+        const top = Math.max(shape.top, (long ? own.top : shape.top) + b.top); const end = Math.min(shape.top + shape.high, (long ? own.top : shape.top) + b.top + b.height)
+        return end > top ? [{ edge: left, top, height: end - top, width: b.width, rtl }] : []
+      })
+    }
     if (whole) { // the paragraphs these characters are in; a book that has all its text in one box says nothing by it
       const block = at => texts[Math.max(0, texts.findLastIndex(t => t.at <= at))]?.node.parentNode?.closest?.('p, li, blockquote, h1, h2, h3, h4, h5, h6, td, div')
       const [a, b] = [block(from), block(to - 1)]

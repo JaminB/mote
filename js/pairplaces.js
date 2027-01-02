@@ -34,7 +34,7 @@ export function fileAt (v, T) {
 }
 
 /**
- * places: placesIn(); pairs: what bookpair.js paired; ends: { c0, c1, total }; rate: characters a second; one: one person reads;
+ * places: placesIn(); pairs: what bookpair.js paired; ends: { c0, c1, total }; rate: characters a second; usual: the same as somebody reads in this language; one: one person reads;
  * pad: bookspan.js padOf(); weak: Mote did not trust the pairing, and has it only because the reader said that the two go together.
  * -> { used: those to reckon from, left: those left out, pairs: without what the used ones speak against; alone: { rate, ends: of
  *      both the points [c, T] that go with the places }, where they are used instead of all pairs }
@@ -45,7 +45,7 @@ export function fileAt (v, T) {
  * nearer to where the lengths have it, and then the newer one. A weak pairing counts for less than that: where more places go
  * together at one pace than go with it, it is given up.
  */
-export function weigh (places, { pairs = [], ends, rate, one, pad = 0, weak = false }) {
+export function weigh (places, { pairs = [], ends, rate, usual = rate, one, pad = 0, weak = false }) {
   const loose = secs => SHOW.wide * errorOf(secs / 60, one)
   // how far from it, as a part of what is let through: 1 and more is too far
   const inPair = (q, p) => {
@@ -71,7 +71,7 @@ export function weigh (places, { pairs = [], ends, rate, one, pad = 0, weak = fa
   const row = all.filter(p => p.fits || backed(p))
   const worth = new Map([...row].sort((a, b) => a.at - b.at).map((p, i) => [p, 1 - Math.min(1, p.far) / (row.length + 1) + i * 1e-6]))
   const used = longest(row, goes, p => worth.get(p))
-  const own = weak ? together(all, used.length, { rate, ends, loose }) : null
+  const own = weak ? together(all, used.length, { rate, usual, ends, loose }) : null
   if (own) return { used: own.used, left: all.filter(p => !own.used.includes(p)), pairs: [], alone: own }
   const against = q => used.some(p => !p.fits && ((p.c >= q.c0 && p.c < q.c1) || (p.T >= q.t0 && p.T < q.t1)) && inPair(q, p) > 1)
   return { used, left: all.filter(p => !used.includes(p)), pairs: used.some(p => !p.fits) ? pairs.filter(q => !against(q)) : pairs }
@@ -91,13 +91,14 @@ function longest (row, goes, worth) {
 }
 
 // More than `than` places that lie on one line, at a pace somebody reads at: { used, rate, ends }, or null.
-function together (all, than, { rate, ends, loose }) {
+// The whole recording's pace is not this book's where it holds several books: the usual one counts as well.
+function together (all, than, { rate, usual, ends, loose }) {
   const asked = [...all].sort((a, b) => b.at - a.at).slice(0, SHOW.seeds).sort((a, b) => a.c - b.c)
   let got = null
   for (const [i, a] of asked.entries()) {
     for (const b of asked.slice(i + 1)) {
       const own = (b.c - a.c) / (b.T - a.T)
-      const off = Math.abs(Math.log(own / rate)) // not a number, and so never small, where it goes backwards
+      const off = Math.min(...[rate, usual].map(x => Math.abs(Math.log(own / x)))) // not a number, and so never small, where it goes backwards
       if (b.c - a.c < SHOW.apart || !(off <= Math.log(SHOW.other))) continue
       const used = longest(all, (x, y) => y.c > x.c && y.T > x.T && Math.abs((y.T - x.T) - (y.c - x.c) / own) <= Math.max(45, loose(y.T - x.T)), () => 1)
       if (used.length < 2 || used.length <= than || (used.length === 2 && off > Math.log(SHOW.two))) continue

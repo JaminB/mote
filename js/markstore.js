@@ -409,9 +409,11 @@ export function withMarks (lib, marks) {
 }
 
 /** The store `texts`: read(key), write(key, record). At most TEXTS_MAX records, the oldest go; what fails is worked out again. */
-const ofText = k => !DETAILS.mine(k) && k !== LOOKED
+const ofText = k => !DETAILS.mine(k) && !TIMINGS.mine(k) && k !== LOOKED
 /** What an ebook says of itself beyond its name (peekbook.js detailsOf), in the same store under keys of its own. */
 export const DETAILS = { max: 1000, mine: k => k.startsWith('d:'), key: (h, i) => 'd:' + h + ':' + i }
+/** What an ebook says of its own timing (booktiming.js), in the same store: up to 2.4 MB each, and next to nothing where it is of no use. */
+export const TIMINGS = { max: 20, mine: k => k.startsWith('s:'), key: (h, i) => 's:' + h + ':' + i }
 /** The torrents this browser looked through and found no ebook in (library.js lookForTexts): one record, never dropped. */
 export const LOOKED = 'looked'
 // mine(key): the records that count toward max, and may go

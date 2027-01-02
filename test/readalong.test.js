@@ -117,6 +117,30 @@ describe('the bar', () => {
     b.s.T = sec(3) + 1; await b.tick(); expect(b.go).toHaveBeenCalledOnce()
     const never = bar(); never.s.on = false; never.part.start(5, true); await never.tick(ALONG.start + 1); expect(never.part.open).toBe(false)
   })
+  it('says that a recording cannot be played, before it began and after, and lets it be tried again there', async () => {
+    const b = bar(); b.s.on = false; b.part.start(sec(3) + 9, true)
+    b.s.trouble = { text: 'cannot play', over: true }; b.s.playing = false; await b.tick()
+    expect([b.text(), b.$('along-play').attrs['aria-label'], b.go.mock.calls]).toEqual([expect.stringMatching(/^Chapter 4 \u00b7 0:09 of [\d:]+cannot play \u00b7 try again$/), 'Play', []])
+    await b.tick(ALONG.start + 1); b.part.look(); expect(b.part.open).toBe(true) // it stands until somebody does something
+    b.s.trouble = null; b.$('along-act').click()
+    expect([b.env.along.mock.calls, b.text()]).toEqual([[[sec(3) + 9], [sec(3) + 9]], expect.stringContaining('starting\u2026')])
+    b.s.on = b.s.playing = true; b.s.T = sec(3) + 9; await b.tick(); expect(b.go).toHaveBeenCalledOnce() // the pages turn along as before
+    b.s.T = sec(3) + 20; b.s.trouble = { text: 'cannot play', over: true }; await b.tick()
+    expect(b.text()).toContain('cannot play \u00b7 try again')
+    b.$('along-act').click(); expect(b.env.along).toHaveBeenLastCalledWith(sec(3) + 20)
+    b.$('along-close').click(); b.part.look(); expect(b.part.open).toBe(false)
+  })
+  it('a failure of a book that is not listened to with the pages brings no bar', () => {
+    const b = bar(); Object.assign(b.s, { on: false, playing: false, trouble: { text: 'cannot play', over: true } }); b.part.look(); expect(b.part.open).toBe(false)
+  })
+  it('says what it waits for, for as long as it is on its way', async () => {
+    const b = bar(); b.s.on = b.s.playing = false; b.s.coming = true; b.part.start(5, true); await b.tick(ALONG.start + 1)
+    expect(b.text()).toContain('starting\u2026')
+    b.s.trouble = { text: 'finding peers', over: false }; await b.tick()
+    expect([b.text(), b.$('along-act').hidden]).toEqual([expect.stringMatching(/starting\u2026finding peers$/), true])
+    b.s.on = b.s.playing = true; b.s.coming = false; b.s.T = 5; await b.tick(); expect(b.text()).toMatch(/0:05 of [\d:]+finding peers$/)
+    b.s.trouble = null; await b.tick(); expect(b.text()).toContain('about here')
+  })
   it('stays between two files, and goes when something else plays', async () => {
     const b = bar(); b.part.start(0, true); b.s.on = false; await b.tick(); expect(b.part.open).toBe(true)
     b.s.on = true; b.s.T = sec(1); await b.tick(); expect(b.go).toHaveBeenCalledOnce()

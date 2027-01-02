@@ -30,6 +30,8 @@ export const PAIR = {
 }
 // written with a sign for a syllable or a word: fewer are read in a second (a guess, none was measured)
 const DENSE = /^(?:ja|zh|ko)$/
+/** Characters somebody reads aloud in a second, in this language. */
+export const usualRate = lang => DENSE.test(lang) ? 5 : PAIR.rate
 
 /* ------------------------------------------------------------- what a title says */
 
@@ -482,7 +484,7 @@ export function pairBook ({ facts, v, lang = ['', ''], hand = '' }) {
   const single = p.pairs.every(x => x.i1 - x.i0 === 1 && x.j1 - x.j0 === 1)
   const r = long.length > 2 ? together(long.map(x => x.chars), long.map(x => x.secs)) : 0
   const dense = DENSE.test(lang[0] || lang[1])
-  const usual = dense ? 5 : PAIR.rate
+  const usual = usualRate(lang[0] || lang[1])
   // what was paired says how fast it is read; where that is little, all of it does
   const pace = p.share >= PAIR.some || (byNames && names > 2) ? p.rate : p.all
   let reason = null

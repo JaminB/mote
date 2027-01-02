@@ -31,17 +31,17 @@ export function createPairs ({ marks, now = Date.now }) {
   const put = (v, rows) => (d, seen) => rows.reduce((out, [, c, i, t]) => out.ok ? putShown(out.doc, recordingKey(v), { id: markId(), c, file: i, t }, now(), seen) : out, { ok: true, doc: d })
   const away = (v, ref, ids) => d => { const rows = rowsOf(v, ref).filter(r => ids.includes(r[0])); return rows.length ? takeAway(d, rows.map(r => ({ id: r[0], at: r[4] })), now()) : { ok: false } }
   return {
-    /** ref: the file that is read; facts: what the reader counted in it (bookplace.js readText), or null; lang: its language. -> bookspan.js createPair(), or null */
-    of (v, ref, facts, lang = ['', '']) {
+    /** ref: the file that is read; facts: what the reader counted in it (bookplace.js readText), or null; lang: its language; timing: timingfit.js timingOf(). -> bookspan.js createPair(), or null */
+    of (v, ref, facts, lang = ['', ''], timing = null) {
       if (!facts || !v?.chapters.length) return null
       const rec = recordingKey(v)
       const kept = marks.read(file(ref))
       const row = kept?.p?.[rec] ?? null; const shown = kept?.a?.[rec] ?? []
-      const sig = JSON.stringify([facts.f, facts.n, facts.toc.length, lang, row, shown, v.narrator, v.marks.map(m => [m.at, m.t, m.title]), v.chapters.map(c => [c.ref.i, c.dur, c.title])])
+      const sig = JSON.stringify([timing?.at ?? 0, facts.f, facts.n, facts.toc.length, lang, row, shown, v.narrator, v.marks.map(m => [m.at, m.t, m.title]), v.chapters.map(c => [c.ref.i, c.dur, c.title])])
       const k = ref.h + ':' + ref.i + '|' + rec
       const was = made.get(k)
       if (was?.sig === sig) return was.pair
-      const pair = createPair({ facts, v, lang, row, shown })
+      const pair = createPair({ facts, v, lang, row, shown, timing })
       made.delete(k); made.set(k, { sig, pair })
       if (made.size > 8) made.delete(made.keys().next().value)
       return pair
