@@ -112,10 +112,11 @@ export function needsPeek (f) {
 /** Is there anything to read in this torrent? An entry without a file list needs its metadata first. */
 export const wantsPeek = e => !!e && !e.net && (!Array.isArray(e.files) || e.files.some(needsPeek) || (e.files.every(Boolean) && e.files.some(f => isCard(f) && cardFor(e.files, f).length > 0)))
 
-// The files a metadata.opf speaks of: of one book only, and those nothing was read of. What an EPUB says itself goes before it.
+// The files a metadata.opf speaks of: of one book only, in one language as far as known, and those nothing was read of. What an EPUB says itself goes before it.
 function cardFor (files, c) {
   const beside = files.flatMap((f, k) => isText(f) && dirOf(f.p) === dirOf(c.p) ? [k] : [])
-  return new Set(beside.map(k => files[k].m.bookId)).size === 1 ? beside.filter(k => !files[k].x?.tg) : []
+  const one = of => new Set(beside.map(of).filter(Boolean)).size
+  return one(k => files[k].m.bookId) === 1 && one(k => files[k].m.lang) <= 1 ? beside.filter(k => !files[k].x?.tg) : []
 }
 const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
