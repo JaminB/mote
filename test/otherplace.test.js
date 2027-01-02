@@ -55,12 +55,16 @@ describe('the offer', () => {
     s.t = { own: [5000, 9, 900], other: [9000, 9, 800] }; s.offer.news(); pass(5000)
     expect(s.show).not.toHaveBeenCalled()
   })
-  it('waits while something else goes on, and is let go when a page was read meanwhile', () => {
+  it('waits while something else goes on, and a page that is turned meanwhile neither answers it nor is covered by it', () => {
     const s = make({ own: null, other: [9000, 9, 200] }); s.free = false
     s.offer.start(0); pass(5000); expect([s.show.mock.calls.length, s.tell.mock.calls.length]).toEqual([0, 0])
     s.free = true; pass(1000); expect(s.show).toHaveBeenCalledTimes(1)
     s.free = false; s.t = { own: [1, 9, 250], other: [9000, 9, 300] }; s.offer.news(); pass(1000)
-    s.t = { own: [1, 9, 400], other: [9000, 9, 300] }; s.free = true; pass(1000); expect(s.show).toHaveBeenCalledTimes(1)
+    s.t = { own: [1, 9, 400], other: [9000, 9, 300] }; s.free = true
+    for (let i = 0; i < 5; i++) { s.offer.turned(); pass(500) }
+    expect(s.show).toHaveBeenCalledTimes(1)
+    pass(100); expect(s.show).toHaveBeenCalledTimes(2)
+    s.offer.turned(); pass(5000); expect(s.show).toHaveBeenCalledTimes(2)
   })
   it('turned off, or the book closed: nothing', () => {
     const s = make({ other: [9000, 9, 200] }); s.on = false

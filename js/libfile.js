@@ -214,9 +214,10 @@ export async function packBackup (payload, plug, { limits = LIMITS, now = Date.n
   throw new LibFileError('too-large')
 }
 
-/** The size of each part, gzipped on its own, and how much of it there is. hostList: host.list() rows. */
+/** The size of each part, gzipped on its own, and how much of it there is: 0 only where nothing of it would be in the file (libplan.js exportParts). hostList: host.list() rows. */
 export async function measure (payload, hostList) {
   const c = countParts(payload)
+  const edits = c.edits + (c.lists || 0) + (payload.cols?.length || 0)
   const items = payload.items || []
   const size = async v => (await gzip(JSON.stringify(v))).length
   const bare = select(payload, { progress: false, edits: false, art: false }).items
@@ -229,8 +230,9 @@ export async function measure (payload, hostList) {
   return {
     torrents: { n: c.torrents, bytes: await size(bare) },
     progress: { n: c.progress, bytes: c.progress ? await size([items.map(e => [e.pos, e.w]), payload.books]) : 0 },
-    edits: { n: c.edits + (c.lists || 0), bytes: c.edits || c.lists || payload.cols?.length ? await size([items.map(e => e.ov), payload.cols, payload.lists]) : 0 },
-    ...(c.marks && { marks: { n: c.marks, bytes: await size(payload.marks) } }),
+    edits: { n: edits, bytes: edits ? await size([items.map(e => e.ov), payload.cols, payload.lists]) : 0 },
+    // the ones only a later version knows have a row as well
+    ...(payload.marks?.length && { marks: { n: c.marks || payload.marks.reduce((n, e) => n + e.m.length, 0), bytes: await size(payload.marks) } }),
     art: { n: c.art, bytes: c.art ? await size(pics) : 0 },
     plugins: { n: packages.length, bytes: packages.length ? await size(packages) : 0 },
     // unmarked: plugins that mark nothing as secret, or leave out a field that reads like a key
@@ -347,7 +349,7 @@ export function clean (payload, { limits = LIMITS, cleanOverride } = {}) {
     if (!had || list.u > had.u) lists.set(list.h, list)
   }
   const books = cleanBooks(payload.books)
-  const marks = cleanFileMarks(payload.marks)
+  const marks = cleanFileMarks(payload.marks, Date.now(), dropped)
   return {
     payload: { v: 2, items: [...byHash.values()], cols, ...(lists.size ? { lists: [...lists.values()] } : {}), ...(books.length ? { books } : {}), ...(marks.length ? { marks } : {}) },
     plugins,

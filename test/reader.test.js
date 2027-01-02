@@ -6,7 +6,7 @@ import { inflateRawSync } from 'node:zlib'
 import { El, doc } from './fakedom.js'
 import { epubOf, page } from './bookkit.js'
 import { createMarkStore } from '../js/markstore.js'
-import { putMark, setPlace } from '../js/bookmarks.js'
+import { putMark, setPlace, takeAway } from '../js/bookmarks.js'
 import { database } from './markkit.js'
 import { createSign, SIGN } from '../js/bookstart.js'
 import { mountReader } from '../js/reader.js'
@@ -352,6 +352,20 @@ describe('the place', () => {
     r.button('use them').click(); await flush(); expect([r.at().place, r.place()]).toEqual([700, [700, 1500]])
     const s = await open({ book: long, before: copy }); s.button('start fresh').click(); await flush()
     expect([s.at().card, s.marks.read(ID).s[0], s.marks.read(ID).place]).toEqual([null, f, null])
+  })
+  it('the same words in another copy: **use them** brings the marks as well, once, and the other copy keeps its own', async () => {
+    const long = { files: { 'one.xhtml': page(`<p>${words(1500, 'a')}</p>`) } }
+    const { f } = (await open({ book: long })).store.get(HASH + ':2')
+    const OTHER = { b: 'b'.repeat(40), i: 0 }
+    const before = m => m.change(OTHER, d => putMark(putMark({ ...d, f, pos: [700, 1500, 1700000000] }, { id: 'mark0001', kind: 1, c0: 300, c1: 300 }, 1.7e12).doc, { id: 'mark0002', kind: 2, c0: 710, c1: 730, quote: 'aaa', note: 'why' }, 1.7e12).doc)
+    const db = database(); const r = await open({ book: long, before, db })
+    expect(r.text('.rcard p')).toContain('in another copy of this book')
+    r.button('use them').click(); await flush()
+    expect([r.at().place, r.marks.read(ID).m.map(x => [x[0], x[2], x[6]])]).toEqual([700, [['mark0001', 300, undefined], ['mark0002', 710, 'why']]])
+    expect([r.$('.rmarks').querySelectorAll('i').length, r.marks.read(OTHER).m.length]).toEqual([1, 2])
+    r.marks.change(ID, d => takeAway(d, [{ id: 'mark0002', at: d.m[1][4] }], Date.now()).doc); await r.marks.settled()
+    expect([r.marks.read(ID).m.length, r.marks.read(OTHER).m.length]).toEqual([1, 2])
+    const again = await open({ book: long, db }); expect([again.at().card, again.marks.read(ID).m.length]).toEqual([null, 1])
   })
   it('where the library has a page for the book, its buttons lead there', async () => {
     const words = 'the book\u2019s page'; const over = { fileWords: words }
@@ -786,6 +800,12 @@ describe('marks in the reader', () => {
     await sel(r, 5, 9); await click(r, 'note'); r.$('textarea').value = 'why'; db.fail = new Error('full')
     r.reader.destroy(); await flush(); expect(r.env.lost).toHaveBeenCalledWith('This mark could not be saved.')
   })
+  it('two bookmarks on one page: the message has **undo**', async () => {
+    const db = database()
+    const r = await open({ db, before: m => m.change(ID, d => putMark(putMark(d, { id: 'mark0001', kind: 1, c0: 10, c1: 10 }, 1.7e12).doc, { id: 'mark0002', kind: 1, c0: 40, c1: 40 }, 1.7e12).doc) })
+    await r.press('bookmark'); expect([r.marks.read(ID).m, r.text('.rcard')]).toEqual([[], '2 bookmarks taken off.fineundo'])
+    r.button('undo').click(); await flush(); expect([r.marks.read(ID).m.length, r.at().card]).toEqual([2, null])
+  })
   it('made before the book was counted, it learns which book it is', async () => {
     const db = database(); let go; const hold = new Promise(resolve => { go = resolve })
     const r = await open({ db, over: { digest: async b => { await hold; return createHash('sha256').update(b).digest() } } })
@@ -819,6 +839,13 @@ describe('the place on another device', () => {
     expect(r.text('.rcard')).toBe('On another device you went back to First. A minute ago.go to Firststay here')
     r.button('go to First').click(); await flush(); expect(r.at().place).toBe(10)
     await r.press('way'); expect(r.at().place).toBe(510)
+  })
+  it('never while a page is turning: it waits until the page stands', async () => {
+    const r = await open({ before: own(100) })
+    r.marks.applyRemote([theirs(510, SEC + 60)]); await new Promise(resolve => setTimeout(resolve, 350)); await r.press('next')
+    await new Promise(resolve => setTimeout(resolve, 350)); expect(r.at()).toMatchObject({ place: 200, card: null })
+    await new Promise(resolve => setTimeout(resolve, 1000)); await flush()
+    expect([r.at().place, r.text('.rcard')]).toEqual([200, expect.stringContaining('On another device you went further: Third.')])
   })
   it('on this very page, turned off, and while a card is open: nothing', async () => {
     const r = await open({ before: own(100) }); r.marks.applyRemote([theirs(150, SEC - 60)]); await later(); expect(r.at().card).toBe(null)

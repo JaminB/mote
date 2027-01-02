@@ -122,9 +122,9 @@ export function mountReader (layer, env) {
     card: (kind, title, run, ...kids) => { showCard(kind, true, title, ...kids); closing = run },
     shut: () => shutCard(),
     focus: () => layer.focus({ preventScroll: true }),
-    say (text) {
+    say (text, undo) {
       if (gone) { env.lost?.(text); return }
-      lines.unshift({ kind: 'mark', text, buttons: [button('fine', shutCard)] })
+      lines.unshift({ kind: 'mark', text, buttons: [button('fine', shutCard), ...(undo ? [button('undo', () => { shutCard(); undo() }, { link: true, k: 'undo' })] : [])] })
       if (shown && !shown.modal) shutCard(); else nextLine()
     },
     told: text => setText(said, text),
@@ -802,6 +802,7 @@ export function mountReader (layer, env) {
   /** Another page was turned to, or scrolled to. */
   async function turned (by) {
     moved = true
+    offer.turned()
     awake.poke()
     keep()
     drawPlace()
@@ -820,6 +821,7 @@ export function mountReader (layer, env) {
     drawPlace()
     notes.shutBar()
     notes.redraw(true)
+    offer.turned()
     if (settle != null) return
     settle = timers.setTimeout(() => {
       settle = null

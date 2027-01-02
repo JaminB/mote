@@ -5,7 +5,7 @@ import { database } from './markkit.js'
 import { createMarkStore } from '../js/markstore.js'
 import { putMark, takeAway, clearAll, setBook, setPlace, MARK_LIMITS } from '../js/bookmarks.js'
 import { createReaderMarks, wordsIn, barPlace, NOTE } from '../js/readmarks.js'
-import { MARK_TEXT } from '../js/markwords.js'
+import { MARK_TEXT, plainNote } from '../js/markwords.js'
 
 const NOW = 1_800_000_000_000
 const ID = { b: 'b'.repeat(40), i: 2 }
@@ -36,7 +36,7 @@ const tree = { tag: 'div', attrs: {}, children: [p({ text: words, at: 0 }), p({ 
 async function open ({ db = database(), clock = { t: NOW }, start = 1000, before = () => {} } = {}) {
   const store = createMarkStore({ backend: db, now: () => clock.t })
   await store.load(); before(store); await store.settled()
-  const log = { say: [], told: [], went: [], search: [], copy: [] }
+  const log = { say: [], undo: [], told: [], went: [], search: [], copy: [] }
   const host = new Node3('div'); const card = new Node3('div'); root.body.append(host, card)
   let onShut = null
   const s = { page: 0, laid: 1, kind: null, facts: { n: 5000, toc: [[0, 'Chapter 1', 0], [0, 'Chapter 2', 900]] } }
@@ -63,7 +63,7 @@ async function open ({ db = database(), clock = { t: NOW }, start = 1000, before
     card: (kind, title, run, ...kids) => { shut(); s.kind = kind; onShut = run; card.replaceChildren(...kids) },
     shut,
     focus: vi.fn(),
-    say: t => log.say.push(t),
+    say: (t, undo) => { log.say.push(t); if (undo) log.undo.push(undo) },
     told: t => log.told.push(t),
     button: (label, run, { k } = {}) => { const b = new Node3('button'); b.append(label); b.attrs['data-k'] = k; b.addEventListener('click', run); return b },
     lists: vi.fn()
@@ -118,6 +118,23 @@ describe('a bookmark', () => {
     await Promise.all([r.marks.bookmark(), r.marks.bookmark()]); expect(r.rows()).toHaveLength(1)
     r.s.wordless = true; r.marks.redraw(true)
     expect([r.marks.toggle.hidden, await r.marks.bookmark()]).toEqual([true, false])
+  })
+  it('several on one page: a press takes them off, and **undo** brings all of them back', async () => {
+    const r = await open()
+    await r.marks.bookmark(); r.s.page = 1; r.marks.redraw(); await r.marks.bookmark(); r.s.page = 0
+    r.pages.shows = () => true; r.marks.redraw(); r.clock.t += 5000
+    await r.marks.bookmark()
+    expect([r.rows(), r.log.say, r.log.undo.length]).toEqual([[], ['2 bookmarks taken off.'], 1])
+    r.clock.t += 5000; r.log.undo[0](); await flush()
+    expect(r.rows().map(x => x[2])).toEqual([1000, 1100])
+    expect((await open({ db: r.db })).rows()).toHaveLength(2)
+    r.clock.t += 5000; await r.marks.bookmark(); r.db.fail = new Error('full'); r.log.undo[1](); await flush()
+    expect([r.rows(), r.log.say.at(-1)]).toEqual([[], MARK_TEXT.failed])
+  })
+  it('one that stands elsewhere on the page can be brought back too: a second press would put it here', async () => {
+    const r = await open(); await r.marks.bookmark(); r.s.page = 1; r.pages.shows = () => true; r.marks.redraw(); r.clock.t += 5000
+    await r.marks.bookmark(); expect([r.rows(), r.log.say]).toEqual([[], ['1 bookmark taken off.']])
+    r.clock.t += 5000; r.log.undo[0](); await flush(); expect(r.rows()[0][2]).toBe(1000)
   })
   it('that cannot be stored is not drawn, is gone again, and it is said', async () => {
     const r = await open(); r.db.fail = new Error('full')
@@ -211,7 +228,7 @@ describe('a note', () => {
     r.write('x'.repeat(3799)); expect(r.card.textContent).not.toContain('letters')
     r.write('x'.repeat(NOTE.count)); expect(r.card.textContent).toContain('3,800 of 4,000 letters')
     r.write('x'.repeat(4001)); expect(r.card.querySelector('[data-k=save]').disabled).toBe(true)
-    r.shut(); await flush(); expect([r.rows()[0][6], r.log.say]).toEqual([undefined, [MARK_TEXT.full]])
+    r.shut(); await flush(); expect([r.rows().map(x => x[6].length).sort(), r.log.say]).toEqual([[1, 4000], [MARK_TEXT.parts]])
     expect(r.field()).toBe(null)
   })
   it('that cannot be stored: it is said, the old one stays, and the text is there when the card is opened again', async () => {
@@ -244,6 +261,58 @@ describe('a note', () => {
     r.clock.t += 20000; r.shut(); await flush()
     expect([r.rows().length, r.log.say]).toEqual([1, []])
     expect(r.rows()[0][6]).toBe('mine, longer')
+  })
+  // another device, or another tab, writes the note of the first mark
+  const elsewhere = (r, text, at = NOW + 9000) => { const row = r.rows()[0]; r.store.change(ID, (d, seen) => putMark(d, { id: row[0], kind: 2, c0: row[2], c1: row[3], quote: row[5], note: text, was: row[4] }, at, seen).doc) }
+  const again = async r => { r.marks.press(56, 110); await r.bar('note') }
+  it('changed elsewhere, then the card is closed or the tab goes: both texts are stored at once', async () => {
+    for (const go of ['shut', 'leave']) {
+      const r = await noted(); r.write('mine'); elsewhere(r, 'theirs'); r.clock.t += 20000
+      if (go === 'shut') r.shut(); else r.marks.leave()
+      expect(r.rows()[0][6]).toBe('theirs\n\nmine') // without waiting: a page that goes has no later
+      await flush()
+      expect([(await open({ db: r.db })).rows()[0][6], r.log.say]).toEqual(['theirs\n\nmine', [MARK_TEXT.kept]])
+      if (go === 'leave') { r.clock.t += 1000; await r.press(r.card, 'save'); expect(r.rows()[0][6]).toBe('theirs\n\nmine') }
+    }
+  })
+  it('both too long for one note: the rest is a note of its own on the same words', async () => {
+    const r = await noted(); const mine = 'm'.repeat(2500); const theirs = 't'.repeat(3000); r.write(mine); elsewhere(r, theirs); r.clock.t += 20000
+    await r.press(r.card, 'save'); expect(r.card.querySelector('[data-k=save]').disabled).toBe(true)
+    r.shut(); await flush()
+    expect([r.rows().map(x => x[6]).sort(), new Set(r.rows().map(x => x.slice(1, 4).join())).size, r.log.say]).toEqual([[mine, theirs], 1, [MARK_TEXT.parts]])
+    const f = await noted(); f.write(mine); elsewhere(f, theirs); f.clock.t += 20000; f.db.fail = new Error('full'); f.shut(); await flush()
+    expect([f.rows().map(x => x[6]), f.log.say]).toEqual([[theirs], [MARK_TEXT.failed]])
+    await again(f); expect(f.field().value).toBe(theirs + '\n\n' + mine)
+  })
+  it('emptied while it was changed elsewhere: the other text stays until it is seen and emptied too', async () => {
+    const r = await noted(); r.write('old'); await r.press(r.card, 'save'); r.clock.t += 1000
+    await again(r); r.write(''); elsewhere(r, 'theirs'); r.clock.t += 20000
+    await r.press(r.card, 'save')
+    expect([r.field().value, r.card.querySelector('.rfail').textContent, r.rows()[0][6]]).toEqual(['theirs', MARK_TEXT.now, 'theirs'])
+    r.write(''); await r.press(r.card, 'save'); expect(r.rows()[0][6] ?? '').toBe('')
+    const s = await noted(); s.write('old'); await s.press(s.card, 'save'); s.clock.t += 1000
+    await again(s); s.write(''); elsewhere(s, 'theirs'); s.clock.t += 20000; s.shut(); await flush()
+    expect([s.rows()[0][6], s.log.say]).toEqual(['theirs', [MARK_TEXT.still]])
+  })
+  it('a text that could not be stored does not replace what was written elsewhere until the card is opened again', async () => {
+    const r = await noted(); r.write('first'); await r.press(r.card, 'save'); await again(r); r.clock.t += 1000
+    r.write('second'); r.db.fail = new Error('full'); r.shut(); await flush(); r.db.fail = null
+    elsewhere(r, 'theirs', NOW + 30000); r.clock.t += 60000; await again(r)
+    expect(r.field().value).toBe('second')
+    await r.press(r.card, 'save'); expect([r.field().value, r.rows()[0][6]]).toEqual(['theirs\n\nsecond', 'theirs'])
+    await r.press(r.card, 'save'); expect(r.rows()[0][6]).toBe('theirs\n\nsecond')
+  })
+  it('more is written while the first text is being stored, and the tab goes: no text of another device is seen in it', async () => {
+    const r = await noted(); r.write('one'); r.card.querySelector('[data-k=save]').click(); r.clock.t += 1000; r.write('one and two'); r.marks.leave(); await flush()
+    expect([r.rows()[0][6], r.log.say]).toEqual(['one and two', []])
+  })
+  it('a tab becomes a space, and a right-to-left mark is no change from elsewhere', async () => {
+    const r = await noted(); r.write('one\ttwo\u200f'); await r.press(r.card, 'save'); expect(r.rows()[0][6]).toBe('one two')
+    await again(r); r.clock.t += 1000; r.write('\u200fone\ttwo three'); await r.press(r.card, 'save')
+    expect([r.rows()[0][6], r.s.kind, r.log.say]).toEqual(['one two three', null, []])
+    const odd = 'a\tb\u000bc\u0085d\r\ne\u202ef\ufeff\ud800g\u0007'
+    const stored = putMark(r.store.syncDocs()[0], { id: 'aaaaaaaa', kind: 2, c0: 1, c1: 2, note: plainNote(odd) }, NOW).doc.m.find(x => x[0] === 'aaaaaaaa')[6]
+    expect([plainNote(odd), stored]).toEqual(['a b c d\nefg', 'a b c d\nefg'])
   })
   it('**remove the highlight** takes both away', async () => {
     const r = await noted(); r.write('x'); r.clock.t += 1000; await r.press(r.card, 'remove'); expect([r.rows(), r.s.kind]).toEqual([[], null])

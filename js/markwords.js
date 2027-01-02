@@ -10,10 +10,33 @@ export const MARK_TEXT = {
   stays: 'This mark could not be removed.',
   gone: 'This book’s marks can only be cleared as a whole.',
   meanwhile: 'This note was changed elsewhere meanwhile. Both texts are here: save what you want to keep.',
+  now: 'This note was changed elsewhere meanwhile. This is what it says now.',
+  kept: 'This note was changed elsewhere meanwhile. Both texts are in it now.',
+  parts: 'This text was too long for one note. The rest is in another note on the same words.',
+  still: 'This note was changed elsewhere meanwhile, so it was not emptied.',
   noBookmarks: 'No bookmarks in this book.',
   noHighlights: 'No highlights in this book.',
   title: 'your marks',
   all: 'all of them'
+}
+
+/**
+ * A note's text as a document keeps it (bookmarks.js takes out what this does, a test holds the two together), but with a space for
+ * a tab. What is typed is compared in this form: otherwise a tab, or a mark that only turns the direction, reads as another text.
+ */
+export const plainNote = s => s.replace(/\r\n?/g, '\n').replace(/[\t\v\f\x85]/g, ' ').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]|(?!\n)\p{Cc}|\p{Cs}/gu, '').trim()
+/** A text in pieces of at most `most` letters, broken between paragraphs or words where it can be. */
+export function notePieces (text, most) {
+  const out = []
+  let rest = text
+  while (rest.length > most) {
+    let at = rest.lastIndexOf('\n\n', most)
+    if (at < 1) at = rest.slice(0, most + 1).search(/\s\S*$/)
+    if (at < 1) at = /[\ud800-\udbff]/.test(rest[most - 1]) ? most - 1 : most
+    out.push(rest.slice(0, at).trim())
+    rest = rest.slice(at).trim()
+  }
+  return [...out, rest]
 }
 
 export const isBookmark = r => r[1] === 1

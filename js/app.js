@@ -148,7 +148,7 @@ import { marksSection } from './markview.js'
 import { countMarks, stayWords } from './markwords.js'
 import { marksToFile, takeMarks } from './markfile.js'
 import { twoPlaces } from './otherplace.js'
-import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
+import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportShown, exportParts, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
 import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, holdsHealth, lineWanted, swapLine, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K, markHash } from './health.js'
 
@@ -13832,9 +13832,10 @@ function repack (wait = 200) {
   const seq = ++IO.ex.seq
   updateSave()
   IO.ex.timer = setTimeout(async () => {
-    const { snap, list, parts } = IO.ex
+    const { snap, list, m } = IO.ex
     if (!snap) return
     try {
+      const parts = exportParts(exportShown(exportRows(m)), IO.ex.parts)
       const bytes = await pack(selectParts(snap, parts), await choosePlugins(list, parts))
       if (seq !== IO.ex.seq) return
       IO.ex.bytes = bytes
@@ -13868,7 +13869,6 @@ function exportColumn () {
   const parts = IO.ex.parts || EXPORT_DEFAULTS
   const hasPlugins = (PL.host?.list() || []).length > 0
   const out = [h('h2', { id: 'io-ex-h' }, 'export')]
-  if (!items.length && !hasPlugins) return h('section', { class: 'ioex', 'aria-labelledby': 'io-ex-h' }, out, empty(IO_TEXT.nothing))
   if (items.length) {
     const withArt = items.filter(e => e.th).slice(0, 8)
     const pics = [...withArt, ...items.filter(e => !e.th)].slice(0, 8).map(e => [e.th || null, e.h])
@@ -13876,8 +13876,9 @@ function exportColumn () {
   }
   const rows = m
     ? exportRows(m)
-    : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: 1 }, edits: { n: 1 }, art: { n: 1 }, plugins: { n: hasPlugins ? 1 : 0 }, settings: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…', off: false }))
-  const shown = rows.filter(r => items.length ? true : r.id === 'plugins' || r.needs === 'plugins')
+    : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: items.length }, edits: { n: items.length }, art: { n: items.length }, plugins: { n: hasPlugins ? 1 : 0 }, settings: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…' }))
+  const shown = exportShown(rows)
+  if (!shown.length) return h('section', { class: 'ioex', 'aria-labelledby': 'io-ex-h' }, out, empty(m ? IO_TEXT.nothing : IO.ex.status || '…'))
   const opt = r => {
     const { on, off } = exportTick(r, parts)
     return h('label', { class: 'opt' + (off ? ' off' : ''), title: r.hint || null },
@@ -14023,6 +14024,7 @@ async function runImport () {
     bookMarks.fromFile(p.books)
     const marks = p.marks?.on ? await takeMarks(bookMarks, p.marks.take, { back: p.marks.back }) : null
     IO.undo = undoOf(p, before, res.stamps)
+    IO.undo.stays = { books: p.books?.length, marks: marks?.added }
     Object.assign(IO, { stage: 'result', result: resultModel(p, true, res.waiting, marks), progress: null })
   } catch (err) {
     Object.assign(IO, { stage: 'preview', error: err.code === 'readonly' ? IO_TEXT.readOnly : String(err.message || err), progress: null })
@@ -14033,10 +14035,11 @@ async function runImport () {
 
 async function undoImport () {
   if (!IO.undo) return
+  const { stays } = IO.undo
   const b = undoBatch(IO.undo, lib.stampOf)
   IO.undo = null
   const res = await lib.applyImport(b, { exactArt: true }).catch(err => ({ ok: false, err }))
-  IO.result = { line: res.ok ? undoneText(b.skipped) : IO_TEXT.fullStuck, note: null, undo: false, undone: true }
+  IO.result = { line: res.ok ? undoneText(b.skipped, stays) : IO_TEXT.fullStuck, note: null, undo: false, undone: true }
   showBackup({ quiet: true })
   $('#io-done')?.focus()
 }
@@ -14086,7 +14089,7 @@ function previewBlock () {
         h('input', { type: 'radio', name: 'io-mode', value: m.id, checked: IO.mode === m.id || null, 'aria-describedby': 'io-mode-' + m.id, data: { k: 'io-mode:' + m.id }, onchange: () => { IO.mode = m.id; again() } }),
         h('span', {}, m.label), h('small', { id: 'io-mode-' + m.id }, m.words)))),
     model.backupOffer && h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: IO.backup || null, data: { k: 'io-backup' }, onchange: ev => { IO.backup = ev.target.checked } }), IO_TEXT.backup),
-    ...(model.backupOffer ? backupNotes(PL.host?.list() || []) : []).map(t => h('p', { class: 'small' }, t)),
+    ...(model.backupOffer ? backupNotes(PL.host?.list() || [], IO.local.marks?.length > 0) : []).map(t => h('p', { class: 'small' }, t)),
     ...model.notices.map(n => h('p', { class: 'notice' }, n)),
     h('div', { class: 'ioact' },
       h('button', { class: 'btn' + (model.button.danger ? ' danger' : ''), type: 'button', data: { k: 'io-go' }, disabled: model.button.disabled || null, onclick: runImport }, model.button.label),

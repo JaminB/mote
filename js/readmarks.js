@@ -4,10 +4,11 @@
 // A highlight is drawn over the frame, in boxes the frame measured, never into the book. It is drawn once it is stored:
 // where it cannot be, it is taken back out of memory and the page says so, so nothing stands there as if it were kept.
 import { h } from './ui.js'
+import { plural } from './format.js'
 import { putMark, takeAway, markId, MARK_LIMITS } from './bookmarks.js'
 import { putRows } from './markfile.js'
 import { shownText } from './bookfind.js'
-import { MARK_TEXT, countMarks, countLine, markLine, isBookmark, noteIn } from './markwords.js'
+import { MARK_TEXT, countMarks, countLine, markLine, isBookmark, noteIn, plainNote, notePieces } from './markwords.js'
 
 const LIST = 5000 // characters of a choice that **copy** takes
 export const NOTE = { most: MARK_LIMITS.note, count: MARK_LIMITS.note - 200 }
@@ -44,7 +45,7 @@ export function barPlace (box, bar, view, touch) {
  * env: store (markstore.js), id { b, i }, naming(doc, seen), now, timers, view { width(), height() }
  *   page(): { pages (bookframe.js), tree: the open piece, start: characters before its chapter, place: of the open page } or null
  *   facts(): { n, toc } once the book is counted, else null; goTo(c, then), search(text), copy(text)
- *   card(kind, title, onShut, ...kids), shut(), say(text): a line at the foot, told(text): for a screen reader
+ *   card(kind, title, onShut, ...kids), shut(), say(text, undo): a line at the foot, with **undo** where that is given, told(text): for a screen reader
  *   button(label, run, { go, link, k }), lists(): the sheet with the lists is drawn again if it is open
  */
 export function createReaderMarks (env) {
@@ -55,12 +56,12 @@ export function createReaderMarks (env) {
   const bar = h('div', { class: 'rsel', role: 'toolbar', 'aria-label': 'chosen words', hidden: true })
   const toggle = h('button', { type: 'button', class: 'ric rbm', 'aria-label': 'bookmark', 'aria-pressed': 'false', data: { k: 'bookmark' }, onclick: () => { bookmark() } }, h('i', {}))
   const waiting = new Set() // ids that are being stored: not drawn yet
-  const drafts = new Map() // id -> a note's text that could not be kept: it is there when the card is opened again
+  const drafts = new Map() // id -> { text, was }: a note's text that could not be kept, and the note it was written over. It is there when the card is opened again
   let drawn = [] // [{ row, boxes }]
   let mine = [] // the rows as they were drawn last
   let sig = ''
   let held = null // what the bar is about: { from, to, text } of chosen words, or { row }
-  let note = null // the open card: { mark, field, was: the note it was opened with }
+  let note = null // the open card: { mark, field, was: the note its text was written over }
   let wrote = false
 
   const rows = () => (store.read(id)?.m ?? []).filter(r => !waiting.has(r[0]))
@@ -77,7 +78,7 @@ export function createReaderMarks (env) {
     if (out) store.change(id, undo)
     return 'failed'
   }
-  const said = why => why === 'failed' ? MARK_TEXT.failed : why === 'gone' ? MARK_TEXT.gone : MARK_TEXT.full
+  const said = why => MARK_TEXT[why] ?? MARK_TEXT.full
   const away = things => d => { const r = takeAway(d, things, now()); return r.ok ? r.doc : null }
 
   async function make (kind, c0, c1, quote) {
@@ -95,10 +96,18 @@ export function createReaderMarks (env) {
     if (why) env.say(why === 'failed' ? MARK_TEXT.stays : said(why))
     return !why
   }
-  /** -> a promise of null or why the note is not stored. */
-  const putNote = (row, text) => change(
-    (d, seen) => putMark(d, { id: row[0], kind: row[1], c0: row[2], c1: row[3], quote: row[5], note: text, was: row[4] }, now(), seen),
-    (d, seen) => putRows(d, [row], now(), seen, true))
+  /** texts: the note, and what has no room in it, each a mark of its own on the same words. All of it or nothing. -> a promise of null or why it is not stored. */
+  function putNote (row, texts) {
+    const ids = [row[0], ...texts.slice(1).map(() => markId())]
+    return change((d, seen) => {
+      let out = { ok: true, doc: d }
+      for (let i = 0; i < ids.length && out.ok; i++) out = putMark(out.doc, { id: ids[i], kind: row[1], c0: row[2], c1: row[3], quote: row[5], note: texts[i], was: row[4] }, now(), seen)
+      return out
+    }, (d, seen) => {
+      const more = (d.m ?? []).filter(r => ids.indexOf(r[0]) > 0).map(r => ({ id: r[0], at: r[4] }))
+      return putRows((more.length && away(more)(d)) || d, [row], now(), seen, true)
+    })
+  }
 
   /* ------------------------------------------------------------- bookmarks */
 
@@ -107,13 +116,24 @@ export function createReaderMarks (env) {
     const p = env.page()
     return p ? all.filter(r => isBookmark(r) && (r[2] === p.place || p.pages.shows(r[2] - p.start))) : []
   }
+  async function putBack (list) {
+    const why = await change((d, seen) => ({ ok: true, doc: putRows(d, list, now(), seen, true) }), d => away(list.map(r => ({ id: r[0], at: d.m?.find(x => x[0] === r[0])?.[4] })))(d))
+    redraw()
+    if (why) env.say(said(why))
+  }
   let busy = false
   async function bookmark () {
     if (busy || !canMark()) return false
     busy = true
     const p = env.page()
     const on = hereMarked()
-    if (on.length) { if (await remove(on)) env.told('bookmark taken off') } else {
+    if (on.length) {
+      if (await remove(on)) {
+        env.told('bookmark taken off')
+        // one that stands at the beginning of this page comes back with a second press, as it was
+        if (on.length > 1 || on[0][2] !== p.place) env.say(`${plural(on.length, 'bookmark')} taken off.`, () => { putBack(on) })
+      }
+    } else {
       const words = wordsIn(p.tree, p.place - p.start, p.place - p.start + 400)?.text ?? ''
       if (await make(1, p.place, p.place, words)) env.told('bookmarked')
     }
@@ -225,9 +245,10 @@ export function createReaderMarks (env) {
   function openNote (mark) {
     const row = find(mark)
     if (!row) return
-    const was = noteIn(row)
+    const draft = drafts.get(mark)
+    const was = draft?.was ?? plainNote(noteIn(row))
     const field = h('textarea', { class: 'rfield', rows: '4', maxlength: String(NOTE.most), 'aria-label': 'your note', data: { k: 'note' } })
-    field.value = drafts.get(mark) ?? was
+    field.value = draft?.text ?? noteIn(row)
     const left = h('span', { class: 'small rleft', role: 'status' })
     const why = h('p', { class: 'small rfail', role: 'alert', hidden: true })
     const save = env.button('save', () => { settle() }, { go: true, k: 'save' })
@@ -241,23 +262,26 @@ export function createReaderMarks (env) {
     async function settle () {
       const got = await keepNote(mine)
       if (note !== mine) return
-      if (got === 'both') { count(); fail(MARK_TEXT.meanwhile) } else if (got) fail(said(got)); else env.shut()
+      count()
+      if (got) fail(said(got)); else env.shut()
     }
     field.addEventListener('input', count)
     field.addEventListener('keydown', ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); env.shut() } })
     count()
-    // closed in any way, what was written is kept: only **remove the highlight** throws it away
+    // closed in any way, what was written is kept: only **remove the highlight** throws it away. Where the note was changed
+    // elsewhere meanwhile, both texts are
     env.card('mine', 'your note', () => {
       if (note === mine) note = null
-      if (!mine.over) keepOrSay(mine)
+      if (!mine.over) leaveNote(mine)
     },
     h('p', { class: 'rquote' }, row[5]), field, left, why,
     h('div', { class: 'acts' }, save, env.button('remove the highlight', () => { mine.over = true; drafts.delete(mark); env.shut(); const r = find(mark); if (r) remove([r]) }, { link: true, k: 'remove' })))
     note = mine
   }
   /**
-   * Stores what stands in the field. Where the note was changed elsewhere since the card was opened, neither text replaces the
-   * other: both are put into the field. -> a promise of null (kept, or nothing to keep), 'both', or why not
+   * **save**: stores what stands in the field. Where the note was changed elsewhere since this text was begun, neither replaces the
+   * other: both are put into the field, and what is saved is the reader's next press. -> a promise of null (kept, or nothing to
+   * keep), 'meanwhile' or 'now' (look again), or why not
    */
   function keepNote (mine) {
     // one after the other: a second asking must not take the first one's unstored text for a kept one
@@ -265,26 +289,41 @@ export function createReaderMarks (env) {
     const busy = run.finally(() => { if (mine.busy === busy) mine.busy = null })
     return (mine.busy = busy)
   }
-  const keepOrSay = mine => keepNote(mine).then(got => { if (got) env.say(got === 'both' ? MARK_TEXT.meanwhile : said(got)) })
-  async function putDown (mine) {
-    const text = mine.field.value.replace(/\r\n?/g, '\n').trim()
-    const row = find(mine.mark) ?? null
-    const there = row ? noteIn(row) : mine.was
-    if (text === there || (text === mine.was && !drafts.has(mine.mark))) { drafts.delete(mine.mark); return null }
-    if (there !== mine.was && there && text) {
-      mine.field.value = there + '\n\n' + text
-      mine.was = there
-      drafts.set(mine.mark, mine.field.value)
-      return 'both'
+  /** The card or the page goes: what is in the field is stored at once, since nobody may come back to it, with what was written elsewhere. */
+  const leaveNote = mine => putDown(mine, true).then(got => { if (got) env.say(said(got)) })
+  async function putDown (mine, leaving = false) {
+    const { mark, field } = mine
+    const typed = plainNote(field.value)
+    const row = find(mark) ?? null
+    const there = row ? plainNote(noteIn(row)) : mine.was
+    if (typed === there || typed === mine.was) { drafts.delete(mark); return null }
+    const other = there !== mine.was && there
+    let text = typed
+    if (other && !typed) { // emptied, but not of this text
+      drafts.delete(mark)
+      if (leaving) return 'still'
+      field.value = mine.was = there
+      return 'now'
     }
-    if (text.length > NOTE.most) { drafts.set(mine.mark, text); return 'full' }
+    if (other) {
+      field.value = text = there + '\n\n' + typed
+      mine.was = there
+      if (!leaving) { drafts.set(mark, { text, was: there }); return 'meanwhile' }
+    }
+    const texts = notePieces(text, NOTE.most)
+    const before = mine.was
     // one that was removed elsewhere meanwhile is made again: the reader has just written in it
     mine.row = row ?? mine.row
-    drafts.set(mine.mark, text)
-    const why = await putNote(mine.row, text)
-    if (!why) { if (drafts.get(mine.mark) === text) drafts.delete(mine.mark); mine.was = text }
+    drafts.set(mark, { text, was: before })
+    mine.was = texts[0] // in memory it stands already: what is typed until it is stored was written over this
+    const why = await putNote(mine.row, texts)
+    if (why) mine.was = before
+    else {
+      if (drafts.get(mark)?.text === text) drafts.delete(mark)
+      if (texts.length > 1 && field.value === text) field.value = texts[0]
+    }
     redraw()
-    return why
+    return why ?? (texts.length > 1 ? 'parts' : other ? 'kept' : null)
   }
 
   /* ------------------------------------------------------------- the lists */
@@ -326,6 +365,6 @@ export function createReaderMarks (env) {
       env.lists()
     },
     /** The page goes: what stands in an open note is kept. */
-    leave () { if (note) keepOrSay(note) }
+    leave () { if (note) leaveNote(note) }
   }
 }

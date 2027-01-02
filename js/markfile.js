@@ -3,7 +3,8 @@
 // and brings back what was removed here only when that is asked for. Pure; the form and the joining are bookmarks.js's.
 //
 // An entry: { b, i, f, ti, au, m: [a mark's row, …] }, without what was taken away or cleared: a file never removes anything.
-import { cleanMarks, setBook, useCopy, fileOf } from './bookmarks.js'
+// A book has as many entries as it takes: read together, the documents of several browsers hold more than one document may.
+import { cleanMarks, setBook, useCopy, fileOf, MARK_LIMITS } from './bookmarks.js'
 import { plural } from './format.js'
 
 const known = r => r[1] <= 2 // a later version's kinds go along and are not counted
@@ -11,18 +12,40 @@ const num = n => n.toLocaleString('en-US')
 /** How many marks the entries hold. */
 export const marksIn = entries => (entries ?? []).reduce((n, e) => n + e.m.filter(known).length, 0)
 
-/** files: markstore.js files(). */
-export const marksToFile = files => files.map(t => ({ b: t.b, i: t.i, f: t.f, ti: t.ti, au: t.au, m: [...t.m, ...t.strange] })).filter(e => e.m.length)
-
-/** A file's entries, cleaned: one for each book, with the caps of a document. */
-export function cleanFileMarks (rows, now = Date.now()) {
-  const out = new Map()
-  for (const r of Array.isArray(rows) ? rows.slice(0, 50000) : []) {
-    if (!r || typeof r !== 'object') continue
-    const d = cleanMarks({ h: '_bmaaaaaaaaaaaa', u: Math.floor(now), k: 1, b: r.b, i: r.i, f: r.f, ti: r.ti, au: r.au, m: r.m }, now)
-    if (d?.m && !out.has(fileOf(d))) out.set(fileOf(d), { b: d.b, i: d.i, f: d.f, ti: d.ti, au: d.au, m: d.m })
+// Rows in pieces that cleanMarks takes whole: by characters, each at most three bytes, and by number
+const ROOM = MARK_LIMITS.doc - MARK_LIMITS.held
+function pieces (rows) {
+  const out = []
+  let room = 0
+  for (const r of rows) {
+    const size = (JSON.stringify(r)?.length ?? 4) + 1
+    if (!out.length || size > room || out.at(-1).length >= MARK_LIMITS.marks) { out.push([]); room = ROOM }
+    out.at(-1).push(r)
+    room -= size
   }
-  return [...out.values()]
+  return out
+}
+
+/** files: markstore.js files(). */
+export const marksToFile = files => files.flatMap(t => pieces([...t.m, ...t.strange]).map(m => ({ b: t.b, i: t.i, f: t.f, ti: t.ti, au: t.au, m })))
+
+/** A file's entries, cleaned: one for each book, with all its rows. dropped.marks: how many rows were not usable, if any. */
+export function cleanFileMarks (rows, now = Date.now(), dropped = {}) {
+  const books = new Map() // file -> { e, m: id -> row }
+  let lost = 0
+  for (const r of Array.isArray(rows) ? rows : []) {
+    for (const part of pieces(Array.isArray(r?.m) ? r.m : [])) {
+      const d = cleanMarks({ h: '_bmaaaaaaaaaaaa', u: Math.floor(now), k: 1, b: r.b, i: r.i, f: r.f, ti: r.ti, au: r.au, m: part }, now)
+      const got = new Map((d?.m ?? []).map(x => [x[0], x]))
+      lost += part.filter(x => !got.has(x?.[0])).length
+      if (!got.size) continue
+      if (!books.has(fileOf(d))) books.set(fileOf(d), { e: { b: d.b, i: d.i, f: d.f, ti: d.ti, au: d.au }, m: new Map() })
+      const { m } = books.get(fileOf(d))
+      for (const x of got.values()) if (!(m.get(x[0])?.[4] >= x[4])) m.set(x[0], x)
+    }
+  }
+  if (lost) dropped.marks = lost
+  return Array.from(books.values(), ({ e, m }) => ({ ...e, m: [...m.values()] }))
 }
 
 /** What an import would do. read(file): markstore.js read(). -> { n, books, fresh, gone (counts), take: [{ e, fresh, gone }] } */

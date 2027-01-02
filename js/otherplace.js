@@ -55,7 +55,7 @@ export function twoPlaces (t, facts, now = Date.now()) {
 /**
  * Offers each newer place of another device once. read(): markstore.js read() of the book; on(): is it wanted; free(): may
  * something be said now; show(place [c, n, at, f]): says it, or finds that it is this very page; tell(at): it was offered.
- * -> { start(since): places up to then are known already, news(): something changed, stop() }
+ * -> { start(since): places up to then are known already, news(): something changed, turned(), stop() }
  */
 export function createOffer ({ read, on, free, show, tell, timers = globalThis }) {
   let since = Infinity // before start() nothing is new
@@ -68,8 +68,7 @@ export function createOffer ({ read, on, free, show, tell, timers = globalThis }
     if (!on()) { due = null; return }
     if (!free()) { wait(AGAIN); return }
     const place = due
-    due = null
-    if (read()?.own?.[2] >= place[2]) return // a page was read here since
+    due = null // also when a page was turned here while it waited: that page does not answer it
     tell(place[2])
     show(place)
   }
@@ -83,6 +82,8 @@ export function createOffer ({ read, on, free, show, tell, timers = globalThis }
   return {
     start (at) { since = at; news() },
     news,
+    /** The page is turned or scrolled: what waits is said once the next one stands. */
+    turned () { if (due) wait(NOTE) },
     stop () { timers.clearTimeout(timer); due = null; since = Infinity }
   }
 }

@@ -277,7 +277,7 @@ describe('measure and pluginSection', () => {
     expect(m.settings.n).toBe(1)
     expect(m.torrents.n).toBe(2)
     expect(m.progress.n).toBe(2)
-    expect(m.edits.n).toBe(1)
+    expect(m.edits.n).toBe(2) // a collection is one too: it is in the file
     expect(m.art.n).toBe(2)
     expect(m.plugins.n).toBe(1)
     for (const k of Object.keys(m)) if (k !== 'keys') expect(m[k].bytes).toBeGreaterThan(0)

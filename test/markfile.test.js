@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { marksToFile, cleanFileMarks, marksIn, marksPlan, takeMarks, takenWords, FILE_TEXT } from '../js/markfile.js'
-import { plan, previewModel, resultModel, marksTaken, exportRows, IO_TEXT } from '../js/libplan.js'
+import { plan, previewModel, resultModel, marksTaken, exportRows, exportShown, exportParts, backupNotes, undoneText, EXPORT_DEFAULTS, IO_TEXT } from '../js/libplan.js'
+import { measure, pack, select, choosePlugins } from '../js/libfile.js'
 import { createMarkStore } from '../js/markstore.js'
 import { putMark, takeAway, clearAll, MARK_LIMITS } from '../js/bookmarks.js'
 import { database } from './markkit.js'
@@ -31,7 +32,42 @@ describe('to a file and back', () => {
   })
   it('a file is cleaned: no rows, strange things and a book named twice', () => {
     expect(cleanFileMarks('no')).toEqual([])
-    expect(cleanFileMarks([null, 5, { b: 'x' }, entry(), entry(row('a')), entry(row('b'))], NOW).map(e => e.m.length)).toEqual([1])
+    expect(cleanFileMarks([null, 5, { b: 'x' }, entry(), entry(row('a')), entry(row('b'))], NOW).map(e => e.m.length)).toEqual([2])
+  })
+})
+
+describe('a book with more marks than one document holds', () => {
+  // three devices, each with its own document, joined when they are read
+  async function devices (k, n, note) {
+    const s = createMarkStore({ backend: database(), now: () => NOW }); await s.load()
+    s.applyRemote(Array.from({ length: k }, (_, j) => ({ h: '_bm' + 'abcdefghijk' + 'lmnop'[j], u: NOW, k: 1, ...FILE, f: '', ti: 'T', au: '', m: Array.from({ length: n }, (_, i) => ['d' + j + String(i).padStart(6, '0'), 2, i * 10, i * 10 + 5, SEC - 5000 + i, 'ж'.repeat(100), ...(note ? [note] : [])]) })))
+    await s.settled()
+    return s
+  }
+  const ids = m => m.map(r => r[0]).sort()
+  for (const [name, k, n, note] of [['long Cyrillic notes', 3, 72, 'ж'.repeat(700)], ['many marks', 4, 280, '']]) {
+    it(name + ': all are in the file, in entries that fit, and all are read again', async () => {
+      const s = await devices(k, n, note); const all = s.read(FILE).m; const out = marksToFile(s.files())
+      expect([all.length, marksIn(out), out.length > 1]).toEqual([k * n, k * n, true])
+      for (const e of out) expect([e.m.length <= MARK_LIMITS.marks, JSON.stringify(e).length < MARK_LIMITS.doc]).toEqual([true, true])
+      const dropped = {}
+      // and a file with one entry that is too large is read as well
+      for (const file of [out, [{ ...FILE, f: '', ti: 'T', au: '', m: all }]]) {
+        const back = cleanFileMarks(JSON.parse(JSON.stringify(file)), NOW, dropped)
+        expect([back.length, ids(back[0].m), dropped]).toEqual([1, ids(all), {}])
+      }
+      // one browser's document holds only so many: the rest is counted, and said
+      const { s: other } = await shop(); const p = marksPlan(cleanFileMarks(out, NOW), f => other.read(f))
+      const r = await takeMarks(other, p.take, { now: () => NOW })
+      expect([p.books, p.fresh, r.added + r.left, r.added === other.read(FILE).m.length, r.left > 0, r.unsaved]).toEqual([1, k * n, k * n, true, true, 0])
+      expect(takenWords(r)).toContain('found no room')
+    })
+  }
+  it('what cannot be used is counted: a broken row, a row that is too large, a book nobody can name', () => {
+    const dropped = {}
+    const got = cleanFileMarks([entry(row('a'), ['bad', 2], null, [...row('b').slice(0, 5), 'x', 'y', 'z'.repeat(300000)]), entry(row('a', SEC - 5, 'newer')), { b: 'x', m: [row('c')] }], NOW, dropped)
+    expect([got.map(e => e.m.map(r => r[6])), dropped]).toEqual([[['newer']], { marks: 4 }])
+    expect(previewModel(plan({ items: [], cols: [] }, { items: [], cols: [], marks: got }), { parts: ['marks'], dropped }, {}).left).toBe('Left out: 4 marks that were not usable.')
   })
 })
 
@@ -110,6 +146,43 @@ describe('in the plan and its words', () => {
     expect(model(p({ marks: true })).marks.back).toEqual({ line: '1 of these was removed here since.', label: 'bring them back' })
     expect([marksTaken(p({ marks: true })), marksTaken(p({ marks: true, back: true })), marksTaken(p({ back: true }))]).toEqual([0, 1, 0])
     expect(FILE_TEXT.gone(3)).toBe('3 of these were removed here since.')
+  })
+  it('undo says what of the import stays', () => {
+    expect([undoneText(0), undoneText(0, { marks: 2 }), undoneText(2, { books: 1 }), undoneText(0, { books: 1, marks: 1 })]).toEqual(['Undone. The library is as it was.', 'Undone. The library is as it was. The marks in books stay.', 'Undone, except 2 torrents that changed since the import. The places in books stay.', 'Undone. The library is as it was. The places and marks in books stay.'])
+  })
+  describe('nothing is in the file that is not shown with a tick', () => {
+    const strange = entry(['zzzzzzzz', 7, 1, 1, SEC - 9, 'of a later version'])
+    const lists = [{ h: '_plaaaaaaaaaaaa', u: 1, n: 'evening', i: [] }]
+    const plugin = { id: 'a.b', rec: { id: 'a.b', name: 'x', version: '1', sha256: '0'.repeat(64), bytes: 1, zip: new Uint8Array([1]), enabled: true, settings: {}, manifest: {} } }
+    const full = { v: 2, items: [], cols: [{ n: 'shelf' }], lists, books: [{ b: FILE.b, i: 2, pos: [1, 2, 3] }], marks: [entry(row('a', SEC, 'my own words'))] }
+    const read = async (snap, plugins, parts = EXPORT_DEFAULTS) => {
+      const rows = exportShown(exportRows(await measure(snap, plugins)))
+      const on = exportParts(rows, parts)
+      const file = JSON.parse(await new Response(new Blob([await pack(select(snap, on), await choosePlugins(plugins, on))]).stream().pipeThrough(new DecompressionStream('gzip'))).text())
+      return { rows: rows.map(r => r.id), file }
+    }
+    it('an empty library with a plugin shows a row for every part it holds, and a tick taken off takes it out', async () => {
+      const a = await read(full, [plugin])
+      expect(a.rows).toEqual(['progress', 'edits', 'marks', 'plugins', 'settings'])
+      expect([a.file.books.length, a.file.cols.length, a.file.lists.length, a.file.marks.length, a.file.plugins.length]).toEqual([1, 1, 1, 1, 1])
+      const none = Object.fromEntries(Object.keys(EXPORT_DEFAULTS).map(k => [k, false]))
+      const b = await read(full, [plugin], none)
+      expect([b.file.books, b.file.cols, b.file.lists, b.file.marks, b.file.plugins]).toEqual([undefined, [], undefined, undefined, undefined])
+    })
+    it('marks alone have their row, those of a later version too; a collection alone counts as an edit', async () => {
+      const empty = { v: 2, items: [], cols: [] }
+      expect((await read({ ...empty, marks: full.marks }, [])).rows).toEqual(['marks'])
+      expect((await read({ ...empty, marks: [strange] }, [])).rows).toEqual(['marks'])
+      expect((await read({ ...empty, cols: full.cols }, [])).rows).toEqual(['edits'])
+      expect((await read(empty, [])).rows).toEqual([])
+      expect((await read({ ...full, items: [{ h: 'c'.repeat(40), u: 1 }] }, [])).rows).toEqual(['torrents', 'progress', 'edits', 'marks', 'art', 'plugins', 'settings'])
+    })
+    it('a part without a row is not in the file, whatever the ticks say', () => {
+      expect(exportParts([], EXPORT_DEFAULTS)).toEqual({ progress: false, edits: false, marks: false, art: false, plugins: false, settings: false, keys: false })
+    })
+  })
+  it('the copy before a replace says that it holds the marks', () => {
+    expect([backupNotes([]), backupNotes([], true)]).toEqual([[], [IO_TEXT.backupMarks]])
   })
   it('the export has a row only where there are some', () => {
     const m = { torrents: { n: 0 }, progress: { n: 0 }, edits: { n: 0 }, art: { n: 0 }, plugins: { n: 0 }, settings: { n: 0 } }

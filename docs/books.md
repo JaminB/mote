@@ -78,13 +78,13 @@ A jump becomes your place in the book only after you turn a page there, or stay 
 
 ## Bookmarks, highlights and notes
 
-- **A bookmark**: press the ribbon in the controls, or `B`. A small ribbon hangs from the top of the page. Press again to take it off.
+- **A bookmark**: press the ribbon in the controls, or `B`. A small ribbon hangs from the top of the page. Press again to take it off. If more than one stands on the page, all of them go, and the message has **undo**.
 - **A highlight**: choose words in the book, with the mouse or by holding a finger on them. A small bar offers **highlight**, **note**, **copy** and **search**. Press a highlight for **note** and **remove**.
 - **A note**: **note** marks the words and opens a card to write in, up to 4,000 letters. What you wrote is kept however you close the card: **save**, `Esc`, or a press outside. **remove the highlight** takes both away.
 
 **contents** lists them under **bookmarks** and **highlights**, in the order of the book. The book's page in Mote shows the newest three under **your marks**, and **all of them** lists the rest; you can read them there without the book's file. A press on one opens the book at that place, and **‹ back to** returns to where you were.
 
-- Marks belong to your library. With the bridge, every browser on it has them, and one you remove is gone in all of them. If a note was changed in another browser while you wrote in it, both texts stand in the card, and you save what you want to keep.
+- Marks belong to your library. With the bridge, every browser on it has them, and one you remove is gone in all of them. If a note was changed in another browser while you wrote in it, neither text is lost: **save** first shows you both in the card, and if you close the card or the page instead, the note holds both. What is too long for one note goes into another one on the same words.
 - A mark is shown once it is stored. When this browser cannot store it, Mote says **This mark could not be saved.** and leaves it out. A note you wrote is then there again when you open its card, until the book is closed.
 - A book has room for at most 1,000 marks, and fewer with long notes. When it is full, Mote says so: remove one to add one.
 - When you remove a torrent, the marks in its books stay, and are there again when you add the book again. Mote asks first and says how many there are.

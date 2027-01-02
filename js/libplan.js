@@ -254,6 +254,7 @@ export const IO_TEXT = {
   newer: 'Made by a newer version of Mote: anything this version does not know is left out.',
   backup: 'save a backup of this library first',
   keysHint: 'Writes the keys you typed in as they are: whoever has the file can use them. Moving to another browser: tick it, or type them again there. Asked again for each file.',
+  backupMarks: 'It includes your bookmarks, highlights and notes.',
   backupKeys: 'Keys your plugins mark as secret are left out.',
   backupSettings: 'It includes your plugins’ settings, which can hold keys you typed in: keep that file to yourself.',
   backupFailed: 'The backup could not be made, so nothing was replaced.',
@@ -298,10 +299,18 @@ export function exportTick (r, parts) {
   const off = r.off || (!!r.needs && !parts[r.needs])
   return { off, on: r.fixed || (!off && !!parts[r.id]) }
 }
-/** What the backup before a replace says about the plugins in it. installed: host.list() rows. */
-export function backupNotes (installed) {
+/** The rows that are drawn: all of them beside torrents, and without any those that hold something. rows: exportRows(). */
+export function exportShown (rows) {
+  const some = id => rows.some(r => r.id === id && !r.off)
+  return rows.filter(r => some('torrents') || (r.id !== 'torrents' && (!r.off || some(r.needs))))
+}
+/** What goes into the file: exactly what has a tick in a row that is drawn. shown: exportShown(); parts: the user's ticks. */
+export const exportParts = (shown, parts) => Object.fromEntries(Object.keys(EXPORT_DEFAULTS).map(id => [id, shown.some(r => r.id === id && exportTick(r, parts).on)]))
+/** What the backup before a replace says about what is in it. installed: host.list() rows; marks: are there marks in books. */
+export function backupNotes (installed, marks = false) {
   const all = installed.map(p => splitSettings(p.rec))
   return [
+    marks && IO_TEXT.backupMarks,
     all.some(s => Object.keys(s.open).length) && IO_TEXT.backupSettings,
     all.some(s => Object.keys(s.keys).length) && IO_TEXT.backupKeys
   ].filter(Boolean)
@@ -346,7 +355,7 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
   const marks = marksTaken(p)
   const nothing = p.mode === 'add' && n === 0 && !pl && !books && !marks
   const dropped = meta.dropped || {}
-  const left = [dropped.pictures && plural(dropped.pictures, 'picture'), dropped.trackers && plural(dropped.trackers, 'tracker'), dropped.plugins && plural(dropped.plugins, 'plugin'), dropped.lists && plural(dropped.lists, 'playlist'), dropped.items && plural(dropped.items, 'item')].filter(Boolean)
+  const left = [dropped.pictures && plural(dropped.pictures, 'picture'), dropped.trackers && plural(dropped.trackers, 'tracker'), dropped.plugins && plural(dropped.plugins, 'plugin'), dropped.lists && plural(dropped.lists, 'playlist'), dropped.items && plural(dropped.items, 'item'), dropped.marks && plural(dropped.marks, 'mark').replace(/^\d+/, num(dropped.marks))].filter(Boolean)
   const notices = []
   if (p.mode === 'replace' && localParts.progress && !meta.parts.includes('progress')) notices.push('This file has no progress or watched marks. Replacing removes yours.')
   // a file's edits can be playlists alone: then what replaces the edits here is still nothing
@@ -405,7 +414,10 @@ export function resultModel (p, undoable = true, waiting = 0, marks = null) {
   return { line: line + lost + (marks ? takenWords(marks) : ''), note: undoable ? [IO_TEXT.undoNote, stays].filter(Boolean).join(' ') : null, undo: undoable }
 }
 /** The line after an undo. skipped: undoBatch's. */
-export const undoneText = skipped => skipped ? `Undone, except ${plural(skipped, 'torrent')} that changed since the import.` : 'Undone. The library is as it was.'
+export function undoneText (skipped, { books = 0, marks = 0 } = {}) {
+  const stay = [books && 'places', marks && 'marks'].filter(Boolean).join(' and ')
+  return (skipped ? `Undone, except ${plural(skipped, 'torrent')} that changed since the import.` : 'Undone. The library is as it was.') + (stay && ` The ${stay} in books stay.`)
+}
 
 /* ------------------------------------------------------------------ plugins */
 
