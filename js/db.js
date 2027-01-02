@@ -66,7 +66,6 @@ export class Store {
     this.sizes = new Map()
     this.dirty = new Set() // ids changed since the last commit
     this.gone = new Map() // id -> stamp of the document deleted here since the last commit
-    this.base = new Map() // id -> of a changed document, the one on disk (undefined: none)
     this.ver = new Map() // id -> change counter, so a commit clears only the changes it wrote
     this.seq = 0
     this.bits = 0
@@ -79,7 +78,6 @@ export class Store {
   ids () { return this.docs.keys() }
   get size () { return this.docs.size }
   put (id, doc) {
-    this.was(id)
     const n = JSON.stringify(doc).length
     this.total += n - (this.sizes.get(id) || 0)
     this.sizes.set(id, n)
@@ -87,18 +85,8 @@ export class Store {
     this.dirty.add(id)
     this.ver.set(id, ++this.seq)
   }
-  was (id) { if (!this.dirty.has(id)) this.base.set(id, this.docs.get(id)) }
-  /** A change that is not to be saved after all: the document as it is on disk, with nothing left to write for it. */
-  back (id) {
-    if (!this.dirty.has(id) || !this.base.has(id)) return
-    const doc = this.base.get(id)
-    if (doc) this.put(id, doc); else this.del(id)
-    this.dirty.delete(id); this.gone.delete(id); this.base.delete(id)
-  }
-
   del (id) {
     if (!this.docs.has(id)) return
-    this.was(id)
     this.gone.set(id, this.docs.get(id)?.u || 0)
     this.total -= this.sizes.get(id) || 0
     this.sizes.delete(id); this.docs.delete(id)
@@ -151,7 +139,7 @@ export class Store {
   }
 
   loaded (m) {
-    this.dirty.clear(); this.gone.clear(); this.base.clear()
+    this.dirty.clear(); this.gone.clear()
     this.bits = m.b || 0; this.segs = { ...m.s }; this.token = m.id
     return m.meta || {}
   }
@@ -182,7 +170,8 @@ export class Store {
         if (keep) this.put(id, keep); else this.del(id)
         changed.push([id, keep || null])
       }
-      if (same(keep, th)) { this.dirty.delete(id); this.base.delete(id) } else { this.dirty.add(id); this.base.set(id, th) }
+      if (same(keep, th)) this.dirty.delete(id)
+      else this.dirty.add(id)
     }
     this.bits = m.b || 0; this.segs = { ...m.s }; this.token = m.id
     return changed
@@ -232,7 +221,7 @@ export class Store {
           if (rebucket || buckets.has(b)) { if (!members.has(b)) members.set(b, {}); members.get(b)[id] = this.docs.get(id); buckets.add(b) }
         }
         // what this commit writes: a change made while it compresses stays pending for the next
-        const snap = new Map([...this.dirty].filter(id => rebucket || buckets.has(bucketOf(id, bits))).map(id => [id, [this.ver.get(id), this.docs.get(id)]]))
+        const snap = new Map([...this.dirty].filter(id => rebucket || buckets.has(bucketOf(id, bits))).map(id => [id, this.ver.get(id)]))
         const gen = this.now().toString(36) + '-' + Math.floor(this.rand() * 36 ** 4).toString(36)
         const writes = []
         for (const b of buckets) if (members.has(b)) writes.push([b, segKey(b, gen), await encode(members.get(b))])
@@ -265,7 +254,7 @@ export class Store {
           throw isQuota(err) ? Object.assign(new Error('library index: storage is full', { cause: err }), { quota: true }) : err
         }
         this.bits = bits; this.segs = segs; this.token = id
-        for (const [k, [v, doc]] of snap) if (this.ver.get(k) === v) { this.dirty.delete(k); this.gone.delete(k); this.base.delete(k) } else this.base.set(k, doc)
+        for (const [k, v] of snap) if (this.ver.get(k) === v) { this.dirty.delete(k); this.gone.delete(k) }
         return merged
       }
     }).catch(err => { throw Object.assign(err, { merged }) })

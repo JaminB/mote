@@ -133,39 +133,102 @@ describe('storage that is nearly full', { timeout: 30000 }, () => {
     expect([lib.get(H('a')).pos[0][0], lib.playlists().length]).toEqual([700, 4])
     off.forEach(f => f?.())
   })
-  it('full later on: the ebooks make way for a place and for a playlist, unstamped, and go out all the same', async () => {
+  const MAX = 5e6 // what browsers allow, about
+  const ballast = to => { localStorage.m.delete('ballast'); localStorage.m.set('ballast', 'x'.repeat(to - used())) } // the rest of a big library
+  const onDisk = page => page.load().then(() => page.all().filter(e => e.files.some(f => f?.m.type === 'ebook')).length)
+  const shown = () => lib.all().filter(e => e.files.some(f => f?.m.type === 'ebook')).length
+  it('a library that has grown: the ebooks go while there is plenty of room, unstamped, and are still shown and sent', async () => {
     await fill(await before())
+    localStorage.quota = MAX
     await open(); await lib.lookForTexts(); await lib.flush()
     const h = lib.all().find(e => e.n === 'Pack 3').h
     const was = doc(h)
     expect(was.tf).toBeTruthy()
-    localStorage.quota = used() + 200
-    lib.setProgress(H('a'), 0, 800, 1800)
-    expect(await lib.flush()).toBe(true)
-    await lib.createPlaylist('More', Array.from({ length: 300 }, (_, k) => ({ h: H('a'), i: k, title: w(), artist: w() })))
-    await lib.flush()
-    expect(lib.playlistState().waiting).toBe(0)
-    expect(D.canon(doc(h))).toBe(D.canon(was))
-    await open()
-    expect([lib.get(H('a')).pos[0][0], lib.playlists().length, lib.get(h).u]).toEqual([800, 5, was.u])
-    expect(lib.all().filter(e => e.files.some(f => f?.m.type === 'ebook')).length).toBeLessThan(20)
-    // they are found again from the file lists; a copy from elsewhere with the same stamp is no other copy
+    const save = async t => { lib.setProgress(H('a'), 0, t, 1800); expect(await lib.flush()).toBe(true) }
+    const keys = () => [...localStorage.m].filter(([k]) => k.startsWith('mote:db:s')).reduce((n, [, v]) => n + v.length, 0)
+    const full = keys()
+    ballast(MAX - 1.02e6); await save(800)
+    expect(keys()).toBeGreaterThan(full * 0.9) // under the line they stay
+    ballast(MAX - 0.98e6); await save(801)
+    const left = keys()
+    expect(left).toBeLessThan(full)
+    expect(MAX - used()).toBeGreaterThan(1e6)
+    await save(802)
+    expect(keys()).toBeLessThanOrEqual(left + 100) // not to and fro
+    expect([shown(), D.canon(doc(h))]).toEqual([20, D.canon(was)])
+    ballast(MAX - 0.5e6); await save(803)
+    expect(await onDisk(lib)).toBe(0)
+    expect([lib.get(H('a')).pos[0][0], lib.playlists().length, lib.get(h).u]).toEqual([803, 4, was.u])
+    // a copy from elsewhere with the same stamp is no other copy; they are found again from the file lists, and not stored
     expect(lib.applyRemote([was]).refused).toEqual([])
     await lib.lookForTexts()
-    expect(lib.all().filter(e => e.files.some(f => f?.m.type === 'ebook')).length).toBe(20)
+    expect(shown()).toBe(20)
     expect(await lib.flush()).toBe(true)
+    expect(await onDisk(lib)).toBe(0)
+    // a newer copy from elsewhere brings its ebooks: shown, not stored
+    lib.applyRemote([{ ...was, u: was.u + 9 }]); await lib.flush()
+    expect([shown(), await onDisk(lib)]).toEqual([1, 0])
+    // there is room again
+    localStorage.removeItem('ballast')
+    await open(); await lib.lookForTexts(); await lib.flush()
+    expect(await onDisk(lib)).toBe(20)
   })
-  it('a small storage that fills up with the ebooks of a new torrent still takes its places', async () => {
+  it.each([66e3, 80e3, 100e3])('the note of a closing page and the pairing fit, with %i left', async free => {
+    await open(); r = 1
+    lib.upsert(H('a'), { n: T, files: book() }); packs(lib, 3); await lib.flush()
+    localStorage.quota = used() + free
+    lib.setProgress(H('a'), 0, 60, 1800); await lib.flush()
+    lib.setProgress(H('a'), 1, 700, 1800)
+    expect(lib.keepLate()).toBe(true)
+    localStorage.setItem('mote:bridge', 'x'.repeat(400))
+    const next = await import('../js/library.js?late' + free); await open(next)
+    expect(next.get(H('a')).pos[1][0]).toBe(700)
+    await next.flush()
+  })
+  it('a page from before saves in a library that is as full as the ebooks may make it', async () => {
+    await open(); r = 1
+    localStorage.quota = MAX
+    lib.upsert(H('a'), { n: T, files: book() }); await lib.flush()
+    ballast(MAX - 1.31e6)
+    packs(lib); await lib.flush()
+    expect(MAX - used()).toBeGreaterThan(1e6)
+    const o = await before(); o.setProgress(H('a'), 0, 500, 1800)
+    expect(await o.flush()).toBe(true)
     await open()
-    localStorage.quota = 20000
-    lib.upsert(H('a'), { n: T, files: [...book(), ...Array.from({ length: 180 }, (_, i) => ({ p: `${T}/papers/Ina Holt - Made-up title number ${i * 7919}.epub`, l: 9e5 }))] })
+    expect(lib.get(H('a')).pos[0][0]).toBe(500)
+  })
+  it('two tabs: what one takes off the disk the other still shows, and both save', async () => {
+    const two = await import('../js/library.js?two')
+    let q = Promise.resolve(); const lock = fn => { const p = q.then(fn, fn); q = p.catch(() => {}); return p }
+    localStorage.quota = MAX; r = 1
+    lib.configure({ backend, lock }); await lib.load()
+    lib.upsert(H('a'), { n: T, files: book() }); packs(lib); await lib.flush()
+    two.configure({ backend, lock }); await two.load()
+    ballast(MAX - 0.9e6)
+    lib.setProgress(H('a'), 0, 500, 1800); expect(await lib.flush()).toBe(true)
+    await two.refresh()
+    expect(two.all().filter(e => e.files.some(f => f?.m.type === 'ebook'))).toHaveLength(21)
+    two.setProgress(H('a'), 1, 600, 1800); two.setOverrides([{ h: H('a'), i: 3 }], { type: 'ebook', title: 'Mine' })
+    expect(await two.flush()).toBe(true)
+    await lib.refresh(); expect([0, 1].map(i => lib.get(H('a')).pos[i][0])).toEqual([500, 600])
     expect(await lib.flush()).toBe(true)
-    localStorage.setItem('filler', 'x'.repeat(20000 - used() - 1500))
-    lib.setProgress(H('a'), 0, 700, 1800)
-    expect(await lib.flush()).toBe(true)
-    expect(lib.get(H('a')).files.filter(f => f.m.type === 'ebook')).toHaveLength(181)
-    await open()
-    expect(lib.get(H('a')).pos[0][0]).toBe(700)
+    expect(await onDisk(lib)).toBeLessThan(21)
+    expect([lib.get(H('a')).pos[1][0], lib.get(H('a')).ov[3].title]).toEqual([600, 'Mine'])
+    lib.configure({ backend, lock: fn => fn() })
+  })
+  it('a browser that allows less: after it was full once the ebooks stay off its disk; the keys of a page before are gone', async () => {
+    localStorage.setItem('mote:look-spare', ' '); localStorage.setItem('mote:look-room', ' ')
+    await open(); r = 1
+    expect(localStorage.length).toBe(0)
+    lib.upsert(H('a'), { n: T, files: book() }); packs(lib); await lib.flush()
+    localStorage.quota = used() + 5e3
+    await lib.createPlaylist('More', Array.from({ length: 900 }, (_, k) => ({ h: H('a'), i: k, title: w(), artist: w() })))
+    await lib.flush()
+    expect([lib.playlistState().waiting, shown()]).toEqual([0, 21])
+    lib.setProgress(H('a'), 0, 500, 1800); expect(await lib.flush()).toBe(true)
+    expect(await onDisk(lib)).toBe(0)
+    await lib.lookForTexts(); await lib.flush()
+    expect([shown(), await onDisk(lib)]).toEqual([21, 0])
   })
   it('what was read from a book is not saved then, an edit of it is', async () => {
     await open(); r = 1

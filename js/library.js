@@ -75,8 +75,14 @@ const MARKS_MAX = 128 * 1024 // bytes of chapter marks kept per torrent: the bri
 const TEXTS_MAX = 112 * 1024
 const TEXTS_ROOM = 216 * 1024
 const TEXTS_ROWS = 8000 // no document written here has more; another's are left unread before any work is done on them
-// Characters that stay free in this browser's storage when it takes up the ebooks of an older library.
-const LOOK_SPARE = 512 * 1024
+// UTF-16 units localStorage holds, as browsers allow about; a browser that was full with less has the pref FULL. The ebooks are
+// in it only while 1.3 million stay free beside them, and go when the rest has grown until 1 million are: so no save, no note
+// of a closing page (late.js, markstore.js) and no older page ever finds it full because of them.
+const STORAGE = 5e6
+const FREE_IN = 1.3e6
+const FREE_OUT = 1e6
+const FULL = 'full'
+const OLD_KEYS = ['mote:look-spare', 'mote:look-room'] // a page of a few days kept room with these
 const V1_TAGGED = ['title', 'artist', 'album', 'albumArtist', 'track', 'year', 'genre']
 const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition', 'author', 'series', 'seriesIndex', 'narrator', 'artist', 'album']
 const BOOK_OPTIONAL = ['author', 'series', 'seriesIndex', 'narrator', 'year']
@@ -112,8 +118,7 @@ let left = false // this page wrote down what waits (late.js)
 let taken = [] // what pages before this one wrote down, in memory here and not saved yet
 const LATE = LATE_PREFIX + Math.random().toString(36).slice(2)
 let bad = new Map() // documents that could not be read: written back untouched
-let held = new Map() // id -> { tf, nm? }: the ebooks its document has here in place of all of them: storage is full (takeBack)
-let patient = false // a save that fails for room before a playlist or anything else makes way for it
+let counted = null // units in localStorage with the ebooks let in since; null: to be counted
 let dirty = new Set() // ids changed in memory, not yet settled into the index store
 let readOnly = false
 let mode = 'index' // 'legacy': the index could not be written beside the old blob; saving the old way
@@ -397,7 +402,7 @@ function dehydrate (e) {
     const mf = []
     files.forEach((f, i) => { if (isMedia(f.m)) mf.push(row(f, i)) })
     if (mf.length) d.mf = mf
-    const n = held.get(e.h) && 'nm' in held.get(e.h) ? held.get(e.h).nm : partial ? nm : nonMedia(files)
+    const n = partial ? nm : nonMedia(files)
     if (n && Object.keys(n).length) d.nm = n
   }
   const pics = []
@@ -410,8 +415,7 @@ function dehydrate (e) {
   for (const k of ['pos', 'w', 'ov', 'pa']) if (d[k] && !Object.keys(d[k]).length) delete d[k]
   for (const k of Object.keys(d)) if (d[k] === undefined || d[k] === null) delete d[k]
   if (files) {
-    const was = held.get(e.h)
-    const tf = !was ? textsIn(d, files) : was.tf && bytesOf(d) + bytesOf(was.tf) <= TEXTS_ROOM ? was.tf : []
+    const tf = textsIn(d, files)
     if (tf.length) d.tf = tf
   }
   return d
@@ -421,8 +425,8 @@ function dehydrate (e) {
 const notes = () => [LATE, ...taken.filter(l => localStorage.getItem(l.key) === l.text).map(l => l.key)]
 // The notes of other pages this one has not in memory yet.
 const untaken = () => readLate(localStorage).filter(l => l.key !== LATE && !taken.some(t => t.key === l.key && t.text === l.text))
-// No list makes room while there is such a note: the save fails, takes it over (doFlush) and is tried again.
-const room = write => { const save = () => withoutNotes(localStorage, notes(), write); return patient || untaken().length ? save() : lists.withRoom(save) }
+// No list makes room while there are ebooks, which go first (doFlush), nor while there is such a note: the save fails, takes it over (doFlush) and is tried again.
+const room = write => { const save = () => withoutNotes(localStorage, notes(), write); return untaken().length || hasTexts() ? save() : lists.withRoom(save) }
 const newStore = () => new Store(localStorage, { lock: cfg.lock, room })
 
 // The index document this browser holds for an id, from memory.
@@ -442,8 +446,8 @@ function setU (id, u) {
 // Settle one changed id into the store: stamp it if what syncs changed (docs.js), write it if
 // anything changed at all. look: its file list was read again by itself, nothing was done to it.
 function settle (id, look = false) {
-  const next = docFor(id)
   const prev = store.get(id)
+  const next = withRoom(docFor(id), prev)
   if (!next) { if (prev && !bad.has(id)) store.del(id); return }
   const kind = D.changeKind(prev, next)
   if (kind) {
@@ -454,6 +458,22 @@ function settle (id, look = false) {
   } else if (prev) { next.u = prev.u; setU(id, prev.u) }
   if (!prev || D.canon(prev) !== D.canon(next)) store.put(id, next)
   if (kind) stampListeners.forEach(fn => fn(id, kind))
+}
+function inStorage () {
+  let n = 0
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); n += k.length + (localStorage.getItem(k)?.length ?? 0) } } catch { /* blocked */ }
+  return n
+}
+const storage = () => Math.min(STORAGE, prefs[FULL] ?? STORAGE)
+// The document as it is stored: without its ebooks when they would take room that is to stay free. prev: as it is now.
+function withRoom (doc, prev = null) {
+  if (!doc?.tf) return doc
+  const more = JSON.stringify(doc.tf).length - (prev?.tf ? JSON.stringify(prev.tf).length : 0)
+  if (more <= 0) return doc
+  counted ??= inStorage()
+  if (counted + more > storage() - FREE_IN) return prev?.tf ? { ...doc, tf: prev.tf } : omit(doc, ['tf'])
+  counted += more
+  return doc
 }
 const ownDoing = (prev, next, look) => {
   // nm: an older page may have counted them as other files. mf: a kind of file Mote learned to play since
@@ -481,7 +501,10 @@ function adopt (id, doc) {
   if (!HEX40.test(id)) return // a document kind from a newer page: kept in the store, untouched
   if (D.isTomb(doc)) { leave(id); bad.delete(id); tombs.set(id, D.tomb(id, doc.u)); index?.remove(id); return }
   try {
-    const e = hydrate(doc, detail.cachedFiles(id))
+    // a copy without the ebooks (no room for them where it was written) takes none away: a torrent's files never change
+    const had = doc.tf ? null : items.get(id)?.files
+    const tf = had && had.length === doc.fc ? textRows(had, TEXTS_MAX) : []
+    const e = hydrate(tf.length ? { ...doc, tf } : doc, detail.cachedFiles(id))
     items.set(id, e); tombs.delete(id); bad.delete(id)
     index?.put(e)
   } catch (err) { bad.set(id, doc); items.delete(id); index?.remove(id); console.warn('library entry unreadable, kept as is', err) }
@@ -490,7 +513,7 @@ function adopt (id, doc) {
 /* --------------------------------------------------------------- load/save */
 
 function reset () {
-  items = new Map(); tombs = new Map(); nets = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; own = new Map(); sent = []; left = false; taken = []; bad = new Map(); dirty = new Set(); held = new Map(); patient = false
+  items = new Map(); tombs = new Map(); nets = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; own = new Map(); sent = []; left = false; taken = []; bad = new Map(); dirty = new Set(); counted = null
   readOnly = false; mode = 'index'; backup = null; rev++
   index = null
   clearTimeout(timer); timer = null
@@ -516,6 +539,7 @@ async function readLegacy () {
 
 export async function load () {
   reset()
+  for (const k of OLD_KEYS) try { localStorage.removeItem(k) } catch { /* blocked */ }
   store = newStore()
   await lists.load()
   const backend = cfg.backend === undefined ? memoryBackend() : cfg.backend
@@ -590,7 +614,7 @@ async function migrateLegacy (legacy) {
   for (const e of entries) { items.set(e.h, e); index?.put(e) }
   for (const d of lib.dead || []) if (!items.has(d.h)) tombs.set(d.h, d)
   const detailOk = await writeDetail(fileRecs, artRecs)
-  for (const id of [...items.keys(), ...tombs.keys(), ...(cols.length ? [D.COLS] : [])]) store.put(id, docFor(id))
+  for (const id of [...items.keys(), ...tombs.keys(), ...(cols.length ? [D.COLS] : [])]) store.put(id, withRoom(docFor(id)))
   for (const [id, doc] of bad) store.put(id, doc)
   const fp = fingerprint(legacy.raw)
   if (!detailOk) backup = { key: legacy.key, fp }
@@ -746,85 +770,35 @@ export function flush () {
 // The rest is read from the store as it is now, since the bridge may have delivered a newer copy meanwhile.
 function takeMerged (merged) { for (const [id] of merged) if (!dirty.has(id)) adopt(id, store.get(id)) }
 
-/* The ebooks of a torrent can be read again from its file list; a place, an edit or a playlist cannot. So when storage is
-   full they make way before anything else does, and are still in memory as long as this page is open. */
+/* The ebooks of a torrent can be read again from its file list; a place, an edit or a playlist cannot. So they are stored
+   only where there is plenty of room, and are in memory all the same. */
 const hasTexts = () => [...store.docs.values()].some(d => d.tf)
-// What is changed is written beside the old before that goes, which takes room too. This key holds it, as long as there are
-// ebooks that may have to make way; where it does not fit, there are none.
-const RESERVE_KEY = 'mote:look-spare'
-const RESERVE = 64 * 1024
-// storage that is blocked or gone holds nothing in reserve
-const reserved = () => { try { return localStorage.getItem(RESERVE_KEY) != null } catch { return false } }
-function dropReserve () {
-  if (!reserved()) return false
-  localStorage.removeItem(RESERVE_KEY)
-  return true
-}
-function reserveNow () {
-  if (reserved()) return true
-  try { localStorage.setItem(RESERVE_KEY, ' '.repeat(RESERVE)); return true } catch { return false }
-}
-async function reserve () {
-  if (lists.waiting.size) return
-  while (hasTexts()) {
-    if (reserveNow()) return // no room for it: for the ebooks neither
-    patient = true
-    try {
-      if (!await takeBack()) return
-    } catch { return } finally { patient = false }
-  }
-  dropReserve()
-}
-// The ebooks that would be new on disk: as they were there, and nothing to write for them. -> were there any?
-function holdNew () {
-  let any = false
-  for (const id of [...store.dirty]) {
-    const was = store.base.get(id); const now = store.get(id)
-    if (!now?.tf || !items.has(id) || (was && D.canon(was.tf) === D.canon(now.tf))) continue
-    held.set(id, was ? { tf: was.tf, nm: was.nm } : { tf: null }); any = true
-    if (dirty.has(id)) { settle(id); dirty.delete(id); continue } // changed meanwhile: stamped as that
-    const next = docFor(id)
-    next.u = ownDoing(was, now) ? was.u : now.u
-    setU(id, next.u)
-    if (was && D.canon(was) === D.canon(next)) store.back(id); else store.put(id, next)
-  }
-  return any
-}
-// Those on disk, the largest first, each saved on its own: a segment is written before the old one goes. -> did any make way?
-async function takeBack () {
-  if (!detail.durable) return false
-  let any = false
-  const have = new Set(await detail.keys('files'))
+// Takes them off the disk, the largest first, until no more than `most` is used. Each is saved on its own, since a segment is
+// written before the old one goes. Not stamped: other browsers keep theirs.
+async function dropTexts (most) {
   const size = d => JSON.stringify(d.tf).length
-  const all = [...store.docs.values()].filter(d => d.tf && items.has(d.h) && have.has(d.h)).sort((a, b) => size(b) - size(a))
-  for (let n = 0, freed = 0; n < all.length && freed < 128 * 1024; n++) {
-    const id = all[n].h
-    held.set(id, { tf: null }); any = true
-    freed += size(all[n])
-    if (dirty.has(id)) { settle(id); dirty.delete(id) }
-    store.put(id, omit(store.get(id), ['tf'])) // not stamped: other browsers keep theirs
-    try { takeMerged(await store.commit(metaOf, { only: [id] })) } catch (err) { if (!err.quota) throw err; takeMerged(err.merged) }
+  for (const { h } of [...store.docs.values()].filter(d => d.tf).sort((a, b) => size(b) - size(a))) {
+    if (inStorage() <= most) break
+    store.put(h, omit(store.get(h), ['tf']))
+    try { takeMerged(await store.commit(metaOf, { only: [h] })) } catch (err) { if (!err.quota) throw err; takeMerged(err.merged) }
   }
-  return any
+  counted = null
 }
-// A commit for which the ebooks make way first, then what always did (room).
-async function commitFully () {
-  const merged = []
-  if (hasTexts() && !reserveNow()) holdNew()
-  for (let more = true; ;) {
-    patient = more && hasTexts()
-    const last = !patient
-    try { return merged.concat(await store.commit(metaOf)) } catch (err) {
-      merged.push(...(err.merged || []))
-      if (!err.quota) throw Object.assign(err, { merged })
-      if (holdNew() || dropReserve()) continue
-      if (last) throw Object.assign(err, { merged })
-      more = await takeBack()
-    } finally { patient = false }
+// Full all the same: this browser allows less than others. The ebooks go before anything else does.
+async function dropAllTexts () {
+  setPref(FULL, inStorage())
+  await dropTexts(0)
+}
+async function commitAll () {
+  try { return await store.commit(metaOf) } catch (err) {
+    if (!err.quota || !hasTexts()) throw err
+    await dropAllTexts()
+    return err.merged.concat(await store.commit(metaOf))
   }
 }
 
 async function doFlush () {
+  counted = null
   settleAll()
   purge()
   if (mode === 'legacy') return writeLegacy()
@@ -835,13 +809,13 @@ async function doFlush () {
   }
   const take = merged => { takeMerged(merged); if (merged.length) { rev++; emit() } }
   try {
-    try { take(await commitFully()) } catch (err) {
+    try { take(await commitAll()) } catch (err) {
       // full, with what another page wrote down, or lists an older page left in the index: taken into memory, they make way too
       const late = err.quota && takeLate()
       if (!err.quota || !(late || indexedLists().length)) throw err
       take(err.merged)
       for (const id of indexedLists()) store.del(id)
-      take(await commitFully())
+      take(await commitAll())
     }
     saved()
     return true
@@ -851,7 +825,10 @@ async function doFlush () {
     console.warn('library index not saved', err)
     fail('index')
     return false
-  } finally { await saveLists(); await reserve() }
+  } finally {
+    await saveLists()
+    try { if (hasTexts() && inStorage() > storage() - FREE_OUT) await dropTexts(storage() - FREE_IN) } catch (err) { console.warn('ebooks still in the index', err) }
+  }
 }
 
 // Playlist documents in the index: only an older page puts them there (it takes them from the bridge).
@@ -864,11 +841,8 @@ async function saveLists () {
   if (readOnly || mode === 'legacy') return
   const was = lists.waiting.size
   let theirs = await lists.save()
-  while (lists.waiting.size && hasTexts()) {
-    patient = true
-    let more = false
-    try { more = dropReserve() || await takeBack() } catch (err) { if (!err.busy) throw err } finally { patient = false }
-    if (!more) break
+  if (lists.waiting.size && hasTexts()) {
+    try { await dropAllTexts() } catch (err) { if (!err.busy) throw err }
     theirs = theirs.concat(await lists.save())
   }
   if (theirs.length || lists.waiting.size !== was) { rev++; emit() }
@@ -1089,19 +1063,18 @@ const listedTexts = e => e.files.reduce((n, f) => n + (f?.m?.type === 'ebook' ||
  */
 export async function lookForTexts (looked = new Set()) {
   const out = { found: [], none: [] }
-  const room = { left: null }
   for (const h of unlookedTexts()) {
     if (looked.has(h)) continue
-    const books = await lookThrough(h, room).catch(() => null)
+    const books = await lookThrough(h).catch(() => null)
     if (books != null) out[books ? 'found' : 'none'].push(h)
   }
   if (out.found.length) emit() // told once: a library's first time may find hundreds
   return out
 }
 // One of them: its file list is read, and only when a book is in it does the torrent take it up (and its document get
-// `tf`, unless storage is nearly full: then it has them while the page is open). -> found? null: this browser has no file
+// `tf`, unless storage is rather full: then it has them while the page is open). -> found? null: this browser has no file
 // list of it (yet)
-async function lookThrough (h, room) {
+async function lookThrough (h) {
   const e = items.get(h)
   if (!e?.partial) return null
   const full = await detail.files(h)
@@ -1112,23 +1085,10 @@ async function lookThrough (h, room) {
   markTexts(copies, { name: e.n || '', hash: h })
   if (!copies.some(f => f.m.type === 'ebook')) return false
   if (dirty.has(h)) { settle(h); dirty.delete(h) } // what was done to it is stamped for itself
-  const was = store.get(h)
   await loadDetail(h)
-  if (!was || items.get(h) !== e || readOnly) return true
-  const size = d => d?.tf ? JSON.stringify(d.tf).length : 0
-  const more = size(docFor(h)) - size(was)
-  room.left ??= freeRoom() - LOOK_SPARE
-  if (more > room.left) held.set(h, { tf: was.tf, nm: was.nm }); else room.left -= Math.max(0, more)
+  if (items.get(h) !== e || readOnly) return true
   settle(h, true); dirty.delete(h)
   return true
-}
-// Characters storage takes, as far as anyone here wants to know; asked by writing them and taking them away at once.
-function freeRoom () {
-  const k = 'mote:look-room'
-  for (const n of [2 << 20, 1 << 20]) {
-    try { localStorage.setItem(k, ' '.repeat(n)); return n } catch { /* not so much */ } finally { localStorage.removeItem(k) }
-  }
-  return 0
 }
 
 export const thumb = key => detail.thumb(key)
@@ -1169,7 +1129,6 @@ export function upsert (h, patch) {
   Object.assign(cur, patch)
   if ('files' in patch) {
     delete cur.nm
-    held.delete(h)
     if (Array.isArray(patch.files)) { cur.partial = false; saveFiles(cur) } else { delete cur.files; delete cur.partial }
   }
   takePictures(cur)
@@ -1200,7 +1159,7 @@ export function touch (h) { const e = items.get(h); if (e) { e.opened = Date.now
 export function remove (h) {
   if (!items.has(h) && !bad.has(h)) return
   leave(h); bad.delete(h)
-  tombs.set(h, D.tomb(h, 0)); held.delete(h)
+  tombs.set(h, D.tomb(h, 0))
   detail.remove(h)
   changed(h)
 }
@@ -1672,11 +1631,9 @@ export function dropMarks (docs) {
 }
 // Ebooks there is no room for here are sent all the same, or the other browsers would lose them with the next place.
 function wired (d) {
-  const e = held.has(d.h) && !D.isTomb(d) ? items.get(d.h) : null
-  if (!e?.files) return D.wire(d)
-  const bare = omit(D.wire(d), ['tf'])
-  const tf = textsIn(bare, e.files)
-  return tf.length ? { ...bare, tf } : bare
+  const files = d.tf || D.isTomb(d) || !D.isItemId(d.h) ? null : items.get(d.h)?.files
+  const tf = files ? textsIn(D.wire(d), files) : []
+  return tf.length ? { ...D.wire(d), tf } : D.wire(d)
 }
 /** One document as sent, or null. */
 export function wireDoc (id) {
@@ -1735,7 +1692,7 @@ export function applyRemote (docs, sent = null) {
     if (D.isTomb(d) && !local && D.expired(d)) continue // purged here long ago: nothing to delete
     const next = { ...d }
     if (local && !D.isTomb(d)) for (const k of D.LOCAL) if (local[k] != null) next[k] = local[k]
-    home.put(id, held.has(id) && !D.isTomb(d) ? { ...omit(next, ['tf']), ...(held.get(id).tf && { tf: held.get(id).tf }) } : next)
+    home.put(id, home === store ? withRoom(next, local) : next)
     if (home === lists) { applied.push(id); continue }
     if (D.isTomb(d) && items.has(id)) detail.remove(id)
     if (HEX40.test(id) && !D.isTomb(d) && !items.has(id)) arrivedIds.push(id)

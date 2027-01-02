@@ -22,7 +22,7 @@ Mote joins a recording and a book to read when they are alone together in a fold
 
 These come from the file itself, then from its name. The page also shows what the file says of its publisher, its language and its ISBN. What a file does not say is [looked up](library.md#details-looked-up-online) by title and author; the ISBN is sent nowhere. **edit** puts right what is wrong.
 
-A library from before this version is looked through once for books. Nothing is fetched for that, and your audiobooks stay as they were. When the browser's storage is nearly full, the list of ebooks is made anew at each visit: your places, edits and playlists have the room first.
+A library from before this version is looked through once for books. Nothing is fetched for that, and your audiobooks stay as they were. When your library fills about three quarters of the browser's storage, the list of ebooks is no longer kept there but made anew at each visit: the room is for your places, edits and playlists.
 
 ### A book in a linked library
 
