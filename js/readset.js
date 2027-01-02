@@ -10,7 +10,8 @@ const SERIF = '"Sitka Text","Iowan Old Style",Charter,"Palatino Linotype",Georgi
 export const LETTERS = {
   serif: { face: SERIF, track: 'normal', wide: 0.47 },
   sans: { face: '"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Roboto,"Noto Sans",sans-serif', track: 'normal', wide: 0.5 },
-  clear: { face: 'Verdana,Tahoma,"Noto Sans","DejaVu Sans",sans-serif', track: '.03em', wide: 0.57 }
+  clear: { face: 'Verdana,Tahoma,"Noto Sans","DejaVu Sans",sans-serif', track: '.03em', wide: 0.57 },
+  own: { face: SERIF, track: 'normal', wide: 0.47 } // the fonts in the book, offered only where it has some; this where they name none
 }
 /** The four papers, as the frame takes them (bookframe.js look); style.css .reader[data-paper] has the same for what is around it. */
 export const PAPERS = {
@@ -24,7 +25,7 @@ export const FOOTS = ['chapter', 'book', 'page', 'pct', 'none']
 // key -> the values it may hold, the first being Mote's own choice. size and even: null is "by the window"
 const VALUES = {
   size: [null, 0, 1, 2, 3, 4, 5, 6, 7],
-  letters: ['serif', 'sans', 'clear'],
+  letters: ['serif', 'sans', 'clear', 'own'],
   paper: ['dark', 'paper', 'sepia', 'black'],
   lines: ['normal', 'close', 'open'],
   margins: ['normal', 'narrow', 'wide'],
@@ -34,7 +35,8 @@ const VALUES = {
   foot: FOOTS,
   slide: [true, false],
   forward: [false, true],
-  awake: [true, false]
+  awake: [true, false],
+  other: [true, false]
 }
 /** What the panel **type** holds: **back to Mote's choice** returns these. */
 export const TYPE_KEYS = ['size', 'letters', 'paper', 'lines', 'margins', 'cols', 'turn', 'even']
@@ -60,6 +62,20 @@ export const packSettings = set => Object.entries(VALUES).filter(([k, v]) => set
 
 /** The settings with the panel's own put back. */
 export const motesChoice = set => ({ ...set, ...Object.fromEntries(TYPE_KEYS.map(k => [k, VALUES[k][0]])) })
+
+/**
+ * The books that are shown in their own layout, as one short string of this browser's: the first 6 digits of the torrent's id
+ * and the file's number each, the newest first, as many as fit a stored choice (16 or more).
+ */
+const layName = (hash, idx) => hash.slice(0, 6) + '.' + idx.toString(36)
+const layList = s => typeof s === 'string' ? s.split(' ').filter(x => /^[0-9a-f]{6}\.[0-9a-z]{1,5}$/.test(x)) : []
+export const hasOwnLayout = (stored, hash, idx) => layList(stored).includes(layName(hash, idx))
+export function keepOwnLayout (stored, hash, idx, on) {
+  const list = layList(stored).filter(x => x !== layName(hash, idx))
+  if (on) list.unshift(layName(hash, idx))
+  while (list.join(' ').length > 200) list.pop()
+  return list.join(' ')
+}
 
 /** One step of size up (1) or down (-1) from the size on the screen, held inside the eight. */
 export const stepSize = (px, by) => Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(px) + by))
@@ -252,7 +268,12 @@ export const SETTINGS_TEXT = {
   forwardNote: 'For reading with one hand. Going back is then a swipe, or the left arrow.',
   awake: 'keep the screen awake while a book is open',
   awakeNote: 'For ten minutes after the last page you turned.',
-  under: 'Size, letters, paper, spacing and margins are chosen in the reader, under type, and are kept on this device only. Your place in a book belongs to your library. Nothing about what or how you read is sent anywhere.',
-  kept: 'Kept on this device, for every book.',
+  other: 'offer a newer place from another device',
+  otherNote: 'In the reader, once for each place. Nothing moves by itself.',
+  under: 'Size, letters, paper, spacing and margins are chosen in the reader, under type, and are kept on this device only. Your place and your marks in a book belong to your library. Nothing about what or how you read is sent anywhere.',
+  layout: 'the book\u2019s own layout',
+  own: 'book\u2019s own',
+  hides: 'This book\u2019s own layout hides its words, so Mote shows them in its own.',
+  kept: 'Kept on this device, for every book; the layout for this book alone.',
   motes: 'back to Mote\u2019s choice'
 }

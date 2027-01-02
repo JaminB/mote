@@ -1234,6 +1234,7 @@ p.wayline { display: flex; align-items: center; gap: var(--s2); font-size: var(-
 .iomosaic { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: var(--s2); margin-top: var(--s4); }
 .iomosaic i { aspect-ratio: 16/9; border-radius: var(--r); background: var(--raised) center / cover no-repeat; }
 .ioparts { border: 0; padding: 0; margin: 0; min-width: 0; }
+.iomarks { margin: var(--s4) 0; }
 .ioparts .opt { display: grid; grid-template-columns: 16px 1fr auto auto; gap: var(--s3); border-bottom: 1px solid var(--line); min-height: 36px; }
 .ioparts .opt small { display: block; margin-top: 2px; line-height: 1.4; }
 .ioparts .n, .ioparts .sz { color: var(--dim); font-size: var(--t-small); font-variant-numeric: tabular-nums; text-align: right; min-width: 6ch; }
@@ -1860,6 +1861,25 @@ body.remote-open .reader { visibility: hidden; }
 .reader[data-paper=paper] { --p-bg: #f7f5ef; --p-text: #1e1d1a; --p-dim: #63615a; --p-faint: #6e6c64; --p-line: #dcd8cc; --p-raised: #fffefa; --p-acc: #0f766e; --p-ink: #fff; --p-ctl: #8c897f; color-scheme: light; }
 .reader[data-paper=sepia] { --p-bg: #f0e6cf; --p-text: #3b2f20; --p-dim: #6a5c48; --p-faint: #71634e; --p-line: #d8caaa; --p-raised: #f8f0dc; --p-acc: #0e6b64; --p-ink: #fff; --p-ctl: #9a8a70; color-scheme: light; }
 .reader :focus-visible { outline: 2px solid var(--p-acc); outline-offset: 2px; }
+/* the reader's highlights: drawn over the frame, in boxes it measured. The whole layer is blended, so the letters under it stay as they are */
+.rmarks { position: absolute; overflow: hidden; pointer-events: none; mix-blend-mode: lighten; }
+.rmarks .in { position: absolute; inset: 0; }
+.rmarks .slide { transition: transform .24s cubic-bezier(.2, .6, .2, 1); }
+.rmarks i { position: absolute; background: rgb(242 184 75 / .26); }
+.rmarks i.n { border-bottom: 1px solid var(--p-text); box-sizing: border-box; }
+.reader:is([data-paper=paper], [data-paper=sepia]) .rmarks { mix-blend-mode: darken; }
+.reader[data-paper=paper] .rmarks i { background: rgb(246 196 40 / .42); }
+.reader[data-paper=sepia] .rmarks i { background: rgb(226 150 40 / .36); }
+.rribbon { position: absolute; z-index: 1; top: 0; left: calc(var(--r-left, 48px) + var(--r-width, 300px) - 12px); width: 12px; height: 24px; background: var(--p-acc); clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%); pointer-events: none; }
+.rmarks[hidden], .rribbon[hidden], .rsel[hidden], .rbm[hidden], .rfail[hidden] { display: none; }
+.reader[data-end] :is(.rmarks, .rribbon) { visibility: hidden; }
+.rbm i { width: 12px; height: 17px; background: currentcolor; clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 74%, 0 100%, 0 0, 2px 2px, 2px 82%, 50% 58%, calc(100% - 2px) 82%, calc(100% - 2px) 2px, 2px 2px); }
+.rbm[aria-pressed=true] { color: var(--p-acc); }
+.rbm[aria-pressed=true] i { clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 74%, 0 100%); }
+.rsel { position: absolute; z-index: 4; display: flex; background: var(--p-raised); border: 1px solid var(--p-ctl); border-radius: var(--r); overflow: hidden; }
+.rsel button { min-height: 40px; padding: 0 var(--s4); border: 0; border-left: 1px solid var(--p-line); background: none; color: var(--p-text); font-size: var(--t-small); white-space: nowrap; }
+.rsel button:first-child { border-left: 0; }
+.rsel button:focus-visible { outline-offset: -3px; }
 .rhead, .rfoot { position: absolute; z-index: 1; left: var(--r-left, 48px); width: var(--r-width, auto); font-size: var(--t-small); color: var(--p-faint); pointer-events: none; display: flex; align-items: center; font-variant-numeric: tabular-nums; }
 .rhead { top: 0; height: var(--r-top, 72px); justify-content: center; letter-spacing: .02em; }
 .rfoot { bottom: 0; height: var(--r-foot, 64px); justify-content: space-between; gap: var(--s4); white-space: nowrap; }
@@ -1928,6 +1948,7 @@ body.remote-open .reader { visibility: hidden; }
 .rcard.sheet h3 { padding-right: 40px; min-height: 30px; }
 .rshut { position: absolute; top: var(--s3); right: var(--s3); width: 40px; height: 40px; border: 0; background: none; color: var(--p-dim); font-size: 22px; }
 .trow { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: var(--s3); min-height: 52px; border-bottom: 1px solid var(--p-line); }
+.trow.long { grid-template-columns: minmax(0, 1fr) auto; }
 .tname { color: var(--p-dim); font-size: var(--t-small); }
 .seg, .sws { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
 .seg { border: 1px solid var(--p-ctl); border-radius: var(--r); overflow: hidden; }
@@ -1954,6 +1975,15 @@ body.remote-open .reader { visibility: hidden; }
 .tgl:disabled { opacity: .45; }
 .rcard.sheet p.small { margin: var(--s3) 0 0; }
 .rcard.sheet p.rwhy { margin: var(--s2) 0; }
+/* the words above the three lists of a book */
+.rtabs { display: flex; gap: var(--s5); padding-right: 44px; margin-bottom: var(--s3); }
+.rtabs button { min-height: 40px; padding: 0; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--p-dim); white-space: nowrap; }
+.rtabs button[aria-pressed=true] { color: var(--p-text); border-bottom-color: var(--p-acc); }
+.rcard.mine .rquote { font-family: "Sitka Text", Georgia, serif; font-size: 16px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-bottom: var(--s3); }
+.rcard.mine h3 { font: var(--w-reg) var(--t-small)/1.4 var(--font); color: var(--p-dim); margin-bottom: var(--s2); }
+.rcard textarea.rfield { display: block; height: 7.5em; padding: var(--s2) var(--s3); line-height: 1.45; resize: none; }
+.rleft:not(:empty) { display: block; margin-top: var(--s2); font-variant-numeric: tabular-nums; }
+.rcard p.rfail { margin-top: var(--s2); color: var(--p-text); }
 .rl { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--p-line); clear: both; }
 .rl li { border-bottom: 1px solid var(--p-line); }
 .rl button { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); width: 100%; min-height: 44px; padding: var(--s3) var(--s2); border: 0; background: none; color: var(--p-text); text-align: left; }
@@ -1962,6 +1992,17 @@ body.remote-open .reader { visibility: hidden; }
 .rl .now, .rl .now small { color: var(--p-acc); }
 .rl .now > span { font-weight: var(--w-bold); }
 .rl button:focus-visible { outline-offset: -2px; }
+.rl.rml button, .ymarks li button { display: block; line-height: 1.45; overflow-wrap: anywhere; }
+.rl.rml button { padding-left: 0; padding-right: 0; }
+.rml .q, .ymarks .q { display: block; font-weight: var(--w-reg); font-family: "Sitka Text", Georgia, serif; }
+.rml .nt, .ymarks .nt { display: block; margin-top: var(--s1); padding-left: var(--s3); border-left: 2px solid var(--p-acc, var(--accent)); font-size: var(--t-small); white-space: pre-line; }
+.rml small, .ymarks li small { display: block; margin-top: var(--s1); }
+/* **your marks** on a book's page */
+.ymarks ul { list-style: none; margin: 0 0 var(--s3); padding: 0; max-width: 760px; border-top: 1px solid var(--line); }
+.ymarks li { border-bottom: 1px solid var(--line); }
+.ymarks li button { width: 100%; padding: var(--s3) 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+.ymarks li button:hover .q { color: var(--accent); }
+.ymarks li small { color: var(--dim); font-size: var(--t-small); }
 .readset .opt { color: var(--text); }
 .readnote { max-width: 72ch; }
 
@@ -1978,7 +2019,7 @@ body.remote-open .reader { visibility: hidden; }
 .rcard[data-kind=out] h3 { text-transform: none; }
 /* **search**: the field stays, the hits scroll */
 .rcard.sheet.search { top: 0; right: 0; bottom: 0; max-height: none; width: 420px; display: flex; flex-direction: column; border-width: 0 0 0 1px; border-radius: 0; overflow: hidden; }
-.rfield { flex: none; width: 100%; min-height: 40px; box-sizing: border-box; padding: 0 var(--s3); background: var(--p-bg); color: var(--p-text); border: 1px solid var(--p-ctl); border-radius: var(--r); font: inherit; }
+.rfield { user-select: text; -webkit-user-select: text; flex: none; width: 100%; min-height: 40px; box-sizing: border-box; padding: 0 var(--s3); background: var(--p-bg); color: var(--p-text); border: 1px solid var(--p-ctl); border-radius: var(--r); font: inherit; }
 .rcard.sheet.search h3 { flex: none; }
 .rcard.sheet p.rscount { flex: none; min-height: 1.45em; margin: var(--s3) 0; }
 .rsl2 { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--p-line) transparent; }
@@ -2031,7 +2072,8 @@ body.remote-open .reader { visibility: hidden; }
   .rcard.sheet.search { top: 12%; left: 0; max-height: none; width: auto; border-width: 1px 0 0; }
 }
 @media (max-height: 479px) { .rbar.t .in { height: 44px; } }
-@media (pointer: coarse) { .rw, .seg button, .sws button { min-height: 44px; } .rform, .rway2 { min-height: 44px; } .ric, .rx { width: 44px; height: 44px; } .rbtn { min-height: 44px; } .rlk { min-height: 44px; } }
+@media (prefers-contrast: more) { .rmarks i { outline: 1px solid var(--p-text); } }
+@media (pointer: coarse) { .rw, .seg button, .sws button, .rsel button, .rtabs button { min-height: 44px; } .rform, .rway2 { min-height: 44px; } .ric, .rx { width: 44px; height: 44px; } .rbtn { min-height: 44px; } .rlk { min-height: 44px; } }
 @media (min-width: 1800px) { .rhead, .rfoot, .rmeta, .rbar .bk, .rchap, .rl small, .rl.rsl2 button, .rcard .rnote p, .tname, .seg button, .sws button, .reader .small, .rcard p, .rcard dt, .rcard dd small { font-size: 17px; } .rbtn, .rbar .bk b, .rcard dd, .rbox p { font-size: 20px; } .rcard { width: 760px; } .rcard.big { width: 960px; } .reader h2, .rcard h3 { font-size: 30px; } }
 
 /* ==== the search: a layer under the header, over whatever page is open (js/searchlayer.js). No borders, no rules:

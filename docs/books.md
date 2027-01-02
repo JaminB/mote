@@ -45,7 +45,7 @@ A book opens when all of it is here. Until then a card says how much has arrived
 
 A book that is read from right to left turns the other way: its left side is next.
 
-The controls show the title, the chapter, the time left and how far you are, with **contents**, **search**, **type**, **previous chapter** and **next chapter**. Under **⋯** are **full screen** (where the browser has it) and **about this file**, which says what the file is called, what the book says of itself and what Mote left out of it.
+The controls show the title, the chapter, the time left and how far you are, with a ribbon for a [bookmark](#bookmarks-highlights-and-notes), **contents**, **search**, **type**, **previous chapter** and **next chapter**. Under **⋯** are **full screen** (where the browser has it) and **about this file**, which says what the file is called, what the book says of itself and what Mote left out of it.
 
 ## Type and paper
 
@@ -54,27 +54,57 @@ Press **type** to change how the page looks. The page changes behind the panel a
 | Row | Choices |
 | --- | --- |
 | **size** | eight steps, from 15 to 30 px |
-| **letters** | **serif**, **sans** or **clear** (wider, more open). Each uses a font your device already has; nothing is fetched |
+| **letters** | **serif**, **sans** or **clear** (wider, more open). Each uses a font your device already has; nothing is fetched. **book's own**, where the book brings fonts: see [The book's own layout](#the-books-own-layout) |
 | **paper** | **paper**, **sepia**, **dark** or **black**. A book first opens on **dark** |
 | **lines** | **close**, **normal** or **open** |
 | **margins** | **narrow**, **normal** or **wide** |
 | **columns** | **one** or **two**, only in a wide window (1100 px or more, wider than high) |
 | **turning** | **pages**, or **one long page**: the chapter scrolls |
 | **even edges** | both edges straight, with words broken at the end of a line |
+| **the book's own layout** | the page as the book sets it, for this book alone |
 
 **even edges** is on by itself only where a line holds about 45 letters and the browser can break words in the book's language. Where it cannot, or the book does not say its language, the switch is off and says why. Which languages a browser can break differs from one browser to the next.
 
-These choices are kept in this browser, for every book. **back to Mote's choice** returns them all.
+These choices are kept in this browser, for every book; **the book's own layout** is kept for each book by itself. **back to Mote's choice** returns them all.
 
 In **one long page**, the wheel or a finger scrolls the chapter. At its end, scroll once more with the wheel, or press the right side, to go on to the next chapter.
 
+## The book's own layout
+
+Mote sets every book in its own type. For verse, a textbook, or anything else whose layout says something, press **type** and turn on **the book's own layout**. The page then has the book's indents, alignment, spacing, tables, and the sizes of its headings and pictures. Two things stay yours: the size of the letters, which the book's own sizes follow, and **even edges**, which decides whether text the book sets straight on both sides is.
+
+- **Colors** of the book are shown on the light **paper** only, and only where they can be read. On **sepia**, **dark** and **black** the colors stay Mote's.
+- **The book's fonts** are a choice of their own: **book's own** under **letters**. It is there when the book brings fonts Mote can use. A book without them is shown in **serif**. Mote uses at most 16 fonts of a book, up to 4 MB each and 16 MB together, and no scrambled ones.
+- **Moving pictures** stand still on their first frame while the layout is on.
+- **A layout that hides the book's words** is turned off again, and the page says so.
+
+Mote reads the book's style sheets, keeps what it knows, and writes its own from that. Left out are: anything from the internet, pictures behind the words, parts that move or stay in one place over the page, and lines set from top to bottom. Very large style sheets are used in part or not at all. So a page can differ from what another program shows.
+
+The switch is kept in this browser for the last 16 books or more that you turned it on for. It is not sent to your bridge and not part of a library file. Your place in the book is the same with it on or off.
+
 ## Contents, the whole book, the way back
 
-- **contents** lists the chapters with the time each takes to read. The one you are in says **you are here**. A book without a list gets one from its headings; with neither, the panel says so.
+- **contents** has three lists: **contents**, **bookmarks** and **highlights**. The first lists the chapters with the time each takes to read. The one you are in says **you are here**. A book without a list gets one from its headings; with neither, the panel says so.
 - The line in the controls is the whole book, with a tick where each chapter begins. Drag it: it says the chapter and how far that is, and the page moves only when you let go.
 - After a jump (the contents, the line, a link, the next chapter) the foot of the page offers **‹ back to** where you were, and a hollow dot marks it on the line. The offer stays until you press it or turn three pages. `Backspace` goes back further, through the last eight places; the newest three are still there when you open the book again.
 
 A jump becomes your place in the book only after you turn a page there, or stay 20 seconds.
+
+## Bookmarks, highlights and notes
+
+- **A bookmark**: press the ribbon in the controls, or `B`. A small ribbon hangs from the top of the page. Press again to take it off. If more than one stands on the page, all of them go, and the message has **undo**.
+- **A highlight**: choose words in the book, with the mouse or by holding a finger on them. A small bar offers **highlight**, **note**, **copy** and **search**. Press a highlight for **note** and **remove**.
+- **A note**: **note** marks the words and opens a card to write in, up to 4,000 letters. What you wrote is kept however you close the card: **save**, `Esc`, or a press outside. **remove the highlight** takes both away.
+
+**contents** lists them under **bookmarks** and **highlights**, in the order of the book. The book's page in Mote shows the newest three under **your marks**, and **all of them** lists the rest; you can read them there without the book's file. A press on one opens the book at that place, and **‹ back to** returns to where you were.
+
+- Marks belong to your library. With the bridge, every browser on it has them, and one you remove is gone in all of them. If a note was changed in another browser while you wrote in it, neither text is lost: **save** first shows you both in the card, and if you close the card or the page instead, the note holds both. What is too long for one note goes into another one on the same words.
+- A mark is shown once it is stored. When this browser cannot store it, Mote says **This mark could not be saved.** and leaves it out. A note you wrote is then there again when you open its card, until the book is closed.
+- A book has room for at most 1,000 marks, and fewer with long notes. When it is full, Mote says so: remove one to add one.
+- When you remove a torrent, the marks in its books stay, and are there again when you add the book again. Mote asks first and says how many there are.
+- In a [library file](files.md#back-up-your-library) they are a part of their own.
+
+A page without words, such as a picture, has no bookmark. In an older browser, where the page cannot hear the book, words cannot be chosen.
 
 ## Search in the book
 
@@ -84,7 +114,7 @@ Press **search**, or `/` or `Ctrl+F`, and type. The hits stand under the chapter
 - Whole words come first. Hits inside longer words follow, under **inside other words**.
 - Words that stand together are found together, not across two paragraphs.
 - At most 500 places are listed. Then it says **and more: add a word to narrow it.**
-- A note of yours that holds the words is listed too, as **your note**. Mote cannot make notes yet.
+- A note of yours that holds the words is listed too, as **your note**.
 
 Press a hit to go there. Every hit is marked on the page, the chosen one more strongly, and the foot of the page offers **‹ back to** where you were before. `Enter` goes to the next hit and `Shift+Enter` to the one before. `Esc` or a turn of the page takes the marks away. In an older browser the page opens at the hit and nothing is marked.
 
@@ -113,12 +143,14 @@ The time comes from how fast you turn pages in this browser. It says "about" unt
 - **pages slide when they turn**: off, the next page is simply there. It also does not slide while your device asks for less motion.
 - **a press on either side turns forward**: for reading with one hand. Go back with a swipe or the left arrow.
 - **keep the screen awake while a book is open**: for ten minutes after the last page you turned, where the browser can.
+- **offer a newer place from another device**: see [Your place](#your-place).
 
 ## Your place
 
 Mote keeps the place while you read, and the book opens there again. The place is a word, not a page number, so it stays right when the window or the size of the letters is another one.
 
 - **With the bridge**, your place is part of the library the bridge keeps, so other browsers on the same bridge open the book where you were. Each browser has its own place: one that has none yet opens where the other was, and says so with **start at the beginning**. A browser that cannot store anything, as some private windows, keeps your place only until the page closes and does not send it to the bridge.
+- **On another device you went further**, or went back: when another browser has a newer place in the book you have open, one line says which chapter and when, with **go to** and **stay here**. Nothing moves until you press. Each place is offered once, never while a page turns, and **‹ back to** returns. The book's page shows both places when they are more than a page apart.
 - **Another copy**: when a book in another torrent has the same words, Mote offers the place you had there. **use them** takes it, **start fresh** does not ask again.
 - **Finished**: a book is finished when you turn to its last page. Turn once more for **not finished**, or for **mark finished** later on.
 - The place goes into a [library file](files.md#back-up-your-library) with **progress and watched**.
@@ -130,7 +162,7 @@ A book that is only pictures has no words, so its place is not kept.
 A book is a small website in a file. Mote shows its words, pictures, tables and drawings, and nothing else:
 
 - programs in the book are not run, and nothing in it can reach the internet. A picture it wants from there is left out, with **not shown** in its place;
-- the book's own fonts, colors and layout are not used: the type and paper are yours;
+- the book's own fonts, colors and layout are used only when you ask for them (see [The book's own layout](#the-books-own-layout));
 - sound, video and fields to fill in are not shown;
 - a link to a website asks first, and shows the address (see [Notes, links, pictures and tables](#notes-links-pictures-and-tables));
 - lines set from top to bottom, as in some Japanese books, are shown level.
@@ -147,4 +179,4 @@ A book is a small website in a file. Mote shows its words, pictures, tables and 
 | This book did not open last time. | The page closed while the book was opening. **try again**, or **the book's page**. |
 
 > [!NOTE]
-> Reading has been run in headless Chrome only, with made-up books, at the sizes of a phone, a tablet, a computer and a TV. It has never been run in Firefox or Safari, on a real phone or TV, with a screen reader, or between two real browsers on one bridge. Full screen and keeping the screen awake have not been watched on a real screen.
+> Reading has been run in headless Chrome only, with made-up books, at the sizes of a phone, a tablet, a computer and a TV. Bookmarks, highlights and notes have been run with a mouse and with touch events made by a program, not with a finger beside a phone's own menu for chosen text. It has never been run in Firefox or Safari, on a real phone or TV, with a screen reader, or between two real browsers on one bridge. Full screen and keeping the screen awake have not been watched on a real screen.
