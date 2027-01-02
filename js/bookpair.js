@@ -295,6 +295,8 @@ function align (T, A, rate, hand, trust) {
       if (i) { const v = before(i - 1, j) + skipT[i - 1]; if (v > top) { top = v; how = 1 } }
       if (j) { const v = before(i, j - 1) + skipA[j - 1]; if (v > top) { top = v; how = 2 } }
       if (i && j) {
+        // what the further chapters of a join, and the further files of a split, cost: added to as g grows, not counted anew for each
+        let joins = 0; let joined = 1; let splits = 0; let halves = 1
         for (let g = 1; g <= PAIR.join && g <= i; g++) {
           const was = before(i - g, j - 1)
           if (was + gain <= top) continue
@@ -302,7 +304,10 @@ function align (T, A, rate, hand, trust) {
           if (g > 1) {
             const r = trust && A[j - 1].ch; const last = T[i - 1].ch
             if (r && r[1] > r[0]) n = T[i - g].ch?.[0] === r[0] && last?.[0] === r[1] ? 4 : -2
-            else for (let x = 1; x < g; x++) { const y = names[(i - x) * band + j - 1 - lo(i - x)]; if (y >= 2 || T[i - x].kind !== 'body') n -= 2; else if (T[i - x].ch && (taken.has(T[i - x].ch[0]) || taken.has(T[i - x].seq))) n -= 3 }
+            else {
+              for (; joined < g; joined++) { const x = joined; const y = names[(i - x) * band + j - 1 - lo(i - x)]; if (y >= 2 || T[i - x].kind !== 'body') joins -= 2; else if (T[i - x].ch && (taken.has(T[i - x].ch[0]) || taken.has(T[i - x].seq))) joins -= 3 }
+              n += joins
+            }
           } else if (trust && A[j - 1].ch && A[j - 1].ch[1] > A[j - 1].ch[0]) n -= 2
           const v = was + fit(g, i, 1, j) + n - 0.3 * (g - 1) + (some ? byHand(i - g, i, j - 1, j) : 0)
           if (v > top) { top = v; how = 2 + g }
@@ -311,7 +316,8 @@ function align (T, A, rate, hand, trust) {
           const was = before(i - 1, j - g)
           if (was + gain + 2 <= top) continue
           let n = named(i - 1, j - g)
-          for (let x = 1; x < g; x++) { const a = A[j - x]; n += a.kind !== 'body' ? -2 : trust && a.ch && T[i - 1].ch ? a.ch[0] === T[i - 1].ch[0] ? 0.5 : -2 : a.words.length && !a.piece && named(i - 1, j - x) < 2 ? -1 : 0 }
+          for (; halves < g; halves++) { const x = halves; const a = A[j - x]; splits += a.kind !== 'body' ? -2 : trust && a.ch && T[i - 1].ch ? a.ch[0] === T[i - 1].ch[0] ? 0.5 : -2 : a.words.length && !a.piece && named(i - 1, j - x) < 2 ? -1 : 0 }
+          n += splits
           const v = was + fit(1, i, g, j) + n - 0.3 * (g - 1) + (some ? byHand(i - 1, i, j - g, j) : 0)
           if (v > top) { top = v; how = 10 + g }
         }
