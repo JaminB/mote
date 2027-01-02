@@ -245,3 +245,8 @@ describe('a copy that was added', () => {
     expect(gather([raw(1), plug('Kite Winter', { hash: hash(1), fields: { kind: 'movie', title: 'Kite Winter', year: 2000, resolution: '720p' } })])[0].copies[0].quality).toBe('720p'); expect(w.copies.map(c => c.lib.kind)).toEqual(['file', 'file'])
   })
 })
+
+it('one plugin that keeps its own trackers is enough: the hash is asked about nowhere', () => {
+  const at = own => stand(plug('Kite Winter', { hash: hash(1), ownTrackers: own }, 1), ctx({ has: () => false, health: () => ({ s: 1 }) }))
+  for (const list of [[false, true], [true, false]]) { const [w] = gather(list.map(at)); expect(w.copies).toHaveLength(1); expect(w.copies[0]).toMatchObject({ private: true, health: null }) }
+})

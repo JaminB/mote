@@ -44,8 +44,11 @@ function nameLength (ws, i, name) {
 }
 function places (ws, motes) {
   const at = []
+  let quoted = false
   for (let i = 0; i < ws.length; i++) {
-    const w = ws[i].toLowerCase()
+    const w = ws[i].toLowerCase(); const marks = w.split('"').length - 1; const inside = quoted || marks > 0
+    if (marks % 2) quoted = !quoted
+    if (inside) continue // "the music room" is a name
     if (w === 'on' && ws[i + 1]) {
       const name = fold(ws[i + 1])
       const best = motes.map(m => ({ id: m.id, n: nameLength(ws, i + 1, m.name) })).reduce((a, b) => b.n > a.n ? b : a, { n: 0 })

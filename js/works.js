@@ -274,6 +274,7 @@ function addCopy (w, c, byHash) {
   if (twin && !c.lib) { // a library's torrent may hold several films: each is a copy of its own
     for (const s of c.from) if (!twin.from.some(x => x.kind === s.kind && x.id === s.id)) twin.from.push(s)
     for (const k of ['size', 'dur', 'lang', 'res', 'form', 'seeds', 'note', 'link', 'row']) twin[k] ??= c[k]
+    if (c.private && !twin.inLib) { twin.private = true; twin.health = null } // one that keeps its own trackers is enough
     if (c.seeds > twin.seeds) twin.seeds = c.seeds
     if (c.quality && (!twin.quality || (twin.lib?.kind === 'file' && twin.lib.item.i == null))) twin.quality = c.quality // better than "a torrent"
     return

@@ -3,7 +3,7 @@
 //
 // Its one promise: a card that is shown does not move. Results sort themselves for the first 1.2 seconds and until somebody
 // touches the list; what comes later joins its card, or waits behind "3 more results".
-import { apply, chips, langWord, press, readTyped, without, CHIPS_SHOWN } from './filters.js'
+import { apply, chips, langWord, press, outgoing, readTyped, without, CHIPS_SHOWN } from './filters.js'
 import { GROUPS, KIND_WORDS, metaWords } from './works.js'
 import { edits, nameWords, parseQuery } from './rank.js'
 import { fold } from './query.js'
@@ -37,14 +37,16 @@ export const LAYER_TEXT = {
 
 /** The state of one search at a time. now(): the clock in ms. */
 export function createFind ({ now = Date.now } = {}) {
-  const S = { open: false, text: '', on: new Set(), scope: null, all: false, cur: null, picked: false, at: 0, touched: false, checked: false, sorted: true }
+  const S = { open: false, text: '', on: new Set(), scope: null, all: false, cur: null, picked: false, back: null, at: 0, touched: false, checked: false, sorted: true }
   let works = new Map() // what is shown or waits, by the id it is known by here
   let ids = [] // in the order they rank now
   let shown = []
   const recent = []
   const wide = new Set() // the groups that show all they have
-  const clear = () => { wide.clear(); works = new Map(); ids = []; shown = []; S.cur = null; S.picked = S.touched = false; S.checked = false; S.sorted = true; S.at = now() }
+  const clear = () => { wide.clear(); works = new Map(); ids = []; shown = []; S.cur = null; S.back = null; S.picked = S.touched = false; S.checked = false; S.sorted = true; S.at = now() }
   const typed = motes => readTyped(S.text, motes)
+  // other words: what was agreed to for the old ones is over, also when only a filter was typed
+  const reword = (text, motes) => { if (outgoing(text, motes) !== outgoing(S.text, motes)) S.checked = false; S.text = text }
   const on = motes => new Set([...S.on, ...typed(motes).keys])
   const free = () => !S.touched && now() - S.at < FIND_MS.free
   const take = () => { shown = ids.slice(); S.sorted = true }
@@ -63,7 +65,7 @@ export function createFind ({ now = Date.now } = {}) {
     /** The field as it is now. Other words are another search: its order is free again, its checks are over. */
     type (text, motes) {
       const was = typed(motes).words
-      S.text = String(text).slice(0, FIND_MAX.text)
+      reword(String(text).slice(0, FIND_MAX.text), motes)
       if (typed(motes).words !== was) { clear(); return true }
       return false
     },
@@ -74,11 +76,12 @@ export function createFind ({ now = Date.now } = {}) {
       const known = new Map() // the copies of what is shown -> its id here
       for (const id of shown) for (const c of works.get(id)?.copies || []) if (!known.has(c.id)) known.set(c.id, id)
       const next = new Map(); const order = []; const here = new Set(shown)
+      const own = new Set(list.map(w => w.id).filter(id => here.has(id))) // these come under their own id
       for (const w of list) {
-        const id = here.has(w.id) ? w.id : w.copies.map(c => known.get(c.id)).find(x => x && !next.has(x)) || w.id
+        const id = own.has(w.id) ? w.id : w.copies.map(c => known.get(c.id)).find(x => x && !next.has(x) && !own.has(x)) || w.id
         if (next.has(id)) continue
         const was = works.get(id)
-        next.set(id, { ...w, id, kind: was && here.has(id) && !free() ? was.kind : w.kind })
+        next.set(id, { ...w, id, ...(was && here.has(id) && !free() ? { kind: was.kind, weak: was.weak } : { weak: w.r.tier === 0 }) })
         order.push(id)
       }
       if (free() || !shown.length) { works = next; ids = order; take(); return }
@@ -92,10 +95,10 @@ export function createFind ({ now = Date.now } = {}) {
     /** A source was switched off or on: the list is made anew. */
     anew () { S.touched = false; S.at = now(); shown = [] },
     /** "3 more results", "show in order". */
-    sortIn () { take(); S.touched = true },
+    sortIn () { take(); for (const w of works.values()) w.weak = w.r.tier === 0; S.touched = true },
     touch () { S.touched = true },
     check () { S.checked = true; S.touched = true },
-    pick (id) { if (works.has(id)) { S.cur = id; S.picked = S.touched = true } },
+    pick (id) { if (works.has(id)) { S.cur = id; S.picked = S.touched = true; S.back = null } },
     /** "show 10 more" under a group. */
     widen (kind) { wide.add(kind); S.touched = true },
     more () { S.all = !S.all },
@@ -103,11 +106,11 @@ export function createFind ({ now = Date.now } = {}) {
     press (key, motes) {
       S.touched = true
       if (S.on.has(key) || !typed(motes).keys.has(key)) S.on = press(S.on, key)
-      else S.text = without(S.text, key, motes)
+      else reword(without(S.text, key, motes), motes)
       return S.text
     },
     /** "show all 9": no filter at all. -> the field without the words that were filters */
-    clearFilters (motes) { S.text = typed(motes).words; S.on = new Set(); return S.text },
+    clearFilters (motes) { reword(typed(motes).words, motes); S.on = new Set(); return S.text },
     /** Remembered while the page is open, nowhere else. */
     remember () {
       const t = S.text.trim()
@@ -118,7 +121,7 @@ export function createFind ({ now = Date.now } = {}) {
     recent: () => recent.slice(),
     /** For coming back to it: what it takes to stand there again. */
     save: () => ({ text: S.text, on: new Set(S.on), scope: S.scope, cur: S.cur }),
-    restore (was) { this.start({ text: was.text, scope: was.scope }); S.on = new Set(was.on); S.cur = was.cur; S.picked = !!was.cur },
+    restore (was) { this.start({ text: was.text, scope: was.scope }); S.on = new Set(was.on); S.cur = was.cur; S.picked = !!was.cur; S.back = was.cur },
     titles: () => [...works.values()].map(w => w.title),
     /** What is to be seen: { chips, rest, every, list, groups, top, cur, waiting, order, hidden } */
     view (motes = []) {
@@ -131,11 +134,12 @@ export function createFind ({ now = Date.now } = {}) {
       const lit = made.filter(c => c.on); const off = made.filter(c => !c.on)
       const waiting = apply(late, keys, motes, soft).length
       const top = list[0]?.whole || list[0]?.r.tier === 3 ? list[0] : null
-      const weak = w => w.r.tier === 0 // what a plugin answered although its name does not fit
+      const weak = w => w.weak // what a plugin answered although its name does not fit
       const groups = [...GROUPS.map(([kind, label]) => ({ kind, label, all: list.filter(w => w.kind === kind && !weak(w)) })), { kind: 'weak', label: LAYER_TEXT.weak, all: list.filter(weak) }]
         .filter(g => g.all.length).map(({ kind, label, all }) => { const works = wide.has(kind) ? all : all.slice(0, FIND_MAX.group); return { kind, label, works, more: all.length - works.length } })
       if (top?.whole) groups.sort((a, b) => b.works.includes(top) - a.works.includes(top)) // the title as typed stands first
       const first = top || groups[0]?.works[0] || null // the name as typed, else the first tile one sees
+      if (S.back && list.some(w => w.id === S.back)) { S.cur = S.back; S.picked = true; S.back = null } // the one it was left with is here again
       const cur = list.find(w => w.id === S.cur)
       if (!cur) S.picked = false
       if (!cur || (!S.picked && first.r.tier > cur.r.tier)) S.cur = first?.id ?? null // nobody chose it: a better one takes its place
@@ -340,7 +344,7 @@ export function findView (h, on) {
       rows.length > 0 && h('div', { class: 'frows' }, links(rows)),
       h('div', { class: 'fvers' }, w.copies.map(c => copyLine(w, c, w.copies.length === 1))),
       tail.length > 0 && h('div', { class: 'ftail' }, links(tail)),
-      w.copies.some(c => c.seeds != null && !c.here && c.health == null) && !m.checked && m.canCheck && h('p', { class: 'fnote' }, LAYER_TEXT.seeds, ' ', quiet(LAYER_TEXT.check, () => on.check(), 'check'))
+      w.copies.some(c => c.row && c.hash && !c.here && !c.private && c.health == null) && !m.checked && m.canCheck && h('p', { class: 'fnote' }, w.copies.some(c => c.seeds != null) && LAYER_TEXT.seeds + ' ', quiet(LAYER_TEXT.check, () => on.check(), 'check'))
     ].filter(Boolean)
   }
   const chip = c => h('button', { class: 'fchip' + (c.on ? ' on' : ''), type: 'button', 'aria-pressed': String(c.on), data: { k: 'fchip:' + c.key }, onclick: () => on.chip(c.key) }, c.label, h('span', { class: 'n', 'aria-hidden': c.on ? 'true' : null }, c.on ? '×' : String(c.n)))

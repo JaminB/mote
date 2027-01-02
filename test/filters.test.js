@@ -78,3 +78,8 @@ describe('what leaves this computer', () => {
     expect(readTyped('harbor on living things', motes).words).toBe('harbor things')
   })
 })
+
+it('words in quotes are no filters', () => {
+  for (const t of ['title:"The Music Room"', '"paper books" kites', 'kites "4k']) expect(readTyped(t)).toMatchObject({ words: t, at: [] })
+  expect(readTyped('title:"The Music Room" 4k')).toMatchObject({ words: 'title:"The Music Room"' })
+})

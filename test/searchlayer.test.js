@@ -122,6 +122,24 @@ describe('the sources', () => {
     expect(nextSweep(map, FIND_MS.again + 5000)).toEqual({ old: ['a', 'b'], wait: 4000 })
     expect(nextSweep(new Map(), 1)).toEqual({ old: [], wait: null })
   })
+  it('a press on "check the sources" is for the words that went out', () => {
+    const f = createFind({ now: () => 0 }); f.start({ text: 'harbor' }); f.check(); expect(f.checked).toBe(true)
+    f.type('harbor ', MOTES); f.type('harbor on attic', MOTES); expect(f.checked).toBe(true)
+    f.type('harbor on attic 4k', MOTES); expect(f.checked).toBe(false)
+    f.check(); f.press('res:4k', MOTES); expect(f.checked).toBe(false)
+    f.type('harbor 4k', MOTES); f.check(); f.clearFilters(MOTES); expect(f.checked).toBe(false)
+  })
+  it('a card keeps its id when a part of another one goes its own way, and its group while the order stands', () => {
+    const [a, b] = [copy(), copy()]; const r = tier => ({ key: 1, s: 0.9, reason: '', tier })
+    const f = createFind({ now: () => 0 }); f.start({ text: 'kites' }); f.results([work('p', { copies: [a, b] }), work('w', { r: r(0) })]); f.touch()
+    f.results([work('new', { copies: [b] }), work('p', { copies: [a] }), work('w')]); f.view()
+    expect(f.view().waiting).toBe(1); expect(f.view().groups.map(g => [g.kind, g.works.map(w => w.id)])).toEqual([['film', ['p']], ['weak', ['w']]])
+    f.sortIn(); expect(f.view().groups.map(g => [g.kind, g.works.map(w => w.id)])).toEqual([['film', ['new', 'p', 'w']]])
+  })
+  it('the card one comes back to is waited for, unless another is picked', () => {
+    const run = pick => { const f = createFind({ now: () => 0 }); f.restore({ text: 'kites', on: [], scope: null, cur: 'b' }); f.results([]); f.view(); f.results([work('a')]); expect(f.view().cur.id).toBe('a'); if (pick) f.pick('a'); f.results([work('a'), work('b')]); f.sortIn(); return f.view().cur.id }
+    expect([run(false), run(true)]).toEqual(['b', 'a'])
+  })
   it('"in library" is what the library says', () => {
     const held = new Set(['a']); const has = h => held.has(h); const row = (inLib, x = {}) => ({ inLib, lib: false, row: { x } })
     expect(addWord(row(true, { hash: 'a' }), undefined, has)).toBeNull()
@@ -181,11 +199,15 @@ describe('drawn', () => {
     d.v.paneNow(null); expect(d.v.el.querySelector('.fpane').children).toEqual([])
   })
   it('the chosen card: play, its copies, where from, and one check', () => {
-    const d = drawn(); const c1 = copy({ seeds: 4 }); const c2 = copy({ lang: 'de', quality: '' }); d.k.find.results([work('a', { copies: [c1, c2] })]); d.v.update(d.m())
+    const d = drawn(); const c1 = copy({ seeds: 4, hash: 'a', row: {} }); const c2 = copy({ lang: 'de', quality: '' }); d.k.find.results([work('a', { copies: [c1, c2] })]); d.v.update(d.m())
     d.press('.fgo .btn'); expect(d.on.play.mock.calls[0][1].id).toBe(c1.id)
     const rows = d.v.el.querySelectorAll('.fver'); expect(rows).toHaveLength(2); expect(rows[1].textContent).toContain('not stated · German'); rows[1].dispatch('click'); expect(d.on.play.mock.calls[1][1].id).toBe(c2.id)
     d.press('[data-k=fcheck]'); expect(d.on.check).toHaveBeenCalled(); d.v.update(d.m({ checked: true })); expect(d.v.el.querySelector('[data-k=fcheck]')).toBeNull()
     expect(d.v.el.querySelectorAll('a')[1].attrs).toMatchObject({ rel: 'noopener noreferrer', target: '_blank', 'data-pad': 'no' })
+  })
+  it('the sources can be checked when a site gives no counts, never for its own trackers', () => {
+    const at = more => { const d = drawn(); d.k.find.results([work('a', { copies: [copy({ hash: 'a', row: {}, ...more })] })]); d.v.update(d.m()); return d.v.el.querySelector('.fnote')?.textContent ?? null }
+    expect([at({}), at({ seeds: 3 }), at({ private: true }), at({ hash: null })]).toEqual([LAYER_TEXT.check, LAYER_TEXT.seeds + ' ' + LAYER_TEXT.check, null, null])
   })
   it('every copy has its own line: seeds, details, add, its page; a remote opens no stranger\'s site', () => {
     const d = drawn(); const all = [copy({ seeds: 212, note: '<b>a note</b>' }), copy({ inLib: true }), copy({ bar: true })]; d.k.find.results([work('a', { copies: all })]); d.v.update(d.m({ troubles: ['Finder could not search: <i>down</i>'] }))
