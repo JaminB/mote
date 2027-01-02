@@ -82,6 +82,9 @@ describe('the library', () => {
     expect(w).toMatchObject({ kind: 'book', by: 'Ada Example', len: 'to read and to listen' })
     expect(w.copies.map(c => [c.quality, !!c.reads, !!c.opens])).toEqual([['M4B', false, false], ['EPUB · to read', true, false]])
     expect(ranked([w], ask('lamp room'))[0].copies.map(c => c.r.reason).sort()).toEqual(['opens at once', 'plays at once'])
+    const away = libraryWork({ kind: 'book', item: both[0], why: [{ field: 'book', text: 'The Lamp Room' }, { field: 'series', text: 'Lamps' }] }, ctx({ health: () => 80 }))
+    expect(ranked([away], ask('lamp room'))[0].copies.map(c => c.r.reason).sort()).toEqual(['opens quickly', 'streams well'])
+    expect(away.why).toEqual([{ field: 'series', text: 'Lamps' }]) // the card says its name already
     const shut = libraryWork({ kind: 'book', item: { ...both[0], forms: { read: true, listen: false }, versions: [], texts: [{ ...both[0].texts[0], ext: 'mobi' }] } }, ctx())
     expect(shut.copies).toMatchObject([{ quality: 'MOBI · to read', reads: false, opens: true }]); expect(shut.len).toBe('to read')
   })

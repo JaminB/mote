@@ -32,7 +32,7 @@ Type in the search box in the header of any page (or press `/`). The results ope
 It looks through your library and the libraries of linked Motes with every letter. Your search plugins are asked when you stop typing for a moment, with three letters or more, or when you press Enter (see [Plugins and sources](plugins.md#searching-with-plugins)).
 
 - **One card for each film, show, album or book**, with every copy of it inside. The best match is first: how close the name is, then how well it would play here. A small mistake in a word is fine.
-- **Two words under each card** say how it plays: **plays at once** is on this computer's disk, **on** and a name is on a linked Mote. **streams well** to **no sources** is the score of its [stream health](playing.md#stream-health). **many sources** and **few sources** are only what the plugin's site says.
+- **Two words under each card** say how it plays: **plays at once** is on this computer's disk, **on** and a name is on a linked Mote. **streams well** to **no sources** is the score of its [stream health](playing.md#stream-health) (**opens quickly** for a book to read). **many sources** and **few sources** are only what the plugin's site says.
 - **Choose a card** to see its copies, each with its size and where it comes from. **play** takes the best one; a book to read has **read**. On a phone, a tap on a card opens this.
 - **Filters** stand above the cards, each with what it would leave. You can type some of them too: `4k`, `1080p`, `flac`, `films`, `on` and the name of a linked Mote. Opened from movies, shows, music or books, the search begins with that kind; **everywhere** takes the filter away.
 - **3 more results**: a card you see does not move. What is found later waits behind this button.

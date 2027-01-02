@@ -113,15 +113,16 @@ export function nameFit (q, c) {
 const need = c => c.size > 0 ? Math.min(W.NEED_MAX, Math.max(W.NEED_MIN, c.size / (c.dur > 0 ? c.dur : 5400))) : W.NEED_DEFAULT
 const curve = (seeds, n) => 1 / (1 + Math.exp(-(W.A + W.B * Math.log2(1 + seeds) - W.C * Math.log2(n / W.NEED0))))
 const checked = n => n >= 75 ? 'streams well' : n >= 50 ? 'should stream' : n >= 25 ? 'may buffer' : n >= 1 ? 'few sources' : 'no sources'
+const fetched = n => n >= 50 ? 'opens quickly' : n >= 1 ? 'few sources' : 'no sources' // a book to read does not stream
 /**
  * c: { here: 'whole' | 'part' | null, mote: { name, on } | null (holds it whole), health: 0..100 | null (checked),
- *      seeds: n | null (the site's word), size, dur, plays: 'convert' | false | null, private }
+ *      seeds: n | null (the site's word), size, dur, plays: 'convert' | false | null, reads (a book, in the reader), private }
  * me: { limit, peak } in bytes a second -> { s: 0..1 | null, reason }
  */
 export function streams (c, me = {}) {
   let s = null; let reason = ''
   const local = c.here || c.mote?.on
-  if (c.here === 'whole') { s = W.here; reason = c.reads ? 'opens at once' : 'plays at once' } else if (c.here) { s = W.herePart; reason = 'partly here' } else if (c.mote?.on) { s = W.mote; reason = 'on ' + c.mote.name } else if (c.health != null) { s = c.health / 100; reason = checked(c.health) } else if (c.seeds != null) {
+  if (c.here === 'whole') { s = W.here; reason = c.reads ? 'opens at once' : 'plays at once' } else if (c.here) { s = W.herePart; reason = 'partly here' } else if (c.mote?.on) { s = W.mote; reason = 'on ' + c.mote.name } else if (c.health != null) { s = c.health / 100; reason = (c.reads ? fetched : checked)(c.health) } else if (c.seeds != null) {
     s = c.seeds === 0 ? W.claimZero : Math.min(W.claimCap, curve(c.seeds, need(c)))
     reason = c.seeds === 0 ? 'no sources' : c.seeds < 10 ? 'few sources' : 'many sources'
   } else if (c.mote) { s = W.moteOff; reason = c.mote.name + ' is off' } else if (c.private) reason = 'private'

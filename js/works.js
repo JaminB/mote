@@ -73,7 +73,7 @@ const videoWords = v => join([resWord(v.resolution), v.source, v.hdr])
 /** ask: { season, episode } as typed: a show's copy that holds that episode points to it. */
 export function libraryWork (hit, ctx, ask = {}) {
   const { kind, item } = hit
-  const base = { id: kind + ':' + item.id, title: cut(item.title), by: null, also: [], year: item.year || null, ids: item.ids || {}, item: { kind, item }, pic: null, len: '', why: hit.why || [], rows: hit.rows || [], floor: !!hit.floor, n: hit.n ?? null }
+  const base = { id: kind + ':' + item.id, title: cut(item.title), by: null, also: [], year: item.year || null, ids: item.ids || {}, item: { kind, item }, pic: null, len: '', why: (hit.why || []).filter(x => ![item.title, item.artist, item.author].includes(x.text)), rows: hit.rows || [], floor: !!hit.floor, n: hit.n ?? null }
   if (kind === 'movie') {
     return { ...base, kind: 'film', dur: item.dur || null, copies: (item.versions || []).map(v => libCopy({ kind, item, v }, v.parts, v.size, v.dur, ctx, { quality: videoWords(v) || v.label || '', res: resWord(v.resolution) })) }
   }
