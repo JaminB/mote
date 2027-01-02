@@ -46,13 +46,19 @@ Places, bookmarks, highlights, search and [read and listen](#read-and-listen) wo
 
 A book also opens from its torrent's list of files, under **files**.
 
-A book opens when all of it is here. Until then a card says how much has arrived and from whom. Press **go on browsing** to do something else: a message with **read** comes when the book is here. Without the bridge, Mote fetches a book again each time the page was closed.
+A book opens when all of it is here. Until then a card says how much has arrived and from whom. Press **go on browsing** to do something else: a message with **read** comes when the book is here. Without the bridge, Mote keeps the books you open in this browser, so that one opens again without peers. With the bridge nothing is kept this way: the bridge has its own disk.
+
+### Books kept in this browser
+
+Without the bridge, an ebook you have opened in the reader stays in this browser: books only, never another file, up to 64 MB and 200 books in all. When there is no room, the book you opened longest ago goes first. A book larger than 64 MB is not kept, and the page says so. Where the browser refuses the room or clears it, the book is fetched again.
+
+Under **settings**, **reading**, **books kept in this browser** says how much is kept; **remove** takes one book away and **remove all** takes all. Removing the torrent removes its book. A kept book is never synced, never in a library file, and never told to a plugin or a linked Mote.
 
 ## Turn the pages
 
 - **Touch or mouse**: press the right side for the next page, the left side for the one before, and the middle for the controls. A swipe and the wheel turn too. A mouse resting at the top or the foot brings the controls, and they go when it leaves.
 - **Keyboard**: the keys are in the table under [Keyboard shortcuts](playing.md#keyboard-shortcuts).
-- **A [remote](remotes.md) or a TV's arrows**: left and right turn. Up, or ok, shows the controls; back puts them away, and then closes the book.
+- **A [remote](remotes.md) or a TV's arrows**: left and right turn. Up, or ok, shows the controls; back puts away what is open, then the controls, and then closes the book. What a phone as the remote shows while you read is under [Remotes](remotes.md#while-a-book-is-open).
 
 A book that is read from right to left turns the other way: its left side is next.
 
@@ -222,6 +228,14 @@ Mote keeps the place while you read, and the book opens there again. The place i
 - The place goes into a [library file](files.md#back-up-your-library) with **progress and watched**.
 
 A book that is only pictures has no words, so its place is not kept.
+
+### Send a place to somebody
+
+To send somebody the page you are on, press **share** on the book's page, or **Share link** on the book's file, and keep **Start at your place** ticked. **Open the book** makes the link open the reader at once. On the page of a book that also has a recording, the box is not ticked at first. A finished book has no place to send.
+
+The link says which torrent, which file and how many characters come before your place, and stays short. It carries no bookmarks, highlights or notes. The other person's Mote opens the book there without counting it as their reading: their own place, **finished** and marks stay as they were, and **‹ back to** returns to their place. Once they turn a page from the link's page, that becomes their place, and the old one stays a way back. A place past the end of their copy opens the last page.
+
+A link without a place opens as before. An older Mote ignores the place.
 
 ## What Mote leaves out
 

@@ -7,14 +7,15 @@
 // this page needs is missing is it reopened one version higher to create it, so the stores already
 // there (file lists, thumbnails) are never touched, and a database a newer page upgraded further
 // opens here as it is instead of failing with a VersionError.
-import { STORES as DETAIL_STORES } from './detail.js'
+import { STORES as DETAIL_STORES, isQuota } from './detail.js'
 import { STORE as BOOKS } from './bookinfo.js'
 import { STORE as MEDIA } from './mediainfo.js'
 import { MARKS, TEXTS } from './markstore.js'
+import { KEPT } from './keptbooks.js'
 
 export const DB_NAME = 'mote'
 export const PLUGIN_STORES = ['plugins', 'pdata', 'pmeta'] // plugin-store.js
-export const STORES = [...DETAIL_STORES, ...PLUGIN_STORES, BOOKS, MEDIA, MARKS, TEXTS]
+export const STORES = [...DETAIL_STORES, ...PLUGIN_STORES, BOOKS, MEDIA, MARKS, TEXTS, KEPT]
 
 export async function openIdb (factory = globalThis.indexedDB, opts = {}) {
   const db = await connect(factory, opts)
@@ -84,17 +85,29 @@ function wrap (first, reconnect) {
     let tx; let r
     try { tx = d.transaction(store, mode); r = fn(tx.objectStore(store)) } catch (err) { return reject(err) }
     tx.oncomplete = () => resolve(r?.result)
-    tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB request failed'))
+    // a full store may be said by the request first, while the transaction has no error yet
+    tx.onerror = e => reject(e?.target?.error || tx.error || new Error('IndexedDB request failed'))
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB request failed'))
   }))
+  // Opened books are kept only so that they need not be fetched again (keptbooks.js), so they are the first thing to go: a
+  // write that finds the browser full takes them away and runs once more. It changed nothing the first time.
+  const giving = async (stores, write) => {
+    try { return await write() } catch (err) {
+      if (!isQuota(err) || stores.includes(KEPT)) throw err
+      const freed = await run(KEPT, 'readonly', o => o.getAllKeys()).then(k => k.length && run(KEPT, 'readwrite', o => o.clear()).then(() => true)).catch(() => false)
+      if (!freed) throw err
+      return write()
+    }
+  }
   return {
     durable: true,
     get: (s, k) => run(s, 'readonly', o => o.get(k)),
-    put: (s, k, v) => run(s, 'readwrite', o => o.put(v, k)),
-    putMany: (s, list) => run(s, 'readwrite', o => { for (const [k, v] of list) o.put(v, k) }),
+    put: (s, k, v) => giving([s], () => run(s, 'readwrite', o => o.put(v, k))),
+    putMany: (s, list) => giving([s], () => run(s, 'readwrite', o => { for (const [k, v] of list) o.put(v, k) })),
     del: (s, k) => run(s, 'readwrite', o => o.delete(k)),
     // one transaction over several stores: fn(t) reads with t and decides what to write, awaiting nothing but t. All of
     // its writes happen or none does (it threw, the store is full, the tab closed), and no other tab's fall between.
-    tx: (names, mode, fn) => current().then(d => new Promise((resolve, reject) => {
+    tx: (names, mode, fn) => giving(names, () => current().then(d => new Promise((resolve, reject) => {
       if (!d) return reject(new Error('IndexedDB is closed'))
       let out; let failed = null
       const tx = d.transaction(names, mode)
@@ -107,7 +120,7 @@ function wrap (first, reconnect) {
       tx.onabort = () => reject(failed || tx.error || new Error('IndexedDB request failed'))
       const t = { get: (s, k) => ask(s, o => o.get(k)), put: (s, k, v) => ask(s, o => o.put(v, k)), del: (s, k) => ask(s, o => o.delete(k)), keys: s => ask(s, o => o.getAllKeys()) }
       fn(t).then(v => { out = v }, err => { failed = err; try { tx.abort() } catch { reject(err) } })
-    })),
+    }))),
     keys: s => run(s, 'readonly', o => o.getAllKeys())
   }
 }

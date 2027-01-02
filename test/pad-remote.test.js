@@ -5,8 +5,7 @@ import {
   swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, askTwice, AGAIN_MS, JUST_USED_MS, livePos, nextSkew, takeState, takeText, liveKeys, modesOf, modeWanted, jump, clock, spokenTime, statusLine, failState, RETRIED, REMOTE_CHECK, REMOTE_HELP, phoneName,
   nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
   screenOf, autoSwitch, IDLE_MS, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
-  STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES, pace, hintKeeper, deviceWords, wordsFor, lineWords, REMOTE_TEXT as RT
-} from '../js/pad-remote.js'
+  STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES, pace, hintKeeper, deviceWords, wordsFor, lineWords, REMOTE_TEXT as RT, BOOK_KEYS, bookLine } from '../js/pad-remote.js'
 import { artParts, checkArt, GO_TO } from '../js/pad-wire.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
 import { OFFERS } from '../js/pad-host.js'
@@ -256,6 +255,17 @@ describe('level 2: liveKeys and transport', () => {
     expect(transport(book, 1)).toEqual(['prev', 'rew', 'toggle', 'ffw', 'next'])
     expect(transport({ kind: 'video' }, 2)).toEqual(['prev', 'rew', 'toggle', 'ffw', 'next'])
     expect(transport(null)).toEqual(['prev', 'rew', 'toggle', 'ffw', 'next'])
+  })
+})
+
+describe('a book open on the TV', () => {
+  const book = { title: 'The Paper Lighthouse', chapter: 'First', pct: 12 }
+  it('has its own strip, whose keys are live only then', () => {
+    expect(BOOK_KEYS.map(b => b.label)).toEqual(['previous page', 'next page', 'contents', 'larger', 'smaller', 'listen from here', 'close the book'])
+    for (const { k } of BOOK_KEYS) expect([liveKeys(null, 4, book).has(k), liveKeys(null, 4).has(k), liveKeys(null, 4, null).has(k)]).toEqual([true, false, false])
+  })
+  it('says where the book is', () => {
+    expect([bookLine(book), bookLine({ ...book, chapter: '' }), bookLine({ ...book, pct: -1 })]).toEqual(['First \u00b7 12 %', '12 %', 'First'])
   })
 })
 

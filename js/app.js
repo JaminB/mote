@@ -70,9 +70,10 @@ import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength,
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary, marks as bridgeMarks, onConnected } from './bridge.js'
 import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
+import { createKeptBooks, KEPT_ROOM, KEPT_TEXT } from './keptbooks.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, TIMINGS, LOOKED } from './markstore.js'
 import { timingOf } from './timingfit.js'
-import { setFinished } from './bookmarks.js'
+import { setFinished, sharePlace } from './bookmarks.js'
 import { langCode, mayBeOne, readState as readingOf, mayFile, readsInRow } from './texts.js'
 import { compare, listenAt } from './bookspan.js'
 import { createPairs, heardTo, recordingKey } from './pairkeep.js'
@@ -5485,7 +5486,7 @@ function bookView (c, id) {
           awake != null && awake !== false && h('button', { class: 'btn sec', type: 'button', data: { k: 'awake' }, title: 'Where you were when the sleep timer stopped it: the last time you used a control', onclick: () => { forgetAwake(b); const w = placeAt(b.chapters, awake); playBookAt(b.chapters, w.at, w.t) } }, 'back to ' + fmtTime(awake)),
           going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, b.texts ? 'listen from the start' : 'start over'),
           remoteOnly(refs) ? addButton(refs) : [
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(refs[0].h, null) }, [icon('share'), 'share']),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => shareBook(b, refs[0].h) }, [icon('share'), 'share']),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => finishBook(b) }, finishHere(b).done ? 'mark unfinished' : 'mark finished'),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => editItem('book', b) }, 'edit')],
           b.forms.listen && h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
@@ -7584,7 +7585,7 @@ const KEY_ACTIONS = {
   held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
-  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'bookmark', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
+  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'bookmark', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller', 'listen', 'close'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
   'close-search': () => closeFind(),
   // a film whose files are not known yet: it does not start, and one is back in the search that opened it
   'stop-opening': () => { S.autoplay = null; if (FL.back) history.back() },
@@ -9500,14 +9501,28 @@ async function saveAll (hash) {
 
 /* -------------------------------------------------------------------- share */
 
-async function openShare (hash, idx, time = 0) {
+// A book's page: the link is the torrent's, as for a recording, and may open a book of it at this browser's place.
+function shareBook (b, hash) {
+  const text = b.texts?.find(t => !remoteOnly([t.ref]) && sharePlace(readAt(t.ref.h, t.ref.i)))
+  return text ? openShare(text.ref.h, text.ref.i, 0, { hash, on: !b.forms.listen }) : openShare(hash, null)
+}
+
+// bare: { hash, on }, the link without the place, and whether the place is ticked at first
+async function openShare (hash, idx, time = 0, bare = null) {
   if (netOf(hash)) return NETWORKS_OFFERED ? shareNetLink(hash, idx) : toast(NET_TEXT.share)
+  // an ebook's time field is this browser's own place in it, in characters (docs/books.md)
+  const place = idx != null ? sharePlace(readAt(hash, idx)) : 0
+  if (place) time = place
   const e = lib.get(hash) || {}
-  const state = { play: idx != null || (e.files || []).some(f => f.m.kind === 'video' || f.m.kind === 'audio'), time: time > 0 }
+  const playable = x => (x.files || []).some(f => f.m.kind === 'video' || f.m.kind === 'audio')
+  const state = { play: idx != null || playable(e), time: time > 0 && (bare?.on ?? true) }
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
   const info = h('span', {})
   const refresh = async () => {
-    const link = await makeShareUrl({ hash, name: state.name ? e.n || '' : '', trackers: shareTrackers(e.tr), file: idx, play: state.play, time: state.time ? time : 0 }, HOST ? linkBase(location, C.state?.site) : undefined)
+    const without = bare && !state.time
+    const h2 = without ? bare.hash : hash
+    const x = without ? lib.get(h2) || {} : e
+    const link = await makeShareUrl({ hash: h2, name: state.name ? x.n || '' : '', trackers: shareTrackers(x.tr), file: without ? null : idx, play: without ? state.play && playable(x) : state.play, time: state.time ? time : 0 }, HOST ? linkBase(location, C.state?.site) : undefined)
     url.value = link; info.textContent = `${link.length} characters`
   }
   const opt = (label, hint, prop, disabled) => h('label', { class: 'opt' },
@@ -9515,8 +9530,8 @@ async function openShare (hash, idx, time = 0) {
   const close = modal(
     h('h3', {}, 'Share'), h('p', {}, idx != null ? (e.files?.[idx]?.m.label || 'This file') : (e.n || 'This torrent')),
     url,
-    opt('Play on open', '', 'play'),
-    time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
+    opt(place ? 'Open the book' : 'Play on open', '', 'play'),
+    time > 0 && opt(place ? 'Start at your place' : 'Start at ' + fmtTime(time), '', 'time'),
     e.n && opt('Include the name', 'longer link; the name loads from peers anyway', 'name'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
       h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, ...copyOf(e.tr, cacheTorrent(hash)?.magnet) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
@@ -14353,6 +14368,7 @@ function showReading ({ quiet = false } = {}) {
   const left = goneBooks(markedBooks(), hh => lib.has(hh))
   const T = SETTINGS_TEXT
   const fk = focusKeyOf(document.activeElement)
+  const keptHost = h('section', { class: 'keptbooks' })
   const tick = (k, label, note) => h('div', { class: 'bfield' },
     h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: set[k] || null, data: { k: 'set-' + k }, 'aria-describedby': `set-${k}-n`, onchange: ev => { chooseReading(k, ev.target.checked); showReading({ quiet: true }) } }), ' ' + label),
     h('small', { id: `set-${k}-n` }, h('span', { class: 'bnote' }, note)))
@@ -14373,8 +14389,30 @@ function showReading ({ quiet = false } = {}) {
     h('p', { class: 'small readnote' }, T.under),
     ...left.slice(0, 1).map(() => h('p', { class: 'small readnote' }, CLEAR_TEXT.kept(left.length) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'left-save' }, onclick: () => saveMarks(left) }, CLEAR_TEXT.saveAll), ' · ',
-      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => { const then = () => showReading({ quiet: true }); const still = goneBooks(markedBooks(), hh => lib.has(hh)); if (still.length) askClear(still, { gone: true, then }); else then() } }, CLEAR_TEXT.clear))))
-  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => { const then = () => showReading({ quiet: true }); const still = goneBooks(markedBooks(), hh => lib.has(hh)); if (still.length) askClear(still, { gone: true, then }); else then() } }, CLEAR_TEXT.clear))),
+    keptHost)
+  const ours = fk?.startsWith('kept:')
+  if (fk && !ours) byFocusKey(fk)?.focus({ preventScroll: true })
+  drawKeptBooks(keptHost, ours && fk)
+}
+
+// The books this browser keeps for itself (keptbooks.js). With a bridge only what is left from before is shown, to remove it.
+async function drawKeptBooks (el, focus) {
+  const list = await keptBooks.list()
+  if (!keptBooks.on || !el.isConnected) return
+  if (!list.length && engine.mode === 'bridge') { el.replaceChildren(); if (focus) view.focus({ preventScroll: true }); return }
+  const T = KEPT_TEXT
+  const again = () => drawKeptBooks(el, 'kept:')
+  el.replaceChildren(h('h2', {}, T.title),
+    h('p', { class: 'small' }, list.length ? T.total(list.length, list.reduce((sum, b) => sum + b.size, 0)) : T.none),
+    ...(list.length ? [h('div', { class: 'list' }, list.map(b => {
+      const name = b.title || b.path.split('/').pop()
+      return h('div', { class: 'row' },
+        h('div', { class: 'ficon' }, icon('file')),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), h('div', { class: 'rs' }, h('span', {}, [lib.get(b.h)?.n, fmtBytes(b.size)].filter(Boolean).join(' \u00b7 ')))),
+        h('div', { class: 'ract' }, h('button', { class: 'btn sec sm', type: 'button', data: { k: 'kept:' + key(b.h, b.i) }, 'aria-label': `${T.remove} ${name}`, onclick: () => keptBooks.remove(b.h, b.i).then(again) }, T.remove)))
+    })), h('p', {}, h('button', { class: 'link', type: 'button', data: { k: 'kept:all' }, onclick: () => keptBooks.clear().then(again) }, T.all))] : []))
+  if (focus) (byFocusKey(focus) ?? el.querySelector('button') ?? view).focus({ preventScroll: true })
 }
 
 /* ------------------------------------------------------------------- backup */
@@ -14845,6 +14883,7 @@ lib.onPushedOut(names => {
 // Above the start: from here on the module waits, and what runs meanwhile finds every const and let ready (lint:
 // names/ready-before-start).
 const SY = { status: null, reported: false }
+let keptBooks = createKeptBooks(null) // until the database is open
 // What is kept of each ebook (bookmarks.js): in a store of its own, read before the first view. Another tab says what it wrote.
 const marksLine = typeof BroadcastChannel === 'function' ? new BroadcastChannel('mote:marks') : null
 const bookMarks = createMarkStore({
@@ -14894,6 +14933,8 @@ await bookMarks.load(lib.indexedMarks(), idb)
 await dropStored(bookMarks, noteDrafts) // before the bridge brings what other devices made of those notes
 if (bookMarks.durable) lib.dropMarks(lib.indexedMarks()) // an older page put them in the library's index
 RD.texts = createTexts(idb)
+keptBooks = createKeptBooks(idb, { estimate: navigator.storage?.estimate && (() => navigator.storage.estimate()) })
+keptBooks.prune(lib)
 RD.details = createTexts(idb, DETAILS.max, DETAILS.mine)
 RD.timings = createTexts(idb, TIMINGS.max, TIMINGS.mine)
 // Ebooks in torrents that were here before Mote listed them as books: their file lists are looked through when the page is
@@ -14967,6 +15008,7 @@ LINKS.resume()
 // covers and tags from inside the files: whatever is in the library and still has something to read
 lib.onChange(schedulePeekScan)
 lib.onChange(() => heardBack.tidy(lib.has)) // removed here or on another device
+lib.onChange(() => keptBooks.prune(lib)) // a torrent that left the library takes its kept book along
 schedulePeekScan()
 lib.onChange(wantInfo)
 wantInfo()
@@ -15495,8 +15537,11 @@ function padKey (k, to) {
     return true
   }
   if (PAD_ACTIONS[act]) return PAD_ACTIONS[act](to)
-  if (KEY_ACTIONS[act]) { KEY_ACTIONS[act](); return true }
-  return false
+  if (!KEY_ACTIONS[act]) return false
+  if (!act.startsWith('read-')) { KEY_ACTIONS[act](); return true }
+  document.body.classList.add('pad') // its ring in the reader (style.css)
+  const said = KEY_ACTIONS[act]() // reader.js act: 'no' refused, 'edge' nothing to do
+  return said === 'no' ? false : said === NOPE_EDGE ? said : true
 }
 
 // The whole value of the field, as the phone has it now: into the focused field, or the search box.
@@ -15529,6 +15574,8 @@ function padDo (s, m) {
 function padCarry (m) {
   let ok = true
   if (RM.at.open() && !padPastLayer(m)) ok = false
+  // under an open book nothing is typed or searched: the words would land in the page behind it
+  else if (readerKeys() && (m.t === 'text' || m.t === 'search' || m.t === 'submit')) ok = false
   else if (m.t === 'key') ok = padKey(m.k, m.to)
   else if (m.t === 'text') ok = padText(m.v)
   else if (m.t === 'search') { if (!fieldKind(padField(document.activeElement)) && !REFUSED_VIEWS.has(viewNow())) KEY_ACTIONS['focus-search']() }
@@ -15636,7 +15683,8 @@ function padFocusName (el) {
 }
 function padState (s) {
   const a = document.activeElement
-  const f = padField(a); const kind = fieldKind(f)
+  const reading = readerKeys()
+  const f = padField(a); const kind = reading ? null : fieldKind(f) // a book's fields are not the phone's to fill
   return {
     ack: PAD.acks.get(s.id) || 0,
     view: pageRoute().view,
@@ -15647,7 +15695,8 @@ function padState (s) {
     others: (PAD.host?.sessions() || []).filter(x => x.id !== s.id).map(padName),
     pivot: stripOf(pivotOf(pageRoute())),
     layer: layerOf(padCtx()),
-    offer: !theater.hidden && !!tv?.upCard
+    offer: !theater.hidden && !!tv?.upCard,
+    book: reading ? RD.mounted?.told() : null
   }
 }
 // force: a heartbeat or an answer to a press (the ack moves); otherwise only a change is worth a message.
@@ -15774,7 +15823,7 @@ function paintReads () { for (const el of view.querySelectorAll('[data-book]')) 
  * Has all of a book's file brought here. -> { way(): how far it is, as reading.js wayWords asks, with `whole` and `fail`; file():
  * the torrent's file; stop() }. Through the bridge the file is warmed; where nothing is kept on a disk, it is read once.
  */
-function fetchBook (hash, idx) {
+function fetchBook (hash, idx, known) {
   const over = new AbortController()
   const mine = { fail: null, asked: null, since: Date.now() }
   const file = () => { const t = S.live.get(hash); return t?.ready ? t.files[idx] : null }
@@ -15788,6 +15837,9 @@ function fetchBook (hash, idx) {
   }
   ;(async () => {
     try {
+      // a book kept here from before needs no torrent at all (never with a bridge, which has its own disk)
+      if (known && engine.mode !== 'bridge') mine.kept = await keptBooks.get(hash, idx, { path: known.p, size: known.l })
+      if (over.signal.aborted || mine.kept) return
       const t = await connect(hash)
       await whenReady(t)
       if (over.signal.aborted) return
@@ -15803,7 +15855,9 @@ function fetchBook (hash, idx) {
   })()
   return {
     file,
+    kept: () => mine.kept ?? null,
     way () {
+      if (mine.kept) return { whole: true, fail: null, size: mine.kept.length, have: mine.kept.length, peers: 0, waited: 0, held: null, net: null }
       const t = S.live.get(hash); const f = file(); const now = Date.now()
       const fs = engine.mode === 'bridge' ? fileCache(hash, idx) : null
       const row = netOf(hash) ? dlRow(hash, idx) : null
@@ -15828,6 +15882,17 @@ function fetchBook (hash, idx) {
       if (mine.asked && !whole()) setMode(hash, idx, mine.asked)
     }
   }
+}
+// A book that stands in the reader without a bridge is kept for the next visit (keptbooks.js) -> the line to say, or nothing.
+async function keepOpened (hash, idx, fetch, title) {
+  const f = fetch?.file()
+  if (engine.mode === 'bridge' || !f || fetch.kept()) return
+  const said = await keptBooks.keep({
+    h: hash, i: idx, path: f.path, size: f.length, title,
+    alive: h => lib.has(h) && engine.mode !== 'bridge',
+    read: () => readRange(f, 0, f.length - 1, 600000)
+  })
+  return said === 'too-large' ? KEPT_TEXT.large : undefined
 }
 // One book comes while the user does something else (**go on browsing**): said once it is here.
 function bookComes (b) {
@@ -15887,9 +15952,9 @@ async function openReader ({ hash, idx }) {
   const leaveFor = to => { leaveReader(); setTimeout(() => { location.hash = to }, 60) } // the way back first
   RD.mounted = mountReader(readerLayer, {
     file,
-    start: () => { if (!RD.fetch || RD.fetch.way().fail) { RD.fetch?.stop(); RD.fetch = fetchBook(hash, idx) } updateViewing() },
+    start: () => { if (!RD.fetch || RD.fetch.way().fail) { RD.fetch?.stop(); RD.fetch = fetchBook(hash, idx, known) } updateViewing() },
     way: () => RD.fetch.way(),
-    read: (start, length, signal) => { const file = RD.fetch.file(); return file ? readRange(file, start, start + length - 1, 60000, signal) : Promise.reject(new Error('the torrent is gone')) },
+    read: (start, length, signal) => { const held = RD.fetch.kept(); if (held) return Promise.resolve(held.slice(start, start + length)); const file = RD.fetch.file(); return file ? readRange(file, start, start + length - 1, 60000, signal) : Promise.reject(new Error('the torrent is gone')) },
     marks: bookMarks,
     drafts: noteDrafts,
     saveMarks: known => { const t = bookMarks.read({ b: hash, i: idx }); saveMarks([{ b: hash, i: idx, ti: t?.ti || file.title, au: t?.au, facts: known }]) },
@@ -15900,7 +15965,8 @@ async function openReader ({ hash, idx }) {
     tell: () => lib.setPref('readhint', 1),
     vertical: () => { const was = lib.pref('readlines'); lib.setPref('readlines', 1); return !!was },
     memory: !bookMarks.durable,
-    again: engine.mode !== 'bridge',
+    get again () { return engine.mode !== 'bridge' && keptBooks.on ? (file.size > KEPT_ROOM ? KEPT_TEXT.large : KEPT_TEXT.again) : '' },
+    opened: title => keepOpened(hash, idx, RD.fetch, title),
     crashed: RD.broke === k,
     prefs: {
       read: () => lib.pref('read'),
@@ -15914,6 +15980,7 @@ async function openReader ({ hash, idx }) {
     screen: document.fullscreenEnabled
       ? { is: () => !!document.fullscreenElement, toggle: () => { const p = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); RD.full = !document.fullscreenElement; p?.catch?.(() => {}) } }
       : null,
+    moved: () => padSoon(),
     view: { width: () => readerLayer.clientWidth, height: () => readerLayer.clientHeight, still: () => matchMedia('(prefers-reduced-motion: reduce)').matches },
     // a key pressed while the book's own words have the focus is the page's all the same
     onKey: ({ key, shiftKey, ctrlKey, altKey, metaKey }) => { const ev = new KeyboardEvent('keydown', { key, shiftKey, ctrlKey, altKey, metaKey, bubbles: true, cancelable: true }); readerLayer.dispatchEvent(ev); return ev.defaultPrevented },
@@ -15930,7 +15997,10 @@ async function openReader ({ hash, idx }) {
     onPlace: () => { RD.rev++ },
     lost: (text, act) => toast(text, 'bad', act ? { ...act, stay: true } : null)
   })
+  // a share link's place (handleShare) waits until the book stands there, also while it is still coming
+  const linked = S.start.get(k)
   if (RD.mark?.k === k) RD.mounted.openAt(RD.mark.c)
+  else if (linked) RD.mounted.openAt(linked, { link: true, done: () => S.start.delete(k) })
   RD.mark = null
   RD.broke = null; RD.arrive = null
   RD.watch ??= new ResizeObserver(() => RD.mounted?.fit())
@@ -15943,6 +16013,7 @@ function endReader () {
   RD.fetch?.stop()
   if (RD.full && document.fullscreenElement) document.exitFullscreen().catch(() => {}) // what the reader asked for ends with it
   Object.assign(RD, { key: null, hash: null, idx: null, fetch: null, full: false })
+  padSoon()
 }
 function shutReader () {
   if (readerLayer.hidden) return
