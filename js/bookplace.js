@@ -26,6 +26,7 @@
 import { BookError } from './bookzip.js'
 import { parseDocument, DomError } from './source-dom.js'
 import { PLACE } from './bookmarks.js'
+import { plainText } from './playlists.js'
 import { bodyIn, cleanParsed, noLeft, addLeft, CHAPTER_LIMITS } from './bookclean.js'
 
 export { PLACE }
@@ -36,7 +37,7 @@ const OTHER_TYPE = /^(?:image|audio|video|font)\/|^text\/css$/
 export const countable = ({ name, type }) => PAGE_TYPE.test(type) || (!OTHER_TYPE.test(type) && /\.(?:xhtml|html|htm|xml)$/i.test(name))
 
 /** A parsed chapter -> its counted text, and where the ids in `want` (a Set) stand in it: a Map of id -> count. */
-export function textUnder (doc, want = new Set()) {
+export function textUnder (doc, want = new Set(), heads = null) {
   const parts = []
   const ids = new Map()
   let at = 0
@@ -44,12 +45,21 @@ export function textUnder (doc, want = new Set()) {
     for (const c of node.children) {
       if (c.text != null) { parts.push(c.text); at += c.text.length; continue }
       for (const id of [c.attrs?.id, c.tag === 'a' ? c.attrs?.name : null]) if (id && want.has(id.trim()) && !ids.has(id.trim())) ids.set(id.trim(), at)
+      const from = parts.length
+      const level = heads && heads.length < HEADS && /^h[1-3]$/.exec(c.tag) ? +c.tag[1] : 0
+      const start = at
       walk(c)
+      if (level) {
+        const title = plainText(parts.slice(from).join('').replace(/\s+/g, ' '), 300)
+        if (title) heads.push([level, title, start])
+      }
     }
   }
   walk(bodyIn(doc).body)
   return { text: parts.join(''), ids }
 }
+
+const HEADS = 2000 // headings that stand for a list of chapters, at most
 
 const ours = err => err instanceof DomError || (err instanceof BookError && err.code !== 'incomplete')
 /** One item of the spine, parsed: { doc } or null (rule 5). What reading the file throws comes through. */
@@ -72,12 +82,15 @@ export async function countBook (book, { contents = [], pages = [], pause = asyn
   const want = book.spine.map(() => new Set())
   for (const e of [...contents, ...pages]) if (e.at >= 0 && e.hash) want[e.at].add(e.hash)
   const spots = []
+  const heads = [] // for a book that has no list of chapters: [level, title, c]
   let n = 0
   let left = noLeft()
   for (const [i, item] of book.spine.entries()) {
     signal?.throwIfAborted()
     const doc = await itemDoc(book, item, () => signal?.throwIfAborted())
-    const { text, ids } = doc ? textUnder(doc, want[i]) : { text: '', ids: new Map() }
+    const here = []
+    const { text, ids } = doc ? textUnder(doc, want[i], contents.length ? null : here) : { text: '', ids: new Map() }
+    for (const [level, title, at] of here) if (heads.length < HEADS) heads.push([level, title, n + at])
     if (doc) left = addLeft(left, cleanParsed(doc, { entry: ref => book.find(item.name, ref)?.name ?? null }).left)
     spots.push(new Map([...ids].map(([id, at]) => [id, n + at])))
     n += text.length
@@ -89,6 +102,7 @@ export async function countBook (book, { contents = [], pages = [], pause = asyn
   }
   const starts = startsOf(s)
   const spot = e => spots[e.at].get(e.hash) ?? starts[e.at]
+  const top = Math.min(...heads.map(e => e[0]))
   let f = ''
   if (digest) {
     const all = new Uint8Array(hashes.length * 32)
@@ -99,7 +113,7 @@ export async function countBook (book, { contents = [], pages = [], pause = asyn
     s,
     n,
     f,
-    toc: contents.filter(e => e.at >= 0).map(e => [e.depth, e.title, spot(e)]),
+    toc: contents.length ? contents.filter(e => e.at >= 0).map(e => [e.depth, e.title, spot(e)]) : heads.map(([level, title, c]) => [level - top, title, c]),
     pages: pages.filter(e => e.at >= 0).map(e => [e.label, spot(e)]),
     left
   }
@@ -194,10 +208,11 @@ export function createKeeper ({ write, back = () => {}, timers = globalThis, now
       const rest = wrote + PLACE.every - now()
       if (rest <= 0) save(); else later(rest)
     },
-    jump (to) {
+    /** keep: false for going back, which leaves no new way back. */
+    jump (to, { keep = true } = {}) {
       if (due) save()
       stop()
-      if (c != null && c !== to) back(c)
+      if (keep && c != null && c !== to) back(c)
       c = to
       later(PLACE.settle)
     },

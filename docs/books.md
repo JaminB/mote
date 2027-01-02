@@ -13,15 +13,57 @@ For now a book opens from its torrent's list only. It has no section of its own,
 
 ## Turn the pages
 
-- **Touch or mouse**: press the right side for the next page, the left side for the one before, and the middle for the controls. A swipe and the wheel turn too.
+- **Touch or mouse**: press the right side for the next page, the left side for the one before, and the middle for the controls. A swipe and the wheel turn too. A mouse resting at the top or the foot brings the controls, and they go when it leaves.
 - **Keyboard**: the keys are in the table under [Keyboard shortcuts](playing.md#keyboard-shortcuts).
 - **A [remote](remotes.md) or a TV's arrows**: left and right turn. Up, or ok, shows the controls; back puts them away, and then closes the book.
 
 A book that is read from right to left turns the other way: its left side is next.
 
-The controls show the title, the chapter and how far you are, with **previous chapter** and **next chapter**. **about this file** there says what the file is called, what the book says of itself and what Mote left out of it.
+The controls show the title, the chapter, the time left and how far you are, with **contents**, **type**, **previous chapter** and **next chapter**. Under **⋯** are **full screen** (where the browser has it) and **about this file**, which says what the file is called, what the book says of itself and what Mote left out of it.
 
-A wide window shows two pages side by side. Mote chooses the size of the letters from the window.
+## Type and paper
+
+Press **type** to change how the page looks. The page changes behind the panel at once, and the words you were reading stay on it.
+
+| Row | Choices |
+| --- | --- |
+| **size** | eight steps, from 15 to 30 px |
+| **letters** | **serif**, **sans** or **clear** (wider, more open). Each uses a font your device already has; nothing is fetched |
+| **paper** | **paper**, **sepia**, **dark** or **black**. A book first opens on **dark** |
+| **lines** | **close**, **normal** or **open** |
+| **margins** | **narrow**, **normal** or **wide** |
+| **columns** | **one** or **two**, only in a wide window (1100 px or more, wider than high) |
+| **turning** | **pages**, or **one long page**: the chapter scrolls |
+| **even edges** | both edges straight, with words broken at the end of a line |
+
+**even edges** is on by itself only where a line holds about 45 letters and the browser can break words in the book's language. Where it cannot, or the book does not say its language, the switch is off and says why. Which languages a browser can break differs from one browser to the next.
+
+These choices are kept in this browser, for every book. **back to Mote's choice** returns them all.
+
+In **one long page**, the wheel or a finger scrolls the chapter. At its end, scroll once more with the wheel, or press the right side, to go on to the next chapter.
+
+## Contents, the whole book, the way back
+
+- **contents** lists the chapters with the time each takes to read. The one you are in says **you are here**. A book without a list gets one from its headings; with neither, the panel says so.
+- The line in the controls is the whole book, with a tick where each chapter begins. Drag it: it says the chapter and how far that is, and the page moves only when you let go.
+- After a jump (the contents, the line, a link, the next chapter) the foot of the page offers **‹ back to** where you were, and a hollow dot marks it on the line. The offer stays until you press it or turn three pages. `Backspace` goes back further, through the last eight places; the newest three are still there when you open the book again.
+
+A jump becomes your place in the book only after you turn a page there, or stay 20 seconds.
+
+## The line at the foot, and time left
+
+At the foot of the page stands the chapter, and beside it **time left in the chapter**. Press it for the next form: **time left in the book**, **page of the print** (only when the book names its printed pages), **how far (%)**, nothing.
+
+The time comes from how fast you turn pages in this browser. It says "about" until ten pages were read; before that Mote reckons 250 words a minute. A page turned after less than 5 seconds or more than 5 minutes does not count.
+
+## Settings for reading
+
+**settings**, then **reading**:
+
+- **at the foot of the page**: the form of the line.
+- **pages slide when they turn**: off, the next page is simply there. It also does not slide while your device asks for less motion.
+- **a press on either side turns forward**: for reading with one hand. Go back with a swipe or the left arrow.
+- **keep the screen awake while a book is open**: for ten minutes after the last page you turned, where the browser can.
 
 ## Your place
 
@@ -39,7 +81,7 @@ A book that is only pictures has no words, so its place is not kept.
 A book is a small website in a file. Mote shows its words, pictures, tables and drawings, and nothing else:
 
 - programs in the book are not run, and nothing in it can reach the internet. A picture it wants from there is left out, with **not shown** in its place;
-- the book's own fonts, colors and layout are not used;
+- the book's own fonts, colors and layout are not used: the type and paper are yours;
 - sound, video and fields to fill in are not shown;
 - a link to a website asks first, and shows the address;
 - lines set from top to bottom, as in some Japanese books, are shown level.
@@ -56,4 +98,4 @@ A book is a small website in a file. Mote shows its words, pictures, tables and 
 | This book did not open last time. | The page closed while the book was opening. **try again**, or **show the file**. |
 
 > [!NOTE]
-> Reading has been run in headless Chrome only, with made-up books, at the sizes of a phone, a tablet, a computer and a TV. It has never been run in Firefox or Safari, on a real phone or TV, with a screen reader, or between two real browsers on one bridge.
+> Reading has been run in headless Chrome only, with made-up books, at the sizes of a phone, a tablet, a computer and a TV. It has never been run in Firefox or Safari, on a real phone or TV, with a screen reader, or between two real browsers on one bridge. Full screen and keeping the screen awake have not been watched on a real screen.

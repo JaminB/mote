@@ -33,12 +33,14 @@ const GLOBAL_KEYS = { '/': 'focus-search' }
 
 //   reader     a book is open to be read: its keys are the only ones, what each does is reading.js readerDoes's to say.
 //              { controls }: its controls or a card have the page, so Tab moves among them
-const READ_KEYS = { ArrowLeft: 'read-left', ArrowRight: 'read-right', ArrowUp: 'read-up', ArrowDown: 'read-down', ' ': 'read-next', PageDown: 'read-next', PageUp: 'read-prev', Enter: 'read-ok' }
+const READ_KEYS = { ArrowLeft: 'read-left', ArrowRight: 'read-right', ArrowUp: 'read-up', ArrowDown: 'read-down', ' ': 'read-next', PageDown: 'read-next', PageUp: 'read-prev', Enter: 'read-ok', Backspace: 'read-way', c: 'read-contents', t: 'read-type', f: 'read-full', '-': 'read-smaller' }
 const READ_SHIFT = { ArrowLeft: 'read-far-left', ArrowRight: 'read-far-right', ' ': 'read-prev' }
 function readerKey (ev, ctx) {
   if (ev.key === 'Tab') return ctx.reader.controls || ev.shiftKey ? null : 'read-up'
   if (ctx.onControl && (ev.key === ' ' || ev.key === 'Enter')) return null // the button's own
-  return (ev.shiftKey ? READ_SHIFT : READ_KEYS)[ev.key] ?? null
+  if (ev.key === '+') return 'read-larger' // with Shift on one keyboard, without it on another
+  const name = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key // caps lock changes nothing
+  return (ev.shiftKey ? READ_SHIFT : READ_KEYS)[name] ?? null
 }
 
 /** The topmost layer, which Escape closes; so do Back in the Android app and the browser's own way out of full screen. */
@@ -53,7 +55,7 @@ export const SHORTCUT_KEYS = Object.freeze({
   theater: Object.freeze([...Object.keys(THEATER_NATIVE), ...Object.keys(THEATER_LETTERS)]),
   book: Object.freeze(Object.keys(BOOK_KEYS)),
   bookShift: Object.freeze(Object.keys(BOOK_SHIFT)),
-  reader: Object.freeze(Object.keys(READ_KEYS)),
+  reader: Object.freeze([...Object.keys(READ_KEYS), '+']),
   readerShift: Object.freeze(Object.keys(READ_SHIFT)),
   music: Object.freeze(Object.keys(MUSIC_KEYS)),
   musicShift: Object.freeze(Object.keys(MUSIC_SHIFT))

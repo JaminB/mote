@@ -163,6 +163,22 @@ describe('when a place is written', () => {
   })
 })
 
+describe('a book without a list of chapters', () => {
+  it('gets one from its headings, nested, and counted the same', async () => {
+    const book = await opened({ files: { 'one.xhtml': page('<h2>Dawn <i>light</i></h2><p>a</p><h3>Noon</h3><h4>too deep</h4><h2> </h2>'), 'two.xhtml': page('<h2>Dusk</h2>') } })
+    const got = await countBook(book, { contents: [], digest })
+    expect(got.toc.map(e => e.slice(0, 2))).toEqual([[0, 'Dawn light'], [1, 'Noon'], [0, 'Dusk']])
+    expect(got.toc[2][2]).toBe(got.s[0])
+    expect(got.f).toBe((await counted(book)).f)
+    expect(readText(writeText(got, 1), 2).toc).toEqual(got.toc)
+  })
+  it('going back leaves no new way back', () => {
+    const back = vi.fn()
+    const k = createKeeper({ write: () => {}, back, timers: { setTimeout: () => 1, clearTimeout: () => {} } })
+    k.open(5); k.jump(9, { keep: false }); expect([back.mock.calls.length, k.at]).toEqual([0, 9])
+  })
+})
+
 describe('what was worked out about a book', () => {
   const known = { s: [3, 0, 4], n: 7, f: 'c'.repeat(32), toc: [[0, 'A', 0]], pages: [['1', 3]] }
   it('comes back as it was written, and not when it was touched', async () => {
