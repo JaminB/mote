@@ -1,6 +1,6 @@
 # Reading ebooks
 
-Mote opens EPUB files and shows them as pages. For how a book that is read to you plays, see [Audiobooks](playing.md#audiobooks).
+Mote opens EPUB files and shows them as pages, and plain text and one-file HTML pages that you [add to books](#text-and-html-files). For how a book that is read to you plays, see [Audiobooks](playing.md#audiobooks).
 
 ## A book in your library
 
@@ -27,6 +27,17 @@ A library from before this version is looked through once for books. Nothing is 
 ### A book in a linked library
 
 **read** on a book of a [linked library](devices.md) first adds its torrent to yours, then opens it. Someone who may not add torrents here cannot open it.
+
+## Text and HTML files
+
+A `.txt`, `.html` or `.htm` file is never a book by itself: a readme or a release note stays a file. To read one as a book, open its torrent under **files** and press **add to books** in its row. The row then has **read**, and the book is under **books** with the title from the file's name. To change the title or author, or to undo it, press **edit** on the book's page; **reset** there makes it a file again.
+
+- In a text file a blank line ends a paragraph. A text file has no list of chapters.
+- The encoding is read from the file: UTF-8, UTF-16 when the file begins with its mark, else Windows-1252. A text in another encoding shows wrong letters.
+- In an HTML file the headings are the chapters. It is shown by the same rules as a chapter of an EPUB ([What Mote leaves out](#what-mote-leaves-out)): nothing is fetched, no program runs, and pictures and style sheets that lie beside it are not shown.
+- A file over 8 MB, or one with zero bytes or other signs that it is no text, is not opened. Neither is an HTML file with more than 200,000 elements.
+
+Places, bookmarks, highlights, search and [read and listen](#read-and-listen) work as for an EPUB.
 
 ## Open a book
 
@@ -227,10 +238,11 @@ A book is a small website in a file. Mote shows its words, pictures, tables and 
 | The card says | What it means |
 | --- | --- |
 | This book is locked by its seller. | The file is protected. Mote does not open locked books and does not unlock them. The shop's own program can read it. |
-| Mote cannot read this kind of book yet. | Mote reads EPUB, not Kindle files (`.mobi`, `.azw`, `.azw3`), FictionBook (`.fb2`) or comics (`.cbz`). **save a copy** and open it with another program. |
+| Mote cannot read this kind of book yet. | Mote reads EPUB, plain text and HTML, not Kindle files (`.mobi`, `.azw`, `.azw3`), FictionBook (`.fb2`) or comics (`.cbz`). **save a copy** and open it with another program. |
 | This book is made of fixed pages. | Each page was drawn for one size. **open it so** shows its words and pictures one after the other. |
 | This file is not a whole book. | A part is missing in the file. If it is one chapter, **read the rest** opens the others. |
-| This book is too large to open here. | Mote opens books up to 1 GB. |
+| This file is not a book. | A `.txt` or `.html` file filed as a book is not text, or holds no words. |
+| This book is too large to open here. | Mote opens books up to 1 GB, and text and HTML files up to 8 MB. |
 | This book did not open last time. | The page closed while the book was opening. **try again**, or **the book's page**. |
 
 > [!NOTE]

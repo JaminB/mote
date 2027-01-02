@@ -6,6 +6,13 @@ export const FORMATS = { mobi: 'a Kindle file (.mobi)', azw: 'a Kindle file (.az
 /** An ebook Mote does not read, told by its name alone: nothing of it is fetched for that. */
 export const otherFormat = ext => Object.hasOwn(FORMATS, ext)
 
+// booktext.js reads these. Here, so that the library can ask without loading it.
+const TEXT = { txt: 'text', html: 'html', htm: 'html' }
+/** 'text', 'html' or null: is a file with this ending read as a book of this kind, once the reader filed it as one? */
+export const textKind = ext => Object.hasOwn(TEXT, ext) ? TEXT[ext] : null
+/** The largest such file that is opened, in bytes. */
+export const TEXT_FILE_MAX = 8 * 1024 * 1024
+
 /** A book in a list of files. t: markstore.js read() -> 'finished', '41 % read', or '' when it was not begun or not counted yet. */
 export function readLine (t) {
   if (t?.w?.[0]) return 'finished'
