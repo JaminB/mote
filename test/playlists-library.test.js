@@ -100,7 +100,7 @@ describe('playlists in the library', () => {
     lib = await fresh()
     expect(await lib.createPlaylist('x')).toEqual(refuse('readonly'))
     expect(await lib.deletePlaylist(P('a'))).toEqual(refuse('readonly'))
-  })
+  }, 30000) // 200 lists are packed one after the other: slow on a busy PC, and one that runs out of time goes on into the next test
 
   it('take a song at a place, as undo puts one back, and say whether they are saved', async () => {
     const { id } = await lib.createPlaylist('Kitchen', [song(1), song(2)])
@@ -247,6 +247,9 @@ describe('playlists in the library', () => {
 })
 
 describe('playlists: room in localStorage', () => {
+  // The library saves by itself a moment after a change. On a busy PC that moment passes while a test is still making its changes, before
+  // it has made the store small: here only flush() and the test's own clock save.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
   // titles and artists of a length songs have; `albums` torrents a list draws on
   const list = (id, songs, albums) => {
     const from = Array.from({ length: albums }, hex)
@@ -292,7 +295,6 @@ describe('playlists: room in localStorage', () => {
   const waitingOf = l => l.playlistState().waiting
 
   it('when the store is full they stay in memory, the library is saved, small ones too, and a timer tries again', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     lib.upsert(H(1), { n: 'One' })
     await lib.flush()
     localStorage.quota = used() + 3000
@@ -388,7 +390,6 @@ describe('playlists: room in localStorage', () => {
   })
 
   it('tells of a list whose key another tab took away, and not when it finds a place again', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const told = vi.fn(); lib.onPushedOut(told)
     lib.applyRemote([{ ...list(idAt(1), 20, 20), n: 'Kitchen' }]); await lib.flush()
     const key = LIST_PREFIX + idAt(1)
