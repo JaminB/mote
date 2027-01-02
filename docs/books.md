@@ -170,6 +170,15 @@ A page that is not read aloud, such as the title page, says so and offers the ne
 
 The marked lines are where the place lay 9 times in 10, measured at the ends of chapters of public-domain recordings. In the middle of a chapter of 20 minutes that is 30 seconds to either side when one person reads, and more than a minute when several do. The worst miss was 19 minutes, about 11 pages, in a recording by several readers with more than five hours between two known points. A bought audiobook may behave differently.
 
+**With the pages open.** The card of **listen from here** can also leave the book open while the recording plays:
+
+- **listen, and the pages turn**: offered only where the lines the place lies in take less than a page. Each page turns once the middle of them has passed it, so it can turn a little early or late.
+- **listen, and the page stays**: everywhere else.
+
+A bar at the foot has pause, 30 seconds back and on (in a wide window), the speed, how sure Mote is, and what the page does. When the span grows to a page or more, as in the middle of a long chapter, the page stays and the bar says so; the pages turn again where the span is small enough. A small window, large letters or several readers make that rarer. When a chapter begins and your page is still before it, the bar offers **turn to it**.
+
+Turn a page yourself and the pages stop following; the sound goes on. **follow again** brings you to where it is. The **×** closes the bar and the recording plays on. A page that turned by itself is not a page you read: your place stays where you left it until you turn one yourself, and the foot of the page then leads back. The bar also comes when you open a book whose recording is playing.
+
 **When Mote asks.** Before the first switch it may ask whether the two go together, but only when it has a doubt: the numbers and the lengths disagree, only a part could be paired, or there are too few chapters or names to tell. A language that is not stated is no doubt by itself when the chapters agree. Answer **yes, the same words**, **the same book, but shortened or another edition** or **keep them apart**. **answer** and **they do go together** on the book's page ask again.
 
 **When it does not work.** Two languages that are both known always stay apart. A recording in one piece without chapters gives Mote nothing to go by until you show it a place. A shortened recording, or another book's, is not paired unless you say so.

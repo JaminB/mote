@@ -196,7 +196,7 @@ describe('the press in the reader', () => {
   function reader ({ p = plain, hears = null, stands = null, arrive = null, kept = { id: 'x', undo: vi.fn(async () => true) }, lines = () => [{ edge: 50, top: 100, height: 60, width: 300, rtl: false }] } = {}) {
     const clock = { t: 1e6 }; const said = []; const card = new Node3('div'); root.body.append(card)
     const env = { pair: vi.fn(() => p), heard: () => ({ T: null, at: 0 }), hears: paused => hears ?? (paused ? stands : null), show: vi.fn(async () => kept), info: {}, arrive, open () {}, play () {} }
-    const part = createReadListen({ env, page: () => ({ c: at(5)[0], end: at(5)[0] + 900 }), known: () => facts, lang: () => 'en', lines, jump: (c, done) => done(true), back () {}, own: () => null, since: () => 0, other: () => 0, answered () {}, chapter: () => '', button, card: (k, m, t, ...kids) => { card.replaceChildren(...kids); return card }, shut: () => card.replaceChildren(), say: (k, text, ...b) => { said.push(text); card.replaceChildren(...b) }, acts: (...b) => new Node3('div', {}, b), height: () => 600, now: () => clock.t })
+    const part = createReadListen({ along: () => ({ may: () => true }), env, page: () => ({ c: at(5)[0], end: at(5)[0] + 900 }), known: () => facts, lang: () => 'en', lines, jump: (c, done) => done(true), back () {}, own: () => null, since: () => 0, other: () => 0, answered () {}, chapter: () => '', button, card: (k, m, t, ...kids) => { card.replaceChildren(...kids); return card }, shut: () => card.replaceChildren(), say: (k, text, ...b) => { said.push(text); card.replaceChildren(...b) }, acts: (...b) => new Node3('div', {}, b), height: () => 600, now: () => clock.t })
     return { part, env, said, card, clock, kept }
   }
   it('is there when something was heard just now, and for no two that cannot be tied', () => {
@@ -231,5 +231,24 @@ describe('the press in the reader', () => {
     const t = reader({ p, lines }); t.part.listen()
     const [a, b] = t.part.layer.children
     expect([a.attrs.class, a.style.left, a.style.width, b.style.left, lines.mock.calls[0][2]]).toEqual(['wash', '50px', '300px', '50px', true])
+  })
+})
+
+describe('a pairing that only the lengths made, where the reader said yes', () => {
+  // the recording is cut every so many minutes, whatever the chapters are
+  const SECS = S.map(x => x - 20); const all = SECS.reduce((a, b) => a + b, 0); const N = 9
+  const cutByTime = soundOf(Array.from({ length: N }, () => ['', all / N]), { narrator: 'Ada Finch' })
+  const heard = c => { const i = facts.toc.findLastIndex(e => e[2] <= c); return SECS.slice(0, i).reduce((a, b) => a + b, 0) + (c - facts.toc[i][2]) / L[i] * SECS[i] }
+  const shown = (...of) => of.map(([f, off = 0], i) => { const c = Math.round(f * facts.n); const at = fileAt(cutByTime, heard(c) + off); return ['place00' + i, c, at.file, at.t, i + 1] })
+  const yes = rows => createPair({ facts, v: cutByTime, lang: EN, row: [1, 1], shown: rows })
+  it('several places that bear each other out go before it', () => {
+    expect([yes([]).book.reason != null, yes([]).state]).toEqual([true, 'go'])
+    for (const fs of [[0.2, 0.8], [0.15, 0.5, 0.85], [0.1, 0.3, 0.45, 0.7, 0.9]]) expect([fs.length, yes(shown(...fs.map(f => [f]))).places.left.length]).toEqual([fs.length, 0])
+    const p = yes(shown([0.15], [0.5], [0.85])); const c = Math.round(facts.n * 0.6)
+    expect([reckon(p, { c }).degree, Math.abs(reckon(p, { c }).T - heard(c)) < 60]).toEqual(['about', true])
+  })
+  it('a wrong one among them is left out all the same', () => {
+    const p = yes(shown([0.15], [0.4, 900], [0.5], [0.85]))
+    expect([p.places.used.map(x => x.id), p.places.left.map(x => x.id)]).toEqual([['place000', 'place002', 'place003'], ['place001']])
   })
 })

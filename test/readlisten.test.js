@@ -4,6 +4,7 @@ import { El, doc } from './fakedom.js'
 import { createMarkStore } from '../js/markstore.js'
 import { createPairs, heardTo, recordingKey } from '../js/pairkeep.js'
 import { createReadListen } from '../js/readlisten.js'
+import { mayTurn } from '../js/alongwords.js'
 import { askKids, checkKids } from '../js/pairview.js'
 import { createPair, compare, readAt, listenAt, reckon } from '../js/bookspan.js'
 import * as W from '../js/pairwords.js'
@@ -174,12 +175,13 @@ describe('the question and check', () => {
   })
 })
 
-function reader ({ p = good, at = facts.toc[2][2] + 3000, known = facts, heard = { T: null, at: 0 }, arrive = null, own = null, lines = null, still = false, other = () => 0 } = {}) {
+function reader ({ p = good, at = facts.toc[2][2] + 3000, known = facts, heard = { T: null, at: 0 }, arrive = null, own = null, lines = null, still = false, other = () => 0, room = 2000 } = {}) {
   const card = new Node3('div'); root.body.append(card)
   const env = { pair: vi.fn(() => p), heard: () => heard, play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: { title: 'The Salt Road', kind: 'EPUB' }, arrive }
   const said = []; const jump = vi.fn((c, done) => done(!still)); const back = vi.fn(); const answered = vi.fn()
+  const along = { may: at => mayTurn(at, room), start: vi.fn() }
   const part = createReadListen({
-    env, page: () => at == null ? null : { c: at, end: at + 900 }, known: () => known, lang: () => 'en', jump, back, own: () => own, since: () => own?.[2] ?? 0, other, answered, button,
+    env, along: () => along, page: () => at == null ? null : { c: at, end: at + 900 }, known: () => known, lang: () => 'en', jump, back, own: () => own, since: () => own?.[2] ?? 0, other, answered, button,
     lines: lines ?? (() => [{ edge: 50, top: 100, height: 60, rtl: false }]),
     chapter: c => facts.toc.findLast(e => e[2] <= c)[1],
     card: (kind, modal, title, ...kids) => { part.shut(); card.attrs = { 'data-kind': kind }; card.replaceChildren(...kids); return card },
@@ -187,7 +189,7 @@ function reader ({ p = good, at = facts.toc[2][2] + 3000, known = facts, heard =
     say: (kind, text, ...b) => { said.push([kind, text, b]); card.replaceChildren(text, ...b) },
     acts: (...b) => new Node3('div', {}, b), height: () => 600
   })
-  return { part, card, env, said, jump, back, answered, marks: () => part.layer.children.length }
+  return { part, card, env, along, said, jump, back, answered, marks: () => part.layer.children.length }
 }
 
 describe('the switch in the reader', () => {
@@ -197,6 +199,19 @@ describe('the switch in the reader', () => {
     press(t.card, 'not now'); expect([t.marks(), t.env.play.mock.calls.length]).toEqual([0, 0])
     t.part.listen(); press(t.card, 'listen')
     expect(t.env.play.mock.calls[0][0]).toBeCloseTo(listenAt(good, facts.toc[2][2] + 3000, facts.toc[2][2] + 3900).T)
+  })
+  it('the pages may stay open: they turn only where the span is under a page', () => {
+    const t = reader(); t.part.listen(); press(t.card, 'listen, and the pages turn')
+    expect([t.along.start.mock.calls[0][1], t.env.play.mock.calls.length, t.card.children.length]).toEqual([true, 0, 0])
+    const wide = reader({ room: 100 }); wide.part.listen(); press(wide.card, 'listen, and the page stays'); expect(wide.along.start.mock.calls[0][1]).toBe(false)
+    const far = reader({ p: long, at: 66000 + 39000 }); far.part.listen(); press(far.card, 'listen, and the page stays'); expect(far.along.start).toHaveBeenCalledWith(66000 / 13.9, false)
+    const none = reader({ p: german }); none.part.listen(); expect(none.card.textContent).not.toContain('the page')
+  })
+  it('a card marks its own lines; what plays is marked again once it is gone', () => {
+    const lines = vi.fn(() => [{ edge: 50, top: 100, height: 60, rtl: false }]); const t = reader({ lines })
+    t.part.mark({ from: 10, to: 20 }); t.part.listen(); expect(lines.mock.calls.at(-1)[0]).toBeGreaterThan(20)
+    press(t.card, 'not now'); expect(lines.mock.calls.at(-1).slice(0, 2)).toEqual([10, 20])
+    t.part.mark(null); expect(t.marks()).toBe(0)
   })
   it('the card stands on the other side of the lines', () => {
     const t = reader({ lines: () => [{ edge: 300, top: 420, height: 90, rtl: true }] }); t.part.listen()

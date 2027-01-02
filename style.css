@@ -1882,6 +1882,7 @@ body.reading { overflow: hidden; }
 html:has(body.reading) { scrollbar-gutter: auto; }
 body.remote-open .reader { visibility: hidden; }
 .rstage, .rstage iframe, .rplate { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+.rstage { height: calc(100% - var(--r-along, 0px)); }
 .rplate { touch-action: none; }
 .reader[data-end] :is(.rstage iframe, .rplate, .rhead) { visibility: hidden; }
 .reader[data-paper=black] { --p-bg: #000; --p-text: #b4babd; --p-dim: #7b858a; --p-faint: #6f797e; --p-line: #1d2225; --p-raised: #101314; }
@@ -1910,7 +1911,7 @@ body.remote-open .reader { visibility: hidden; }
 .rsel button:focus-visible { outline-offset: -3px; }
 .rhead, .rfoot { position: absolute; z-index: 1; left: var(--r-left, 48px); width: var(--r-width, auto); font-size: var(--t-small); color: var(--p-faint); pointer-events: none; display: flex; align-items: center; font-variant-numeric: tabular-nums; }
 .rhead { top: 0; height: var(--r-top, 72px); justify-content: center; letter-spacing: .02em; }
-.rfoot { bottom: 0; height: var(--r-foot, 64px); justify-content: space-between; gap: var(--s4); white-space: nowrap; }
+.rfoot { bottom: var(--r-along, 0px); height: var(--r-foot, 64px); justify-content: space-between; gap: var(--s4); white-space: nowrap; }
 .rname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* the foot line: the chapter, or the way back, and what was chosen to stand beside it. Only its buttons take a press */
 .rform, .rway2 { pointer-events: auto; background: none; border: 0; padding: 0; font: inherit; color: inherit; min-height: 32px; white-space: nowrap; }
@@ -1920,7 +1921,7 @@ body.remote-open .reader { visibility: hidden; }
 .reader[data-ui=on] .rhead, .reader[data-ui=on] .rfoot { visibility: hidden; }
 .rbar { position: absolute; left: 0; right: 0; z-index: 3; background: var(--p-bg); }
 .rbar.t { top: 0; border-bottom: 1px solid var(--p-line); padding-top: var(--safe-t); }
-.rbar.b { bottom: 0; border-top: 1px solid var(--p-line); padding-bottom: var(--safe-b); }
+.rbar.b { bottom: var(--r-along, 0px); border-top: 1px solid var(--p-line); padding-bottom: var(--safe-b); }
 .rbar .in { max-width: var(--maxw); margin: 0 auto; }
 .rbar.t .in { display: flex; align-items: center; gap: var(--s4); height: 56px; padding: 0 var(--s5); }
 .rbar.b .in { padding: var(--s3) var(--s5); }
@@ -1961,7 +1962,7 @@ body.remote-open .reader { visibility: hidden; }
 .reader h2, .rcard h3 { font: var(--w-light) var(--t-title)/1.3 var(--font-display); margin: 0 0 var(--s3); overflow-wrap: anywhere; }
 .reader .small { color: var(--p-dim); font-size: var(--t-small); }
 /* one line at the foot, or (.big) something that is answered first */
-.rcard { position: absolute; z-index: 4; left: 50%; bottom: calc(var(--s5) + var(--safe-b)); transform: translateX(-50%); width: min(560px, 100% - 2 * var(--s4)); max-height: calc(100% - 2 * var(--s5)); overflow: auto; background: var(--p-raised); border: 1px solid var(--p-line); border-top: 2px solid var(--p-acc); border-radius: var(--r); padding: var(--s4) var(--s5); }
+.rcard { position: absolute; z-index: 4; left: 50%; bottom: calc(var(--s5) + var(--safe-b) + var(--r-along, 0px)); transform: translateX(-50%); width: min(560px, 100% - 2 * var(--s4)); max-height: calc(100% - 2 * var(--s5)); overflow: auto; background: var(--p-raised); border: 1px solid var(--p-line); border-top: 2px solid var(--p-acc); border-radius: var(--r); padding: var(--s4) var(--s5); }
 .rcard p { margin: 0; font-size: var(--t-small); line-height: 1.45; color: var(--p-dim); overflow-wrap: anywhere; }
 .rcard.big { bottom: auto; top: 50%; transform: translate(-50%, -50%); width: min(720px, 100% - 2 * var(--s4)); }
 .rcard dl { margin: 0; border-top: 1px solid var(--p-line); }
@@ -2043,9 +2044,27 @@ body.remote-open .reader { visibility: hidden; }
 .rcard[data-side=top] { bottom: auto; top: calc(var(--s5) + var(--safe-t)); }
 .rcard:is([data-kind=listen], [data-kind=arrive]) { width: min(620px, 100% - 2 * var(--s4)); }
 /* the bars were brought while a line stands there: it stands above them */
-.reader[data-ui=on] .rcard:not(.big, .sheet, .note, [data-side=top]) { bottom: calc(168px + var(--safe-b)); max-height: calc(100% - 168px - var(--safe-b) - var(--s4)); }
+.reader[data-ui=on] .rcard:not(.big, .sheet, .note, [data-side=top]) { bottom: calc(168px + var(--safe-b) + var(--r-along, 0px)); max-height: calc(100% - 168px - var(--safe-b) - var(--s4) - var(--r-along, 0px)); }
 .rcard .rdeg { color: var(--p-acc); text-transform: lowercase; font-variant-caps: all-small-caps; letter-spacing: .06em; font-size: var(--t-body); line-height: 1.2; margin-bottom: var(--s1); }
 .rcard .rtit { color: var(--p-text); font-size: var(--t-body); font-weight: var(--w-bold); margin-bottom: var(--s1); }
+
+/* the recording while the pages are open: js/readalong.js. Its height is ALONG.high */
+.ralong { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; height: var(--r-along, 64px); box-sizing: border-box; background: var(--p-raised); border-top: 1px solid var(--p-line); font-size: var(--t-small); font-variant-numeric: tabular-nums; }
+.ralong[hidden] { display: none; }
+.ralong .over { position: absolute; left: 0; top: -1px; width: 100%; height: 2px; background: var(--p-acc); transform-origin: 0 0; transform: scaleX(0); }
+.ralong .in { display: flex; align-items: center; gap: var(--s4); height: 100%; max-width: var(--maxw); margin: 0 auto; padding: 0 var(--s5); box-sizing: border-box; }
+.ralong .ric:first-child { color: var(--p-acc); }
+.ralong .ric svg { width: 24px; height: 24px; fill: currentcolor; }
+.ralong .what { flex: 1; min-width: 0; line-height: 1.35; }
+.ralong .what b { display: block; font-weight: var(--w-bold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ralong .what p { margin: 0; color: var(--p-dim); }
+.ralong .deg { color: var(--p-acc); }
+.ralong .begins { color: var(--p-text); }
+.ralong .rlk { padding: 0; color: var(--p-acc); }
+.ralong [hidden] { display: none; }
+.ralong select { width: auto; min-height: 40px; padding: 0; border: 0; background: none; color: var(--p-text); font-size: var(--t-small); appearance: none; text-align: center; }
+.ralong option { background: var(--p-raised); color: var(--p-text); }
+@media (max-width: 560px) { .ralong .by { display: none; } .ralong .in { gap: var(--s1); padding: 0 var(--s1) 0 var(--s2); } .ralong .ric { width: 36px; } .ralong .ric:last-child { width: 32px; } }
 
 /* a note's card, from the foot; its words scroll, the press below them stays */
 .rcard.note { display: flex; flex-direction: column; max-height: min(60%, 440px); overflow: hidden; }

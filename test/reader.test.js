@@ -32,6 +32,7 @@ const flush = async (n = 60) => { for (let i = 0; i < n; i++) await new Promise(
 beforeEach(() => {
   root = doc()
   root.createElement = t => new Node3(t)
+  root.createElementNS = (_, t) => new Node3(t)
   root.createTextNode = text => ({ nodeType: 3, text, isText: true })
   vi.stubGlobal('document', root)
   // unpacked at once, not in another thread: then a number of ticks is enough on a busy machine too
@@ -804,7 +805,7 @@ describe('notes, links, pictures and search', () => {
 describe('with a recording', () => {
   const pair = facts => createPair({ facts, v: soundOf([['First', 40], ['Second', 40], ['Third', 29]]), lang: ['en', 'en'], row: [1, 5] })
   // a page is 100 characters here: a pace for which these chapters are long enough
-  const sound = o => ({ pair, heard: () => ({ T: null, at: 0 }), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: { title: 'The Paper Lighthouse', kind: 'EPUB' }, arrive: null, ...o })
+  const sound = o => ({ sound: () => ({ on: false }), along: vi.fn(), toggle: vi.fn(), pair, heard: () => ({ T: null, at: 0 }), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: { title: 'The Paper Lighthouse', kind: 'EPUB' }, arrive: null, ...o })
   it('has **listen from here** among its controls; without one there is none', async () => {
     const r = await open({ over: { listen: sound() } })
     expect([r.button('listen from here') != null, r.button('listen') != null, (await open()).button('listen from here')]).toEqual([true, true, undefined])
@@ -828,6 +829,69 @@ describe('with a recording', () => {
     expect(r.at().card).toBe('arrive')
     r.button('close').click(); await flush()
     expect(r.at().card).toBe('hint')
+  })
+})
+
+describe('the recording plays with the pages open', () => {
+  const pair = facts => createPair({ facts, v: soundOf([['First', 40], ['Second', 40], ['Third', 29]]), lang: ['en', 'en'], row: [1, 5] })
+  // heard(T): the sound is there now
+  const along = async ({ before, ...o } = {}) => {
+    let t = 1e6; const s = { on: true, playing: true, T: 0, total: 109, rate: 1, rates: [1, 1.2], ...o }
+    const listen = { pair, heard: () => ({ T: null, at: 0 }), sound: () => s, along: vi.fn(T => { s.on = true; s.playing = true; s.T = T }), toggle: vi.fn(() => { s.playing = !s.playing }), skip: vi.fn(), setRate: vi.fn(), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: {}, arrive: null }
+    const r = await open({ before, over: { listen, now: () => t } })
+    return Object.assign(r, { s, listen, bar: () => r.$('.ralong').hidden ? null : r.$('.what').textContent, later: ms => { t += ms }, heard: async T => { s.T = T; t += 1000; r.reader.sound(); await flush() } })
+  }
+  const begun = async () => { const r = await along({ on: false }); await r.press('listen'); r.button('listen, and the pages turn').click(); await flush(); return r }
+  it('the pages turn with it, over the chapters too, and nothing is written by that', async () => {
+    const r = await begun()
+    expect([r.listen.along.mock.calls.length, r.listen.play.mock.calls.length, r.at().card, r.bar()]).toEqual([1, 0, null, 'First \u00b7 0:00 of 0:40about here \u00b7 the pages turn by themselves'])
+    await r.heard(8); expect([r.at().page, r.$('.rspans').children.length]).toEqual([0, 1])
+    await r.heard(20); expect(r.at()).toMatchObject({ item: 0, page: 1, place: 100 })
+    await r.heard(45); expect(r.at()).toMatchObject({ item: 1, page: 0, place: 250 })
+    expect([r.place(), r.marks.read(ID)?.j]).toEqual([undefined, undefined])
+  })
+  it('a turn by hand stops the following and not the sound; the place the pages left is one press away', async () => {
+    const r = await begun(); await r.heard(20); await r.heard(45)
+    r.later(5000); await r.press('next')
+    expect([r.at().page, r.s.playing, r.listen.toggle.mock.calls.length]).toEqual([1, true, 0])
+    expect(r.bar()).toBe('Second \u00b7 0:05 of 0:40about here \u00b7 follow again')
+    await r.heard(75); expect(r.at()).toMatchObject({ item: 1, page: 1 })
+    expect(r.$('.rfoot').textContent).toContain('back to First, where you were')
+    r.button('follow again').click(); await flush(); expect(r.at()).toMatchObject({ item: 1, page: 2 })
+    await r.press('prev', 'way'); await r.press('way'); expect(r.at().place).toBe(0)
+  })
+  it('a press for the next page that comes just as it turned is that same turn', async () => {
+    const r = await begun(); await r.heard(20)
+    await r.press('next'); expect([r.at().page, r.bar()]).toEqual([1, expect.stringContaining('the pages turn')])
+    r.later(800); await r.press('next'); expect([r.at().page, r.bar()]).toEqual([2, expect.stringContaining('follow again')])
+  })
+  it('no page turns under something that is open', async () => {
+    const r = await begun(); await r.press('contents'); await r.heard(20)
+    expect(r.at()).toMatchObject({ page: 0, card: 'contents' })
+    await r.press('escape'); await r.heard(21); expect(r.at().page).toBe(1)
+  })
+  it('a book opened while it plays stays at its page until **follow again**', async () => {
+    const r = await along({ T: 60, before: marks => marks.change(ID, d => setPlace(d, 300, 620, 5000)) })
+    expect([r.at().place, r.bar()]).toEqual([300, 'Second \u00b7 0:20 of 0:40about here \u00b7 follow again'])
+    await r.heard(61); expect(r.at().place).toBe(300)
+    r.button('follow again').click(); await flush(); expect([r.at().item, r.at().page, r.place()]).toEqual([1, 1, [300, 620]])
+  })
+  it('the cross closes the bar: the sound goes on, the page stays and the place left is offered', async () => {
+    const r = await begun(); await r.heard(20)
+    r.$('[data-k=along-close]').click(); await flush()
+    expect([r.bar(), r.s.playing, r.at().page, r.$('.rspans').children.length]).toEqual([null, true, 1, 0])
+    expect(r.$('.rfoot').textContent).toContain('where you were')
+    await r.heard(45); expect([r.bar(), r.at().page]).toEqual([null, 1])
+  })
+  it('the bar\u2019s room goes with the reader: the next book begins without it', async () => {
+    const r = await begun(); expect(r.layer.style['--r-along']).toBe('64px')
+    r.reader.destroy(); expect(r.layer.style['--r-along']).toBe('0px')
+  })
+  it('a recording that is paused brings no bar; the page is smaller while there is one', async () => {
+    const high = r => r.log.filter(x => x[0] === 'look').at(-1)[1].high
+    const r = await along({ playing: false }); const all = high(r); expect(r.bar()).toBe(null)
+    r.s.playing = true; await r.heard(3); expect([r.bar() != null, all - high(r)]).toEqual([true, 64])
+    r.$('[data-k=along-play]').click(); expect([r.s.playing, r.$('[data-k=along-play]').attrs['aria-label'], r.bar() != null]).toEqual([false, 'Play', true])
   })
 })
 
@@ -941,7 +1005,7 @@ describe('the place on another device', () => {
   })
   it('beside the place from the recording: one at a time, the newer first; staying brings the other, going does not', async () => {
     const N = 37200; const book = { ...three, files: { ...three.files, 'one.xhtml': page(`<p>${words(15000, 'a')}</p>`), 'two.xhtml': page(`<p>${words(15000, 'b')}</p>`), 'three.xhtml': page(`<p>${words(7200, 'c')}</p>`) } }
-    const sound = at => ({ pair: facts => createPair({ facts, v: soundOf([['First', 900], ['Second', 900], ['Third', 432]]), lang: ['en', 'en'], row: [1, 5] }), heard: () => ({ T: 2000, at }), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: { title: 'The Paper Lighthouse', kind: 'EPUB' }, arrive: null })
+    const sound = at => ({ sound: () => ({ on: false }), pair: facts => createPair({ facts, v: soundOf([['First', 900], ['Second', 900], ['Third', 432]]), lang: ['en', 'en'], row: [1, 5] }), heard: () => ({ T: 2000, at }), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: { title: 'The Paper Lighthouse', kind: 'EPUB' }, arrive: null })
     const both = (at, c = 20000) => open({ book, before: m => { m.change(ID, d => setPlace(d, 5000, N, (SEC - 5000) * 1000)); m.applyRemote([{ ...theirs(c, SEC - 600), pos: [c, N, SEC - 600] }]) }, over: { listen: sound(at) } })
     const a = await both(SEC - 900); expect(a.at().card).toBe(null); await later(); expect(a.at().card).toBe('offer')
     a.button('stay here').click(); await flush(); expect(a.at().card).toBe('form')

@@ -34,7 +34,7 @@ export function pointsOf (pairs, shown = [], ends = null) {
     out.splice(lo, 0, p)
   }
   for (const p of [...shown].sort((x, y) => y.at - x.at)) put({ c: p.c, T: p.T, by: 'shown' })
-  for (const x of ends ? [[ends.c0, 0], [ends.c1, ends.total]] : []) put({ c: x[0], T: x[1], by: 'pairing' })
+  for (const x of Array.isArray(ends) ? ends : ends ? [[ends.c0, 0], [ends.c1, ends.total]] : []) put({ c: x[0], T: x[1], by: 'pairing' })
   for (const [n, p] of pairs.entries()) {
     put({ c: p.c0, T: p.t0, by: 'pairing', pair: n })
     put({ c: p.c1, T: p.t1, by: 'pairing', pair: n })
@@ -87,13 +87,14 @@ export function createPair ({ facts, v, lang = ['', ''], row = null, shown = [] 
   // another edition: only what a name pairs. The same words: what is paired, or, where that is nothing, both ends
   const named = answer === 2 ? book.pairs.filter(p => p.name === 1 || p.byHand) : book.pairs
   const pad = padOf(named)
-  const { pairs, ...places } = answer === 2 ? { pairs: named, used: [], left: given } : weigh(given, { pairs: book.reason === 'one-piece' ? [] : named, ends, rate: out.rate, one: out.one, pad })
+  const { pairs, alone = null, ...places } = answer === 2 ? { pairs: named, used: [], left: given } : weigh(given, { pairs: book.reason === 'one-piece' ? [] : named, ends, rate: out.rate, one: out.one, pad, weak: !!book.reason && !row?.[2] })
   out.places = places; out.shown = places.used.length
   if (book.reason === 'one-piece') return out.shown ? { ...out, state: 'go', reason: null, points: pointsOf([], places.used, ends) } : out
   if (answer == null && !out.shown) {
     if (book.reason) return out
     if (book.ask.length) return { ...out, state: 'ask' }
   }
+  if (alone) return { ...out, state: 'go', reason: null, pairs, rate: alone.rate, points: pointsOf([], places.used, alone.ends) }
   return { ...out, state: 'go', reason: null, pairs, pad, points: pointsOf(pairs, places.used, pairs.length || answer === 2 ? null : ends) }
 }
 
@@ -162,13 +163,13 @@ export function listenAt (p, c, end = c) {
   return { ...start, pair: at.pair ?? start.pair, from: Math.max(0, Math.round(want - start.halfChars)), to: Math.min(p.n, Math.round(want + start.halfChars)), back: 0 }
 }
 
-/** From the recording to the page. -> { degree, exact, c: where the book is opened, the start of the span, from, to, part: how far into the chapter, 0 to 1 } */
+/** From the recording to the page. -> { degree, exact, c: where the book is opened, the start of the span, mid: the middle of it, from, to, part: how far into the chapter, 0 to 1 } */
 export function readAt (p, T) {
   const at = reckon(p, { T })
   if (!at || at.degree === 'guess' || at.degree === 'beside') return at
   if (at.degree === 'chapter') return { ...at, from: null, to: null, part: (T - at.pair.t0) / (at.pair.t1 - at.pair.t0) }
   const from = Math.max(at.c0, Math.round(at.c - at.halfChars))
-  return { ...at, c: from, from, to: Math.min(at.hi.c, Math.round(at.c + at.halfChars)), part: null }
+  return { ...at, c: from, mid: at.c, from, to: Math.min(at.hi.c, Math.round(at.c + at.halfChars)), part: null }
 }
 
 /** Seconds into the recording as a place the player takes: { at, t }. */

@@ -24,6 +24,7 @@ import { createFinder, FIND_TEXT } from './bookfind.js'
 import { createSearch } from './readsearch.js'
 import { openPicture, ZOOM } from './bookpicture.js'
 import { createReadListen } from './readlisten.js'
+import { createReadAlong } from './readalong.js'
 import { PAIR_TEXT } from './pairwords.js'
 
 const MAX_FILE = 1024 ** 3
@@ -84,7 +85,7 @@ export function mountReader (layer, env) {
   const ways = S.createBack()
   const awake = S.createAwake({ request: env.wake, timers, on: () => set.awake })
   const seen = layer.ownerDocument ?? globalThis.document
-  const onSeen = () => { if (seen.visibilityState === 'visible') awake.look() }
+  const onSeen = () => { if (seen.visibilityState === 'visible') { awake.look(); along?.look() } }
   seen?.addEventListener?.('visibilitychange', onSeen)
   let since = null // when the open page came, and where it begins: for the reading speed
   let from = null
@@ -167,7 +168,7 @@ export function mountReader (layer, env) {
   for (const b of bars) b.hidden = true
   const aloud = env.listen && createReadListen({
     env: env.listen,
-    page: () => { const c = placeNow(); const end = pos && frame.pages.last(); return c == null ? null : { c, end: Math.max(c, end == null ? c + 1500 : startsOf(sums.slice(0, pos.item))[pos.item] + end) } },
+    page: () => openPage(),
     known: () => known,
     lang: () => book.details.language ?? '',
     lines: (from, to, whole) => { const c = startsOf(sums.slice(0, pos.item))[pos.item]; return frame.pages.lines(from - c, to - c, whole) },
@@ -179,6 +180,7 @@ export function mountReader (layer, env) {
     other: () => offer.due(),
     answered: at => offer.drop(at),
     chapter: c => chapterOf(c),
+    along: () => along,
     card: (...of) => { controls(false); showCard(...of); return card },
     shut: () => shutCard(),
     say: (...of) => sayLine(...of),
@@ -186,7 +188,27 @@ export function mountReader (layer, env) {
     acts: (...of) => acts(...of),
     height: () => env.view.height()
   })
-  layer.replaceChildren(stage, ...(aloud ? [aloud.layer] : []), ...notes.layers, headLine, footLine, mid, top, foot, card, said)
+  // the recording plays while the pages are open
+  const along = env.listen && createReadAlong({
+    env: env.listen,
+    page: () => openPage(),
+    room: (less = 0) => { const n = (pos.piece < pos.pieces - 1 ? pos.firsts[pos.piece + 1] : sums[pos.item] ?? 0) - pos.firsts[pos.piece]; const p = openPage(); return Math.max(n / Math.max(1, frame.pages.count()), p ? p.end - p.c + 1 : 0) * (1 - less / shape.high) },
+    known: () => known,
+    lang: () => book.details.language ?? '',
+    chapter: c => chapterOf(c),
+    mark: span => { if (pos) aloud.mark(span) },
+    go: (c, still) => new Promise((resolve, reject) => then(() => still() && !gone ? turnTo(c).then(() => resolve(true), err => { if (!gone) console.warn('reader', err); reject(err) }) : resolve(false), true)),
+    jump: c => { unmark(); then(() => jumpTo(c)) },
+    free: () => !!pos && !shown?.modal && !picture && dragging == null && !notes.open && settle == null,
+    here: () => placeNow(),
+    fit: () => { layer.style.setProperty('--r-along', along.high + 'px'); fit() },
+    left: c => { ways.jumped(c); drawPlace() },
+    seen: () => !!pos && !gone && seen?.visibilityState !== 'hidden',
+    button,
+    timers,
+    now
+  })
+  layer.replaceChildren(stage, ...(aloud ? [aloud.layer] : []), ...notes.layers, headLine, footLine, mid, top, foot, ...(along ? [along.el] : []), card, said)
   const setText = (el, text) => { if (el.textContent !== text) el.replaceChildren(text) }
 
   let shown = null // the card: { kind, modal }
@@ -424,7 +446,7 @@ export function mountReader (layer, env) {
     offer.start(Math.max(from?.[2] ?? 0, offered))
     // a mark the book was opened at is what the reader wants to see
     const led = asked != null
-    if (aloud) whenCounted.then(() => { if (!gone && pos) aloud.begin(() => set.form && !moved && !led) })
+    if (aloud) whenCounted.then(() => { if (!gone && pos) { along.look(); aloud.begin(() => set.form && !moved && !led && !along.open) } })
     if (asked != null) { const c = asked; asked = null; if (have) then(() => jumpTo(c)); else whenCounted.then(() => { if (!gone) then(() => jumpTo(c)) }) }
     if (have) env.sign.done('count'); else await (counting ?? count())
   }
@@ -574,7 +596,7 @@ export function mountReader (layer, env) {
   function look () {
     lang = R.langTag(book.details.language)
     rtl = R.fromRight({ rtl: book.rtl, language: book.details.language ?? '' })
-    shape = R.pageShape({ width: env.view.width(), height: env.view.height() }, set)
+    shape = R.pageShape({ width: env.view.width(), height: env.view.height() - (along?.high ?? 0) }, set)
     if (!canBreak.has(lang)) canBreak.set(lang, frame.pages.breaks(lang))
     even = S.evenRule(shape, { lang, breaks: canBreak.get(lang), language: languageName(lang), letters: letters(), chosen: set.even })
     const { face, track } = S.LETTERS[letters()]
@@ -628,6 +650,11 @@ export function mountReader (layer, env) {
   function placeNow () {
     const start = startNow()
     return start == null ? null : start + (anchor ?? pos.firsts[pos.piece] ?? 0)
+  }
+  /** The open page: { c: its first character, end: its last }, in the whole book. */
+  function openPage () {
+    const c = placeNow(); const end = pos && frame.pages.last()
+    return c == null ? null : { c, end: Math.max(c, end == null ? c + 1500 : startNow() + end) }
   }
   /** The characters before the open chapter. */
   const startNow = () => !pos || sums.length < pos.item ? null : startsOf(sums.slice(0, pos.item))[pos.item]
@@ -725,9 +752,25 @@ export function mountReader (layer, env) {
     if (placeNow() !== c) { anchor = to.at; from = placeNow() }
     landed(was, keep)
   }
+  /** A page turns by itself, with the recording: to the one with this place. It is not the place read, and nothing is written. */
+  async function turnTo (c) {
+    const to = itemOf(known.s, c)
+    if (!to || !pos) return
+    notes.shutBar()
+    const { firsts } = await prepare(to.item)
+    if (gone) return
+    if (to.item === pos.item && pieceOf(firsts, to.at) === pos.piece) { frame.pages.go(frame.pages.pageOf(to.at), set.slide && !env.view.still()); arrived(); endSeen() } else {
+      await go(to.item, { at: to.at })
+      if (gone) return
+      anchor = frame.pages.first(); from = placeNow(); drawPlace()
+    }
+    awake.poke()
+  }
   /** A jump arrived: the place left is a way back, and this one is kept after a while. */
   function landed (was, keep = true) {
     moved = true
+    const left = along?.hand()
+    if (left != null) ways.jumped(left)
     const c = placeNow()
     if (was != null && c != null && was !== c) {
       if (keep) ways.jumped(was)
@@ -879,7 +922,7 @@ export function mountReader (layer, env) {
       await go(next, { end: by < 0 })
     }
     if (gone) return
-    if (by > 0) { const c = placeNow(); if (start != null && c != null) speed.turn(c - start, now() - then0) }
+    if (by > 0 && !along?.led) { const c = placeNow(); if (start != null && c != null) speed.turn(c - start, now() - then0) }
     ways.turned()
     await turned(by)
   }
@@ -888,7 +931,9 @@ export function mountReader (layer, env) {
     moved = true
     offer.turned()
     awake.poke()
-    keep()
+    // the pages had followed the recording: the place they left stays one press away
+    const left = along?.hand(); const c = placeNow()
+    if (left != null && c != null) { ways.jumped(left); keeper.jump(c) } else keep()
     drawPlace()
     const last = atEnd || await endSeen()
     if (gone) return
@@ -912,7 +957,7 @@ export function mountReader (layer, env) {
       settle = null
       if (gone || !pos) return
       const c = placeNow()
-      if (c != null && start != null) speed.turn(c - start, now() - then0)
+      if (c != null && start != null && !along?.led) speed.turn(c - start, now() - then0)
       from = c; since = now()
       if (c !== was) ways.turned()
       turned(c != null && was != null && c >= was ? 1 : -1)
@@ -1084,7 +1129,7 @@ export function mountReader (layer, env) {
   }
 
   const stepFocus = by => {
-    const all = (shown ? [card] : notes.bar.contains(layer.ownerDocument?.activeElement) ? [notes.bar] : bars).flatMap(b => [...b.querySelectorAll('button, a')]).filter(b => !b.disabled && !b.hidden && b.offsetParent !== null)
+    const all = (shown ? [card] : notes.bar.contains(layer.ownerDocument?.activeElement) ? [notes.bar] : [...bars, ...(along?.open ? [along.el] : [])]).flatMap(b => [...b.querySelectorAll('button, a')]).filter(b => !b.disabled && !b.hidden && b.offsetParent !== null)
     const at = all.indexOf(layer.ownerDocument?.activeElement)
     all[at < 0 ? 0 : (at + by + all.length) % all.length]?.focus()
   }
@@ -1096,7 +1141,7 @@ export function mountReader (layer, env) {
       return true
     }
     const active = layer.ownerDocument?.activeElement
-    const walking = [...bars, card, notes.bar].some(b => !b.hidden && b.contains(active))
+    const walking = [...bars, card, notes.bar, ...(along ? [along.el] : [])].some(b => !b.hidden && b.contains(active))
     if (!pos) { // the screens before the page
       if (name === 'escape') { env.close(); return true }
       const all = [...mid.querySelectorAll('button')]
@@ -1131,7 +1176,7 @@ export function mountReader (layer, env) {
     if (name === 'full') { env.screen?.toggle(); return !!env.screen }
     const does = ['prev', 'next', 'chapter-prev', 'chapter-next'].includes(name) && !walking && !shown?.modal ? name : name.startsWith('chapter-') ? name : R.readerDoes(name, { rtl, card: !!shown?.modal, controls: shows(), walking })
     switch (does) {
-      case 'next': then(() => turn(1)); return true
+      case 'next': if (!along?.same()) then(() => turn(1)); return true
       case 'prev': then(() => turn(-1)); return true
       case 'chapter-next': then(() => chapter(1)); return true
       case 'chapter-prev': then(() => chapter(-1)); return true
@@ -1177,6 +1222,8 @@ export function mountReader (layer, env) {
     news () { if (gone || !pos) return; notes.news(); offer.news() },
     /** To a place, once the book is open: the reader's own place stays the way back. */
     openAt (c) { if (pos && known) then(() => jumpTo(c)); else asked = c },
+    /** The recording in the dock began, stopped or went elsewhere. */
+    sound () { if (pos && !gone) along?.look() },
     /** The page may go away: the open page is kept now. */
     leave () { keeper.leave(); notes.leave() },
     destroy () {
@@ -1189,6 +1236,7 @@ export function mountReader (layer, env) {
       over.abort()
       for (const t of [uiTimer, restTimer, tick, settle]) timers.clearTimeout(t)
       awake.stop()
+      along?.stop(); layer.style.setProperty('--r-along', '0px') // the next book has the same layer
       search.stop()
       picture?.close()
       seen?.removeEventListener?.('visibilitychange', onSeen)
