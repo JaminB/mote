@@ -32,10 +32,12 @@ export const CSS_LIMITS = {
 /** Embedded fonts of one book. */
 export const FONT_LIMITS = { file: 4 * 1024 * 1024, all: 16 * 1024 * 1024, faces: 16 }
 
-/** What stands under a book's rules while its layout is on: Mote's words alone. Without weight, so any rule of the book wins. */
+/** What stands under a book's rules while its layout is on: Mote's words alone. Without weight, so any rule of the book wins.
+ * `stretch` leaves room for a box's margins, which 100% does not: a wide box with a margin would be cut off at the edge. */
 export const OWN_SHEET = `@property --iw{syntax:"*";inherits:false}@property --ih{syntax:"*";inherits:false}
 .flow.even{--just:justify}
 :where(#own *){max-width:100%;box-sizing:border-box;border-color:var(--dim)}
+:where(#own :is(div,section,article,aside,header,footer,nav,main,figure,blockquote,p,h1,h2,h3,h4,h5,h6,ul,ol,dl,dt,dd,pre)){max-width:-webkit-fill-available;max-width:stretch}
 :where(#own :is(table,thead,tbody,tfoot,tr,td,th,.box)){max-width:none}
 #own img{width:var(--iw,var(--w,auto));height:var(--ih,auto)}
 #own .box{margin:0;max-width:100%}#own .box.wide{margin:1em 0}#own .box.wide>table{margin:0!important}

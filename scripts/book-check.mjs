@@ -295,7 +295,7 @@ await t.ev(`const more = document.createElement('div'); more.style.cssText = 'po
   K.files.set('f.ttf', T.fontBytes())
   K.own = await K.F.createFrame(more, { pages: () => true })
   const paper = { bg: '#f7f5ef', text: '#1e1d1a', dim: '#63615a', line: '#dcd8cc', accent: '#0f766e', plate: '#eee', chosen: '#dcebe6' }
-  K.wear = on => K.own.pages.look(R.pageShape({ width: 800, height: 600 }), paper, { face: 'serif', rtl: false, lang: 'en', even: true, own: { layout: on, letters: on, colors: on } })
+  K.wear = (on, long = false) => K.own.pages.look(R.pageShape({ width: 800, height: 600 }), paper, { face: 'serif', rtl: false, lang: 'en', even: true, long, own: { layout: on, letters: on, colors: on } })
   // a chapter as the reader makes it ready: css linked from it; body: its inside; all of its first piece is shown
   K.wearOne = async (css, body, on = true) => {
     const book = { fonts: ['f.ttf'], size: () => css.length, text: async () => css, find: (_, ref) => ref === 's.css' || K.files.has(ref) ? { name: ref } : null }
@@ -333,6 +333,11 @@ const wholeOwn = await t.ev(`return K.wearOne(Object.values(K.sheets).join('\\n}
 await pressOwn(); await sleep(1500)
 await quiet('the whole hostile chapter with all hostile sheets, in its own layout')
 check('the frame stands as it stood, no tab was opened, and the policy had nothing to stop', (await t.ev('return K.stands()')).join() === stood.join() && (await b.tabs()).filter(x => x.url !== 'about:blank').length === 1 && !t.said.policy.length, { wholeOwn, policy: t.said.policy.slice(0, 3) })
+const fits = await t.ev(`const out = [], where = () => { const b = K.ownDoc().querySelector('h1').getBoundingClientRect(); return [b.left >= 0 && b.right <= 800 && b.top >= 0 && b.bottom <= 600, K.own.pages.count()] }
+  await K.wearOne('h1{break-before:page}p{margin-left:20em;width:90em}', K.plain); out.push(where())
+  K.wear(true, true); K.own.pages.go(0); const box = K.ownDoc().querySelector('.page'); out.push(where(), box.scrollWidth <= box.clientWidth, box.scrollHeight > box.clientHeight)
+  return out`)
+check('a break before the first words leaves no empty page, and one long page is no wider than the window', fits[0][0] && fits[1][0] && fits[2] && fits[3], fits)
 const hidden = await t.ev(`return [await K.wearOne('p{display:none}', '<p>' + 'some made-up words '.repeat(40) + '</p>'), await K.wearOne('p{text-indent:-9999px;margin-left:-9999px;height:0;overflow:hidden;font-size:0;line-height:0;color:#f7f5ef;position:absolute;left:-9999px;opacity:0}', '<p>' + 'some made-up words '.repeat(40) + '</p>')]`)
 check('a layout that hides the words is taken off; ways to hide them that are not understood hide nothing', hidden[0].said === 'hidden' && !hidden[1].said && hidden[1].first === 0, hidden)
 // sheets made to be slow, over the most a piece may hold
