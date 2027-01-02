@@ -2041,7 +2041,7 @@ body.remote-open .reader { visibility: hidden; }
 .rcard[data-side=top] { bottom: auto; top: calc(var(--s5) + var(--safe-t)); }
 .rcard:is([data-kind=listen], [data-kind=arrive]) { width: min(620px, 100% - 2 * var(--s4)); }
 /* the bars were brought while a line stands there: it stands above them */
-.reader[data-ui=on] .rcard:not(.big, .sheet, .note, [data-side=top]) { bottom: calc(168px + var(--safe-b)); }
+.reader[data-ui=on] .rcard:not(.big, .sheet, .note, [data-side=top]) { bottom: calc(168px + var(--safe-b)); max-height: calc(100% - 168px - var(--safe-b) - var(--s4)); }
 .rcard .rdeg { color: var(--p-acc); text-transform: lowercase; font-variant-caps: all-small-caps; letter-spacing: .06em; font-size: var(--t-body); line-height: 1.2; margin-bottom: var(--s1); }
 .rcard .rtit { color: var(--p-text); font-size: var(--t-body); font-weight: var(--w-bold); margin-bottom: var(--s1); }
 

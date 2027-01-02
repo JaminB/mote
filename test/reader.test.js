@@ -951,6 +951,9 @@ describe('the place on another device', () => {
     expect([r.at().card, r.text('.rcard')]).toEqual(['offer', expect.stringContaining('On another device you went further: Third.')])
     r.button('stay here').click(); await flush(); await later(); expect(r.at().card).toBe(null)
     await r.press('contents', 'contents'); await flush(); expect(r.at().card).toBe(null)
+    // a chapter is chosen in the list, and the other device's place is on that very page: nothing is left to offer
+    const to = await open({ before: m => { own(100)(m); m.applyRemote([theirs(510, SEC - 3600)]) } }); await later(); await to.press('contents')
+    to.$('.rcard').querySelectorAll('button').find(b => b.textContent.startsWith('Third')).click(); await flush(); expect(to.at()).toMatchObject({ place: 500, card: null })
   })
   it('on this very page, turned off, and while a card is open: nothing', async () => {
     const r = await open({ before: own(100) }); r.marks.applyRemote([theirs(150, SEC - 60)]); await later(); expect(r.at().card).toBe(null)

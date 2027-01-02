@@ -105,6 +105,7 @@ describe('this is the place', () => {
     const run = vi.fn(); t.s.tie = vi.fn(() => run); t.choose(3, 9); await flush()
     expect([t.s.tie.mock.calls, t.marks.bar.querySelector('[data-k=tie]').textContent]).toEqual([[[1004]], 'this is the place'])
     await t.bar('tie'); expect([run.mock.calls.length, t.marks.bar.hidden, t.rows()]).toEqual([1, true, []])
+    t.choose(3, 9); await t.bar('highlight'); t.choose(3, 9); await flush(); await t.bar('tie'); expect(run).toHaveBeenCalledTimes(2)
   })
 })
 

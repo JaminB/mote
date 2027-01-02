@@ -10,7 +10,7 @@ import { askKids } from './pairview.js'
 /**
  * env: of app.js, null where the library has no recording of this book:
  *   pair(facts, lang) -> bookspan.js createPair() or null, heard() -> { T, at, finished }, play(T) and open() (both leave the reader),
- *   answer(0, 1 or 2), show(c, T) -> a promise of { id, undo } or null: **this is the place**, hears(): seconds that play now, or null, info { title, kind, sound }, arrive: seconds into the recording the reader came from, or null
+ *   answer(0, 1 or 2), show(c, T, n: characters of the book) -> a promise of { id, undo() -> a promise of whether } or null: **this is the place**, hears(paused): seconds into the recording in the dock while it plays, or also while it is paused, or null, info { title, kind, sound }, arrive: seconds into the recording the reader came from, or null
  * page() -> { c, end } of the open page; known(): the counted book; lang(); lines(from, to): bookframe.js, in characters of the book;
  * jump(c, done); back(): to the place left by the last jump; own(): the reader's own place [c, , at] or null; since(): when the place the book opened at was read;
  * other(): when a newer place of another device was read that is still to be offered, or 0; answered(at): none from before then is to be offered; chapter(c);
@@ -97,15 +97,15 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
 
   /** c: the first of the words that were chosen. -> what **this is the place** does, null where nothing was heard just now or the two cannot be tied */
   function tie (c) {
-    const T = env.hears?.() ?? (came && now() - came.at < SHOW.for * 1000 ? came.T : null)
+    const T = env.hears?.() ?? (came && now() - came.at < SHOW.for * 1000 ? env.hears?.(true) ?? came.T : null)
     const p = T != null && known() ? env.pair(known(), lang()) : null
     if (!mayShow(p)) return null
     return async () => {
-      const kept = await env.show(c, T)
+      const kept = await env.show(c, T, known().n)
       if (kept) came = null // one sentence was heard last
       shut()
       const fits = kept && env.pair(known(), lang()).places.used.some(x => x.id === kept.id)
-      say('place', !kept ? PAIR_TEXT.unkept : fits ? PAIR_TEXT.kept : PAIR_TEXT.unfit, button('fine', shut), ...(kept ? [button('undo', () => { shut(); kept.undo() }, { link: true, k: 'undo' })] : []))
+      say('place', !kept ? PAIR_TEXT.unkept : fits ? PAIR_TEXT.kept : PAIR_TEXT.unfit, button('fine', shut), ...(kept ? [button('undo', async () => { shut(); if (!await kept.undo()) say('place', PAIR_TEXT.stuck, button('fine', shut)) }, { link: true, k: 'undo' })] : []))
     }
   }
 

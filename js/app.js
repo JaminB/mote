@@ -5597,19 +5597,21 @@ const tieOf = b => {
   const p = r?.started && !r.finished && bookNow() != null ? pairOf(b) : null
   return mayShow(p) ? { p, c: Math.round(r.n > 0 ? Math.min(1, r.c / r.n) * p.n : r.c) } : null
 }
+// The dock keeps the book as it was when it was drawn; the page that was read last is newer.
+const dockBook = () => (bookAt(S.play?.hash, S.play?.idx) || dk.book).b
 // Only the full screen has it. What it rests on may come later than the dock, so it is looked at again while it plays.
 function drawTie () {
   if (!dk?.tie || !dock.classList.contains('full')) return
-  dk.tied = Date.now(); dk.tie.hidden = !tieOf(dk.book.b)
+  dk.tied = Date.now(); dk.tie.hidden = !tieOf(dockBook())
 }
 async function tiePlace () {
-  const { b } = dk.book; const tie = tieOf(b)
-  if (!tie) return
+  const b = dockBook(); const tie = tieOf(b)
+  if (!tie) return drawTie()
   const v = heardOf(b); const { ref } = b.texts[0]
   const kept = await pairs.now.show(v, ref, tie.p.n, tie.c, bookNow())
   if (!kept) return toast(PAIR_TEXT.unkept, 'bad')
   const fits = pairOf(b)?.places.used.some(x => x.id === kept.id)
-  toast(fits ? PAIR_TEXT.kept : PAIR_TEXT.unfit, '', { label: 'undo', run: async () => { await kept.undo(); refreshSection(true) } })
+  toast(fits ? PAIR_TEXT.kept : PAIR_TEXT.unfit, '', { label: 'undo', run: async () => { if (!await kept.undo()) toast(PAIR_TEXT.stuck, 'bad'); refreshSection(true) } })
   refreshSection(true)
 }
 // The recording in the full-screen dock, paused where it was left: there a chapter is chosen.
@@ -5637,8 +5639,8 @@ function soundFor (hash, idx) {
     },
     heard: () => heardNow(now()),
     answer: a => pairs.now.answer(heardOf(now()), { h: hash, i: idx }, a),
-    show: (c, T) => pairs.now.show(heardOf(now()), { h: hash, i: idx }, pairOf(now(), { t: text(now()) })?.n ?? c, c, T),
-    hears: () => inDock(now()) && dockOn() ? bookNow() : null,
+    show: (c, T, n) => pairs.now.show(heardOf(now()), { h: hash, i: idx }, n, c, T),
+    hears: paused => inDock(now()) && (paused || dockOn()) ? bookNow() : null,
     play: T => { listenFrom(now(), T); leaveReader() },
     open: () => { leaveReader(); openRecording(now()) }
   }
@@ -7643,7 +7645,7 @@ function resumeDock () {
     wayBack.jump(from, to)
     toast(`Moved to ${to == null ? 'the newer place' : fmtTime(to)}, heard on another device.`)
   }
-  if (back.at === here.at && back.t === here.t) playElement(); else playBookAt(book.chapters, back.at, back.t)
+  if (back.at === here.at && back.t === here.t) playElement(); else playBookAt(book.chapters, back.at, back.t, { switched: heardBack.pending && !moved }) // a little back is no listening either
 }
 const toggleDock = () => { if (playComing()) return; if (S.kept) playKept(); else if (dockOn()) pauseAudio(); else resumeDock() }
 // On the way to another file of the same book. A different book still connecting does not stop this one's saves.

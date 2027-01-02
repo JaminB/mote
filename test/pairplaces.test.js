@@ -118,6 +118,19 @@ describe('how it is kept', () => {
     await pairs.show(v, REF, facts.n, c + SHOW.same - 1, T + 300); expect(rowsOf(marks)).toHaveLength(1)
     await pairs.show(v, REF, facts.n, ...at(8)); expect(rowsOf(marks)).toHaveLength(2)
   })
+  it('in a full row undo brings back the oldest, which had to go', async () => {
+    const { marks, pairs, now } = await browser(); const cs = []
+    marks.change(FILE, (d, seen) => { for (let i = 0; i < MARK_LIMITS.shown; i++) { cs.push(i * 500); d = putShown(d, rec, { id: markId(), c: i * 500, file: 0, t: i * 2 }, now(), seen).doc } return d })
+    const got = await pairs.show(v, REF, facts.n, 110000, sec(13)); expect(rowsOf(marks).some(x => x[1] === 0)).toBe(false)
+    await got.undo(); expect(rowsOf(marks).map(x => x[1]).sort((a, b) => a - b)).toEqual(cs)
+  })
+  it('an answer leaves the chapters paired by hand, and chapters learned later are looked at again', async () => {
+    const { marks, pairs } = await browser()
+    pairs.answer(v, REF, 1, '3=4.0'); pairs.answer(v, REF, 0); pairs.answer(v, REF, 1); expect(marks.read(FILE).p[rec][2]).toBe('3=4.0')
+    pairs.answer(v, REF, 1, ''); expect(marks.read(FILE).p[rec][2]).toBe(undefined)
+    const a = pairs.of(v, REF, facts, EN); const moved = { ...v, marks: v.marks.map((m, i) => i === 3 ? { ...m, t: m.t + 9 } : m) }
+    expect([pairs.of(v, REF, facts, EN) === a, pairs.of(moved, REF, facts, EN) === a]).toEqual([true, v.marks.length < 4])
+  })
   it('what could not be stored is not said to be kept, and does not stay', async () => {
     const { marks, pairs } = await browser(); vi.spyOn(marks, 'kept').mockResolvedValue(false)
     expect(await pairs.show(v, REF, facts.n, ...at(5))).toBe(null)
@@ -180,9 +193,9 @@ describe('**check** lists them', () => {
 })
 
 describe('the press in the reader', () => {
-  function reader ({ p = plain, hears = null, arrive = null, kept = { id: 'x', undo: vi.fn() }, lines = () => [{ edge: 50, top: 100, height: 60, width: 300, rtl: false }] } = {}) {
+  function reader ({ p = plain, hears = null, stands = null, arrive = null, kept = { id: 'x', undo: vi.fn(async () => true) }, lines = () => [{ edge: 50, top: 100, height: 60, width: 300, rtl: false }] } = {}) {
     const clock = { t: 1e6 }; const said = []; const card = new Node3('div'); root.body.append(card)
-    const env = { pair: vi.fn(() => p), heard: () => ({ T: null, at: 0 }), hears: () => hears, show: vi.fn(async () => kept), info: {}, arrive, open () {}, play () {} }
+    const env = { pair: vi.fn(() => p), heard: () => ({ T: null, at: 0 }), hears: paused => hears ?? (paused ? stands : null), show: vi.fn(async () => kept), info: {}, arrive, open () {}, play () {} }
     const part = createReadListen({ env, page: () => ({ c: at(5)[0], end: at(5)[0] + 900 }), known: () => facts, lang: () => 'en', lines, jump: (c, done) => done(true), back () {}, own: () => null, since: () => 0, other: () => 0, answered () {}, chapter: () => '', button, card: (k, m, t, ...kids) => { card.replaceChildren(...kids); return card }, shut: () => card.replaceChildren(), say: (k, text, ...b) => { said.push(text); card.replaceChildren(...b) }, acts: (...b) => new Node3('div', {}, b), height: () => 600, now: () => clock.t })
     return { part, env, said, card, clock, kept }
   }
@@ -198,10 +211,15 @@ describe('the press in the reader', () => {
     const t = reader({ p, arrive: T }); t.part.begin(() => true)
     expect(t.card.textContent).toContain('choose \u201cthis is the place\u201d')
     await t.part.tie(c)()
-    expect([t.env.show.mock.calls, t.said]).toEqual([[[c, T]], [W.PAIR_TEXT.kept]])
+    expect([t.env.show.mock.calls, t.said]).toEqual([[[c, T, facts.n]], [W.PAIR_TEXT.kept]])
     press(t.card, 'undo'); expect(t.kept.undo).toHaveBeenCalledOnce()
     expect(t.part.tie(c)).toBe(null)
     const late = reader({ arrive: T }); late.part.begin(() => true); late.clock.t += SHOW.for * 1000; expect(late.part.tie(c)).toBe(null)
+  })
+  it('heard on and paused again meanwhile: the second it stands at; an undo that fails is said', async () => {
+    const t = reader({ arrive: 100, stands: 130, kept: { id: 'x', undo: async () => false } }); t.part.begin(() => true)
+    await t.part.tie(5)(); expect(t.env.show.mock.calls[0][1]).toBe(130)
+    press(t.card, 'undo'); await flush(); expect(t.said.at(-1)).toBe(W.PAIR_TEXT.stuck)
   })
   it('says when it does not fit and when it was not kept', async () => {
     const t = reader({ hears: 40 }); await t.part.tie(5)(); expect(t.said).toEqual([W.PAIR_TEXT.unfit])

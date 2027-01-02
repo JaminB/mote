@@ -242,7 +242,7 @@ export function mountReader (layer, env) {
     if (shown || !lines.length || !pos) return
     const next = lines.shift()
     if (next.holds && !next.holds()) { nextLine(); return }
-    if (next.holds && next.redo) { next.redo(); nextLine(); return } // where the page is another one now, its words are too
+    if (next.holds && next.redo) { Promise.resolve().then(() => then(() => { if (!gone) { next.redo(); nextLine() } }, true)); return } // after the jump that closed the card: its words are for the page that is open then
     showCard(next.kind, false, null, h('p', {}, next.text), next.buttons.length ? acts(...next.buttons) : null)
     saying = next
     // what the recording offers waits behind a newer place of another device, until that was answered

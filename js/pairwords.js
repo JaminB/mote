@@ -42,7 +42,8 @@ export const PAIR_TEXT = {
   other: 'not used: another edition',
   kept: 'Kept. Near this place Mote is surer from now on.',
   unfit: 'This does not fit the chapters or the other places, so Mote leaves it out.',
-  unkept: 'This place could not be kept.'
+  unkept: 'This place could not be kept.',
+  stuck: 'This could not be undone.'
 }
 const cut = s => s.length > 60 ? s.slice(0, 59).trimEnd() + '\u2026' : s
 const small = s => cut(s.trim()).replace(/^(Chapter|Part|Book) (?=\d+$)/, x => x.toLowerCase())

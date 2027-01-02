@@ -207,9 +207,9 @@ export function createReaderMarks (env) {
     const words = p && from != null ? wordsIn(p.tree, from, to) : null
     if (!words) { if (held && !held.row) shutBar(); return }
     const c0 = p.start + words.from; const c1 = p.start + words.to
-    const same = rows().find(r => r[1] === 2 && r[2] === c0 && r[3] === c1)
-    if (same) { aboutRow(same, touch); return }
     const tie = env.tie?.(c0)
+    const same = rows().find(r => r[1] === 2 && r[2] === c0 && r[3] === c1)
+    if (same) { aboutRow(same, touch, tie); return }
     const keep = async () => { release(); return make(2, c0, c1, words.text) }
     const copy = async () => {
       const done = await Promise.resolve(env.copy(words.text.slice(0, LIST))).catch(() => false)
@@ -223,13 +223,15 @@ export function createReaderMarks (env) {
       ['note', async () => { const mark = await keep(); if (mark) openNote(mark) }, 'note'],
       ['copy', copy, 'copy'],
       ['search', () => { release(); env.search(words.text.replace(/\s+/g, ' ').slice(0, 200)) }, 'search'],
-      ...(tie ? [[PAIR_TEXT.tie, () => { release(); tie() }, 'tie']] : []))
+      ...tieButton(tie))
   }
-  function aboutRow (row, touch = false) {
+  const tieButton = tie => tie ? [[PAIR_TEXT.tie, () => { release(); tie() }, 'tie']] : []
+  function aboutRow (row, touch = false, tie = null) {
     const p = env.page()
     showBar({ row }, p.pages.boxes(row[2] - p.start, row[3] - p.start), touch,
       ['note', () => { release(); openNote(row[0]) }, 'note'],
-      ['remove', () => { release(); const r = find(row[0]); if (r) remove([r]) }, 'remove'])
+      ['remove', () => { release(); const r = find(row[0]); if (r) remove([r]) }, 'remove'],
+      ...tieButton(tie))
   }
   /** A press on the page at x, y. -> was it on a highlight, or did it only put the bar away */
   function press (x, y, touch = false) {

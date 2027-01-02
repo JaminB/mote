@@ -37,7 +37,7 @@ export function createPairs ({ marks, now = Date.now }) {
       const rec = recordingKey(v)
       const kept = marks.read(file(ref))
       const row = kept?.p?.[rec] ?? null; const shown = kept?.a?.[rec] ?? []
-      const sig = JSON.stringify([facts.f, facts.n, facts.toc.length, lang, row, shown, v.narrator, v.marks.length, v.chapters.map(c => [c.ref.i, c.dur, c.title])])
+      const sig = JSON.stringify([facts.f, facts.n, facts.toc.length, lang, row, shown, v.narrator, v.marks.map(m => [m.at, m.t, m.title]), v.chapters.map(c => [c.ref.i, c.dur, c.title])])
       const k = ref.h + ':' + ref.i + '|' + rec
       const was = made.get(k)
       if (was?.sig === sig) return was.pair
@@ -46,8 +46,10 @@ export function createPairs ({ marks, now = Date.now }) {
       if (made.size > 8) made.delete(made.keys().next().value)
       return pair
     },
-    answer (v, ref, answer, hand = '') {
+    /** hand: bookpair.js, the chapters paired by hand; left out: they stay as they are */
+    answer (v, ref, answer, hand = null) {
       const rec = recordingKey(v)
+      hand ??= marks.read(file(ref))?.p?.[rec]?.[2] ?? ''
       marks.change(file(ref), (d, seen) => setAnswer(d, rec, answer, hand, now(), seen))
     },
     /**
@@ -63,7 +65,10 @@ export function createPairs ({ marks, now = Date.now }) {
       const back = (d, seen) => { const r = takeAway(d, [{ id, at: d.a?.[recordingKey(v)]?.find(x => x[0] === id)?.[4] }], now()); return r.ok ? put(v, were)(r.doc, seen) : r }
       const make = (d, seen) => {
         const r = near.length ? away(v, ref, near)(d) : { ok: true, doc: d }
-        return r.ok ? putShown(r.doc, recordingKey(v), { id, c, ...at }, now(), seen) : r
+        const put = r.ok ? putShown(r.doc, recordingKey(v), { id, c, ...at }, now(), seen) : r
+        // the oldest goes where there is no more room: undo brings it back too
+        if (put.ok) were.push(...(r.doc.a?.[recordingKey(v)] ?? []).filter(x => !put.doc.a[recordingKey(v)].some(y => y[0] === x[0])))
+        return put
       }
       return await change(ref, make, back) ? { id, undo: () => change(ref, back, d => ({ ok: true, doc: d })) } : null
     },
