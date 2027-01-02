@@ -12,7 +12,9 @@
 //   mf   the media files the catalog places: [[idx, path, length, x?], ...]; samples and every
 //        other file (subtitles, artwork, nfo...) live only in the detail tier
 //   tf   the ebooks among the files: [[idx, path, length, x?], ...]. Not in mf, where an older page would take them for
-//        media; counted in nm all the same. Absent in what a page from before 0.12.0 wrote, whatever files there are
+//        media; counted in nm all the same. Absent in what a page from before 0.12.0 wrote, whatever files there are:
+//        such a torrent is looked through once (lookThrough). A PDF, or a text file the user called a book, stands
+//        here too. A pack of thousands is cut (TEXTS_MAX, TEXTS_ROOM): what is not listed is read from the detail
 //   nm   counts of the files left out of mf, by kind, so the torrent is still described right
 //   t    [torrent has a picture (0/1), ...file indexes with a picture]: local to this browser
 //   tc   [...file indexes whose picture is the file's own cover (embedded, attached, a poster.jpg beside it)],
@@ -23,10 +25,12 @@
 //   pos[idx] = [t, d, at]  resume point   w[idx] = at  watched   ov[idx] = manual identify
 //   ov[idx].use  'own' | 'looked': which side's picture and words go first (a choice, not an identify:
 //        { use } alone sets no type and settles no doubt)
+//   ov[idx].apart  1: this book to read is not the recording of the same name (type 'ebook' only)
 //   ov[idx].pick  the work the user picked by hand at a lookup site, by that site's id ("movie:tt0012345",
 //        matchpick.js); like use, no identify: { pick } and { use, pick } set no type and settle no doubt
 //   x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1: read by the old tag
-//        reader; 2: read by peek.js, complete, whatever it found)
+//        reader; 2: read by peek.js, complete, whatever it found). Of an ebook (peekbook.js) also series, si (its
+//        number in it), lang, fl (1: fixed pages), lk (1: locked by its seller), rtl (1)
 // `added`/`opened`/`u` are milliseconds, `at` unix seconds. Collections are the document `_cols`, the
 // playlists have keys of their own beside the index (playlist-store.js), written after it.
 //
@@ -48,6 +52,7 @@ import { identifyAll, resolve } from './naming.js'
 import { parseFile, classifyTorrent } from './infer.js'
 import { applySupplied, suppliedOf } from './source-fields.js'
 import { markBooks } from './books.js'
+import { markTexts, mayBeText } from './texts.js'
 import { PICK_ANY } from './matchpick.js'
 import { networkOf } from './netitem.js'
 import { PlaylistStore, LIST_PREFIX, listDoc } from './playlist-store.js'
@@ -62,12 +67,26 @@ export const LIMIT = 5 * 1024 * 1024 // approximate: browsers budget localStorag
 export const WATCHED_RATIO = 0.9 // played this far, it counts as watched
 const TAIL = 15 // or within this many seconds of the end
 const CHAPTER_TAIL = 60 // an audiobook chapter: this close to the end, whatever its length
-const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg', 'ch']
+const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg', 'ch', 'series', 'si', 'lang', 'fl', 'lk', 'rtl']
 const MARKS_MAX = 128 * 1024 // bytes of chapter marks kept per torrent: the bridge refuses an item over 256 KiB (sync.js)
+// Bytes the ebooks of one torrent may take in its document: about half with what was read from them, then names only. Never
+// more than all the rest leaves of TEXTS_ROOM. The bridge refuses an item over 256 KiB, and then no place in it is synced, so
+// the other 40 KiB are for what an older page, which cannot cut the ebooks, adds to it: places and edits.
+const TEXTS_MAX = 112 * 1024
+const TEXTS_ROOM = 216 * 1024
+const TEXTS_ROWS = 8000 // no document written here has more; another's are left unread before any work is done on them
+// UTF-16 units localStorage holds, as browsers allow about; a browser that was full with less has the pref FULL. The ebooks are
+// in it only while 1.3 million stay free beside them, and go when the rest has grown until 1 million are: so no save, no note
+// of a closing page (late.js, markstore.js) and no older page ever finds it full because of them.
+const STORAGE = 5e6
+const FREE_IN = 1.3e6
+const FREE_OUT = 1e6
+const FULL = 'full'
+const OLD_KEYS = ['mote:look-spare', 'mote:look-room'] // a page of a few days kept room with these
 const V1_TAGGED = ['title', 'artist', 'album', 'albumArtist', 'track', 'year', 'genre']
 const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition', 'author', 'series', 'seriesIndex', 'narrator', 'artist', 'album']
 const BOOK_OPTIONAL = ['author', 'series', 'seriesIndex', 'narrator', 'year']
-const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'chapter', 'other'])
+const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'chapter', 'ebook', 'other'])
 const USES = new Set(['own', 'looked'])
 // what an override keeps whatever the identify says: the source chosen and the work picked (no identify of their own)
 const KEPT = ['use', 'pick']
@@ -99,6 +118,7 @@ let left = false // this page wrote down what waits (late.js)
 let taken = [] // what pages before this one wrote down, in memory here and not saved yet
 const LATE = LATE_PREFIX + Math.random().toString(36).slice(2)
 let bad = new Map() // documents that could not be read: written back untouched
+let counted = null // units in localStorage with the ebooks let in since; null: to be counted
 let dirty = new Set() // ids changed in memory, not yet settled into the index store
 let readOnly = false
 let mode = 'index' // 'legacy': the index could not be written beside the old blob; saving the old way
@@ -268,7 +288,8 @@ export function derive (e) {
     list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])
   })
   books(e, list, k => idx[k], md)
-  e.cls = classifyTorrent(list.filter(f => f.m?.kind !== 'ebook'), e.nm) // nm counts those already
+  const texts = list.filter(f => f.m?.type === 'ebook')
+  e.cls = classifyTorrent(list.filter(f => f.m?.kind !== 'ebook' && f.m?.type !== 'ebook'), e.nm, texts) // nm counts those already
 }
 // What the names say. Files the user made something else (an extra) are no format of the film any more; formats whose
 // edits differ, or of which only some were edited, are read each for itself.
@@ -305,9 +326,12 @@ function sharedEdit (e, i, leaving) {
   const said = edits.map(o => { const x = o?.type ? { ...o } : {}; for (const k of KEPT) delete x[k]; return x })
   return said.length && said[0].type && said.every(o => D.canon(o) === D.canon(said[0])) ? said[0] : null
 }
-// Audio that is a book, not music (books.js): decided over a torrent's files together, once each is read.
+// Audio that is a book, not music (books.js), then the books to read beside it (texts.js): decided over a torrent's
+// files together, once each is read.
 function books (e, list, indexOf, md) {
-  markBooks(list.map((f, k) => ({ p: f.p, l: f.l, x: f.x, m: f.m, ov: e.ov?.[indexOf(k)] })), { name: e.n || '', md, hash: e.h })
+  const files = list.map((f, k) => ({ p: f.p, l: f.l, x: f.x, m: f.m, ov: e.ov?.[indexOf(k)] }))
+  markBooks(files, { name: e.n || '', md, hash: e.h })
+  markTexts(files, { name: e.n || '', hash: e.h })
 }
 
 function hydrate (doc, full = null) {
@@ -320,7 +344,9 @@ function hydrate (doc, full = null) {
     const whole = Array.isArray(full) && full.length === n
     e.files = whole ? full.map(([p, l]) => ({ p, l })) : new Array(n)
     e.partial = !whole
-    for (const r of [...(Array.isArray(mf) ? mf : []), ...(Array.isArray(tf) ? tf : [])]) {
+    const media = Array.isArray(mf) ? mf : []
+    const heard = new Set(media.map(r => r?.[0]))
+    for (const r of [...media, ...(Array.isArray(tf) ? tf.slice(0, TEXTS_ROWS).filter(r => !heard.has(r?.[0])) : [])]) {
       const [i, p, l, x] = Array.isArray(r) ? r : []
       if (!Number.isInteger(i) || i < 0 || i >= n) continue
       if (!whole) e.files[i] = { p: String(p ?? ''), l: finite(l) ? l : 0 }
@@ -343,12 +369,30 @@ function hydrate (doc, full = null) {
 
 function nonMedia (files) {
   const c = {}
-  for (const f of files) if (f && !isMedia(f.m)) { const k = f.m?.sample ? 'sample' : f.m?.kind || 'other'; c[k] = (c[k] || 0) + 1 }
+  for (const f of files) if (f && !isMedia(f.m)) { const k = f.m?.type === 'ebook' ? 'ebook' : f.m?.sample ? 'sample' : f.m?.kind || 'other'; c[k] = (c[k] || 0) + 1 }
   return c
 }
 
 const DERIVED = ['files', 'partial', 'cls', 'th', 'nm', 'tx', 'tc', 'net']
 const omit = (o, keys) => { const r = { ...o }; for (const k of keys) delete r[k]; return r }
+
+const row = (f, i) => f.x && Object.keys(f.x).length ? [i, f.p, f.l, f.x] : [i, f.p, f.l]
+const bytesOf = v => te.encode(JSON.stringify(v)).length
+// The ebooks as they are stored, in at most `room` bytes.
+function textRows (files, room) {
+  const out = []; let size = 2
+  for (let i = 0; i < files.length && size < room && out.length < TEXTS_ROWS; i++) {
+    const f = files[i]
+    if (f?.m?.kind !== 'ebook' && f?.m?.type !== 'ebook') continue
+    let r = row(f, i)
+    if (size + bytesOf(r) > room * 4 / 7) r = f.x?.tg ? [i, f.p, f.l, { tg: f.x.tg }] : [i, f.p, f.l]
+    size += bytesOf(r) + 1
+    if (size <= room) out.push(r)
+  }
+  return out
+}
+// d: the document without them, which goes first whatever it holds
+const textsIn = (d, files) => files.some(f => f?.m?.kind === 'ebook' || f?.m?.type === 'ebook') ? textRows(files, Math.min(TEXTS_MAX, TEXTS_ROOM - bytesOf(d))) : []
 
 function dehydrate (e) {
   const { files, partial, th, nm, tx, tc } = e
@@ -356,10 +400,8 @@ function dehydrate (e) {
   if (files) {
     d.fc = files.length
     const mf = []
-    const tf = []
-    files.forEach((f, i) => { const to = isMedia(f.m) ? mf : f.m?.kind === 'ebook' ? tf : null; to?.push(f.x && Object.keys(f.x).length ? [i, f.p, f.l, f.x] : [i, f.p, f.l]) })
+    files.forEach((f, i) => { if (isMedia(f.m)) mf.push(row(f, i)) })
     if (mf.length) d.mf = mf
-    if (tf.length) d.tf = tf
     const n = partial ? nm : nonMedia(files)
     if (n && Object.keys(n).length) d.nm = n
   }
@@ -372,6 +414,10 @@ function dehydrate (e) {
   if (covers.length) d.tc = covers
   for (const k of ['pos', 'w', 'ov', 'pa']) if (d[k] && !Object.keys(d[k]).length) delete d[k]
   for (const k of Object.keys(d)) if (d[k] === undefined || d[k] === null) delete d[k]
+  if (files) {
+    const tf = textsIn(d, files)
+    if (tf.length) d.tf = tf
+  }
   return d
 }
 
@@ -379,8 +425,8 @@ function dehydrate (e) {
 const notes = () => [LATE, ...taken.filter(l => localStorage.getItem(l.key) === l.text).map(l => l.key)]
 // The notes of other pages this one has not in memory yet.
 const untaken = () => readLate(localStorage).filter(l => l.key !== LATE && !taken.some(t => t.key === l.key && t.text === l.text))
-// No list makes room while there is such a note: the save fails, takes it over (doFlush) and is tried again.
-const room = write => { const save = () => withoutNotes(localStorage, notes(), write); return untaken().length ? save() : lists.withRoom(save) }
+// No list makes room while there are ebooks, which go first (doFlush), nor while there is such a note: the save fails, takes it over (doFlush) and is tried again.
+const room = write => { const save = () => withoutNotes(localStorage, notes(), write); return untaken().length || hasTexts() ? save() : lists.withRoom(save) }
 const newStore = () => new Store(localStorage, { lock: cfg.lock, room })
 
 // The index document this browser holds for an id, from memory.
@@ -398,18 +444,41 @@ function setU (id, u) {
 }
 
 // Settle one changed id into the store: stamp it if what syncs changed (docs.js), write it if
-// anything changed at all.
-function settle (id) {
-  const next = docFor(id)
+// anything changed at all. look: its file list was read again by itself, nothing was done to it.
+function settle (id, look = false) {
   const prev = store.get(id)
+  const next = withRoom(docFor(id), prev)
   if (!next) { if (prev && !bad.has(id)) store.del(id); return }
   const kind = D.changeKind(prev, next)
   if (kind) {
-    next.u = D.stamp(prev?.u, Date.now())
+    // Which ebooks there are and what was read from them is Mote's own doing: stamped as little as a change can be, so
+    // a copy with anything newer in it, a place heard elsewhere, still wins over this one.
+    next.u = ownDoing(prev, next, look) ? D.stamp(prev.u, 0) : D.stamp(prev?.u, Date.now())
     setU(id, next.u)
   } else if (prev) { next.u = prev.u; setU(id, prev.u) }
   if (!prev || D.canon(prev) !== D.canon(next)) store.put(id, next)
   if (kind) stampListeners.forEach(fn => fn(id, kind))
+}
+function inStorage () {
+  let n = 0
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); n += k.length + (localStorage.getItem(k)?.length ?? 0) } } catch { /* blocked */ }
+  return n
+}
+const storage = () => Math.min(STORAGE, prefs[FULL] ?? STORAGE)
+// The document as it is stored: without its ebooks when they would take room that is to stay free. prev: as it is now.
+function withRoom (doc, prev = null) {
+  if (!doc?.tf) return doc
+  const more = JSON.stringify(doc.tf).length - (prev?.tf ? JSON.stringify(prev.tf).length : 0)
+  if (more <= 0) return doc
+  counted ??= inStorage()
+  if (counted + more > storage() - FREE_IN) return prev?.tf ? { ...doc, tf: prev.tf } : omit(doc, ['tf'])
+  counted += more
+  return doc
+}
+const ownDoing = (prev, next, look) => {
+  // nm: an older page may have counted them as other files. mf: a kind of file Mote learned to play since
+  const keys = look ? ['tf', 'nm', 'mf'] : ['tf', 'nm']
+  return !!prev && !D.isTomb(prev) && !D.isTomb(next) && !D.changeKind(omit(prev, keys), omit(next, keys))
 }
 function settleAll () { for (const id of dirty) settle(id); dirty.clear() }
 
@@ -432,7 +501,10 @@ function adopt (id, doc) {
   if (!HEX40.test(id)) return // a document kind from a newer page: kept in the store, untouched
   if (D.isTomb(doc)) { leave(id); bad.delete(id); tombs.set(id, D.tomb(id, doc.u)); index?.remove(id); return }
   try {
-    const e = hydrate(doc, detail.cachedFiles(id))
+    // a copy without the ebooks (no room for them where it was written) takes none away: a torrent's files never change
+    const had = doc.tf ? null : items.get(id)?.files
+    const tf = had && had.length === doc.fc ? textRows(had, TEXTS_MAX) : []
+    const e = hydrate(tf.length ? { ...doc, tf } : doc, detail.cachedFiles(id))
     items.set(id, e); tombs.delete(id); bad.delete(id)
     index?.put(e)
   } catch (err) { bad.set(id, doc); items.delete(id); index?.remove(id); console.warn('library entry unreadable, kept as is', err) }
@@ -441,7 +513,7 @@ function adopt (id, doc) {
 /* --------------------------------------------------------------- load/save */
 
 function reset () {
-  items = new Map(); tombs = new Map(); nets = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; own = new Map(); sent = []; left = false; taken = []; bad = new Map(); dirty = new Set()
+  items = new Map(); tombs = new Map(); nets = new Map(); lists = new PlaylistStore(localStorage, { lock: cfg.lock, spare: cfg.spare }); cols = []; colsU = 0; prefs = {}; own = new Map(); sent = []; left = false; taken = []; bad = new Map(); dirty = new Set(); counted = null
   readOnly = false; mode = 'index'; backup = null; rev++
   index = null
   clearTimeout(timer); timer = null
@@ -467,6 +539,7 @@ async function readLegacy () {
 
 export async function load () {
   reset()
+  for (const k of OLD_KEYS) try { localStorage.removeItem(k) } catch { /* blocked */ }
   store = newStore()
   await lists.load()
   const backend = cfg.backend === undefined ? memoryBackend() : cfg.backend
@@ -541,7 +614,7 @@ async function migrateLegacy (legacy) {
   for (const e of entries) { items.set(e.h, e); index?.put(e) }
   for (const d of lib.dead || []) if (!items.has(d.h)) tombs.set(d.h, d)
   const detailOk = await writeDetail(fileRecs, artRecs)
-  for (const id of [...items.keys(), ...tombs.keys(), ...(cols.length ? [D.COLS] : [])]) store.put(id, docFor(id))
+  for (const id of [...items.keys(), ...tombs.keys(), ...(cols.length ? [D.COLS] : [])]) store.put(id, withRoom(docFor(id)))
   for (const [id, doc] of bad) store.put(id, doc)
   const fp = fingerprint(legacy.raw)
   if (!detailOk) backup = { key: legacy.key, fp }
@@ -697,7 +770,40 @@ export function flush () {
 // The rest is read from the store as it is now, since the bridge may have delivered a newer copy meanwhile.
 function takeMerged (merged) { for (const [id] of merged) if (!dirty.has(id)) adopt(id, store.get(id)) }
 
+/* The ebooks of a torrent can be read again from its file list; a place, an edit or a playlist cannot. So they are stored
+   only where there is plenty of room, and are in memory all the same. */
+const hasTexts = () => [...store.docs.values()].some(d => d.tf)
+// Takes them off the disk, the largest first, until no more than `most` is used. Each is saved on its own, since a segment is
+// written before the old one goes. Not stamped: other browsers keep theirs.
+async function dropTexts (most) {
+  const size = d => JSON.stringify(d.tf).length
+  for (const { h } of [...store.docs.values()].filter(d => d.tf).sort((a, b) => size(b) - size(a))) {
+    if (inStorage() <= most) break
+    store.put(h, omit(store.get(h), ['tf']))
+    try { takeMerged(await store.commit(metaOf, { only: [h] })) } catch (err) { takeMerged(err.merged || []); if (!err.quota) throw err }
+  }
+  counted = null
+}
+// Full all the same: this browser allows less than others. The ebooks go before anything else does.
+async function dropAllTexts () {
+  setPref(FULL, inStorage())
+  await dropTexts(0)
+}
+async function commitAll () {
+  try { return await store.commit(metaOf) } catch (err) {
+    if (!err.quota || !hasTexts()) throw err
+    // read from the disk already, so the next save does not see it as new: taken now, whatever happens below
+    const merged = err.merged || []
+    takeMerged(merged)
+    try {
+      await dropAllTexts()
+      return merged.concat(await store.commit(metaOf))
+    } catch (e) { e.merged = merged.concat(e.merged || []); throw e }
+  }
+}
+
 async function doFlush () {
+  counted = null
   settleAll()
   purge()
   if (mode === 'legacy') return writeLegacy()
@@ -708,13 +814,13 @@ async function doFlush () {
   }
   const take = merged => { takeMerged(merged); if (merged.length) { rev++; emit() } }
   try {
-    try { take(await store.commit(metaOf)) } catch (err) {
+    try { take(await commitAll()) } catch (err) {
       // full, with what another page wrote down, or lists an older page left in the index: taken into memory, they make way too
       const late = err.quota && takeLate()
       if (!err.quota || !(late || indexedLists().length)) throw err
       take(err.merged)
       for (const id of indexedLists()) store.del(id)
-      take(await store.commit(metaOf))
+      take(await commitAll())
     }
     saved()
     return true
@@ -724,7 +830,10 @@ async function doFlush () {
     console.warn('library index not saved', err)
     fail('index')
     return false
-  } finally { await saveLists() }
+  } finally {
+    await saveLists()
+    try { if (hasTexts() && inStorage() > storage() - FREE_OUT) await dropTexts(storage() - FREE_IN) } catch (err) { console.warn('ebooks still in the index', err) }
+  }
 }
 
 // Playlist documents in the index: only an older page puts them there (it takes them from the bridge).
@@ -736,7 +845,11 @@ async function saveLists () {
   clearTimeout(listTimer); listTimer = null
   if (readOnly || mode === 'legacy') return
   const was = lists.waiting.size
-  const theirs = await lists.save()
+  let theirs = await lists.save()
+  if (lists.waiting.size && hasTexts()) {
+    try { await dropAllTexts() } catch (err) { if (!err.busy) throw err }
+    theirs = theirs.concat(await lists.save())
+  }
   if (theirs.length || lists.waiting.size !== was) { rev++; emit() }
   for (const id of pushedTold) if (!lists.waiting.has(id)) pushedTold.delete(id)
   const pushed = lists.takePushed().filter(id => !pushedTold.has(id))
@@ -943,6 +1056,46 @@ export async function reindexOthers () {
   return out
 }
 
+/**
+ * The torrents whose ebooks are not all listed: what a page from before 0.12.0 wrote (no `tf`), and packs too big to
+ * list (more counted than listed). Only such with files of a kind that may be a book.
+ */
+export const unlookedTexts = () => [...items.values()].filter(e => e.partial && ((e.nm?.ebook || 0) > listedTexts(e) || ((e.nm?.other > 0) && !listedTexts(e)))).map(e => e.h)
+const listedTexts = e => e.files.reduce((n, f) => n + (f?.m?.type === 'ebook' || f?.m?.kind === 'ebook' ? 1 : 0), 0)
+/**
+ * Look them through, but for those in `looked` (a Set of hashes in which this browser found nothing before: what a
+ * torrent holds never changes). -> { found: [h], none: [h] }; those without a file list here are in neither.
+ */
+export async function lookForTexts (looked = new Set()) {
+  const out = { found: [], none: [] }
+  for (const h of unlookedTexts()) {
+    if (looked.has(h)) continue
+    const books = await lookThrough(h).catch(() => null)
+    if (books != null) out[books ? 'found' : 'none'].push(h)
+  }
+  if (out.found.length) emit() // told once: a library's first time may find hundreds
+  return out
+}
+// One of them: its file list is read, and only when a book is in it does the torrent take it up (and its document get
+// `tf`, unless storage is rather full: then it has them while the page is open). -> found? null: this browser has no file
+// list of it (yet)
+async function lookThrough (h) {
+  const e = items.get(h)
+  if (!e?.partial) return null
+  const full = await detail.files(h)
+  if (!Array.isArray(full) || full.length !== e.files.length) return null
+  const probe = full.map(([p, l], i) => ({ p, l, x: e.files[i]?.x, m: e.files[i]?.m || parseFile(p, l), ov: e.ov?.[i] }))
+  // on copies: what the torrent's files are is not to change by looking
+  const copies = probe.map(f => ({ ...f, m: { ...f.m } }))
+  markTexts(copies, { name: e.n || '', hash: h })
+  if (!copies.some(f => f.m.type === 'ebook')) return false
+  if (dirty.has(h)) { settle(h); dirty.delete(h) } // what was done to it is stamped for itself
+  await loadDetail(h)
+  if (items.get(h) !== e || readOnly) return true
+  settle(h, true); dirty.delete(h)
+  return true
+}
+
 export const thumb = key => detail.thumb(key)
 export const cachedThumb = key => detail.cachedThumb(key)
 
@@ -1083,6 +1236,21 @@ export function setWatched (h, idx, on) {
   tellWatched(h, idx, !!on)
 }
 
+/** The places and marks of these files, for an undo; and back. left: how they were after what is undone. A file that was
+    heard or marked since is not as it was left, and stays. */
+export const marksOf = refs => refs.map(({ h, i }) => ({ h, i, w: items.get(h)?.w?.[i], pos: items.get(h)?.pos?.[i] }))
+export function putMarks (list, left = null) {
+  const asLeft = left && new Map(left.map(m => [m.h + ':' + m.i, m]))
+  const said = m => D.canon([m?.w ?? null, m?.pos ?? null])
+  for (const { h, i, w, pos } of list) {
+    const e = items.get(h); if (!e) continue
+    if (asLeft && said(marksOf([{ h, i }])[0]) !== said(asLeft.get(h + ':' + i))) continue
+    for (const [k, v] of [['w', w], ['pos', pos]]) if (v == null) { if (e[k]) delete e[k][i] } else e[k] = { ...e[k], [i]: v }
+    changed(h)
+    tellWatched(h, i, !!w)
+  }
+}
+
 export const setOverride = (h, idx, ov) => setOverrides([{ h, i: idx }], ov)
 // The same choice for many files (every chapter of a book), each torrent derived and saved once. An edit, a
 // reset or "fine as is" that says nothing of `use` or `pick` keeps the source chosen and the work picked before.
@@ -1100,6 +1268,9 @@ export function setOverrides (refs, ov) {
     const e = items.get(h); if (!e?.files?.[i]) continue
     // naming a film or taking its name back goes for every format of it; made something else, a file leaves them
     const same = !clean?.type || WORKS.has(clean.type) ? formatsOf(e, i) : [i]
+    const text = clean?.type && textEdit(e.files[i], clean, e.ov?.[i])
+    if (text === null) continue
+    if (text) { put(e, i, text); touched.add(e); continue }
     const edit = clean || (same.length === 1 && e.files[i].m?.kind === 'video' ? sharedEdit(e, i, new Set(refs.flatMap(r => r.h === h ? [r.i] : []))) : null)
     for (const j of same) put(e, j, edit)
     touched.add(e)
@@ -1148,7 +1319,9 @@ export function mergeOverrides (refs, patch) {
   const touched = new Set()
   for (const { h, i } of refs) {
     const e = items.get(h); if (!e?.files?.[i]) continue
-    const clean = cleanOverride({ ...(e.ov?.[i] || {}), ...patch })
+    const both = cleanOverride({ ...(e.ov?.[i] || {}), ...patch })
+    const text = both?.type && textEdit(e.files[i], both, e.ov?.[i])
+    const clean = text === undefined ? both : text
     if (!clean) continue
     e.ov = e.ov || {}
     e.ov[i] = { ...clean }
@@ -1156,6 +1329,37 @@ export function mergeOverrides (refs, patch) {
   }
   for (const e of touched) { derive(e); changed(e.h) }
   return touched.size
+}
+const namesOf = o => Object.fromEntries(['title', 'author'].filter(k => typeof o?.[k] === 'string').map(k => [k, o[k].slice(0, 500)]))
+/** A book to read is the recording of this name: it takes it, and keeps (`was`) what the user had called it before. */
+export function joinText (refs, { title, author }) {
+  for (const { h, i } of refs) {
+    const cur = items.get(h)?.ov?.[i]
+    mergeOverrides([{ h, i }], { type: 'ebook', title, author: author || '', apart: 0, was: cur?.was ?? namesOf(cur) })
+  }
+}
+/** It is not: its own name again, the user's or the file's, and with it everything else that was said of it. */
+export function partText (refs) {
+  for (const { h, i } of refs) {
+    const cur = items.get(h)?.ov?.[i]
+    const names = cur?.was ? { title: undefined, author: undefined, ...namesOf(cur.was), was: undefined } : {}
+    mergeOverrides([{ h, i }], { type: 'ebook', apart: 1, ...names })
+  }
+}
+// A book's edit goes to all its files: the ones that are read take it as what they are (-> the edit for this one).
+// undefined: as it is, nothing to read here; null: no edit for this file ("it is music" of a book with both, a book
+// to read of a recording).
+function textEdit (f, clean, was) {
+  const text = f.m?.kind === 'ebook' || f.m?.type === 'ebook'
+  const book = clean.type === 'chapter' || clean.type === 'ebook'
+  if (!text && !(book && mayBeText(f.p))) return clean.type === 'ebook' ? null : undefined
+  if (clean.type === 'other') return clean
+  if (!book) return null
+  const out = { ...clean, type: 'ebook' }
+  delete out.narrator
+  if (was?.apart && clean.apart == null) out.apart = 1
+  if (!out.apart) delete out.apart
+  return out
 }
 /**
  * One file's manual identify, reduced to the keys and types the page knows; null when it is none. A source
@@ -1170,7 +1374,10 @@ export function cleanOverride (ov) {
   if (!OV_TYPES.has(ov.type)) return Object.keys(clean).length ? clean : null
   for (const k of OV_KEYS) if (ov[k] != null && ov[k] !== '' && (typeof ov[k] === 'string' || finite(ov[k]))) clean[k] = ov[k]
   // of a book, an emptied field is an answer too ("in no series"): kept as ''
-  if (ov.type === 'chapter') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''
+  if (ov.type === 'chapter' || ov.type === 'ebook') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''
+  // kept apart, or (0) no longer: the callers take a 0 as the answer it is and store none
+  if (ov.type === 'ebook' && (ov.apart === 1 || ov.apart === 0)) clean.apart = ov.apart
+  if (ov.type === 'ebook' && isObj(ov.was)) clean.was = namesOf(ov.was)
   return clean
 }
 
@@ -1422,7 +1629,7 @@ export async function importJSON (text) {
 /** Every document to offer the bridge (tombstones and _cols included), as sent. */
 export function syncDocs () {
   settleAll()
-  return [...[...store.ids()].filter(id => D.isDocId(id) && !D.isPlaylistId(id) && !D.isMarksId(id)).map(id => store.get(id)), ...lists.docs.values()].map(D.wire)
+  return [...[...store.ids()].filter(id => D.isDocId(id) && !D.isPlaylistId(id) && !D.isMarksId(id)).map(id => store.get(id)), ...lists.docs.values()].map(wired)
 }
 /** What browsers keep about books (bookmarks.js) has a store of its own (markstore.js). Only an older page puts such documents in the index: these. */
 export const indexedMarks = () => readOnly || !store ? [] : [...store.ids()].filter(D.isMarksId).map(id => store.get(id))
@@ -1431,11 +1638,17 @@ export function dropMarks (docs) {
   for (const d of docs) if (store.get(d.h) === d) store.del(d.h)
   if (docs.length) schedule(400)
 }
+// Ebooks there is no room for here are sent all the same, or the other browsers would lose them with the next place.
+function wired (d) {
+  const files = d.tf || D.isTomb(d) || !D.isItemId(d.h) ? null : items.get(d.h)?.files
+  const tf = files ? textsIn(D.wire(d), files) : []
+  return tf.length ? { ...D.wire(d), tf } : D.wire(d)
+}
 /** One document as sent, or null. */
 export function wireDoc (id) {
   if (dirty.has(id)) { settle(id); dirty.delete(id) }
   const d = (D.isPlaylistId(id) ? lists : store).get(id)
-  return d ? D.wire(d) : null
+  return d ? wired(d) : null
 }
 
 /**
@@ -1460,7 +1673,9 @@ export function applyRemote (docs, sent = null) {
       // The other way round: this page made the bare copy, on its way to an address before the bridge had answered, and theirs
       // knows better. What was done here since stays, what only they know is filled in, and it goes out stamped past both.
       if (home !== store || d.nw == null || D.isTomb(d) || !local || D.isTomb(local) || local.nw != null) {
-        if (local && D.canon(D.wire(local)) !== D.canon(D.wire(d))) refused.push(id)
+        // of the same stamp, with other ebooks: one of them had no room for all, or has read one more
+        const bare = x => D.canon(omit(D.wire(x), x.u === d.u && x.u === local.u ? ['tf', 'nm'] : []))
+        if (local && bare(local) !== bare(d)) refused.push(id)
         continue
       }
       const has = Object.fromEntries(Object.entries(local).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length)))
@@ -1486,7 +1701,7 @@ export function applyRemote (docs, sent = null) {
     if (D.isTomb(d) && !local && D.expired(d)) continue // purged here long ago: nothing to delete
     const next = { ...d }
     if (local && !D.isTomb(d)) for (const k of D.LOCAL) if (local[k] != null) next[k] = local[k]
-    home.put(id, next)
+    home.put(id, home === store ? withRoom(next, local) : next)
     if (home === lists) { applied.push(id); continue }
     if (D.isTomb(d) && items.has(id)) detail.remove(id)
     if (HEX40.test(id) && !D.isTomb(d) && !items.has(id)) arrivedIds.push(id)

@@ -38,22 +38,40 @@ export function onDeck (cat, now = Date.now()) {
   return out.filter(x => x.at >= oldest).sort((a, b) => b.at - a.at).slice(0, ON_DECK_MAX)
 }
 
-/** Books part way through, last heard first, however long ago: a book is put down for months. */
+// Where a book goes on, as it is heard: a minute in, or past the first of its files.
+function heardTo (b) {
+  const p = b.progress
+  if (!p.started || p.finished || (p.at === 0 && p.t < ON_DECK_MIN_SECONDS)) return null
+  const c = b.chapters[p.at]
+  const v = b.versions[0]
+  return { kind: 'book', item: b, ref: c.ref, t: p.t, d: c.dur, done: p.done, left: p.left, at: b.texts ? v.lastPlayed : b.lastPlayed }
+}
+// The same as it is read: past its very first page (a cover and a title page are no reading).
+const READ_MIN = 1500
+function readTo (b) {
+  const r = b.reading
+  if (!r?.started || r.finished || r.c < READ_MIN) return null
+  return { kind: 'book', form: 'read', item: b, ref: b.texts[0].ref, done: r.done, left: null, at: r.at }
+}
+/** Books part way through, last heard or read first, however long ago: a book is put down for months. form 'read': it goes on in the reader. */
 export function listening (cat) {
   const out = []
   for (const b of cat.books || []) {
-    const p = b.progress
-    // a minute in, or past the first of its files
-    if (!p.started || p.finished || (p.at === 0 && p.t < ON_DECK_MIN_SECONDS)) continue
-    const c = b.chapters[p.at]
-    out.push({ kind: 'book', item: b, ref: c.ref, t: p.t, d: c.dur, done: p.done, left: p.left, at: b.lastPlayed })
+    const x = [heardTo(b), readTo(b)].filter(Boolean).sort((a, b) => b.at - a.at)
+    // finished in the form used last: not one to go on with in the other, where it was left long before
+    if (x.length && !(b.last === 'read' ? b.reading : b.progress).finished) out.push(x[0])
   }
   // a finished book leads to the next of its series, unless one of the series is being heard already
   const last = new Map()
   for (const b of cat.books || []) { const k = slug(b.series || ''); if (k && b.lastPlayed > (last.get(k)?.lastPlayed || 0)) last.set(k, b) }
   for (const b of last.values()) {
-    const next = b.progress.finished && nextInSeries(cat.books, b)
-    if (next && !next.progress.started) out.push({ kind: 'book', item: next, ref: next.chapters[0].ref, t: 0, d: next.chapters[0].dur, done: 0, left: null, next: true, at: b.lastPlayed })
+    const next = (b.progress.finished || b.reading?.finished) && nextInSeries(cat.books, b)
+    if (!next || next.progress.started || next.reading?.started) continue
+    // the next one in the form this one ended in, if there is that
+    const read = next.texts?.length && (b.last === 'read' || !next.chapters.length)
+    out.push(read
+      ? { kind: 'book', form: 'read', item: next, ref: next.texts[0].ref, done: 0, left: null, next: true, at: b.lastPlayed }
+      : { kind: 'book', item: next, ref: next.chapters[0].ref, t: 0, d: next.chapters[0].dur, done: 0, left: null, next: true, at: b.lastPlayed })
   }
   return out.sort((a, b) => b.at - a.at)
 }
@@ -96,6 +114,7 @@ export function filterItems (list, f = {}) {
   const q = f.q ? slug(f.q) : ''
   return list.filter(x => {
     if (f.unwatched && (x.kind === 'show' ? x.counts.unwatched === 0 : x.watched)) return false
+    if (f.form && !x.forms?.[f.form]) return false
     if (f.resolution && !(x.versions || []).some(v => v.resolution === f.resolution)) return false
     if (f.decade != null && f.decade !== '' && Math.floor((x.year || 0) / 10) * 10 !== +f.decade) return false
     if (f.genre && slug(x.genre) !== slug(f.genre)) return false
@@ -110,6 +129,8 @@ export function playlist (cat, ref) {
   const hit = refOf(cat, ref.h, ref.i)
   if (hit?.kind === 'episode') return hit.show.episodes.flatMap(ep => versionFor(ep, ref).parts)
   if (hit?.kind === 'album') return (hit.item.versions ? versionFor(hit.item, ref) : hit.item).tracks.map(t => t.ref)
+  // a book to read is no file to step to from another
+  if (hit?.kind === 'book' && hit.item.textRefs?.some(r => r.h === ref.h && r.i === ref.i)) return [{ h: ref.h, i: ref.i }]
   if (hit?.kind === 'movie' || hit?.kind === 'book') return versionFor(hit.item, ref).parts
   const e = cat.entries.get(ref.h)
   const kind = e?.files?.[ref.i]?.m?.kind

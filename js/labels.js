@@ -4,6 +4,7 @@ import { fmtDuration, fmtLength, fmtRemaining, fmtTime, plural } from './format.
 import { onDeck, SORTS, inProgress } from './shelves.js'
 import { slug } from './naming.js'
 import { UNKNOWN_AUTHOR } from './books.js'
+import { bookDeckLine, farWords } from './booklines.js'
 
 const pad = n => String(n).padStart(2, '0')
 const join = parts => parts.filter(x => x != null && x !== '' && x !== false).join(' · ')
@@ -103,10 +104,10 @@ export function defaultSeason (show) {
 }
 
 // Continue subtitle: "S02 E07 · 23 min left", "next up · S02 E08" or "4h 2m left"
-export function deckLine (x) {
+// facts: of a book that is read, what is known of its chapters (booklines.js)
+export function deckLine (x, facts = null) {
   if (x.kind === 'movie') return fmtRemaining(x.t, x.d) || 'in progress'
-  if (x.kind === 'book' && x.next) return 'next up · book ' + x.item.seriesIndex
-  if (x.kind === 'book') return x.left ? fmtDuration(x.left) + ' left' : heardPct(x.item) || 'in progress'
+  if (x.kind === 'book') return bookDeckLine(x, facts)
   if (x.next) return 'next up · ' + episodeCode(x.item)
   return join([episodeCode(x.item), fmtRemaining(x.t, x.d)])
 }
@@ -129,9 +130,9 @@ export function bookLine (b) {
 // "August 1965" when that is known and agrees with the year shown, else the year
 const publishedOf = b => b.info?.published?.includes(String(b.year)) ? b.info.published : b.year
 
-// Tile subtitle: the author, and how far the listener is
+// Tile subtitle: the author, and how far the reader or listener is
 export function bookTileLine (b) {
-  return join([knownAuthor(b) || b.series, b.progress.finished ? 'finished' : heardPct(b)])
+  return join([knownAuthor(b) || b.series, farWords(b)])
 }
 const heardPct = b => b.progress.started && !b.progress.finished && b.progress.done >= 0.01 ? Math.min(99, Math.round(b.progress.done * 100)) + '%' : ''
 
@@ -143,7 +144,7 @@ export function heardLine (b) {
   return join([heardPct(b), p.left ? fmtDuration(p.left) + ' left' : '']) || 'started'
 }
 
-const KIND_WORD = { movie: 'movie', show: 'show', collection: 'collection', artist: 'artist', album: 'album', book: 'audiobook' }
+const KIND_WORD = { movie: 'movie', show: 'show', collection: 'collection', artist: 'artist', album: 'album', book: 'book' }
 const ITEM_LINE = {
   movie: movieLine,
   show: showLine,
@@ -176,12 +177,13 @@ export const trackArtist = (t, al) => t.artist && slug(t.artist) !== slug(al.art
 // "en", "en forced", "es sdh", "unknown"
 export const subLabel = s => [s.lang || 'unknown', s.forced && 'forced', s.sdh && 'sdh'].filter(Boolean).join(' ')
 
+// read, listen: the books of that form (in `audiobooks`, which is shown as "books" and keeps its address);
 // look: needs a look (review.js, books.js UNSURE); nf: no details (infosource.js needsInfo)
 export const TABS = {
   movies: ['all', 'unwatched', 'collections', 'other', 'look', 'nf'],
   shows: ['all', 'unwatched', 'look', 'nf'],
   music: ['artists', 'albums', 'playlists', 'share', 'look', 'nf'],
-  audiobooks: ['all', 'authors', 'series', 'unfinished', 'look', 'nf']
+  audiobooks: ['all', 'read', 'listen', 'authors', 'series', 'unfinished', 'look', 'nf']
 }
 const VIEW_SORTS = {
   movies: SORTS,
@@ -189,6 +191,8 @@ const VIEW_SORTS = {
   music: ['title', 'year', 'added'],
   audiobooks: ['title', 'added', 'played', 'year']
 }
+/** What a tab is called where that is not its name. */
+export const TAB_LABEL = { read: 'to read', listen: 'to listen' }
 export const SORT_LABEL = { title: 'title', year: 'year', added: 'date added', played: 'last played' }
 
 /**

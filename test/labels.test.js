@@ -163,7 +163,7 @@ describe('missingHeading: an item the scope switch hides', () => {
     expect(missingHeading('collection', null).title).toBe('collection')
     expect(missingHeading('artist', null).title).toBe('artist')
     expect(missingHeading('album', null).title).toBe('album')
-    expect(missingHeading('book', null).title).toBe('audiobook')
+    expect(missingHeading('book', null).title).toBe('book')
     expect(missingHeading('other', null).title).toBe('other')
     // an item without a name of its own, or of an unknown kind: the word, and no line
     expect(missingHeading('album', { tracks: [] }).title).toBe('album')

@@ -55,7 +55,7 @@ Adding a torrent fetches its file list and small parts of some files, to read th
 
 The torrent's page lists its files. Press a video's or a song's play button. A loader shows each step (finding peers, getting file details, buffering) and the player starts once enough is there. [Playing](playing.md) explains each step and what to do when one stalls.
 
-Films, shows, albums and audiobooks also appear in their own sections, named and grouped from their file names and tags. If something lands in the wrong place, [The library](library.md) says how to fix it.
+Films, shows, albums and books also appear in their own sections, named and grouped from their file names and tags. If something lands in the wrong place, [The library](library.md) says how to fix it.
 
 ## What works without the bridge
 
@@ -77,7 +77,7 @@ Without the bridge the page also needs a secure context: https (the hosted site)
 The row of large words under the header is the sections:
 
 - **home**: what you are in the middle of (continue), recently added and recently played.
-- **movies**, **shows**, **music** and **audiobooks**: your library by kind. See [The library](library.md).
+- **movies**, **shows**, **music** and **books** (to read and to hear): your library by kind. See [The library](library.md).
 - **files**: every torrent you added, what the bridge holds on disk, and a way to the library's backup.
 - **apps**: tabs that plugins add. It appears once a plugin adds one. See [Plugins and sources](plugins.md).
 - **devices**: this device and other libraries. Its tabs are **libraries** (this device and libraries linked to it), **nearby** (other bridges on your home network), **sharing** (sharing your list with other bridges) and **remotes** (a phone as a remote for this Mote, and the Motes this device controls). Without the bridge only libraries and remotes are offered. See [Other devices and sharing](devices.md) and [Remotes](remotes.md).

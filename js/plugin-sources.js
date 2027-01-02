@@ -13,7 +13,7 @@ import { createKeep } from './source-keep.js'
 // Mote's search words -> what a source is asked: the plain words, a kind when the search names one,
 // and a single year or resolution when the search filters on exactly one (a range, a negation or two
 // filters name nothing a source can ask for whole, so they are left out rather than guessed at)
-const KIND_OF = { movie: 'movie', show: 'show', music: 'album', audiobook: 'audiobook', other: 'other' }
+const KIND_OF = { movie: 'movie', show: 'show', music: 'album', book: 'audiobook', audiobook: 'audiobook', other: 'other' }
 export function providerInput (text) {
   const q = parse(String(text || ''))
   const words = q.terms.filter(t => !t.neg && !t.field).map(t => t.raw).filter(Boolean)

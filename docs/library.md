@@ -1,12 +1,12 @@
 # The library
 
-Everything you open is added to your library. Mote files each file as a film, an episode, a song, an audiobook or something else, from its name, its folder, its size and its tags, and groups them into the sections.
+Everything you open is added to your library. Mote files each file as a film, an episode, a song, an audiobook, a book to read or something else, from its name, its folder, its size and its tags, and groups them into the sections.
 
 ## How files are filed
 
-Nothing is looked up to decide what a file is: names and tags decide. `Sintel (2010)/Sintel.mkv` is a film, `Season 1/Show Name S01E02.mkv` an episode, a folder of tagged `.mp3` files an album, an `.m4b` or a folder of long numbered parts an audiobook. Names follow the conventions media servers use, so a well-named torrent lands where you expect.
+Nothing is looked up to decide what a file is: names and tags decide. `Sintel (2010)/Sintel.mkv` is a film, `Season 1/Show Name S01E02.mkv` an episode, a folder of tagged `.mp3` files an album, an `.m4b` or a folder of long numbered parts an audiobook, an `.epub` or a Kindle file (`.mobi`, `.azw`, `.azw3`) a book to read. A PDF is a book when nothing in its torrent is to be watched or heard, or when it has the name of a book beside it; booklets, manuals and the like are not. Plain text is never taken for a book by itself. Names follow the conventions media servers use, so a well-named torrent lands where you expect.
 
-Tags and covers are read from inside the files when a torrent arrives: small reads, capped per torrent (in the browser at most 24 MB, since a read takes whole pieces). Until a file has been read, its name alone decides.
+Tags and covers are read from inside the files when a torrent arrives: small reads, capped per torrent (in the browser at most 24 MB, since a read takes whole pieces). Until a file has been read, its name alone decides. Of an EPUB only its description and its cover are read, never its chapters; a `metadata.opf` and a `cover.jpg` beside a book are read too, as Calibre leaves them.
 
 When Mote is unsure, the item goes to **needs a look** (below). When it is wrong, use **edit**.
 
@@ -16,8 +16,8 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 - **movies**: all, unwatched, collections (a torrent of several films), other videos, and the **needs a look** and **no details** tabs when they have something.
 - **shows**: all, unwatched, then each show by season and episode.
 - **music**: artists, albums and your playlists (below). **shuffle all** plays all of it in a random order (see [Playing](playing.md#music)).
-- **audiobooks**: all, authors, series and unfinished. A book in many files plays as one.
-- **files**: every torrent (torrents), where an [ebook](books.md) opens from its torrent's list, what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
+- **books**: all, **to read**, **to listen**, authors, series and unfinished. A book in many files plays as one, and a book you have as an ebook and as a recording is one book with both (see [Books](books.md#a-book-in-your-library)). Small marks on a tile say which it is. This section was called audiobooks; old links to it still work.
+- **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
 
 Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
 
@@ -34,19 +34,20 @@ Type in the search box in the header (or press `/`). Every word must match the s
 | `harbor night` | items with both words |
 | `"night harbor"` | the words together, in this order |
 | `-sample` | without that word |
-| `kind:` | `kind:movie`, `kind:show`, `kind:music`, `kind:audiobook`, `kind:other` (also `film`, `tv`, `album`, `book`, `file`) |
+| `kind:` | `kind:movie`, `kind:show`, `kind:music`, `kind:book`, `kind:other` (also `film`, `tv`, `album`, `file`); `kind:ebook` and `kind:audiobook` for one kind of book |
+| `has:` | `has:read`, `has:listen`: books you can read, books you can hear; `has:read has:listen` finds those with both |
 | `year:` | `year:2010`, `year:2000..2009`, `year:>=2015` |
 | `res:` | `res:1080p`, `res:2160p` (also `res:4k`) |
 | `source:` | `source:bluray`, `source:webdl` (as release names write it) |
 | `codec:` | `codec:x265` (`h265` and `hevc` mean the same), `codec:x264` (`h264` and `avc` mean the same) |
-| `is:` | `is:watched`, `is:unwatched`, `is:progress` |
+| `is:` | `is:watched`, `is:unwatched`, `is:progress` (a book counts as it is read and as it is heard) |
 | `disk:` | `disk:cached`, `disk:kept` (with the bridge) |
 | `added:` | `added:<30d` (in the last 30 days), `added:2026-05` |
 | `played:` | `played:<1w`, `played:2026` |
 | `size:` | `size:>2gb`, `size:<700mb` (a bare number is GB) |
 | `health:` | `health:>70` (a stream-health score, 0 to 100, with the bridge; an item with no score yet never matches) |
 | `title:`, `show:`, `artist:`, `album:` | the words in that field only |
-| `author:`, `book:`, `series:` | the same, for audiobooks |
+| `author:`, `book:`, `series:` | the same, for books |
 | `file:`, `name:` | a file's path, a torrent's name |
 | `sort:` | `sort:year`, `sort:added:desc`, `sort:title`, `sort:played`, `sort:health`, `sort:relevance` |
 
@@ -56,27 +57,28 @@ Values can be listed with commas (`kind:movie,show`) and any filter can be negat
 
 ## Needs a look
 
-**needs a look** (a tab in movies, shows, music and audiobooks) lists items Mote filed on thin evidence: a film known only by its size, a title that still holds release words, a show named after its torrent, an album without an artist, loose tracks, very long files that may be a book, a book whose author came from a folder's name, and the like. Each row says why.
+**needs a look** (a tab in movies, shows, music and books) lists items Mote filed on thin evidence: a film known only by its size, a title that still holds release words, a show named after its torrent, an album without an artist, loose tracks, very long files that may be a book, a book whose author came from a folder's name or is not known, a recording and a book to read that may be the same book, and the like. Each row says why.
 
 - **fine as is** takes it off the list and changes nothing else.
 - **edit** corrects it.
+- **they are one book** joins a recording and a book to read; **keep them apart** leaves them two, and Mote does not ask again.
 
 ## Edit
 
-**edit** on an item (or on a file in a torrent's list) sets what Mote got wrong: the kind, the title, the year, a show's name, season and episode, an album's artist and name, a book's author. Your edit is kept in the library and wins over what names and tags say. For a book, it offers to give the same author to the torrent's other books that had the old one.
+**edit** on an item (or on a file in a torrent's list) sets what Mote got wrong: the kind, the title, the year, a show's name, season and episode, an album's artist and name, a book's author. Your edit is kept in the library and wins over what names and tags say. For a book, it offers to give the same author to the torrent's other books that had the old one. A book that is read and heard takes the edit for both, and **keep them apart** there makes them two again.
 
 ## Details looked up online
 
-Films, shows, albums and audiobooks get a picture, a year, a genre and a summary from sites that publish them. This is on by default. The footer of the movies, shows and music views, and of the audiobooks view, says what is asked and has **turn off**. Turned off, nothing is asked and nothing looked up is shown.
+Films, shows, albums and books get a picture, a year, a genre and a summary from sites that publish them. This is on by default. The footer of the movies, shows and music views, and of the books view, says what is asked and has **turn off**. Turned off, nothing is asked and nothing looked up is shown.
 
 | For | Asked | Sent |
 | --- | --- | --- |
 | Films | Cinemeta (`v3-cinemeta.strem.io`); posters load from `images.metahub.space` each time they are shown | the title |
 | Shows | TVmaze (`api.tvmaze.com`, pictures from `static.tvmaze.com`), then Cinemeta | the title |
 | Albums | Apple (`itunes.apple.com`, pictures from `mzstatic.com`) | the title and the artist |
-| Audiobooks | Open Library (`openlibrary.org`, covers from `covers.openlibrary.org`), then Apple Books | the title and the author |
+| Books | Open Library (`openlibrary.org`, covers from `covers.openlibrary.org`), then Apple Books (among its ebooks for a book you only read, else among its audiobooks) | the title and the author |
 
-Never a year, a file name or anything else. Only items with a file in this library are asked about, at most 200 a visit, each site at its own pace. A match needs the whole title (and the year when there is one). When a site's answer holds two works of the same name and year, nothing matches. Details are kept in this browser only, never synced or exported.
+Never a year, a file name, a book's ISBN or anything else. Only items with a file in this library are asked about, at most 200 a visit, each site at its own pace. A match needs the whole title (and the year when there is one). When a site's answer holds two works of the same name and year, nothing matches. Details are kept in this browser only, never synced or exported.
 
 On an item's page:
 
