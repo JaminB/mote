@@ -1,28 +1,36 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ready = fileURLToPath(new URL('../android/ready.sh', import.meta.url))
-// adb that answers as told; what has to come later is there from the nth question of its kind on
-const adb = `#!/usr/bin/env bash
-echo "$*" >> "$FAKE/asked"
-case "$*" in
-  'shell getprop sys.boot_completed') printf '%s\\r\\n' "$BOOT" ;;
-  'shell pm path android') [ -z "$PM" ] || printf '%s\\r\\n' "$PM"; [ -n "$PM" ] || { echo "cmd: Can't find service: package" >&2; exit 20; } ;;
-  'shell am get-current-user') printf '%s\\r\\n' "$WHO" ;;
-  "shell am get-started-user-state $WHO") n=$(grep -cxF -- "$*" "$FAKE/asked"); if [ "$n" -ge "$FROM" ]; then printf 'RUNNING_UNLOCKED\\r\\n'; else printf 'RUNNING_UNLOCKING\\r\\n'; fi ;;
-  *) echo "not known: $*" >&2; exit 1 ;;
-esac
+// adb that answers as told; what has to come later is there from the nth question of its kind on. It, timeout and sleep are shell
+// functions that BASH_ENV puts before ready.sh: as programs, each question started several, which takes seconds on a busy Windows PC.
+const stubs = `adb () {
+  echo "$*" >> "$FAKE/asked"
+  case "$*" in
+    'shell getprop sys.boot_completed') printf '%s\\r\\n' "$BOOT" ;;
+    'shell pm path android') [ -z "$PM" ] || printf '%s\\r\\n' "$PM"; [ -n "$PM" ] || { echo "cmd: Can't find service: package" >&2; return 20; } ;;
+    'shell am get-current-user') printf '%s\\r\\n' "$WHO" ;;
+    "shell am get-started-user-state $WHO") local n=0 line; while IFS= read -r line; do [ "$line" != "$*" ] || n=$((n+1)); done < "$FAKE/asked"
+      if [ "$n" -ge "$FROM" ]; then printf 'RUNNING_UNLOCKED\\r\\n'; else printf 'RUNNING_UNLOCKING\\r\\n'; fi ;;
+    *) echo "not known: $*" >&2; return 1 ;;
+  esac
+}
+timeout () { shift; "$@"; }
+sleep () { :; } # no waiting here
 `
+const shared = mkdtempSync(join(tmpdir(), 'mote-ready-'))
+const env0 = join(shared, 'stubs.sh').replaceAll('\\', '/')
+writeFileSync(env0, stubs)
+afterAll(() => rmSync(shared, { recursive: true, force: true }))
+
 function wait (env, limit = '0') {
   const dir = mkdtempSync(join(tmpdir(), 'mote-ready-'))
   try {
-    writeFileSync(join(dir, 'adb'), adb, { mode: 0o755 })
-    writeFileSync(join(dir, 'sleep'), '#!/usr/bin/env bash\n', { mode: 0o755 }) // no waiting here
-    const r = spawnSync('bash', [ready, limit], { encoding: 'utf8', env: { ...process.env, PATH: dir + delimiter + process.env.PATH, FAKE: dir, BOOT: '1', PM: 'package:/system/framework/framework-res.apk', WHO: '0', FROM: '1', ...env } })
+    const r = spawnSync('bash', [ready, limit], { encoding: 'utf8', env: { ...process.env, BASH_ENV: env0, FAKE: dir, BOOT: '1', PM: 'package:/system/framework/framework-res.apk', WHO: '0', FROM: '1', ...env } })
     return { code: r.status, said: r.stdout.trim(), asked: readFileSync(join(dir, 'asked'), 'utf8').trim().split('\n') }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
