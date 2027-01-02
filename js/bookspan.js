@@ -4,7 +4,7 @@
 // THE SPAN is where the place lies 9 times in 10: nothing at a known point, widest halfway between two. Measured at chapter ends
 // of public-domain readings: 3.7 * L^0.70 seconds for L minutes between two points, one person reading. Where several read, or
 // nobody knows how many, it is 2.5 times that.
-import { PAIR, pairBook } from './bookpair.js'
+import { PAIR, pairBook, usualRate } from './bookpair.js'
 import { placeAt, timeline } from './books.js'
 import { placesIn, weigh } from './pairplaces.js'
 
@@ -87,7 +87,7 @@ export function createPair ({ facts, v, lang = ['', ''], row = null, shown = [] 
   // another edition: only what a name pairs. The same words: what is paired, or, where that is nothing, both ends
   const named = answer === 2 ? book.pairs.filter(p => p.name === 1 || p.byHand) : book.pairs
   const pad = padOf(named)
-  const { pairs, alone = null, ...places } = answer === 2 ? { pairs: named, used: [], left: given } : weigh(given, { pairs: book.reason === 'one-piece' ? [] : named, ends, rate: out.rate, one: out.one, pad, weak: !!book.reason && !row?.[2] })
+  const { pairs, alone = null, ...places } = answer === 2 ? { pairs: named, used: [], left: given } : weigh(given, { pairs: book.reason === 'one-piece' ? [] : named, ends, rate: out.rate, usual: usualRate(lang[0] || lang[1]), one: out.one, pad, weak: !!book.reason && !row?.[2] })
   out.places = places; out.shown = places.used.length
   if (book.reason === 'one-piece') return out.shown ? { ...out, state: 'go', reason: null, points: pointsOf([], places.used, ends) } : out
   if (answer == null && !out.shown) {

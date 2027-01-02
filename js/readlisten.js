@@ -117,6 +117,8 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
 
   return {
     layer,
+    /** Is this a card that speaks of the page that is open? No page turns under it by itself. */
+    stands: kind => kind === 'listen' || kind === 'arrive',
     tie,
     listen,
     draw,

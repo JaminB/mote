@@ -286,6 +286,7 @@ const S = {
   kept: null, // { order }: the song that came back after a reload, shown paused; nothing is fetched before play
   next: [], // [{ h, i }] what pressing play on the open title's page would read (the viewing lease's next)
   opening: null, // { hash, idx, at, order }: audio asked for and not yet in the element; the dock says what it waits for
+  broke: null, // "hash:idx" of the file that could not be opened or played last, until another is asked for
   video: null, // { hash, idx } video in the theater
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
@@ -5619,6 +5620,14 @@ function openRecording (b, tries = 40) {
   if (!inDock(b) && tries === 40) { const { at, t } = resumePlace(b.chapters); playBookAt(b.chapters, at, t, { hold: true }) }
   if (inDock(b) && !dock.hidden && !RD.at.open()) setFull(true); else if (tries) setTimeout(() => openRecording(b, tries - 1), 250)
 }
+// Is it on its way, and why does it not sound? In the dock's words.
+function soundTrouble (b) {
+  const mine = k => b.chapters.some(c => key(c.ref.h, c.ref.i) === k)
+  const coming = !!S.opening && mine(key(S.opening.hash, S.opening.idx))
+  const r = coming || inDock(b) ? dockState(dockFacts()) : null
+  const over = r?.phase === 'error' || (!coming && !!S.broke && mine(S.broke))
+  return { coming, trouble: over ? { text: 'cannot play', over } : r?.warn ? { text: r.label, over } : null }
+}
 /** The recording of an open book, for the reader (readlisten.js); null where the library has none. */
 function soundFor (hash, idx) {
   const k = key(hash, idx)
@@ -5643,7 +5652,7 @@ function soundFor (hash, idx) {
     hears: paused => inDock(now()) && (paused || dockOn()) ? bookNow() : null,
     play: T => { listenFrom(now(), T); leaveReader() },
     along: T => listenFrom(now(), T),
-    sound: () => ({ on: inDock(now()), playing: dockOn(), T: bookNow(), total: dk?.book?.chapters.reduce((n, c) => n + (c.dur || 0), 0) ?? 0, rate: audio.playbackRate, rates: rateChoices(audio.playbackRate, BOOK_RATES) }),
+    sound: () => ({ on: inDock(now()), playing: dockOn(), T: bookNow(), total: dk?.book?.chapters.reduce((n, c) => n + (c.dur || 0), 0) ?? 0, rate: audio.playbackRate, rates: rateChoices(audio.playbackRate, BOOK_RATES), ...soundTrouble(now()) }),
     toggle: () => toggleDock(),
     skip: d => skipBook(d),
     setRate: r => setBookRate(r),
@@ -6186,7 +6195,7 @@ async function openFile (hash, idx, order) {
   const why = notFetched(hash) || (chosenNet(hash, idx) ? null : NET_TEXT.press)
   if (why) { // nothing is opened, and what plays goes on
     for (const at of [S.hold, S.rate, S.exact, S.start]) at.delete(key(hash, idx))
-    S.going = null
+    S.going = null; S.broke = key(hash, idx)
     toast(why)
     if (S.cur !== hash || !/\/\d+$/.test(location.hash)) return
     // the address asked for it: a film from before goes, and a second press says it again
@@ -6194,6 +6203,7 @@ async function openFile (hash, idx, order) {
     return closeTheater(true)
   }
   if (meetsChoice(() => openFile(hash, idx, order))) return
+  S.broke = null
   const e = lib.get(hash)
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
@@ -6227,11 +6237,11 @@ async function openFile (hash, idx, order) {
     t = await connect(hash)
     if (shown && tv === shown) { shown.t = t; shown.tAt = Date.now() }
     await whenReady(t)
-  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); toast(err.held ? err.message : gateClosed()?.text ?? 'Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  } catch (err) { if (gone()) return abandon(); if (replaced() || t?.__moved) return; endOpening(); forgetStart(); S.broke = key(hash, idx); toast(err.held ? err.message : gateClosed()?.text ?? 'Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); RD.mounted?.sound(); return }
   if (gone()) return abandon()
   if (replaced()) return
   const f = t.files[idx]
-  if (!f) { endOpening(); forgetStart(); toast('That file isn’t in this torrent.', 'bad'); closeTheater(true); return }
+  if (!f) { endOpening(); forgetStart(); S.broke = key(hash, idx); RD.mounted?.sound(); toast('That file isn’t in this torrent.', 'bad'); closeTheater(true); return }
   const kind = kindOf(f.path)
   if (kind === 'audio') return playAudio(t, idx, opening)
   endOpening()
@@ -7585,7 +7595,7 @@ function playBookAt (chapters, at, t, { hold = false, alone = false, switched = 
   if (!alone) started(ref.h, ref.i)
   adoptRemote(ref.h) // before its place is kept: the library has nowhere to keep it otherwise
   const k = key(ref.h, ref.i)
-  if (isPlaying(ref) && audio.readyState) {
+  if (isPlaying(ref) && audio.readyState && !audio.error) {
     audio.currentTime = Math.min(t, Math.max(0, audio.duration - 1))
     if (!hold) playElement()
     return
@@ -9328,6 +9338,8 @@ function audioFailed () {
     console.warn('this browser cannot play it: converting', audio.error?.message || '')
     return void dockConvert(t, S.play.idx, !S.play.hold)
   }
+  S.broke = key(S.play.hash, S.play.idx)
+  RD.mounted?.sound()
   toast(audioGuard.played ? 'Playback stopped: the file can no longer be read.' : 'This browser cannot play that audio format. Download it instead.', 'bad')
 }
 let audioSaved = 0

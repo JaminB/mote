@@ -195,7 +195,7 @@ export function mountReader (layer, env) {
     mark: span => { if (pos) aloud.mark(span) },
     go: (c, still) => new Promise((resolve, reject) => then(() => still() && !gone ? turnTo(c).then(() => resolve(true), err => { if (!gone) console.warn('reader', err); reject(err) }) : resolve(false), true)),
     jump: c => { unmark(); then(() => jumpTo(c)) },
-    free: () => !!pos && !shown?.modal && !picture && dragging == null && !notes.open && settle == null,
+    free: () => !!pos && !shown?.modal && !aloud.stands(shown?.kind) && !picture && dragging == null && !notes.open && settle == null,
     here: () => placeNow(),
     fit: () => { layer.style.setProperty('--r-along', along.high + 'px'); fit() },
     left: c => { ways.jumped(c); drawPlace() },
@@ -1149,7 +1149,7 @@ export function mountReader (layer, env) {
     }
     if (name === 'listen') { cover(); aloud?.listen(); return !!aloud }
     if (name === 'escape' && !shown?.modal && notes.shutBar()) { if (pos) frame.pages.unselect(); return true }
-    if (name === 'escape' && (shown?.kind === 'listen' || shown?.kind === 'arrive')) { shutCard(); return true }
+    if (name === 'escape' && aloud?.stands(shown?.kind)) { shutCard(); return true }
     if (name === 'hit-prev') return !shown?.modal && search.step(-1)
     if (name === 'ok' && !shown?.modal && !walking && search.step(1)) return true
     if (name === 'bookmark') { if (shown?.modal) return false; notes.bookmark(); return true }

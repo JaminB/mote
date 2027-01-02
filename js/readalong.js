@@ -5,7 +5,8 @@ import { h, icon } from './ui.js'
 import { ALONG, ALONG_TEXT, alongStep, beginsWords, mayTurn, playsWords } from './alongwords.js'
 
 /**
- * env: of app.js: sound() -> { on: is it this book's recording in the dock, playing, T, total, rate, rates }, along(T): plays without leaving the reader,
+ * env: of app.js: sound() -> { on: is it this book's recording in the dock, playing, T, total, rate, rates, coming: it was asked for and is on its way,
+ *   trouble: { text: why it does not sound, over: it will not by itself } or null }, along(T): plays without leaving the reader,
  *   toggle(), skip(seconds), setRate(r), pair(facts, lang)
  * page() -> { c, end } or null; room(less): characters on a page, which is to lose so many pixels; known(), lang(), chapter(c); mark(span or null): readlisten.js; go(c, still): turns to a place by
  * itself, a promise, when still() holds once its turn comes; jump(c): the reader's own jump; free(): nothing stands open that a turn would take away; here(): the place open now;
@@ -13,7 +14,7 @@ import { ALONG, ALONG_TEXT, alongStep, beginsWords, mayTurn, playsWords } from '
  */
 export function createReadAlong ({ env, page, room, known, lang, chapter, mark, go, jump, free, here, fit, left, seen, button, timers, now = Date.now }) {
   const pic = (name, label, run, k) => { const b = button('', run, { k }); b.setAttribute('class', 'ric'); b.setAttribute('aria-label', label); b.replaceChildren(icon(name)); return b }
-  const play = pic('pause', 'Pause', () => { env.toggle(); look() }, 'along-play')
+  const play = pic('pause', 'Pause', () => { if (what === 'retry') return acts.retry(); env.toggle(); look() }, 'along-play')
   const line = h('b', {}); const deg = h('span', { class: 'deg' }); const does = h('span', {})
   const act = button('', () => acts[what]?.(), { link: true, k: 'along-act' })
   const skip = by => { const b = button(by < 0 ? '30 \u21ba' : '\u21bb 30', () => { env.skip(by * ALONG.step); look() }, { k: by < 0 ? 'along-back' : 'along-on' }); b.setAttribute('class', 'rw by'); b.setAttribute('aria-label', by < 0 ? '30 seconds back' : '30 seconds on'); return b }
@@ -37,11 +38,13 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
   let what = null // what the button does
   let heard = -Infinity // when this recording was last in the dock
   let to = null // where the button leads
+  let at = 0 // seconds into the recording: where it was last, or is to begin
   let speeds = ''
 
   const acts = {
     again () { led = true; look() },
-    turn () { const c = to; stop(); jump(c) }
+    turn () { const c = to; stop(); jump(c) },
+    retry () { send(at) }
   }
   const marks = span => {
     if (!span === !drawn && (!span || (span.exact === drawn.exact && Math.abs(span.from - drawn.from) < ALONG.redraw && Math.abs(span.to - drawn.to) < ALONG.redraw))) return
@@ -72,8 +75,9 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
     timers.clearTimeout(timer); timer = null
     const s = env.sound()
     if (s.on) heard = now(); else if (!el.hidden && now() - heard < ALONG.gap) { timer = timers.setTimeout(look, 250); return }
-    const coming = aim && !s.on && now() - aim.at < ALONG.start
-    if (!s.on && !coming) { hide(); return }
+    const over = !!s.trouble?.over
+    const coming = aim && !s.on && !over && (s.coming || now() - aim.at < ALONG.start)
+    if (!s.on && !coming && !(over && aim)) { hide(); return }
     if (shut || (el.hidden && !s.playing && !coming)) return
     if (!seen()) return // the page's own sign that it is seen again looks
     if (s.playing || coming) timer = timers.setTimeout(look, 1000)
@@ -83,26 +87,28 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
   function draw (s, coming) {
     const facts = known()
     const p = facts ? env.pair(facts, lang()) : null
-    const T = coming ? null : s.T
+    const T = coming || !s.on ? null : s.T
+    at = T ?? aim?.T ?? at
     if (aim && T != null && (Math.abs(T - aim.T) < ALONG.near || now() - aim.at > ALONG.wait)) aim = null
     const open = page()
     const w = alongStep({ p, T, page: open, room: room(), led, put })
-    const words = T == null ? { text: ALONG_TEXT.starts, part: 0 } : playsWords(p, T, s.total)
-    const going = s.playing || !!coming
+    const bad = s.trouble
+    const words = T == null && !bad?.over ? { text: ALONG_TEXT.starts, part: 0 } : playsWords(p, at, s.total)
+    const going = !bad?.over && (s.playing || !!coming)
     if (play.getAttribute('aria-label') !== (going ? 'Pause' : 'Play')) { play.setAttribute('aria-label', going ? 'Pause' : 'Play'); play.replaceChildren(icon(going ? 'pause' : 'play')) }
     set(line, words.text)
     over.style.transform = `scaleX(${words.part.toFixed(3)})`
-    what = w.act; to = w.c
-    set(deg, w.begins ? beginsWords(chapter(w.c)) : w.label)
-    deg.setAttribute('class', w.begins ? 'begins' : 'deg')
-    set(does, w.begins ? ' ' : (w.label && (w.text || w.act) ? ' \u00b7 ' : '') + w.text)
-    set(act, w.act ? ALONG_TEXT[w.act] : ''); act.hidden = !w.act
+    what = bad ? bad.over ? 'retry' : null : w.act; to = w.c
+    set(deg, bad ? bad.text : w.begins ? beginsWords(chapter(w.c)) : w.label)
+    deg.setAttribute('class', bad || w.begins ? 'begins' : 'deg')
+    set(does, bad ? bad.over ? ' \u00b7 ' : '' : w.begins ? ' ' : (w.label && (w.text || w.act) ? ' \u00b7 ' : '') + w.text)
+    set(act, what ? ALONG_TEXT[what] : ''); act.hidden = !what
     if (speeds !== s.rates.join() + s.rate) {
       speeds = s.rates.join() + s.rate
       rate.replaceChildren(...s.rates.map(r => h('option', { value: String(r) }, r + '\u00d7'))); rate.value = String(s.rate)
     }
     marks(w.span)
-    if (w.turn && !aim && !turning && free()) turn(w.c)
+    if (w.turn && !bad && !aim && !turning && free()) turn(w.c)
   }
   async function turn (c) {
     turning = true
@@ -116,6 +122,12 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
     if (!el.hidden) marks(drawn)
   }
 
+  function start (T, turns) {
+    shut = false; led = turns; put = !turns; from = null
+    send(T)
+  }
+  function send (T) { aim = { T, at: now() }; env.along(T); look() }
+
   return {
     el,
     look,
@@ -126,11 +138,7 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
     /** May the pages turn from there on? at: bookspan.js listenAt() */
     may: at => mayTurn(at, room(el.hidden ? ALONG.high : 0)),
     /** Plays from T seconds on, with this page open. turns: and the pages turn along. */
-    start (T, turns) {
-      shut = false; led = turns; put = !turns; from = null; aim = { T, at: now() }
-      env.along(T)
-      look()
-    },
+    start,
     /** The reader turned or jumped by hand: the sound goes on, the pages do not. -> the place the pages had left, or null */
     hand () {
       const was = stop()

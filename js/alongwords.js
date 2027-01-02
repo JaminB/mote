@@ -23,6 +23,7 @@ export const ALONG_TEXT = {
   stays: 'the page stays where you put it',
   again: 'follow again',
   turn: 'turn to it',
+  retry: 'try again',
   starts: 'starting\u2026',
   shut: 'Close this bar. The sound goes on.'
 }

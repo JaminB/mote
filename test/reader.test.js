@@ -868,6 +868,12 @@ describe('the recording plays with the pages open', () => {
     expect(r.at()).toMatchObject({ page: 0, card: 'contents' })
     await r.press('escape'); await r.heard(21); expect(r.at().page).toBe(1)
   })
+  it('no page turns under the card of **listen**: what it says is about the page that is open', async () => {
+    const r = await begun(); await r.press('listen'); const says = r.$('.rcard').textContent
+    await r.heard(20); await r.heard(45)
+    expect([r.at().item, r.at().page, r.at().card, r.$('.rcard').textContent]).toEqual([0, 0, 'listen', says])
+    await r.press('escape'); await r.heard(46); expect(r.at()).toMatchObject({ item: 1, page: 0, card: null })
+  })
   it('a book opened while it plays stays at its page until **follow again**', async () => {
     const r = await along({ T: 60, before: marks => marks.change(ID, d => setPlace(d, 300, 620, 5000)) })
     expect([r.at().place, r.bar()]).toEqual([300, 'Second \u00b7 0:20 of 0:40about here \u00b7 follow again'])
