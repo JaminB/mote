@@ -236,6 +236,8 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Open ebook | `Down` or `Esc` | put the controls away; without them, `Esc` closes the book |
 | Open ebook | `Backspace` | back to where you were before a jump |
 | Open ebook | `C` | the contents, and away again |
+| Open ebook | `/` or `Ctrl+F` | search in this book |
+| Open ebook, with hits marked | `Enter`, `Shift+Enter` | the next hit, the one before |
 | Open ebook | `T` | **type**, and away again |
 | Open ebook | `+`, `-` | larger or smaller letters |
 | Open ebook | `F` | full screen, and back |
