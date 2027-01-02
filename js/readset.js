@@ -34,7 +34,8 @@ const VALUES = {
   foot: FOOTS,
   slide: [true, false],
   forward: [false, true],
-  awake: [true, false]
+  awake: [true, false],
+  other: [true, false]
 }
 /** What the panel **type** holds: **back to Mote's choice** returns these. */
 export const TYPE_KEYS = ['size', 'letters', 'paper', 'lines', 'margins', 'cols', 'turn', 'even']
@@ -252,7 +253,9 @@ export const SETTINGS_TEXT = {
   forwardNote: 'For reading with one hand. Going back is then a swipe, or the left arrow.',
   awake: 'keep the screen awake while a book is open',
   awakeNote: 'For ten minutes after the last page you turned.',
-  under: 'Size, letters, paper, spacing and margins are chosen in the reader, under type, and are kept on this device only. Your place in a book belongs to your library. Nothing about what or how you read is sent anywhere.',
+  other: 'offer a newer place from another device',
+  otherNote: 'In the reader, once for each place. Nothing moves by itself.',
+  under: 'Size, letters, paper, spacing and margins are chosen in the reader, under type, and are kept on this device only. Your place and your marks in a book belong to your library. Nothing about what or how you read is sent anywhere.',
   kept: 'Kept on this device, for every book.',
   motes: 'back to Mote\u2019s choice'
 }

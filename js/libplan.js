@@ -8,6 +8,7 @@
 import { wins, canon } from './docs.js'
 import { select, countParts } from './libfile.js'
 import { plural, fmtBytes } from './format.js'
+import { marksPlan, takenWords, FILE_TEXT } from './markfile.js'
 import { compareVersions, splitSettings, settingsToTake, keysMissing, updatePlan, retypeOf } from './plugin-manifest.js'
 import { plainName, sourceText, againWords } from './plugin-page.js'
 
@@ -128,10 +129,11 @@ const noU = e => { const r = { ...e }; delete r.u; return r }
 
 /**
  * local, file: v2 payloads (local without pictures is enough). opts.mode: 'add' | 'replace';
- * opts.parts: { progress, edits, art } taken from the file (missing = taken); hasArt(h): this browser
+ * opts.parts: { progress, edits, art } taken from the file (missing = taken), and { marks, back } taken only when asked for
+ * (back: marks that were removed here since); marksHere({ b, i }): what is kept of a book here; hasArt(h): this browser
  * has pictures for the torrent; kindOf(entry): its catalog kind.
  */
-export function plan (local, file, { mode = 'add', parts = {}, hasArt = () => false, kindOf = () => 'other' } = {}) {
+export function plan (local, file, { mode = 'add', parts = {}, marksHere = () => null, hasArt = () => false, kindOf = () => 'other' } = {}) {
   const take = { progress: parts.progress !== false, edits: parts.edits !== false, art: parts.art !== false }
   const incoming = select(file, take)
   const here = new Map((local.items || []).map(e => [e.h, e]))
@@ -184,10 +186,14 @@ export function plan (local, file, { mode = 'add', parts = {}, hasArt = () => fa
     cols,
     lists,
     books: booksToTake(local.books, incoming.books),
+    ...(file.marks?.length && { marks: { ...marksPlan(file.marks, marksHere), on: !!parts.marks, back: !!parts.marks && !!parts.back } }),
     kinds: kindCounts(file.items.map(kindOf)),
     total: file.items.length
   }
 }
+
+/** How many marks an import adds. */
+export const marksTaken = p => p.marks?.on ? p.marks.fresh + (p.marks.back ? p.marks.gone : 0) : 0
 
 // Where books were left: what the file says that is not here word for word. A file never takes a place away (bookmarks.js takeFile).
 function booksToTake (here = [], got = []) {
@@ -234,7 +240,7 @@ export function fits (usage, p) {
 /* -------------------------------------------------------------------- words */
 
 export const IO_TEXT = {
-  intro: 'A library file holds your torrents, where you stopped, your edits, thumbnails and plugins. Keep it as a copy, or open it in another browser to move.',
+  intro: 'A library file holds your torrents, where you stopped, your edits, your marks in books, thumbnails and plugins. Keep it as a copy, or open it in another browser to move.',
   shared: ' Browsers paired with the same bridge already share this library.',
   never: 'Never in the file: the pairings with a bridge or a remote, what you allowed a plugin, the data a plugin keeps, the repositories you added, this browser’s settings, anything on disk.',
   reads: 'Reads .mote files and older mote-library.json files. Nothing changes until you have seen what is in the file.',
@@ -254,6 +260,8 @@ export const IO_TEXT = {
   full: 'Not imported: this browser’s storage is full. Nothing was changed. Leave out thumbnails, or remove torrents first.',
   fullStuck: 'Not imported: this browser’s storage is full. Reload the page; what was saved before is still there.',
   undoBooks: 'It does not take back the places in books.',
+  undoMarks: 'It does not take back the marks in books.',
+  undoBoth: 'It does not take back the places and marks in books.',
   undoNote: 'Undo stays here until you reload or leave Mote.',
   pluginsLead: 'Plugins are never installed with an import. Review each one. It gets updates only once you add its repository under plugins.',
   settingsTitle: 'use the file’s settings?',
@@ -267,7 +275,7 @@ export const IO_TEXT = {
 }
 
 /** What an export takes until the user says otherwise. */
-export const EXPORT_DEFAULTS = { progress: true, edits: true, art: true, plugins: true, settings: false, keys: false }
+export const EXPORT_DEFAULTS = { progress: true, edits: true, marks: true, art: true, plugins: true, settings: false, keys: false }
 /** The export rows: label, count and size of each part, and whether it can be chosen. m: measure(). needs: the part it goes with. */
 export function exportRows (m) {
   const row = (id, label, part, fixed = false) => ({ id, label, n: part.n, count: part.n ? num(part.n) : '0', size: part.n ? fmtBytes(part.bytes) : '—', off: !part.n, fixed })
@@ -275,6 +283,7 @@ export function exportRows (m) {
     row('torrents', 'torrents and file lists', m.torrents, true),
     row('progress', 'progress and watched', m.progress),
     row('edits', 'edits', m.edits),
+    ...(m.marks?.n ? [{ ...row('marks', FILE_TEXT.label, m.marks), hint: FILE_TEXT.hint }] : []),
     row('art', 'thumbnails', m.art),
     row('plugins', 'plugins', m.plugins),
     { ...row('settings', 'their settings', m.settings), hint: m.settings.unmarked ? IO_TEXT.settingsHint : null, needs: 'plugins' },
@@ -334,7 +343,8 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
   const pl = pls.put.length
   const books = p.books?.length || 0
   if (books) rows.push({ key: 'books', verb: 'add', n: num(books), words: books === 1 ? 'place in a book' : 'places in books', ...list(p.books.map(b => ({ text: b.ti || 'a book without a title' }))) })
-  const nothing = p.mode === 'add' && n === 0 && !pl && !books
+  const marks = marksTaken(p)
+  const nothing = p.mode === 'add' && n === 0 && !pl && !books && !marks
   const dropped = meta.dropped || {}
   const left = [dropped.pictures && plural(dropped.pictures, 'picture'), dropped.trackers && plural(dropped.trackers, 'tracker'), dropped.plugins && plural(dropped.plugins, 'plugin'), dropped.lists && plural(dropped.lists, 'playlist'), dropped.items && plural(dropped.items, 'item')].filter(Boolean)
   const notices = []
@@ -359,9 +369,18 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
     total: plural(p.total, 'torrent').replace(/^\d+/, num(p.total)),
     kinds: kindsLine(p.kinds),
     left: left.length ? `Left out: ${left.length > 1 ? left.slice(0, -1).join(', ') + ' and ' + left.at(-1) : left[0]} that ${left.length === 1 && /^1 /.test(left[0]) ? 'was' : 'were'} not usable.` : null,
-    lead: nothing ? 'Everything in this file is already here.' : 'in this library it would',
+    lead: nothing ? (p.marks && !p.marks.on && p.marks.fresh + p.marks.gone ? 'Everything else in this file is already here.' : 'Everything in this file is already here.') : 'in this library it would',
     rows,
     take,
+    // drawn apart from what is taken unasked: its ticks start off
+    marks: p.marks
+      ? {
+          line: FILE_TEXT.brings(p.marks),
+          add: p.marks.fresh || p.marks.gone ? { label: FILE_TEXT.add, note: FILE_TEXT.note } : null,
+          here: p.marks.fresh || p.marks.gone ? null : FILE_TEXT.here,
+          back: p.marks.gone ? { line: FILE_TEXT.gone(p.marks.gone), label: FILE_TEXT.back } : null
+        }
+      : null,
     modes: [
       { id: 'add', label: 'add to this library', words: IO_TEXT.modeAdd },
       { id: 'replace', label: 'replace this library', words: removeWords }
@@ -370,19 +389,20 @@ export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCount
     notices,
     button: p.mode === 'replace'
       ? { label: 'replace library', disabled: false, danger: true }
-      : nothing ? { label: 'nothing to import', disabled: true, danger: false } : { label: 'import ' + [(n || !(pl || books)) && plural(n, 'torrent').replace(/^\d+/, num(n)), pl && plural(pl, 'playlist'), !n && !pl && books && plural(books, 'place') + (books === 1 ? ' in a book' : ' in books')].filter(Boolean).join(' and '), disabled: false, danger: false }
+      : nothing ? { label: 'nothing to import', disabled: true, danger: false } : { label: 'import ' + [(n || !(pl || books || marks)) && plural(n, 'torrent').replace(/^\d+/, num(n)), pl && plural(pl, 'playlist'), !n && !pl && books && plural(books, 'place') + (books === 1 ? ' in a book' : ' in books'), !n && !pl && marks && plural(marks, 'mark').replace(/^\d+/, num(marks))].filter(Boolean).join(' and '), disabled: false, danger: false }
   }
 }
 
-/** The line after an import. undoable: the undo record is kept. waiting: applyImport's, playlists there was no room to store. */
-export function resultModel (p, undoable = true, waiting = 0) {
+/** The line after an import. undoable: the undo record is kept. waiting: applyImport's, playlists there was no room to store. marks: markfile.js takeMarks's. */
+export function resultModel (p, undoable = true, waiting = 0, marks = null) {
   const part = (n, w) => n ? num(n) + ' ' + w : null
-  const pl = [p.lists?.put.length || p.lists?.remove.length ? 'playlists changed' : null, part(p.books?.length, p.books?.length === 1 ? 'place in a book' : 'places in books')].filter(Boolean).join(' · ') || null
+  const pl = [p.lists?.put.length || p.lists?.remove.length ? 'playlists changed' : null, part(p.books?.length, p.books?.length === 1 ? 'place in a book' : 'places in books'), part(marks?.added, marks?.added === 1 ? 'mark' : 'marks')].filter(Boolean).join(' · ') || null
   const line = p.mode === 'replace'
     ? 'Library replaced. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'replaced'), part(p.removes.length, 'removed'), pl].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
     : 'Imported. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'updated'), pl].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
   const lost = waiting ? ` This browser has no room to store ${plural(waiting, 'playlist')}: ${waiting === 1 ? 'it is' : 'they are'} here only until you close or reload Mote.` : ''
-  return { line: line + lost, note: undoable ? IO_TEXT.undoNote + (p.books?.length ? ' ' + IO_TEXT.undoBooks : '') : null, undo: undoable }
+  const stays = p.books?.length && marks?.added ? IO_TEXT.undoBoth : p.books?.length ? IO_TEXT.undoBooks : marks?.added ? IO_TEXT.undoMarks : ''
+  return { line: line + lost + (marks ? takenWords(marks) : ''), note: undoable ? [IO_TEXT.undoNote, stays].filter(Boolean).join(' ') : null, undo: undoable }
 }
 /** The line after an undo. skipped: undoBatch's. */
 export const undoneText = skipped => skipped ? `Undone, except ${plural(skipped, 'torrent')} that changed since the import.` : 'Undone. The library is as it was.'

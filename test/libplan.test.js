@@ -205,7 +205,7 @@ describe('kinds, fits, words', () => {
       ['their settings', '2', '300 B', false, false]
     ])
     expect(rows[5]).toMatchObject({ hint: IO_TEXT.settingsHint, needs: 'plugins' })
-    expect(EXPORT_DEFAULTS).toEqual({ progress: true, edits: true, art: true, plugins: true, settings: false, keys: false })
+    expect(EXPORT_DEFAULTS).toEqual({ progress: true, edits: true, marks: true, art: true, plugins: true, settings: false, keys: false })
     for (const w of ['pairings', 'allowed a plugin', 'data a plugin keeps', 'repositories you added']) expect(IO_TEXT.never).toContain(w)
     expect(IO_TEXT.settingsHint).toMatch('Moving to another browser: tick it, or type them again there.')
     expect(IO_TEXT.pluginsLead).toMatch('updates only once you add its repository')

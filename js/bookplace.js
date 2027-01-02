@@ -230,6 +230,9 @@ export function readText (r, items) {
   return toc && pages && left ? { s: r.s, n: r.n, f: r.f, toc, pages, left } : null
 }
 
+/** The newest place of another device that was offered in this book, in unix seconds: kept beside the count, in this browser alone. */
+export const offeredAt = r => Number.isSafeInteger(r?.offered) && r.offered > 0 ? r.offered : 0
+
 /** What countBook found, as it is stored: without the printed pages when it is too large with them, null when it is even so. */
 export function writeText ({ s, n, f, toc, pages, left }, at) {
   const fits = r => JSON.stringify(r).length <= TEXTS.bytes

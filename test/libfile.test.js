@@ -55,7 +55,7 @@ describe('libfile names', () => {
   it('has a sentence for every code', () => {
     for (const c of ['too-large', 'not-library', 'damaged', 'newer', 'too-many', 'empty', 'unreadable']) expect(errorText(c)).toMatch(/^[A-Z].*\.$/)
     expect(errorText('what')).toBe(errorText('not-library'))
-    expect(PARTS).toEqual(['progress', 'edits', 'art', 'plugins'])
+    expect(PARTS).toEqual(['progress', 'edits', 'marks', 'art', 'plugins'])
   })
 })
 
@@ -378,7 +378,7 @@ describe('what a file may hold', () => {
     const out = await pack(fixture(), await choosePlugins([hostRow], { plugins: true, settings: false }))
     const j = JSON.parse(await gunzip(out))
     expect([j.v, j.mote.f]).toEqual([2, 1])
-    expect(j.mote.parts).toEqual(PARTS)
+    expect(j.mote.parts).toEqual(PARTS.filter(p => p !== 'marks')) // none here: the file is as it always was
     expect((await unpack(out, opts)).plugins[0]).toMatchObject({ id: 'io.example.p', settings: {}, zip: ZIP })
     // as 0.10.0 writes one: the settings always inside each plugin
     const old = await gzip(JSON.stringify({ v: 2, mote: { kind: 'library', f: 1, made: 1, parts: PARTS }, ...fixture(), plugins: [{ id: 'io.example.p', name: 'P', version: '1.0.0', sha256: 'a'.repeat(64), bytes: ZIP.length, zip: b64uEncode(ZIP), source: { kind: 'zip', name: 'p.zip' }, enabled: true, settings: { key: 'x' } }] }))
@@ -404,5 +404,23 @@ describe('where books were left', () => {
     expect((await unpack(await pack({ items: [], books: [book] }), opts)).payload.books).toHaveLength(1)
     expect(await code(unpack(await pack({ items: [], books: [{ b: 'no', i: -1 }] }), opts))).toBe('empty')
     expect((await unpack(await pack(fixture()), opts)).payload).not.toHaveProperty('books')
+  })
+})
+
+describe('marks in books', () => {
+  const book = { b: 'b'.repeat(40), i: 2, f: '', ti: 'The Paper Lighthouse', au: 'Ada Vell' }
+  const marks = [{ ...book, m: [['aaaaaaaa', 1, 5, 5, 1700000000, 'It was'], ['bbbbbbbb', 2, 9, 20, 1700000001, 'the lamp', 'mine']] }]
+  it('are a part of their own, with a size, and left out when that is unticked', async () => {
+    const p = { ...fixture(), marks }
+    expect([countParts(p).marks, countParts(fixture()).marks, (await measure(p)).marks.n, (await measure(fixture())).marks]).toEqual([2, undefined, 2, undefined])
+    expect([select(p, { marks: false }).marks, select(p, { progress: false, edits: false }).marks]).toEqual([undefined, marks])
+    const back = await unpack(await pack(p), opts)
+    expect([back.payload.marks, back.meta.parts.includes('marks'), back.meta.newer]).toEqual([marks, true, false])
+    const without = await unpack(await pack(select(p, { marks: false })), opts)
+    expect(['marks' in without.payload, without.meta.parts.includes('marks')]).toEqual([false, false])
+  })
+  it('a file with marks alone is a library file, and rubbish in it is left out', async () => {
+    const only = await gzip(JSON.stringify({ v: 2, mote: { kind: 'library', f: 1, made: 1, parts: ['marks'] }, items: [], cols: [], marks: [...marks, { b: 'x', i: 1, m: [] }, null, { ...book, i: 3, m: 'no' }] }))
+    expect((await unpack(only, opts)).payload.marks).toEqual(marks)
   })
 })

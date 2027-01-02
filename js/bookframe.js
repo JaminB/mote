@@ -370,6 +370,7 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
   function destroy () {
     if (gone) return
     empty()
+    pages?.stop()
     gone = true
     doc = null
     frame.remove()
@@ -425,10 +426,18 @@ const SHAPE = { top: '--top', left: '--left', width: '--width', high: '--high', 
  *   move(by, slide)        the page after (1) or before (-1); false when the piece has none there
  *   first()                the count of the first character on the open page, null without text
  *   pageOf(at), pageOfId(id)   the page a character or an element of the book is on; null when it is not in this piece
+ *   boxes(from, to)        where a stretch of the chapter's characters lies, a box for each line, counted from the piece's corner:
+ *                          [{ left, top, width, height }]. Mote draws a highlight over the frame with them, never into the book
+ *   spot()                 where the piece lies now: { left, top, width, high: its window, x, y: how far it is moved in it, slide }
+ *   laid()                 a number that is another one once the lines may lie elsewhere
+ *   shows(at)              is this character on the open page?
+ *   unselect()             nothing is selected any more
  *   mark(ranges, chosen)   marks stretches [from, to) of the chapter's characters, one of them as the chosen one
  *   shotAt(x, y)           the picture at a point, for a plate above the frame
  *   breaks(lang)           does this browser break words of that language at the end of a line?
  *   linkAt(x, y)           the link at a point, for a plate above the frame
+ * It tells besides what hearPages does: { type: 'moved' }, { type: 'select', from, to, touch } once a choice of words rests (from
+ * is null when nothing is selected any more), and { type: 'shifted' } when a table was scrolled in its box.
  */
 function pagesOf (doc, env, told) {
   const root = doc.documentElement
@@ -448,6 +457,7 @@ function pagesOf (doc, env, told) {
   let wides = []
   let unfit = false // the tables have yet to be measured
   let mine = 0 // where Mote itself scrolled to: any other place is the reader's doing
+  let laid = 0
 
   const step = () => shape.width + shape.gap
   const deep = () => Math.max(1, shape.high - Math.round(shape.size * shape.lead)) // a screenful, less a line
@@ -461,6 +471,7 @@ function pagesOf (doc, env, told) {
   function fit () {
     if (!unfit) return
     unfit = false
+    laid++
     for (const el of wides) {
       for (const c of ['wide', 'more', 'less']) el.classList.remove(c)
       const table = el.firstChild ?? el.children[0]
@@ -588,10 +599,73 @@ function pagesOf (doc, env, told) {
     return shift || Math.abs(dx) >= Math.abs(dy) ? el.scrollWidth > el.clientWidth : dy > 0 ? el.scrollTop < el.scrollHeight - el.clientHeight - 1 : el.scrollTop > 0
   }
   const free = (dx, dy, target, shift) => inTable(dx, dy, target, shift) || (long && Math.abs(dy) > Math.abs(dx) && (dy > 0 ? box.scrollTop < most() - 1 : box.scrollTop > 0))
-  const shot = el => shotAt(shots, el, size)
+  const shot = (el, y) => ({ y, ...shotAt(shots, el, size) })
   // scroll does not bubble: caught on the way down
-  doc.addEventListener('scroll', ev => { if (boxed(ev.target)) edges(ev.target) }, true)
-  hearPages(doc, told, { size, chosen: () => !!String(doc.getSelection?.() ?? ''), free, shot })
+  doc.addEventListener('scroll', ev => { if (boxed(ev.target)) { edges(ev.target); laid++; told({ type: 'shifted' }) } }, true)
+  hearPages(doc, told, { size, chosen: () => !!String(doc.getSelection?.() ?? ''), free, shot: (el, _, y) => shot(el, y) })
+
+  /* what is selected: told when it rests, and with a mouse not before its button is let go */
+  let held = false; let touch = false; let rest = null; let late = false // late: it rested while the button was down
+  function selected () {
+    const s = doc.getSelection?.()
+    const r = s?.rangeCount && !s.isCollapsed ? s.getRangeAt(0) : null
+    let from = null; let to = null
+    for (const t of r ? texts : []) {
+      if (!r.intersectsNode(t.node)) { if (from != null) break; continue }
+      const a = t.node === r.startContainer ? r.startOffset : 0
+      const b = t.node === r.endContainer ? r.endOffset : t.len
+      if (b <= a) continue
+      from ??= t.at + a
+      to = t.at + b
+    }
+    return { from, to, touch }
+  }
+  const resting = ms => { env.clearTimeout(rest); rest = env.setTimeout(() => { rest = null; late = held; if (!held) told({ type: 'select', ...selected() }) }, ms) }
+  doc.addEventListener('pointerdown', ev => { touch = ev.pointerType !== 'mouse'; held = !touch })
+  for (const type of ['pointerup', 'pointercancel']) doc.addEventListener(type, () => { if (held) { held = false; if (rest != null || late) resting(20) } })
+  doc.addEventListener('selectionchange', () => resting(250))
+
+  function boxes (from, to) {
+    fit()
+    const own = flow.getBoundingClientRect()
+    const out = []
+    for (let n = Math.max(0, texts.findLastIndex(t => t.at <= from)); n < texts.length && texts[n].at < to; n++) {
+      const t = texts[n]
+      const a = Math.max(0, from - t.at); const b = Math.min(t.len, to - t.at)
+      if (b <= a) continue
+      const r = doc.createRange()
+      r.setStart(t.node, a); r.setEnd(t.node, b)
+      const clip = boxed(t.box)?.getBoundingClientRect() // what is scrolled out of a table's box is not drawn beside it
+      for (let { left, top, right, bottom } of r.getClientRects()) {
+        if (clip) { left = Math.max(left, clip.left); right = Math.min(right, clip.right); top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom) }
+        if (right - left < 1 || bottom - top < 1) continue
+        const box = { left: left - own.left, top: top - own.top, width: right - left, height: bottom - top }
+        const last = out.at(-1)
+        // the same line goes on after a word in italics
+        if (last && Math.abs(last.top - box.top) < 2 && Math.abs(last.height - box.height) < 4 && box.left <= last.left + last.width + 1 && last.left <= box.left + box.width + 1) {
+          const end = Math.max(last.left + last.width, box.left + box.width)
+          last.left = Math.min(last.left, box.left); last.width = end - last.left
+        } else out.push(box)
+      }
+    }
+    return out
+  }
+  const spot = () => ({
+    left: long ? flow.getBoundingClientRect().left : shape.left,
+    top: shape.top,
+    width: shape.width,
+    high: shape.high,
+    x: long ? 0 : (rtl ? 1 : -1) * open * step(),
+    y: long ? 0 - box.scrollTop : 0,
+    slide: flow.classList.contains('slide')
+  })
+  function shows (at) {
+    const last = texts.at(-1)
+    if (!last || at < texts[0].at || at > last.at + last.len) return false
+    if (!long) return pageOf(at) === open
+    const y = pageOf(at) * deep() - box.scrollTop
+    return y > -2 && y < shape.high - 2
+  }
 
   function mark (ranges, chosen = -1) {
     const win = doc.defaultView
@@ -623,7 +697,8 @@ function pagesOf (doc, env, told) {
   }
 
   return {
-    clear () { mark([]); texts = []; ids = new Map(); shots = new Map(); wides = []; box.classList.add('wait'); flow.replaceChildren(); box.scrollTop = 0; mine = 0 },
+    stop () { env.clearTimeout(rest) },
+    clear () { laid++; mark([]); texts = []; ids = new Map(); shots = new Map(); wides = []; box.classList.add('wait'); flow.replaceChildren(); box.scrollTop = 0; mine = 0 },
     hold (body, marks) { texts = marks.texts; ids = marks.ids; shots = marks.shots; wides = marks.wides; unfit = true; open = 0; flow.classList.remove('slide'); flow.style.setProperty('transform', 'none'); flow.append(body) },
     settle () { unfit = true; fit() },
     api: {
@@ -649,7 +724,12 @@ function pagesOf (doc, env, told) {
       pageOf,
       pageOfId: id => { fit(); const el = ids.get('b-' + id); return el ? (long ? down : pageAt)((el.closest?.('.box.wide') ?? el).getBoundingClientRect()) : null },
       mark,
-      shotAt: (x, y) => shot(doc.elementFromPoint(x, y)),
+      boxes,
+      spot,
+      shows,
+      laid: () => { fit(); return laid },
+      unselect: () => doc.getSelection?.()?.removeAllRanges?.(),
+      shotAt: (x, y) => shot(doc.elementFromPoint(x, y), y),
       linkAt: (x, y) => linkAt(doc.elementFromPoint(x, y)),
       breaks (lang) {
         if (!lang) return false

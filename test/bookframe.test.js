@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { createFrame, frameHtml, framePolicy, bookBlob, picturesNear, hearPages, SANDBOX, SHEET, PAGE_SHEET, PICTURES } from '../js/bookframe.js'
 import { cleanChapter, pieces } from '../js/bookclean.js'
@@ -235,7 +235,7 @@ async function paged (body, { rtl = false, look = {} } = {}) {
   const book = await w.open({ pages: told })
   const f = flow()
   Object.defineProperty(f, 'scrollWidth', { get: () => Math.ceil(textsOf(f).reduce((n, t) => n + t.text.length, 0) / PER) * 120 - 20 })
-  f.getBoundingClientRect = () => ({ left: shift() - (rtl ? 100 : 0), right: shift() })
+  f.getBoundingClientRect = () => ({ left: shift() - (rtl ? 100 : 0), right: shift(), top: 0 })
   const shape = { size: 20, lead: 1.5, top: 1, foot: 2, cols: 1, gap: 20, column: 100, width: 100, left: 5, high: 300, ...look }
   const paper = { bg: 'black', text: 'white', dim: 'x', line: 'x', accent: 'x', plate: 'x', chosen: 'x' }
   book.pages.look(shape, paper, { face: 'serif', rtl, lang: 'en', even: true })
@@ -467,5 +467,54 @@ describe('tables, pictures and marks of a piece', () => {
     expect(all.get('mote-cur').ranges[0].a).toEqual(['fghij', 0])
     p.pages.mark([])
     expect([...all]).toEqual([])
+  })
+})
+
+describe('what is chosen in the book, and where a stretch of it lies', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  const range = (a, i, b, j) => ({ startContainer: a, startOffset: i, endContainer: b, endOffset: j, intersectsNode: n => n === a || n === b })
+  const choose = (r, sel) => { r.inner.getSelection = () => sel ? { rangeCount: 1, isCollapsed: false, getRangeAt: () => sel, removeAllRanges: vi.fn(), toString: () => 'x' } : { rangeCount: 0, isCollapsed: true }; r.inner.dispatch('selectionchange', {}) }
+  const texts = n => n.isText ? [n] : n.children.flatMap(texts)
+  const said = r => r.told.mock.calls.map(c => c[0]).filter(e => e.type === 'select')
+  it('is told as counts once it rests, and not while the button is down', async () => {
+    const r = await paged('<p>abcde</p><p>fghij</p>')
+    const [a, b] = texts(r.flow)
+    r.inner.dispatch('pointerdown', { pointerType: 'mouse' })
+    choose(r, range(a, 2, b, 3)); vi.advanceTimersByTime(3000)
+    expect(said(r)).toEqual([])
+    r.inner.dispatch('pointerup', {}); vi.advanceTimersByTime(20)
+    expect(said(r)).toEqual([{ type: 'select', from: 2, to: 8, touch: false }])
+    r.inner.dispatch('pointerup', {}); choose(r, null); vi.advanceTimersByTime(250)
+    expect(said(r).at(-1)).toEqual({ type: 'select', from: null, to: null, touch: false })
+  })
+  it('a finger\'s choice is told as one, and nothing after the frame is gone', async () => {
+    const r = await paged('<p>abcde</p>'); const [a] = texts(r.flow)
+    r.inner.dispatch('pointerdown', { pointerType: 'touch' })
+    choose(r, range(a, 1, a, 1)); vi.advanceTimersByTime(250); expect(said(r).at(-1)).toMatchObject({ from: null })
+    choose(r, range(a, 1, a, 4)); vi.advanceTimersByTime(250); expect(said(r).at(-1)).toEqual({ type: 'select', from: 1, to: 4, touch: true })
+    r.pages.unselect()
+    const n = said(r).length; choose(r, range(a, 1, a, 4)); r.book.destroy(); vi.advanceTimersByTime(250); expect(said(r)).toHaveLength(n)
+  })
+  it('a stretch has a box for each line, counted from the piece, wherever the piece is moved to', async () => {
+    const r = await paged(`<p>${letters(25)}</p>`)
+    expect(r.pages.boxes(8, 12)).toEqual([{ left: 1, top: 0, width: 98, height: 10 }, { left: 121, top: 0, width: 98, height: 10 }])
+    const was = r.pages.boxes(8, 12); r.pages.go(1)
+    expect(r.pages.boxes(8, 12)).toEqual(was)
+    expect([r.pages.boxes(5, 5), r.pages.boxes(90, 99), r.pages.spot().x, r.pages.spot().y]).toEqual([[], [], -120, 0])
+    r.pages.go(0, true); expect(r.pages.spot()).toMatchObject({ slide: true, left: 5, width: 100, high: 300 })
+  })
+  it('says which characters are on the open page, and when lines may lie elsewhere', async () => {
+    const r = await paged(`<p>${letters(25)}</p>`)
+    expect([0, 9, 10, 24].map(r.pages.shows)).toEqual([true, true, false, false]); r.pages.go(2)
+    expect([24, 99, -1].map(r.pages.shows)).toEqual([true, false, false])
+    const n = r.pages.laid(); r.pages.go(1); expect(r.pages.laid()).toBe(n)
+    await r.show('<p>x</p>'); expect(r.pages.laid()).not.toBe(n)
+    await r.show(''); expect([r.pages.shows(0), r.pages.boxes(0, 5)]).toEqual([false, []])
+  })
+  it('on one long page it goes by what the window shows', async () => {
+    const r = await paged(`<p>${letters(25)}</p>`, { look: {} })
+    r.pages.look({ size: 20, lead: 1.5, top: 1, foot: 2, cols: 1, gap: 20, column: 100, width: 100, left: 5, high: 300 }, { bg: 'black', text: 'white', dim: 'x', line: 'x', accent: 'x', plate: 'x', chosen: 'x' }, { face: 'serif', lang: 'en', long: true })
+    r.box.scrollTop = 0
+    expect([r.pages.spot().x, r.pages.spot().y, r.pages.shows(0)]).toEqual([0, 0, true])
   })
 })
