@@ -91,7 +91,7 @@ export function newNameProblems (m, source = null) {
   ].filter(Boolean)
 }
 // Names that only ever mean "this machine" or "my network": never a host a plugin may reach.
-const LOCAL_SUFFIX = ['localhost', 'local', 'internal', 'lan', 'home', 'home.arpa', 'localdomain', 'intranet', 'corp', 'onion', 'test', 'invalid', 'example',
+export const LOCAL_SUFFIX = ['localhost', 'local', 'internal', 'lan', 'home', 'home.arpa', 'localdomain', 'intranet', 'corp', 'onion', 'test', 'invalid', 'example',
   // public names that answer with any address you write into them, loopback and LAN included
   'nip.io', 'sslip.io', 'xip.io', 'localtest.me', 'lvh.me', 'vcap.me', 'lacolhost.com', 'readme.localtest.me']
 // Wildcards over these would cover sites run by many unrelated people (a small curated list, not the

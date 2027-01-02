@@ -123,6 +123,10 @@ A plugin that names a **network** (see [Plugins that name a network](plugins.md#
 
 Installing or updating a plugin from a repository asks that repository's host: `raw.githubusercontent.com` and `api.github.com` (for the latest commit) for one on GitHub, `gitlab.com` for one on GitLab, or the address you gave. They see your address and which plugin you fetch.
 
+## Links and search in ebooks
+
+A [link in a book](books.md#notes-links-pictures-and-tables) is a stranger's. Nothing is fetched because a book names it. A link to a website is opened only when you press **open**, in a new tab that is told neither where you came from nor anything of Mote; that site then sees your address, as with any link. Links to Mote, this computer or your home network are never opened. [Search in a book](books.md#search-in-the-book) looks through the book's words on this device: what you type is not stored and not sent. Your browser's own services, such as translation or a spelling aid, may look at a book's words or at what you type; Mote cannot reach them.
+
 ## Share links
 
 A share link holds the torrent's hash, and optionally which file to play and from when. The name is left out unless you tick **Include the name**. Trackers in a link are only shareable ones: none with a private address, a login, or a passkey in its path or query. A passkey hidden in the tracker's host name is caught by its shape only, so a short one can slip through: check a private tracker's link before you share it. Anyone with the link can open the torrent.

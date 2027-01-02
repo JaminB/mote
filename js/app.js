@@ -6899,7 +6899,7 @@ const KEY_ACTIONS = {
   held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
-  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
+  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
   'leave-field': () => document.activeElement?.blur(),
   'close-menu': () => DK.menu ? closeChoice() : ROW.menu ? closeRowMenu() : closeScope()
 }
@@ -15265,6 +15265,8 @@ async function openReader ({ hash, idx }) {
     showFile: () => leaveFor(pageOfBook() ?? href.torrent(hash)),
     fileWords: pageOfBook() && 'the book\u2019s page',
     saveCopy: () => saveFile(hash, idx),
+    copy: text => navigator.clipboard.writeText(text).then(() => true, () => false),
+    site: location.hostname,
     onTitle: text => { document.title = text + ' \u00b7 Mote' },
     onPlace: () => { RD.rev++ }
   })
