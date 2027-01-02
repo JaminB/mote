@@ -78,3 +78,24 @@ export function epubOf ({ version = 3, meta = '<dc:title>The Paper Lighthouse</d
   Object.assign(every, root)
   return zipOf(Object.entries(every).filter(([, v]) => v !== null).map(([name, data]) => ({ name, data, store: name === 'mimetype', ...zip[name] })))
 }
+
+/**
+ * An EPUB that says itself which words are spoken when. chapters: [[sentence, ...], ...]; secs(chapter, sentence, text): how long one
+ * takes; par(chapter, sentence, t0, t1): [begin, end] as its timing file writes them; files: one sound file to a chapter, or
+ * one for all; tag: the element that is named. -> { bytes, lens: seconds of each chapter, at: [[t0, t1], ...] of each chapter }
+ */
+export function spokenEpub ({ chapters, secs = (_, __, text) => text.length / 13.9, par = (c, s, a, b) => [a.toFixed(3) + 's', b.toFixed(3) + 's'], one = false, tag = 'span', sound = c => `audio/${c}.mp3`, smil = null, meta = '<dc:title>The Salt Gate</dc:title><dc:language>en</dc:language>' }) {
+  const root = {}; const lens = []; const at = []; let before = 0
+  const items = []
+  chapters.forEach((list, c) => {
+    let t = one ? before : 0; const begin = t; const mine = []
+    const pars = list.map((text, s) => { const a = t; t += secs(c, s, text); mine.push([a - begin, t - begin]); const [x, y] = par(c, s, a, t); return `<par id="p${s}"><text src="c${c}.xhtml#s${s}"/><audio src="${sound(one ? 0 : c)}" clipBegin="${x}" clipEnd="${y}"/></par>` })
+    before = t; lens.push(t - begin); at.push(mine)
+    root[`OEBPS/c${c}.xhtml`] = page(`<h1>Chapter ${c + 1}</h1>` + list.map((text, s) => tag === 'p' ? `<p id="s${s}">${text}</p>` : `<p><${tag} id="s${s}">${text}</${tag}></p>`).join('\n'))
+    root[`OEBPS/c${c}.smil`] = smil?.(c, pars) ?? `<?xml version="1.0"?><smil xmlns="http://www.w3.org/ns/SMIL" version="3.0"><body><seq>${pars.join('')}</seq></body></smil>`
+    items.push(`<item id="c${c}" href="c${c}.xhtml" media-type="application/xhtml+xml" media-overlay="o${c}"/><item id="o${c}" href="c${c}.smil" media-type="application/smil+xml"/>`)
+  })
+  root['OEBPS/nav.xhtml'] = page(`<nav epub:type="toc"><ol>${chapters.map((_, c) => `<li><a href="c${c}.xhtml">Chapter ${c + 1}</a></li>`).join('')}</ol></nav>`)
+  items.push('<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>')
+  return { bytes: epubOf({ meta, files: {}, items: items.join(''), spine: chapters.map((_, c) => 'c' + c), root }), lens, at }
+}

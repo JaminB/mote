@@ -47,7 +47,7 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
     retry () { send(at) }
   }
   const marks = span => {
-    if (!span === !drawn && (!span || (span.exact === drawn.exact && Math.abs(span.from - drawn.from) < ALONG.redraw && Math.abs(span.to - drawn.to) < ALONG.redraw))) return
+    if (!span === !drawn && (!span || (span.exact === drawn.exact && (span.exact === 'sentence' ? span.from === drawn.from : Math.abs(span.from - drawn.from) < ALONG.redraw && Math.abs(span.to - drawn.to) < ALONG.redraw)))) return
     drawn = span; mark(span)
   }
   /** -> the place the pages left, when they had turned by themselves */
@@ -80,9 +80,10 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
     if (!s.on && !coming && !(over && aim)) { hide(); return }
     if (shut || (el.hidden && !s.playing && !coming)) return
     if (!seen()) return // the page's own sign that it is seen again looks
-    if (s.playing || coming) timer = timers.setTimeout(look, 1000)
     show(true)
-    draw(s, coming)
+    const until = draw(s, coming)
+    // once a second, and sooner where the next sentence begins before that
+    if (s.playing || coming) timer = timers.setTimeout(look, until == null ? 1000 : Math.max(100, Math.min(1000, Math.ceil((until - s.T) / (s.rate || 1) * 1000) + 20)))
   }
   function draw (s, coming) {
     const facts = known()
@@ -109,6 +110,7 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
     }
     marks(w.span)
     if (w.turn && !bad && !aim && !turning && free()) turn(w.c)
+    return w.until
   }
   async function turn (c) {
     turning = true

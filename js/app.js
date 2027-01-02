@@ -70,7 +70,8 @@ import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength,
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary, marks as bridgeMarks, onConnected } from './bridge.js'
 import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
-import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './markstore.js'
+import { createMarkStore, createTexts, withMarks, DETAILS, TIMINGS, LOOKED } from './markstore.js'
+import { timingOf } from './timingfit.js'
 import { setFinished } from './bookmarks.js'
 import { langCode, mayBeOne, readState as readingOf } from './texts.js'
 import { compare, listenAt } from './bookspan.js'
@@ -5538,7 +5539,7 @@ const heardNow = b => {
   if (fresh && !dockOn() && !(heardBack.pending && backHere()) && lastHeard(fresh.chapters) > (S.play.kept || 0) + 1) return heardTo(fresh.b)
   return { ...heardTo(b), T: bookNow(), started: true, finished: false, ...(dockOn() && { at: nowSec() }) }
 }
-const pairOf = (b, { t = b.texts[0], facts = bookFacts(t), lang = '' } = {}) => b.forms.listen && canRead(t) ? pairs.now.of(heardOf(b), t.ref, facts, [langCode(lang) || t.lang, b.lang]) : null
+const pairOf = (b, { t = b.texts[0], facts = bookFacts(t), lang = '' } = {}) => b.forms.listen && canRead(t) ? pairs.now.of(heardOf(b), t.ref, facts, [langCode(lang) || t.lang, b.lang], timingHere(t, facts)) : null
 const pairInfo = (b, t = b.texts[0]) => ({ title: t.title || b.title, kind: t.ext.toUpperCase(), sound: b.title })
 function bothPlaces (b, p) {
   const r = b.texts[0].reading; const heard = heardNow(b)
@@ -5647,6 +5648,11 @@ function soundFor (hash, idx) {
       return p
     },
     heard: () => heardNow(now()),
+    time: async (facts, read) => {
+      let x = timingOf(await RD.texts.read(TIMINGS.key(hash, idx)), facts)
+      if (!x) { x = await read(); if (x) RD.timings.write(TIMINGS.key(hash, idx), x) }
+      kept.timing.set(k, x)
+    },
     answer: a => pairs.now.answer(heardOf(now()), { h: hash, i: idx }, a),
     show: (c, T, n) => pairs.now.show(heardOf(now()), { h: hash, i: idx }, n, c, T),
     hears: paused => inDock(now()) && (paused || dockOn()) ? bookNow() : null,
@@ -5700,7 +5706,7 @@ function finishBook (b) {
 
 // What the reader worked out of a book while it was open (its length, its chapters), and what its file says of itself:
 // both are kept in this browser, read when a page first asks, and drawn when they are there.
-const kept = { facts: new Map(), details: new Map(), none: new Set(), timer: null } // none: books never opened here
+const kept = { facts: new Map(), details: new Map(), timing: new Map(), none: new Set(), timer: null } // none: books never opened here
 function keptOf (map, k, read) {
   if (map.has(k)) return map.get(k)
   map.set(k, null)
@@ -5713,6 +5719,8 @@ function keptOf (map, k, read) {
   return null
 }
 const bookFacts = t => { const k = key(t.ref.h, t.ref.i); return keptOf(kept.facts, k, async () => { const r = await RD.texts.read(k); if (!r) { if (!kept.none.has(k)) { kept.none.add(k); refreshSection() } return null } kept.none.delete(k); const { readText } = await import('./bookplace.js'); const x = readText(r, r.s?.length); return x && { n: x.n, f: x.f, toc: x.toc, s: x.s } }) }
+// a book's own timing, read when it was open (reader.js); of an older file under the same name it says nothing
+const timingHere = (t, facts) => { const x = facts && keptOf(kept.timing, key(t.ref.h, t.ref.i), async () => timingOf(await RD.texts.read(TIMINGS.key(t.ref.h, t.ref.i)), facts)); return x?.f === facts?.f ? x ?? null : null }
 const detailsHere = t => keptOf(kept.details, key(t.ref.h, t.ref.i), async () => readDetails(await RD.texts.read(DETAILS.key(t.ref.h, t.ref.i))))
 
 const openMarks = new Set() // files whose marks are all listed
@@ -14818,6 +14826,7 @@ await bookMarks.load(lib.indexedMarks(), idb)
 if (bookMarks.durable) lib.dropMarks(lib.indexedMarks()) // an older page put them in the library's index
 RD.texts = createTexts(idb)
 RD.details = createTexts(idb, DETAILS.max, DETAILS.mine)
+RD.timings = createTexts(idb, TIMINGS.max, TIMINGS.mine)
 // Ebooks in torrents that were here before Mote listed them as books: their file lists are looked through when the page is
 // idle. What holds none is remembered in this browser alone, so nothing is looked at twice and nothing is stamped.
 ;(window.requestIdleCallback || setTimeout)(async () => {

@@ -24,6 +24,7 @@ import { createSearch } from './readsearch.js'
 import { openPicture, ZOOM } from './bookpicture.js'
 import { createReadListen } from './readlisten.js'
 import { createReadAlong } from './readalong.js'
+import { readTiming } from './booktiming.js'
 import { PAIR_TEXT } from './pairwords.js'
 
 const MAX_FILE = 1024 ** 3
@@ -441,7 +442,7 @@ export function mountReader (layer, env) {
     offer.start(Math.max(from?.[2] ?? 0, offered))
     // a mark the book was opened at is what the reader wants to see
     const led = asked != null
-    if (aloud) whenCounted.then(() => { if (!gone && pos) { along.look(); aloud.begin(() => set.form && !moved && !led && !along.open) } })
+    if (aloud) whenCounted.then(timed).then(() => { if (!gone && pos) { along.look(); aloud.begin(() => set.form && !moved && !led && !along.open) } })
     if (asked != null) { const c = asked; asked = null; if (have) then(() => jumpTo(c)); else whenCounted.then(() => { if (!gone) then(() => jumpTo(c)) }) }
     if (have) env.sign.done('count'); else await (counting ?? count())
   }
@@ -510,6 +511,12 @@ export function mountReader (layer, env) {
     env.texts.write(key, writeText(got, now()))
     settled()
     counted()
+  }
+  /** What the book says of its own timing is there, where it says something. */
+  async function timed () {
+    if (gone || !book.timings.length) return
+    along.look() // not waited for
+    await env.listen.time(known, () => readTiming(book, known, { signal: over.signal, pause: () => new Promise(resolve => soon(resolve)) })).catch(err => { if (!gone) console.warn('reader', err) })
   }
   /** The whole book is counted. */
   function settled () {
