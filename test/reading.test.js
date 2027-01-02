@@ -136,8 +136,19 @@ describe('the page', () => {
     expect(shape(800, 360)).toMatchObject({ top: 52, foot: 36 })
     for (let w = 200; w < 2600; w += 37) for (const x of [500, 1000]) { const s = shape(w, x); expect([s.width, s.column, s.left, s.high].every(Number.isInteger)).toBe(true); expect(s.left * 2 + s.width).toBeLessThanOrEqual(w) }
   })
-  it('both edges are straight only with room and a browser that breaks the words', () => {
-    expect([R.evenEdges(shape(1280, 800), true), R.evenEdges(shape(1280, 800), false), R.evenEdges(shape(390, 844), true)]).toEqual([true, false, false])
+})
+
+describe('the page by what was chosen', () => {
+  const shape = (set, w = 1280, h = 800) => R.pageShape({ width: w, height: h }, set)
+  it('size, lines, margins, columns and one long page', () => {
+    expect([shape({}, 390, 844).size, shape({}).size, shape({}, 1920, 1080).size, shape({ size: 7 }).size]).toEqual([18, 20, 27, 30])
+    expect([shape({ lines: 'close' }).lead, shape({ lines: 'open' }).lead, shape({}).lead]).toEqual([1.35, 1.75, 1.55])
+    const columns = ['narrow', 'normal', 'wide'].map(margins => shape({ margins }, 390, 844).column)
+    expect(columns).toEqual([364, 338, 286])
+    expect([shape({}).cols, shape({ cols: 'one' }).cols, shape({ turn: 'long' }).cols, shape({}).two, shape({}, 900, 700).two]).toEqual([2, 1, 1, true, false])
+  })
+  it('a press on either side can turn forward', () => {
+    expect([R.pressAt(10, 300, false, true), R.pressAt(290, 300, true, true), R.pressAt(150, 300, false, true)]).toEqual(['next', 'next', 'controls'])
   })
 })
 

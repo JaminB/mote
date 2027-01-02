@@ -38,9 +38,12 @@ img[data-lost]{min-width:3em;min-height:3em}`
 export const PAGE_SHEET = `html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);touch-action:none;-webkit-text-size-adjust:100%}
 .page{position:fixed;top:var(--top);left:calc(var(--left) - 14px);width:var(--width);height:var(--high);padding:0 14px;overflow:hidden}
 .page.wait{visibility:hidden;background:none}
-.flow{height:100%;columns:var(--cols);column-gap:var(--gap);column-fill:auto;font:400 var(--size)/var(--lead) var(--face);font-variant-numeric:oldstyle-nums;font-kerning:normal;widows:2;orphans:2;hyphens:manual;text-align:start;text-wrap:pretty;overflow-wrap:break-word}
+.flow{letter-spacing:var(--track,normal);height:100%;columns:var(--cols);column-gap:var(--gap);column-fill:auto;font:400 var(--size)/var(--lead) var(--face);font-variant-numeric:oldstyle-nums;font-kerning:normal;widows:2;orphans:2;hyphens:manual;text-align:start;text-wrap:pretty;overflow-wrap:break-word}
 .flow.even{text-align:justify;hyphens:auto}
 .flow.slide{transition:transform 240ms cubic-bezier(.2,.6,.2,1)}
+html.long,html.long body{touch-action:pan-y}
+.page.long{left:0;right:0;width:auto;padding:0;overflow-y:auto;-webkit-mask-image:linear-gradient(transparent,#000 .6em,#000 calc(100% - 1.4em),transparent);mask-image:linear-gradient(transparent,#000 .6em,#000 calc(100% - 1.4em),transparent);overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y}
+.page.long .flow{height:auto;width:var(--width);margin:0 auto;columns:auto}
 p{margin:0;text-indent:1.4em}
 h1,h2,h3,h4,h5,h6{font-weight:400;line-height:1.2;margin:1.6em 0 1.1em;text-align:start;hyphens:manual;text-wrap:balance;break-after:avoid;break-inside:avoid}
 h1,h2{font-size:1.6em}h3{font-size:1.3em}h4,h5,h6{font-size:1.05em;font-weight:600}
@@ -140,8 +143,10 @@ function hearsIn (doc, env) {
  *   { type: 'swipe', dx, dy, ms } | { type: 'wheel', dx, dy, mode } | { type: 'key', key, shiftKey, ctrlKey, altKey, metaKey }
  *   { type: 'move', y, height }   the mouse moved
  * size(): { width, height } of what x and y are measured in. chosen(): is text selected? hit(x, y): the link at a point, for a plate.
+ * free(dx, dy): may the wheel scroll by itself (one long page, not at its end)?
  */
-export function hearPages (target, tell, { size, chosen = () => false, hit = null, timers = globalThis }) {
+export function hearPages (target, tell, { size, chosen = () => false, hit = null, free = null, timers = globalThis }) {
+  let scrolled = -Infinity
   const linkOf = ev => hit ? hit(ev.clientX, ev.clientY) : linkAt(ev.target)
   let down = null
   let moved = false
@@ -181,7 +186,10 @@ export function hearPages (target, tell, { size, chosen = () => false, hit = nul
   target.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse') tell({ type: 'move', y: ev.clientY, height: size().height }) })
   target.addEventListener('wheel', ev => {
     if (ev.ctrlKey) return // the browser's own zoom
+    if (free?.(ev.deltaX, ev.deltaY)) { scrolled = ev.timeStamp; return }
     ev.preventDefault()
+    // what a touchpad still sends after it reached the end turns no chapter
+    if (ev.timeStamp - scrolled < 400) { scrolled = ev.timeStamp; return }
     tell({ type: 'wheel', dx: ev.deltaX, dy: ev.deltaY, mode: ev.deltaMode })
   }, { passive: false })
   target.addEventListener('keydown', ev => {
@@ -375,9 +383,11 @@ const SHAPE = { top: '--top', left: '--left', width: '--width', high: '--high', 
 
 /**
  * One piece as pages. api:
- *   look(shape, paper, { face, rtl, lang, even })  shape: reading.js pageShape()
+ *   look(shape, paper, { face, track, rtl, lang, even, long })  shape: reading.js pageShape(). long: one long page that
+ *                          scrolls; a "page" is then a screenful, and its number may lie between two
  *   count(), page()        how many pages the piece has now, and the open one, from 0
  *   go(page, slide)        opens one (held inside the piece) -> its number. What is drawn is seen from the first go() on
+ *   move(by, slide)        the page after (1) or before (-1); false when the piece has none there
  *   first()                the count of the first character on the open page, null without text
  *   pageOf(at), pageOfId(id)   the page a character or an element of the book is on; null when it is not in this piece
  *   breaks(lang)           does this browser break words of that language at the end of a line?
@@ -396,10 +406,20 @@ function pagesOf (doc, env, told) {
   let open = 0
   let texts = []
   let ids = new Map()
+  let long = false
+  let mine = 0 // where Mote itself scrolled to: any other place is the reader's doing
 
   const step = () => shape.width + shape.gap
-  const count = () => Math.max(1, Math.ceil(Math.round((flow.scrollWidth + shape.gap) / (step() / shape.cols)) / shape.cols))
+  const deep = () => Math.max(1, shape.high - Math.round(shape.size * shape.lead)) // a screenful, less a line
+  const most = () => Math.max(0, flow.scrollHeight - shape.high)
+  const count = () => long ? 1 + Math.ceil(most() / deep()) : Math.max(1, Math.ceil(Math.round((flow.scrollWidth + shape.gap) / (step() / shape.cols)) / shape.cols))
+  // one long page: how far down the piece something stands, in screenfuls
+  const down = rect => Math.max(0, rect.top - flow.getBoundingClientRect().top) / deep()
+  const atPage = () => long ? box.scrollTop >= most() - 1 && most() > 0 ? count() - 1 : box.scrollTop / deep() : open
+  // what first() searches for: the page that is open, or, on one long page, "not above the window"
+  const here = () => long ? 1 : open
   const pageAt = rect => {
+    if (long) return rect.bottom - box.getBoundingClientRect().top > 2 ? 1 : 0
     const own = flow.getBoundingClientRect() // moves with the pages, so what is between them does not depend on the open one
     const x = rtl ? own.right - rect.right : rect.left - own.left
     return Math.max(0, Math.floor((x + 1) / step()))
@@ -430,6 +450,7 @@ function pagesOf (doc, env, told) {
     return lo
   }
   function first () {
+    const open = here()
     const n = reaching(open)
     const t = texts[n]
     const before = k => { const b = texts[k]; return b ? b.at + b.len - 1 : null }
@@ -453,34 +474,64 @@ function pagesOf (doc, env, told) {
     let n = texts.findLastIndex(t => t.at <= at)
     if (n < 0) n = 0
     for (let i = Math.max(0, Math.min(at - texts[n].at, texts[n].len - 1)); n < texts.length; n++, i = 0) {
-      for (; i < texts[n].len; i++) { const p = charPage(texts[n], i); if (p != null) return p }
+      for (; i < texts[n].len; i++) {
+        const r = rectOf(texts[n].node, i, i + 1)
+        if (r) return long ? down(r[0]) : pageAt(r[0])
+      }
     }
     return count() - 1
   }
 
+  function scrollDown (top) {
+    box.scrollTop = Math.max(0, Math.min(Math.round(top), most()))
+    mine = box.scrollTop
+  }
   function go (page, slide = false) {
     open = Math.max(0, Math.min(page, count() - 1))
-    flow.classList[slide ? 'add' : 'remove']('slide')
-    flow.style.setProperty('transform', `translateX(${(rtl ? 1 : -1) * open * step()}px)`)
+    flow.classList[slide && !long ? 'add' : 'remove']('slide')
+    flow.style.setProperty('transform', long ? 'none' : `translateX(${(rtl ? 1 : -1) * open * step()}px)`)
     box.classList.remove('wait')
-    return open
+    if (long) scrollDown(open * deep())
+    return atPage()
+  }
+  function move (by, slide) {
+    if (long) {
+      const was = box.scrollTop
+      if (by > 0 ? was >= most() - 1 : was <= 0) return false
+      scrollDown(was + by * deep())
+      return true
+    }
+    if (open + by < 0 || open + by >= count()) return false
+    go(open + by, slide)
+    return true
   }
 
   // the browser scrolls by itself to what it finds (Ctrl+F) or focuses: that is a page, not a shift
   box.addEventListener('scroll', () => {
+    if (long) {
+      if (Math.abs(box.scrollTop - mine) <= 1) return
+      mine = box.scrollTop
+      told({ type: 'moved', scrolled: true })
+      return
+    }
     const by = Math.round(Math.abs(box.scrollLeft) / step()) * Math.sign(box.scrollLeft)
     box.scrollLeft = 0; box.scrollTop = 0
     if (by) told({ type: 'moved', page: go(open + (rtl ? -by : by)) })
   })
   const size = () => ({ width: root.clientWidth, height: root.clientHeight })
-  hearPages(doc, told, { size, chosen: () => !!String(doc.getSelection?.() ?? '') })
+  const free = (dx, dy) => long && Math.abs(dy) > Math.abs(dx) && (dy > 0 ? box.scrollTop < most() - 1 : box.scrollTop > 0)
+  hearPages(doc, told, { size, chosen: () => !!String(doc.getSelection?.() ?? ''), free })
 
   return {
-    clear () { texts = []; ids = new Map(); box.classList.add('wait'); flow.replaceChildren() },
+    clear () { texts = []; ids = new Map(); box.classList.add('wait'); flow.replaceChildren(); box.scrollTop = 0; mine = 0 },
     hold (body, marks) { texts = marks.texts; ids = marks.ids; open = 0; flow.classList.remove('slide'); flow.style.setProperty('transform', 'none'); flow.append(body) },
     api: {
-      look (next, paper, { face, rtl: back = false, lang = '', even = false }) {
-        shape = next; rtl = back
+      look (next, paper, { face, track = 'normal', rtl: back = false, lang = '', even = false, long: one = false }) {
+        shape = next; rtl = back; long = one
+        root.setAttribute('class', long ? 'long' : '')
+        box.classList[long ? 'add' : 'remove']('long')
+        if (!long) { box.scrollTop = 0; mine = 0 }
+        root.style.setProperty('--track', track)
         for (const [k, name] of Object.entries(SHAPE)) root.style.setProperty(name, next[k] + 'px')
         for (const [k, name] of Object.entries(PAPER)) root.style.setProperty(name, paper[k])
         root.style.setProperty('--cols', String(next.cols)); root.style.setProperty('--lead', String(next.lead)); root.style.setProperty('--face', face)
@@ -489,11 +540,12 @@ function pagesOf (doc, env, told) {
         flow.classList[even ? 'add' : 'remove']('even')
       },
       count,
-      page: () => open,
+      page: atPage,
       go,
+      move,
       first,
       pageOf,
-      pageOfId: id => { const el = ids.get('b-' + id); return el ? pageAt(el.getBoundingClientRect()) : null },
+      pageOfId: id => { const el = ids.get('b-' + id); return el ? (long ? down : pageAt)(el.getBoundingClientRect()) : null },
       linkAt: (x, y) => linkAt(doc.elementFromPoint(x, y)),
       breaks (lang) {
         if (!lang) return false

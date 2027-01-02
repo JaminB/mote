@@ -12,9 +12,9 @@ import { countBook, itemDoc, startsOf, itemOf, pieceOf, firstAt, readPlace, perc
 import { copyOffer, setPlace, setBook, setFinished, setFresh, addBack, useCopy } from './bookmarks.js'
 import { otherFormat } from './bookstart.js'
 import * as R from './reading.js'
+import * as S from './readset.js'
+import { typePanel, contentsPanel } from './readpanels.js'
 
-const PAPER = { bg: '#0d0f10', text: '#d3d8da', dim: '#8f999e', line: '#2a3034', accent: '#2dd4bf', plate: '#f4f2ec', chosen: '#12302d' }
-const FACE = '"Sitka Text","Iowan Old Style",Charter,"Palatino Linotype",Georgia,"Noto Serif",serif'
 const MAX_FILE = 1024 ** 3
 const KEEP = 4 // items held ready
 
@@ -29,6 +29,8 @@ const isSvg = (book, name) => book.type(name) === 'image/svg+xml' || (!book.type
  *   vertical(): said once; onKey(ev): a key pressed in the book, as the page's own keys are heard -> was it used
  *   start(): fetch what is missing (again); close(), browse(), showFile() (fileWords: what its button says), saveCopy(), onTitle(text), onPlace()
  *   crashed: this book broke the page the last time. view: { width(), height(), still() }, timers, now, frame: a stand-in in tests
+ *   prefs { read(), write(text), speed(), setSpeed(n) }: what this browser chose and how fast it reads; wake(): a screen lock,
+ *   where the browser has one; screen { is(), toggle() }: full screen, null where there is none
  * -> { act(name), at(): what is on the screen, leave(), destroy() }
  */
 export function mountReader (layer, env) {
@@ -45,7 +47,7 @@ export function mountReader (layer, env) {
   let pos = null // { item, piece, pieces }: what the frame shows
   let anchor = null // the character of the item the open page begins with; null: a page without text
   let shape = null
-  let even = false
+  let even = { on: false, can: false, why: '' }
   let work = Promise.resolve()
   let waiting = 0
   let owed = false // a turn whose place could not be counted yet
@@ -57,26 +59,53 @@ export function mountReader (layer, env) {
   let uiTimer = null
   let restTimer = null
   let tick = null
+  const prefs = env.prefs ?? {}
+  let set = S.readSettings(prefs.read?.())
+  const speed = S.createSpeed({ stored: prefs.speed?.(), save: n => prefs.setSpeed?.(n) })
+  const ways = S.createBack()
+  const awake = S.createAwake({ request: env.wake, timers, on: () => set.awake })
+  const seen = layer.ownerDocument ?? globalThis.document
+  const onSeen = () => { if (seen.visibilityState === 'visible') awake.look() }
+  seen?.addEventListener?.('visibilitychange', onSeen)
+  let since = null // when the open page came, and where it begins: for the reading speed
+  let from = null
+  let dragging = null // the place the line is dragged to, while it is
+  const canBreak = new Map() // language -> does this browser break its words
+  let settle = null // one long page: the wait until a scroll is over
+  layer.setAttribute('data-paper', set.paper)
 
   /* ------------------------------------------------------------- what stands around the book */
 
   const button = (label, run, { go = false, link = false, k = null } = {}) => h('button', { type: 'button', class: link ? 'rlk' : go ? 'rbtn go' : 'rbtn', onclick: run, data: k ? { k } : {} }, label)
   const stage = h('div', { class: 'rstage', onclick: ev => { if (ev.target === stage && shown?.kind === 'end') shutCard() } }) // the page is not there then
   const headLine = h('div', { class: 'rhead', 'aria-hidden': 'true' })
-  const footName = h('span', { class: 'rname' }); const footPct = h('span', {})
-  const footLine = h('div', { class: 'rfoot', 'aria-hidden': 'true' }, footName, footPct)
+  // the way back stands where the chapter's name does, until it is pressed or three pages were turned
+  const backBtn = () => { const b = button('', () => act('way'), { k: 'way' }); b.setAttribute('class', 'rway2'); b.hidden = true; return b }
+  const formBtn = () => { const b = button('', () => cycleFoot(), { k: 'foot' }); b.setAttribute('class', 'rform'); return b }
+  const footName = h('span', { class: 'rname', 'aria-hidden': 'true' }); const footForm = formBtn(); const footBack = backBtn()
+  const footLine = h('div', { class: 'rfoot' }, footName, footBack, footForm)
   const barTitle = h('b', {}); const barChapter = h('span', {})
-  const more = button('⋯', () => showAbout(), { k: 'about' })
-  more.setAttribute('aria-label', 'about this file')
-  const back = button('‹', () => env.close(), { k: 'close' })
+  const more = button('\u22ef', () => showMore(), { k: 'about' })
+  more.setAttribute('aria-label', 'more')
+  const back = button('\u2039', () => env.close(), { k: 'close' })
   back.setAttribute('aria-label', 'close the book')
   for (const b of [back, more]) b.setAttribute('class', 'ric')
-  const top = h('div', { class: 'rbar t', role: 'toolbar', 'aria-label': 'book' }, h('div', { class: 'in' }, back, h('div', { class: 'bk' }, barTitle, barChapter), h('span', { class: 'sp' }), more))
-  const fill = h('i', { class: 'fill' }); const knob = h('i', { class: 'kn' }); const ticks = h('span', { class: 'tr' })
-  const line = h('div', { class: 'rsl', 'aria-hidden': 'true' }, ticks, fill, knob)
-  const metaName = h('span', { class: 'rname' }); const metaPct = h('span', {})
-  const foot = h('div', { class: 'rbar b' }, h('div', { class: 'in' }, line, h('div', { class: 'rmeta' }, metaName, metaPct),
-    h('div', { class: 'rchap' }, button('previous chapter', () => act('chapter-prev'), { link: true, k: 'chapter-prev' }), button('next chapter', () => act('chapter-next'), { link: true, k: 'chapter-next' }))))
+  const words2 = () => [button('contents', () => act('contents'), { k: 'contents' }), button('type', () => act('type'), { k: 'type' })].map(b => { b.setAttribute('class', 'rw'); return b })
+  const top = h('div', { class: 'rbar t', role: 'toolbar', 'aria-label': 'book' }, h('div', { class: 'in' }, back, h('div', { class: 'bk' }, barTitle, barChapter), h('span', { class: 'sp' }), h('div', { class: 'rwords wide' }, ...words2()), more))
+  // the line for the whole book: a range the finger drags, over what is drawn
+  const fill = h('i', { class: 'fill' }); const knob = h('i', { class: 'kn' }); const ticks = h('span', { class: 'tr' }); const was = h('i', { class: 'was', hidden: true })
+  const drawing = h('span', { class: 'rdraw', 'aria-hidden': 'true' }, ticks, fill, was, knob)
+  const range = h('input', { type: 'range', min: '0', max: '1000', step: '1', 'aria-label': 'place in the whole book' })
+  const bubble = h('span', { class: 'rbubble', 'aria-hidden': 'true', hidden: true })
+  const line = h('div', { class: 'rsl' }, drawing, range, bubble)
+  range.addEventListener('input', () => { timers.clearTimeout(uiTimer); uiTimer = null; drag(+range.value / 1000) })
+  range.addEventListener('change', () => drop())
+  range.addEventListener('pointerup', () => layer.focus({ preventScroll: true })) // the arrows turn pages again
+  const metaName = h('span', { class: 'rname' }); const metaForm = formBtn(); const metaBack = backBtn(); const metaPrint = h('span', { class: 'rprint' }); const metaNum = h('span', {}); const metaPct = h('span', {}, metaPrint, metaNum)
+  const prevChapter = button('previous chapter', () => act('chapter-prev'), { link: true, k: 'chapter-prev' })
+  const foot = h('div', { class: 'rbar b' }, h('div', { class: 'in' }, line, h('div', { class: 'rmeta' }, h('span', { class: 'lead' }, metaName, metaBack, metaForm), metaPct),
+    h('div', { class: 'rchap' }, prevChapter, button('next chapter', () => act('chapter-next'), { link: true, k: 'chapter-next' })),
+    h('div', { class: 'rwords narrow' }, ...words2())))
   const said = h('p', { class: 'sr', role: 'status', 'aria-live': 'polite' })
   const card = h('div', { class: 'rcard', role: 'group', hidden: true })
   const mid = h('div', { class: 'rmid' })
@@ -88,14 +117,15 @@ export function mountReader (layer, env) {
   let shown = null // the card: { kind, modal }
   function showCard (kind, modal, title, ...kids) {
     shown = { kind, modal }
-    card.setAttribute('class', 'rcard' + (modal ? ' big' : ''))
+    card.setAttribute('class', 'rcard' + (kind === 'type' || kind === 'contents' ? ' sheet ' + kind : modal ? ' big' : ''))
     card.setAttribute('data-kind', kind)
     if (kind === 'end') layer.setAttribute('data-end', '') // a page of its own, after the last one: it covers no words
     card.setAttribute('role', modal ? 'dialog' : 'group')
     if (title) card.setAttribute('aria-label', title); else card.removeAttribute?.('aria-label')
     card.replaceChildren(...[title && h('h3', {}, title), ...kids].filter(Boolean))
     card.hidden = false
-    if (modal) { controls(false); card.querySelector('button')?.focus() }
+    // the sheet of type begins on the size that is chosen, not on its cross
+    if (modal) { controls(false); ([...card.querySelectorAll('button')].find(b => kind === 'type' && b.getAttribute('aria-pressed') === 'true') ?? card.querySelector('button'))?.focus() }
   }
   function shutCard () {
     if (!shown) return
@@ -125,7 +155,7 @@ export function mountReader (layer, env) {
     const inside = bars.some(b => b.contains(layer.ownerDocument?.activeElement))
     for (const b of bars) b.hidden = !on
     layer.setAttribute('data-ui', on ? 'on' : 'off')
-    if (walk) foot.querySelector('button').focus()
+    if (walk) prevChapter.focus()
     else if (!on && inside) layer.focus({ preventScroll: true })
   }
   // brought by the mouse: they go a while after it left them
@@ -268,6 +298,11 @@ export function mountReader (layer, env) {
     }
     await go(to.item, { at: to.at })
     if (gone) return
+    // the ways back of the book's document; the newest is offered when no page was turned since that jump
+    const j = t?.j ?? []
+    ways.seed(j.map(r => r[0]), S.offerStored(j[0], t?.own, from?.[0] ?? 0))
+    awake.poke()
+    drawPlace()
     drawn = ''
     mid.hidden = true; mid.replaceChildren()
     env.sign.done('page')
@@ -394,9 +429,13 @@ export function mountReader (layer, env) {
   function look () {
     lang = R.langTag(book.details.language)
     rtl = R.fromRight({ rtl: book.rtl, language: book.details.language ?? '' })
-    shape = R.pageShape({ width: env.view.width(), height: env.view.height() })
-    even = R.evenEdges(shape, frame.pages.breaks(lang))
-    frame.pages.look(shape, PAPER, { face: FACE, rtl, lang, even })
+    shape = R.pageShape({ width: env.view.width(), height: env.view.height() }, set)
+    if (!canBreak.has(lang)) canBreak.set(lang, frame.pages.breaks(lang))
+    even = S.evenRule(shape, { lang, breaks: canBreak.get(lang), language: languageName(lang), letters: set.letters, chosen: set.even })
+    const { face, track } = S.LETTERS[set.letters]
+    frame.pages.look(shape, S.PAPERS[set.paper], { face, track, rtl, lang, even: even.on, long: set.turn === 'long' })
+    layer.setAttribute('data-paper', set.paper)
+    line.setAttribute('dir', rtl ? 'rtl' : 'ltr'); range.setAttribute('dir', rtl ? 'rtl' : 'ltr')
     for (const [k, v] of Object.entries({ '--r-left': shape.left, '--r-width': shape.width, '--r-top': shape.top, '--r-foot': shape.foot })) layer.style.setProperty(k, v + 'px')
   }
 
@@ -422,6 +461,7 @@ export function mountReader (layer, env) {
     anchor = at != null && first != null ? Math.max(at, first) : first
     atEnd = false
     frame.update()
+    since = now(); from = placeNow()
     drawPlace()
   }
   /** The place of the open page in the whole book; null while it is not counted so far. */
@@ -444,16 +484,160 @@ export function mountReader (layer, env) {
     return (e ? e[1] : list.contents.filter(x => x.at >= 0 && x.at <= pos.item).at(-1)?.title) ?? ''
   }
   const pct = () => known && placeNow() != null ? atEnd && known.n ? 100 : percent(placeNow(), known.n) : null
+  /** The chapters' first places: of the list, or, in a book without one, of the files that have text. */
+  const chapterStarts = () => known.toc.length ? known.toc.map(e => e[2]) : startsOf(known.s).slice(0, -1).filter((_, i) => known.s[i])
+  function footState () {
+    const c = placeNow()
+    const here = known && c != null
+    return {
+      chapterLeft: here ? (atEnd ? 0 : S.chapterEnd(chapterStarts(), known.n, c) - c) : null,
+      bookLeft: here ? (atEnd ? 0 : known.n - c) : null,
+      page: here ? S.printPage(known.pages, c) : null,
+      pct: pct(),
+      wpm: speed.wpm,
+      sure: speed.sure
+    }
+  }
+  const chapterOf = c => (known?.toc.length ? chapterAt(known.toc, c)?.[1] : null) ?? ''
   function drawPlace () {
     if (!pos) return
-    const name = chapterName(); const p = pct()
+    const name = chapterName(); const p = pct(); const state = footState()
+    const form = set.foot === 'page' && !known?.pages.length ? 'chapter' : set.foot
+    const words = S.footWords(form, state)
+    const to = ways.offer
+    const where = to != null && known ? chapterOf(to) : ''
+    const offer = to == null ? '' : `\u2039 back to ${where || (known ? S.footWords('pct', { pct: percent(to, known.n) }) : 'the place')}, where you were`
     for (const el of [footName, barChapter, metaName]) setText(el, name)
-    for (const el of [footPct, metaPct]) setText(el, p == null ? '' : p + ' %')
+    for (const el of [footName, metaName]) el.hidden = !!offer
+    for (const el of [footBack, metaBack]) { setText(el, offer); el.hidden = !offer }
+    for (const el of [footForm, metaForm]) {
+      // the bar says the time left; the percent stands beside it
+      setText(el, el === metaForm && (form === 'pct' || form === 'none') ? S.footWords('chapter', state) : words)
+      el.setAttribute('aria-label', 'at the foot: ' + (words || 'nothing') + '. Press for the next.')
+    }
+    // a narrow window leaves the printed page out (style.css)
+    setText(metaPrint, form !== 'page' && state.page != null ? `page ${state.page} of the print${p == null ? '' : ' \u00b7 '}` : '')
+    setText(metaNum, p == null ? '' : p + ' %')
     line.hidden = p == null
     if (p == null) return
-    const share = atEnd ? 100 : known.n ? placeNow() / known.n * 100 : 0
-    fill.style.width = knob.style.left = share.toFixed(2) + '%'
-    if (!ticks.children.length && known.n) ticks.append(...known.toc.filter(e => !e[0]).slice(0, 200).map(e => { const i = h('i', {}); i.style.left = (e[2] / known.n * 100).toFixed(2) + '%'; return i }))
+    if (dragging == null) {
+      const share = atEnd ? 100 : known.n ? placeNow() / known.n * 100 : 0
+      put(share)
+      range.value = String(Math.round(share * 10))
+      range.setAttribute('aria-valuetext', [name, p + ' %'].filter(Boolean).join(', '))
+    }
+    was.hidden = to == null
+    if (to != null && known.n) was.style.left = (to / known.n * 100).toFixed(2) + '%'
+    if (!ticks.children.length) ticks.append(...S.tickShares(known.toc, known.n).map(x => { const i = h('i', {}); i.style.left = (x * 100).toFixed(2) + '%'; return i }))
+  }
+  function put (share) { fill.style.width = knob.style.left = share.toFixed(2) + '%' }
+  function cycleFoot () {
+    change('foot', S.nextFoot(set.foot, !!known?.pages.length))
+  }
+
+  /* ------------------------------------------------------------- the line, the list of chapters, the way back */
+
+  /** The thumb is dragged: it says where it is, and the page stays until it is let go. */
+  function drag (share) {
+    if (!known) return
+    dragging = Math.round(share * known.n)
+    put(share * 100)
+    const name = chapterOf(dragging)
+    setText(bubble, [name, percent(dragging, known.n) + ' %'].filter(Boolean).join(' \u00b7 '))
+    bubble.style.left = (Math.min(82, Math.max(18, (rtl ? 1 - share : share) * 100))).toFixed(2) + '%'
+    bubble.hidden = false
+  }
+  function drop () {
+    const c = dragging
+    dragging = null; bubble.hidden = true
+    if (c != null) then(() => jumpTo(c))
+  }
+  /** To a place of the whole book. keep: false for going back, which leaves no new way back. */
+  async function jumpTo (c, { keep = true } = {}) {
+    const to = known && itemOf(known.s, c)
+    if (!to) return
+    const was = placeNow()
+    await go(to.item, { at: to.at })
+    if (gone) return
+    // the page may begin before the place does: then its own first word would lead back to where it was
+    if (placeNow() !== c) { anchor = to.at; from = placeNow() }
+    landed(was, keep)
+  }
+  /** A jump arrived: the place left is a way back, and this one is kept after a while. */
+  function landed (was, keep = true) {
+    moved = true
+    const c = placeNow()
+    if (was != null && c != null && was !== c) {
+      if (keep) ways.jumped(was)
+      keeper.jump(c, { keep })
+    } else if (c == null) owed = true
+    awake.poke()
+    drawPlace()
+    announce()
+  }
+
+  function tocRows () {
+    if (known?.toc.length) return S.contentsRows(known.toc, known.n, placeNow(), speed.wpm)
+    return known ? [] : list.contents.filter(e => e.at >= 0).map(e => ({ title: e.title, depth: e.depth, item: e.at, id: e.hash }))
+  }
+  function showContents () {
+    const rows = tocRows()
+    const pick = i => {
+      const r = rows[i]
+      shutCard()
+      if (r.c != null) then(() => jumpTo(r.c)); else jump({ item: r.item, ...(r.id && { id: r.id }) })
+    }
+    const x = closeSheet()
+    showCard('contents', true, 'contents', x, ...contentsPanel(rows, pick))
+    const here = card.querySelector('.now')
+    here?.focus()
+    here?.scrollIntoView?.({ block: 'center' })
+  }
+  const closeSheet = () => { const b = button('\u00d7', () => shutCard(), { k: 'shut' }); b.setAttribute('class', 'rshut'); b.setAttribute('aria-label', 'close'); return b }
+
+  /* ------------------------------------------------------------- type and paper */
+
+  function showType () {
+    if (!pos) return
+    showCard('type', true, 'type', ...typeKids())
+  }
+  const typeKids = () => [closeSheet(), ...typePanel({ set, px: shape.size, even, two: shape.two, change, reset: () => apply(S.motesChoice(set)) })]
+  function change (key, value) { apply({ ...set, [key]: value }) }
+  /** A choice: kept, and the page changes behind the panel with the same words on it. */
+  function apply (next) {
+    set = next
+    prefs.write?.(S.packSettings(set))
+    if (!set.awake) awake.stop()
+    layer.setAttribute('data-paper', set.paper)
+    if (!pos || !frame) return
+    refit()
+    if (shown?.kind === 'type') {
+      const k = layer.ownerDocument?.activeElement?.getAttribute?.('data-k')
+      card.replaceChildren(h('h3', {}, 'type'), ...typeKids())
+      if (k) ([...card.querySelectorAll('button')].find(b => b.getAttribute('data-k') === k && !b.disabled) ?? card.querySelector('button'))?.focus()
+    }
+  }
+  /** The same first word under another look: nothing is turned and nothing written. */
+  function refit () {
+    const at = anchor
+    look()
+    frame.pages.go(at != null ? frame.pages.pageOf(at) : frame.pages.page())
+    anchor = at
+    atEnd = false
+    frame.update()
+    drawPlace()
+    endSeen()
+  }
+
+  /* ------------------------------------------------------------- more, and full screen */
+
+  function showMore () {
+    if (!book) return
+    if (!env.screen) return showAbout()
+    showCard('more', true, 'more', acts(
+      button(env.screen.is() ? 'leave full screen' : 'full screen', () => { shutCard(); env.screen.toggle() }, { k: 'full' }),
+      button('about this file', () => showAbout(), { k: 'file-about' }),
+      button('close', shutCard, { link: true })))
   }
 
   /* ------------------------------------------------------------- turning */
@@ -473,12 +657,14 @@ export function mountReader (layer, env) {
     work = work.then(fn).catch(failed).finally(() => { waiting-- })
   }
   const jump = (to, { quiet = false, still = false } = {}) => to && then(async () => {
-    const from = placeNow()
+    const was = placeNow()
     await go(to.item, to)
-    if (!still) moved = true
     const c = placeNow()
-    if (quiet || from == null || c == null) { if (c != null) keeper.open(c) } else keeper.jump(c)
-    announce()
+    if (quiet || was == null || c == null) {
+      if (!still) moved = true
+      if (c != null) keeper.open(c)
+      announce()
+    } else if (!still) landed(was)
   })
   const announce = () => setText(said, R.placeSaid(chapterName(), pct()))
 
@@ -487,9 +673,10 @@ export function mountReader (layer, env) {
     controls(false)
     if (shown && !shown.modal) { if (shown.kind === 'hint') env.tell(); shutCard() }
     const p = frame.pages
-    const slide = !env.view.still()
-    const to = p.page() + by
-    if (to >= 0 && to < p.count()) { p.go(to, slide); arrived() } else if (by > 0 && pos.piece < pos.pieces - 1) await go(pos.item, { piece: pos.piece + 1 })
+    const slide = set.slide && !env.view.still()
+    const start = from; const then0 = since
+    if (p.move(by, slide)) arrived()
+    else if (by > 0 && pos.piece < pos.pieces - 1) await go(pos.item, { piece: pos.piece + 1 })
     else if (by < 0 && pos.piece > 0) await go(pos.item, { piece: pos.piece - 1, end: true })
     else {
       const next = await beside(pos.item, by)
@@ -498,12 +685,39 @@ export function mountReader (layer, env) {
       await go(next, { end: by < 0 })
     }
     if (gone) return
+    if (by > 0) { const c = placeNow(); if (start != null && c != null) speed.turn(c - start, now() - then0) }
+    ways.turned()
+    await turned(by)
+  }
+  /** Another page was turned to, or scrolled to. */
+  async function turned (by) {
     moved = true
+    awake.poke()
     keep()
+    drawPlace()
     const last = atEnd || await endSeen()
     if (gone) return
     announce()
     if (by > 0 && last) finish(true)
+  }
+  /** One long page is scrolled: once it rests, that counts as a turn. */
+  function scrolled () {
+    const start = from; const then0 = since; const was = placeNow()
+    const first = frame.pages.first()
+    anchor = first
+    atEnd = false
+    frame.update()
+    drawPlace()
+    if (settle != null) return
+    settle = timers.setTimeout(() => {
+      settle = null
+      if (gone || !pos) return
+      const c = placeNow()
+      if (c != null && start != null) speed.turn(c - start, now() - then0)
+      from = c; since = now()
+      if (c !== was) ways.turned()
+      turned(c != null && was != null && c >= was ? 1 : -1)
+    }, 500)
   }
   function finish (yes) {
     const was = !!env.marks.read(id)?.w?.[0]
@@ -520,25 +734,15 @@ export function mountReader (layer, env) {
   }
   async function chapter (by) {
     if (known) {
-      const starts = known.toc.length ? known.toc.map(e => e[2]) : startsOf(known.s).slice(0, -1).filter((_, i) => known.s[i])
-      const c = chapterStep(starts, placeNow() ?? 0, by)
-      if (c == null) return
-      const to = itemOf(known.s, c)
-      const from = placeNow()
-      await go(to.item, { at: to.at })
-      // the page may begin before the chapter does: then its own first word would lead back to the same chapter
-      if (placeNow() !== c) anchor = to.at
-      if (from != null) keeper.jump(placeNow())
-    } else {
-      const next = await beside(pos.item, by)
-      if (next == null) return
-      const from = placeNow()
-      await go(next)
-      if (from != null && placeNow() != null) keeper.jump(placeNow()); else owed = true
+      const c = chapterStep(chapterStarts(), placeNow() ?? 0, by)
+      if (c != null) await jumpTo(c)
+      return
     }
-    moved = true
-    drawPlace()
-    announce()
+    const next = await beside(pos.item, by)
+    if (next == null) return
+    const was = placeNow()
+    await go(next)
+    landed(was)
   }
 
   /* ------------------------------------------------------------- links of the book, and about the file */
@@ -575,13 +779,13 @@ export function mountReader (layer, env) {
       case 'press': {
         if (shown?.modal) { shutCard(); return true }
         if (shows()) { controls(false); return true }
-        act(R.pressAt(ev.x, ev.width, rtl)); return true
+        act(R.pressAt(ev.x, ev.width, rtl, set.forward)); return true
       }
       case 'swipe': { const t = R.swipeTurn(ev, rtl); if (t && !shown?.modal) act(t); return true }
       case 'wheel': { const t = wheel(ev); if (t && !shown?.modal) act(t); return true }
       case 'link': if (shows()) controls(false); follow(ev); return true
       case 'key': return env.onKey(ev)
-      case 'moved': arrived(); return true
+      case 'moved': if (ev.scrolled) scrolled(); else arrived(); return true
       case 'move': {
         const near = ev.y < R.EDGE || ev.y > ev.height - R.EDGE
         if (!near) { timers.clearTimeout(restTimer); restTimer = null; if (shows() && !uiTimer) leaveLater() } else if (!shows() && !restTimer && !shown) restTimer = timers.setTimeout(() => { restTimer = null; controls(true) }, 250)
@@ -592,7 +796,7 @@ export function mountReader (layer, env) {
   }
 
   const stepFocus = by => {
-    const all = (shown ? [card] : bars).flatMap(b => [...b.querySelectorAll('button, a')]).filter(b => !b.disabled)
+    const all = (shown ? [card] : bars).flatMap(b => [...b.querySelectorAll('button, a')]).filter(b => !b.disabled && !b.hidden && b.offsetParent !== null)
     const at = all.indexOf(layer.ownerDocument?.activeElement)
     all[at < 0 ? 0 : (at + by + all.length) % all.length]?.focus()
   }
@@ -608,6 +812,18 @@ export function mountReader (layer, env) {
       return false
     }
     if (name === 'prev' && shown?.kind === 'end') { shutCard(); return true }
+    if (name === 'contents' || name === 'type') {
+      if (shown?.kind === name) shutCard(); else { if (shown) shutCard(); name === 'type' ? showType() : showContents() }
+      return true
+    }
+    if (name === 'way') {
+      const c = ways.take()
+      if (c != null) { if (shown?.modal) shutCard(); then(() => jumpTo(c, { keep: false })) }
+      drawPlace()
+      return c != null
+    }
+    if (name === 'larger' || name === 'smaller') { change('size', S.stepSize(shape.size, name === 'larger' ? 1 : -1)); return true }
+    if (name === 'full') { env.screen?.toggle(); return !!env.screen }
     const does = ['prev', 'next', 'chapter-prev', 'chapter-next'].includes(name) && !walking && !shown?.modal ? name : name.startsWith('chapter-') ? name : R.readerDoes(name, { rtl, card: !!shown?.modal, controls: shows(), walking })
     switch (does) {
       case 'next': then(() => turn(1)); return true
@@ -631,14 +847,8 @@ export function mountReader (layer, env) {
     if (!pos || !frame) return
     then(async () => {
       if (!pos) return
-      const at = anchor
-      look()
-      frame.pages.go(at != null ? frame.pages.pageOf(at) : frame.pages.page())
-      anchor = at
-      atEnd = false
-      frame.update()
-      drawPlace()
-      endSeen()
+      refit()
+      if (shown?.kind === 'type') card.replaceChildren(h('h3', {}, 'type'), ...typeKids())
     })
   }
 
@@ -664,7 +874,9 @@ export function mountReader (layer, env) {
       gone = true
       env.sign.off()
       over.abort()
-      for (const t of [uiTimer, restTimer, tick]) timers.clearTimeout(t)
+      for (const t of [uiTimer, restTimer, tick, settle]) timers.clearTimeout(t)
+      awake.stop()
+      seen?.removeEventListener?.('visibilitychange', onSeen)
       frame?.destroy()
       layer.replaceChildren()
     }

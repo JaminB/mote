@@ -184,6 +184,7 @@ export function parseRoute (hash = '', offered = NETWORKS_OFFERED) {
       if (n === 1 || (n === 2 && a === 'plugins')) return { view: 'plugins', query }
       if (n === 2 && (a === 'mote' || a === 'bridge' || a === 'network')) return { view: a, query }
       if (n === 2 && a === 'playback') return { view: 'playback', query: {} } // what the page does when it plays
+      if (n === 2 && a === 'reading') return { view: 'reading', query: {} } // how the reader behaves
       if (n === 2 && a === 'backup') return { view: 'backup', query: {} } // export and import the library
       return home()
     case 'remote': return n === 1 ? { view: 'remote', query: {} } : home() // this device as another Mote's remote
@@ -311,6 +312,7 @@ export const href = {
   on: id => '#/devices/' + id,
   backup: () => '#/settings/backup',
   playback: () => '#/settings/playback',
+  reading: () => '#/settings/reading',
   // q: the words of a search in the tab
   plugin: (pid, tab, path = '', q = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '') + (q ? '?q=' + enc(q) : '')
 }

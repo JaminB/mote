@@ -116,6 +116,7 @@ import {
 } from './labels.js'
 import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
 import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, sharedRead, startPlan, tabModel, tickedOf, writeWishes } from './uses.js'
+import { readSettings, packSettings, SETTINGS_TEXT, FOOTS } from './readset.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, playsAlone, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -2232,6 +2233,7 @@ async function drawRoute () {
       case 'apps': return showApps()
       case 'backup': return showBackup()
       case 'playback': return showPlayback()
+      case 'reading': return showReading()
       case 'plugin': return await showPluginTab(r)
       default: return showSection(r)
     }
@@ -6897,7 +6899,7 @@ const KEY_ACTIONS = {
   held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
-  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
+  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
   'leave-field': () => document.activeElement?.blur(),
   'close-menu': () => DK.menu ? closeChoice() : ROW.menu ? closeRowMenu() : closeScope()
 }
@@ -6910,7 +6912,7 @@ addEventListener('keydown', e => {
     peers: !!PEERS.open,
     remote: remoteKeys(t),
     reader: readerKeys(),
-    typing: isTypingTarget(t),
+    typing: isTypingTarget(t) && !t.closest?.('.rsl'), // the reader's line is a range: Escape and the reader's keys stay
     book: !!S.play && !!dk?.book,
     music: !!SB && !DK.menu,
     queue: !PV.panel.hidden,
@@ -13707,6 +13709,40 @@ function showPlayback ({ quiet = false } = {}) {
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
 
+/* ---- settings, reading: how the reader behaves (readset.js). The type and the paper are chosen in the reader. ---- */
+
+const readChoices = () => readSettings(lib.pref('read'))
+const chooseReading = (k, v) => lib.setPref('read', packSettings({ ...readChoices(), [k]: v }) || null)
+
+function showReading ({ quiet = false } = {}) {
+  const r = pageRoute()
+  if (r.view !== 'reading') return
+  if (!quiet) { S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc() }
+  renderTabs(r); renderSubnav(null)
+  if (document.activeElement !== qInput) qInput.value = ''
+  document.title = 'reading \u00b7 Mote'
+  const set = readChoices()
+  const T = SETTINGS_TEXT
+  const fk = focusKeyOf(document.activeElement)
+  const tick = (k, label, note) => h('div', { class: 'bfield' },
+    h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: set[k] || null, data: { k: 'set-' + k }, 'aria-describedby': `set-${k}-n`, onchange: ev => { chooseReading(k, ev.target.checked); showReading({ quiet: true }) } }), ' ' + label),
+    h('small', { id: `set-${k}-n` }, h('span', { class: 'bnote' }, note)))
+  view.replaceChildren(
+    h('h1', { class: 'display' }, T.title),
+    h('p', { class: 'small' }, 'Kept in this browser.'),
+    h('div', { class: 'bset readset' },
+      h('div', { class: 'bfield' },
+        h('label', { class: 'field', for: 'set-foot' }, T.foot, h('span', {},
+          h('select', { id: 'set-foot', data: { k: 'set-foot' }, 'aria-describedby': 'set-foot-n', onchange: ev => { chooseReading('foot', ev.target.value); showReading({ quiet: true }) } },
+            FOOTS.map(f => h('option', { value: f, selected: f === set.foot || null }, T.footForms[f]))))),
+        h('small', { id: 'set-foot-n' }, h('span', { class: 'bnote' }, T.footNote))),
+      tick('slide', T.slide, T.slideNote),
+      tick('forward', T.forward, T.forwardNote),
+      tick('awake', T.awake, T.awakeNote)),
+    h('p', { class: 'small readnote' }, T.under))
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+}
+
 /* ------------------------------------------------------------------- backup */
 // Export and import the library as one file. Every decision and every word is in libfile.js and
 // libplan.js; this only draws them. The pending file and the undo record live here, in memory: a
@@ -15210,6 +15246,16 @@ async function openReader ({ hash, idx }) {
     memory: !bookMarks.durable,
     again: engine.mode !== 'bridge',
     crashed: RD.broke === k,
+    prefs: {
+      read: () => lib.pref('read'),
+      write: text => lib.setPref('read', text || null),
+      speed: () => lib.pref('readSpeed'),
+      setSpeed: n => lib.setPref('readSpeed', n)
+    },
+    wake: navigator.wakeLock ? () => navigator.wakeLock.request('screen') : undefined,
+    screen: document.fullscreenEnabled
+      ? { is: () => !!document.fullscreenElement, toggle: () => { const p = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); RD.full = !document.fullscreenElement; p?.catch?.(() => {}) } }
+      : null,
     view: { width: () => readerLayer.clientWidth, height: () => readerLayer.clientHeight, still: () => matchMedia('(prefers-reduced-motion: reduce)').matches },
     // a key pressed while the book's own words have the focus is the page's all the same
     onKey: ({ key, shiftKey, ctrlKey, altKey, metaKey }) => { const ev = new KeyboardEvent('keydown', { key, shiftKey, ctrlKey, altKey, metaKey, bubbles: true, cancelable: true }); readerLayer.dispatchEvent(ev); return ev.defaultPrevented },
@@ -15231,7 +15277,8 @@ function endReader () {
   if (RD.key) kept.facts.delete(RD.key) // it may know more now
   RD.mounted?.destroy(); RD.mounted = null
   RD.fetch?.stop()
-  Object.assign(RD, { key: null, hash: null, idx: null, fetch: null })
+  if (RD.full && document.fullscreenElement) document.exitFullscreen().catch(() => {}) // what the reader asked for ends with it
+  Object.assign(RD, { key: null, hash: null, idx: null, fetch: null, full: false })
 }
 function shutReader () {
   if (readerLayer.hidden) return

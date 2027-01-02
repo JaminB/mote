@@ -234,6 +234,11 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Open ebook | `Shift+Left`, `Shift+Right` | back or ahead by a chapter |
 | Open ebook | `Up` or `Enter` | show the controls |
 | Open ebook | `Down` or `Esc` | put the controls away; without them, `Esc` closes the book |
+| Open ebook | `Backspace` | back to where you were before a jump |
+| Open ebook | `C` | the contents, and away again |
+| Open ebook | `T` | **type**, and away again |
+| Open ebook | `+`, `-` | larger or smaller letters |
+| Open ebook | `F` | full screen, and back |
 
 In a book read from right to left, `Left` and `Right` change places. On a button or the video's own controls, `Space` and the arrows do what those controls do. The letters for music work on the page's buttons too, but not while a video is open: there the video's own keys count.
 

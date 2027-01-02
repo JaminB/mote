@@ -284,10 +284,12 @@ describe('SHORTCUT_KEYS: every key keyAction answers, by where (docs/playing.md 
   })
   it('in an open book, its keys are the only ones, Tab brings its controls, and Escape leaves it', () => {
     const book = { reader: {} }
-    for (const k of CANDIDATES) expect([k, keyAction(ev(k), { ...book, theater: false, music: true }) !== null]).toEqual([k, SHORTCUT_KEYS.reader.includes(k) || k === 'Tab' || k === 'Escape'])
-    for (const k of CANDIDATES) expect([k, keyAction(ev(k, { shiftKey: true }), book) !== null]).toEqual([k, SHORTCUT_KEYS.readerShift.includes(k) || k === 'Escape'])
+    for (const k of CANDIDATES) expect([k, keyAction(ev(k), { ...book, theater: false, music: true }) !== null]).toEqual([k, anyCase(SHORTCUT_KEYS.reader, k) || k === 'Tab' || k === 'Escape'])
+    for (const k of CANDIDATES.filter(k => k !== '+')) expect([k, keyAction(ev(k, { shiftKey: true }), book) !== null]).toEqual([k, SHORTCUT_KEYS.readerShift.includes(k) || k === 'Escape'])
     expect(['ArrowLeft', 'PageDown', 'Enter', 'Tab', 'Escape'].map(k => keyAction(ev(k), book))).toEqual(['read-left', 'read-next', 'read-ok', 'read-up', 'read-escape'])
     expect([' ', 'ArrowRight'].map(k => keyAction(ev(k, { shiftKey: true }), book))).toEqual(['read-prev', 'read-far-right'])
+    expect(['Backspace', 'C', 't', 'f', '+', '-'].map(k => keyAction(ev(k), book))).toEqual(['read-way', 'read-contents', 'read-type', 'read-full', 'read-larger', 'read-smaller'])
+    expect(keyAction(ev('+', { shiftKey: true }), book)).toBe('read-larger')
     // among its controls: Tab moves, and a button has its own Space and Enter
     expect([keyAction(ev('Tab'), { reader: { controls: true } }), keyAction(ev(' '), { ...book, onControl: true }), keyAction(ev('ArrowLeft'), { ...book, onControl: true })]).toEqual([null, null, 'read-left'])
     // what lies over it goes first, and the browser's own shortcuts stay
