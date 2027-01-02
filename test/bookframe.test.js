@@ -97,7 +97,7 @@ function world ({ url = 'about:srcdoc', hears = true } = {}) {
     URL: url,
     createElement: t => new Node2(t),
     createElementNS: (ns, t) => new Node2(t, ns),
-    createTextNode: text => ({ text, isText: true }),
+    createTextNode: text => ({ text, isText: true, get parentNode () { return this.parent } }),
     dispatchEvent: ev => { if (hears) inner.dispatch(ev.type, ev) }
   })
   Object.assign(inner.documentElement, { clientWidth: 400, clientHeight: 600 })
@@ -258,8 +258,10 @@ describe('a piece as pages', () => {
     for (const rtl of [false, true]) {
       const { pages } = await paged(`<p>${letters(15)}</p><p>${letters(20)}</p>`, { rtl, look: { top: 40, left: 5 } })
       pages.go(1)
-      expect(pages.lines(12, 18)).toEqual([{ edge: rtl ? 105 : 5, top: 40, height: 10, rtl }])
+      expect(pages.lines(12, 18)).toEqual([{ edge: rtl ? 105 : 5, top: 40, height: 10, width: 100, rtl }])
       expect([pages.lines(0, 5), pages.lines(5, 12).length, pages.lines(12, 12), pages.last()]).toEqual([[], 1, [], 19])
+      // the whole paragraph: what of it stands on this page
+      pages.go(1); expect(pages.lines(16, 17, true).length).toBe(1); pages.go(0); expect([pages.lines(16, 17, true), pages.lines(12, 13), pages.lines(12, 13, true).length]).toEqual([[], [], 1])
       pages.go(3); expect(pages.last()).toBe(34)
     }
     expect((await paged('<hr/>')).pages.last()).toBe(null)
@@ -267,7 +269,7 @@ describe('a piece as pages', () => {
   it('in two columns each has its own stretch', async () => {
     const { pages } = await paged(`<p>${letters(40)}</p>`, { look: { cols: 2, width: 220, gap: 20 } })
     pages.go(0)
-    expect(pages.lines(0, 40)).toEqual([{ edge: 5, top: 1, height: 10, rtl: false }, { edge: 125, top: 1, height: 10, rtl: false }])
+    expect(pages.lines(0, 40)).toEqual([{ edge: 5, top: 1, height: 10, width: 100, rtl: false }, { edge: 125, top: 1, height: 10, width: 100, rtl: false }])
     expect(pages.last()).toBe(19)
   })
   it('counts its pages, opens one, and holds the number inside the piece', async () => {
@@ -451,7 +453,7 @@ describe('one long page', () => {
   it('lines are where they were scrolled to', async () => {
     const { pages } = await tall()
     pages.go(1)
-    expect([pages.lines(10, 20), pages.lines(0, 10), pages.last()]).toEqual([[{ edge: 0, top: 1, height: 99, rtl: false }], [], null])
+    expect([pages.lines(10, 20), pages.lines(0, 10), pages.last()]).toEqual([[{ edge: 0, top: 1, height: 99, width: 100, rtl: false }], [], null])
   })
   it('a scroll of the reader’s is told, Mote’s own is not', async () => {
     const { pages, box, told } = await tall()

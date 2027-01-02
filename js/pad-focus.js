@@ -38,6 +38,7 @@ export const PAD_TARGETS = [
   '#dock.full .ctl > .go', // the full-screen dock: play, the skips, chapters
   '#dock.full .ctl > .tp',
   '#dock.full .chap',
+  '#dock.full .dtie button', // this is the place
   '#dock.full .peersb', '#theater header .peersb', // the peers' icon
   '#dock .dagain', // try again, on the player's line of a network's song
   '#dock.pv .pvvis > button', '#dock.pv > .pvhead > .ib', '#dock.pv > .pvmore > .ib', // the playing view: its pictures, queue, leave, the song's menu

@@ -66,7 +66,8 @@ async function open ({ db = database(), clock = { t: NOW }, start = 1000, before
     say: (t, undo) => { log.say.push(t); if (undo) log.undo.push(undo) },
     told: t => log.told.push(t),
     button: (label, run, { k } = {}) => { const b = new Node3('button'); b.append(label); b.attrs['data-k'] = k; b.addEventListener('click', run); return b },
-    lists: vi.fn()
+    lists: vi.fn(),
+    tie: c => s.tie?.(c) ?? null
   })
   host.append(...marks.layers, marks.toggle)
   marks.redraw()
@@ -95,6 +96,16 @@ describe('the words that were chosen', () => {
     expect(barPlace({ left: 0, right: 20, top: 300, bottom: 320 }, bar, view, true)).toEqual({ top: 364, left: 8 })
     expect(barPlace({ left: 380, right: 400, top: 10, bottom: 590 }, bar, view, true)).toEqual({ top: 544, left: 192 })
     expect(barPlace({ left: 0, right: 9, top: 0, bottom: 600 }, bar, view, false).top).toBe(544)
+  })
+})
+
+describe('this is the place', () => {
+  it('stands in the bar only where the words can be tied to a recording, and gets where they begin', async () => {
+    const t = await open(); t.choose(3, 9); await flush(); expect(t.marks.bar.querySelector('[data-k=tie]')).toBe(null)
+    const run = vi.fn(); t.s.tie = vi.fn(() => run); t.choose(3, 9); await flush()
+    expect([t.s.tie.mock.calls, t.marks.bar.querySelector('[data-k=tie]').textContent]).toEqual([[[1004]], 'this is the place'])
+    await t.bar('tie'); expect([run.mock.calls.length, t.marks.bar.hidden, t.rows()]).toEqual([1, true, []])
+    t.choose(3, 9); await t.bar('highlight'); t.choose(3, 9); await flush(); await t.bar('tie'); expect(run).toHaveBeenCalledTimes(2)
   })
 })
 

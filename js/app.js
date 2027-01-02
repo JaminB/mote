@@ -77,7 +77,7 @@ import { compare, listenAt } from './bookspan.js'
 import { createPairs, heardTo, recordingKey } from './pairkeep.js'
 import { createHeardBack } from './heardback.js'
 import { askKids, checkKids } from './pairview.js'
-import { PAIR_TEXT, furtherWords, standLine } from './pairwords.js'
+import { PAIR_TEXT, furtherWords, mayShow, standLine } from './pairwords.js'
 import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, unshownLine, wholeLine } from './booklines.js'
 import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
@@ -5549,11 +5549,11 @@ function pairBlock (b, p, how) {
   const link = (k, label, run) => h('button', { class: 'link', type: 'button', data: { k: 'pair-' + k }, onclick: run }, label)
   const w = furtherWords(how, p, t.reading.c, heardNow(b).T)
   const line = standLine(p)
-  const act = { check: () => checkPair(b), answer: () => askPair(b), together: () => askPair(b) }[line.act]
+  const act = { check: () => checkPair(b), answer: () => askPair(b), together: () => askPair(b), show: t.reading.started && !t.reading.finished ? () => openRecording(b) : null }[line.act]
   return [
     how?.is === 'same' && h('p', { class: 'small' }, PAIR_TEXT.same),
     w && h('p', { class: 'pside' }, h('b', {}, w.strong), ' ', link(w.go, w.label, w.go === 'read' ? () => readHeard(b, heardNow(b).T) : () => listenFrom(b, listenAt(p, t.reading.c)?.T)), ' ' + w.text),
-    h('p', { class: 'pside ' + line.tone }, line.strong && h('b', {}, line.strong), line.strong && ' ', line.text, act && ' ', act && link(line.act, { check: 'check', answer: 'answer', together: PAIR_TEXT.together }[line.act], act))
+    h('p', { class: 'pside ' + line.tone }, line.strong && h('b', {}, line.strong), line.strong && ' ', line.text, act && ' ', act && link(line.act, { check: 'check', answer: 'answer', together: PAIR_TEXT.together, show: PAIR_TEXT.show }[line.act], act))
   ].filter(Boolean)
 }
 const pairButton = (label, run, { go = false, link = false, k = null } = {}) => h('button', { type: 'button', class: link ? 'link' : go ? 'btn' : 'btn sec', data: { k }, onclick: run }, label)
@@ -5568,6 +5568,7 @@ function checkPair (b) {
     look: () => pairOf(b),
     hand: text => { keep(pairOf(b).answer || 1, text); refreshSection(true) },
     apart: () => { keep(0, pairOf(b).hand); close(); refreshSection(true) },
+    forget: async ids => { const ok = await pairs.now.forget(heardOf(b), b.texts[0].ref, ids); refreshSection(true); return ok },
     button: pairButton,
     shut: () => close()
   }))
@@ -5589,6 +5590,29 @@ function readHeard (b, T) {
   if (inDock(b)) pauseAudio()
   setFull(false)
   location.hash = href.read(ref.h, ref.i)
+}
+// **this is the place** in the dock: the second that plays belongs to the page that was last read.
+const tieOf = b => {
+  const t = b?.texts?.[0]; const r = t?.reading
+  const p = r?.started && !r.finished && bookNow() != null ? pairOf(b) : null
+  return mayShow(p) ? { p, c: Math.round(r.n > 0 ? Math.min(1, r.c / r.n) * p.n : r.c) } : null
+}
+// The dock keeps the book as it was when it was drawn; the page that was read last is newer.
+const dockBook = () => (bookAt(S.play?.hash, S.play?.idx) || dk.book).b
+// Only the full screen has it. What it rests on may come later than the dock, so it is looked at again while it plays.
+function drawTie () {
+  if (!dk?.tie || !dock.classList.contains('full')) return
+  dk.tied = Date.now(); dk.tie.hidden = !tieOf(dockBook())
+}
+async function tiePlace () {
+  const b = dockBook(); const tie = tieOf(b)
+  if (!tie) return drawTie()
+  const v = heardOf(b); const { ref } = b.texts[0]
+  const kept = await pairs.now.show(v, ref, tie.p.n, tie.c, bookNow())
+  if (!kept) return toast(PAIR_TEXT.unkept, 'bad')
+  const fits = pairOf(b)?.places.used.some(x => x.id === kept.id)
+  toast(fits ? PAIR_TEXT.kept : PAIR_TEXT.unfit, '', { label: 'undo', run: async () => { if (!await kept.undo()) toast(PAIR_TEXT.stuck, 'bad'); refreshSection(true) } })
+  refreshSection(true)
 }
 // The recording in the full-screen dock, paused where it was left: there a chapter is chosen.
 function openRecording (b, tries = 40) {
@@ -5615,6 +5639,8 @@ function soundFor (hash, idx) {
     },
     heard: () => heardNow(now()),
     answer: a => pairs.now.answer(heardOf(now()), { h: hash, i: idx }, a),
+    show: (c, T, n) => pairs.now.show(heardOf(now()), { h: hash, i: idx }, n, c, T),
+    hears: paused => inDock(now()) && (paused || dockOn()) ? bookNow() : null,
     play: T => { listenFrom(now(), T); leaveReader() },
     open: () => { leaveReader(); openRecording(now()) }
   }
@@ -7619,7 +7645,7 @@ function resumeDock () {
     wayBack.jump(from, to)
     toast(`Moved to ${to == null ? 'the newer place' : fmtTime(to)}, heard on another device.`)
   }
-  if (back.at === here.at && back.t === here.t) playElement(); else playBookAt(book.chapters, back.at, back.t)
+  if (back.at === here.at && back.t === here.t) playElement(); else playBookAt(book.chapters, back.at, back.t, { switched: heardBack.pending && !moved }) // a little back is no listening either
 }
 const toggleDock = () => { if (playComing()) return; if (S.kept) playKept(); else if (dockOn()) pauseAudio(); else resumeDock() }
 // On the way to another file of the same book. A different book still connecting does not stop this one's saves.
@@ -7930,6 +7956,7 @@ function setFull (on) {
   DS.full.setAttribute('aria-label', label); DS.full.title = label + ' (f)'
   if (on) DS.opener = document.activeElement
   dressFull()
+  drawTie()
   if (on) {
     if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
       DS.ownFs = true
@@ -8552,6 +8579,8 @@ function drawDock () {
     chapLeft: h('span', { class: 'chleft' }),
     note: h('span', { class: 'note' }),
     read: book?.b.texts && canRead(book.b.texts[0]) && h('button', { class: 'dread', type: 'button', title: 'Read on from here', onclick: () => readHeard(dk.book.b, bookNow()) }, PAIR_TEXT.read),
+    tie: book?.b.texts && h('div', { class: 'dtie', hidden: true }, h('button', { class: 'dread', type: 'button', onclick: tiePlace }, PAIR_TEXT.tie), h('small', {}, PAIR_TEXT.ties)),
+    tied: 0,
     moon: book && ib('moon', 'Sleep timer', sleepMenu),
     play: ib('play', 'Play', toggleDock, { cls: 'go', data: { padStart: '' } }),
     seek: book
@@ -8581,7 +8610,7 @@ function drawDock () {
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
       DS.full,
-      ib('close', 'Stop', stopAudio)), DS.live)
+      ib('close', 'Stop', stopAudio)), dk.tie, DS.live)
   dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
@@ -8648,6 +8677,7 @@ function drawBook (now) {
   const back = wayBack.time ?? (first?.done ? 'finished' : first?.T)
   const words = back != null ? 'back to ' + (first?.done ? back : fmtTime(back)) : sleepText(sleeper)
   if (dk.note.textContent !== words) dk.note.replaceChildren(back != null ? h('button', { class: 'link', type: 'button', onclick: goBack }, words) : words)
+  if (Date.now() - dk.tied > 1500) drawTie()
   dk.moon.classList.toggle('on', !!sleeper.choice)
   dk.moon.title = sleepText(sleeper) || 'Sleep timer'
 }
