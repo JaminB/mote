@@ -33,6 +33,8 @@ js/bookmarks.js the stored document of a book: place, finished, marks; what seve
 js/markstore.js where those documents are kept (IndexedDB), between tabs, with the bridge; what was worked out of a book (tested)
 js/reading.js   the reader, pure: words of every card, what a press, swipe, wheel and key do, the page's measures (tested)
 js/reader.js    the reader's layer over the page: opening, turning, controls, cards, the place (tested over a stand-in frame)
+js/readpanels.js  the reader's sheets **type** and **contents**: drawing only (tested through reader.js)
+js/readset.js   the reader's choices, pure: the type setting, papers, foot line and time left, contents rows, the way back, the awake screen (tested)
 js/bookstart.js the little of ebooks that loads with the page: formats, the row's line, the sign of a book that broke the page (tested)
 js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
 js/mediainfo.js film, show and album lookups (Cinemeta, TVmaze, Apple): matching (title + year, artist), pictures, per-host queue, stored records (tested)
