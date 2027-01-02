@@ -8,7 +8,7 @@ const WAIT = 250 // ms after the last letter before it is looked for
 /**
  * env: finder() -> a promise of bookfind.js createFinder, once the book is counted; notes() -> the rows of the reader's
  * marks; place(hit) -> the count of a hit in the book; chapter(c) -> its name; go(hit); timers.
- * -> { panel(), hits(item), step(by), on(), clear(), stop() }
+ * -> { panel(), ask(text), hits(item), step(by), on(), clear(), stop() }
  */
 export function createSearch (env) {
   const timers = env.timers ?? globalThis
@@ -107,6 +107,8 @@ export function createSearch (env) {
       draw()
       return [field, count, list]
     },
+    /** Looks for these words, as if they were typed; the sheet is opened after it. */
+    ask (text) { query = text; run() },
     /** What is marked in an item of the book: [[from, to]] in the chapter's counts, and which of them is the chosen one. */
     marked (item) {
       const hits = live ? found.hits.filter(x => x.item === item) : []

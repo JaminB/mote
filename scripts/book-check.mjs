@@ -257,7 +257,7 @@ await t.ev(`K.told = []; K.turns = 0
   const more = document.createElement('div'); more.style.cssText = 'position:fixed;inset:0 auto auto 0;z-index:2'; document.body.append(more)
   const R = await import('/js/reading.js'); const wheel = R.createWheel({ now: () => performance.now() })
   const turn = way => { if (way === 'next' || way === 'prev') { K.turns++; K.paged.pages.go(K.paged.pages.page() + (way === 'next' ? 1 : -1)) } return true }
-  K.paged = await K.F.createFrame(more, { pages: ev => { K.told.push(ev.type); return turn(ev.type === 'press' ? R.pressAt(ev.x, ev.width) : ev.type === 'swipe' ? R.swipeTurn(ev) : ev.type === 'wheel' ? wheel(ev) : ev.type === 'key' ? { ArrowRight: 'next', ArrowLeft: 'prev' }[ev.key] : null) } })
+  K.paged = await K.F.createFrame(more, { pages: ev => { if (ev.type === 'select') { if (ev.from != null) K.chose = ev; return true } K.told.push(ev.type); return turn(ev.type === 'press' ? R.pressAt(ev.x, ev.width) : ev.type === 'swipe' ? R.swipeTurn(ev) : ev.type === 'wheel' ? wheel(ev) : ev.type === 'key' ? { ArrowRight: 'next', ArrowLeft: 'prev' }[ev.key] : null) } })
   const shape = R.pageShape({ width: 800, height: 600 })
   K.paged.pages.look(shape, { bg: '#fff', text: '#111', dim: '#555', line: '#ccc', accent: '#06c', plate: '#eee', chosen: '#cde' }, { face: 'serif', rtl: false, lang: 'en', even: false })
   K.words = Array.from({ length: 4000 }, (_, i) => 'word' + i).join(' ')
@@ -285,6 +285,17 @@ const places = await t.ev(`const P = K.paged.pages, out = []
   for (let p = 0; p < P.count(); p++) { P.go(p); const c = P.first(); if (P.pageOf(c) !== p) out.push([p, c]) }
   return out`)
 check('every page is found again by the place of its first word', !places.length, places.slice(0, 5))
+// words chosen with the mouse: the page is told which, and the boxes of a highlight lie where the browser drew the choice
+await t.ev('K.paged.pages.go(1)'); await sleep(100)
+await t.cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: 200, y: 200, button: 'left', clickCount: 1 })
+for (const [x, y] of [[300, 205], [420, 240], [500, 260]]) { await t.cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 }); await sleep(40) }
+await sleep(400); const early = await t.ev('return K.chose ?? null')
+await t.cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 500, y: 260, button: 'left', clickCount: 1 }); await sleep(200)
+const chose = await t.ev(`const s = K.inside.getSelection(), P = K.paged.pages, { from, to } = K.chose ?? {}, at = P.spot()
+  const theirs = [...s.getRangeAt(0).getClientRects()].filter(r => r.width > 1), ours = P.boxes(from, to).map(b => ({ left: at.left + at.x + b.left, top: at.top + at.y + b.top, width: b.width }))
+  const text = String(s); P.unselect()
+  return { same: text.replace(/\\s+/g, ' ').trim() === K.words.slice(from, to).trim(), lines: ours.length, off: Math.max(...ours.map((b, i) => Math.max(Math.abs(b.left - theirs[i]?.left), Math.abs(b.top - theirs[i]?.top), Math.abs(b.width - theirs[i]?.width)))), none: P.boxes(0, 5).every(b => at.left + at.x + b.left < 0) }`)
+check('chosen words are told once the button is up, and their boxes lie where the browser drew them', early === null && chose.same && chose.lines > 1 && chose.off < 1.5 && chose.none, { early, ...chose })
 await t.ev('K.paged.destroy(); document.body.lastElementChild.remove()')
 hits = []
 

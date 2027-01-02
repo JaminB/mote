@@ -49,6 +49,10 @@ export function typePanel ({ set, px, even, two, lay, fonts, change, layOut, res
   ].filter(Boolean)
 }
 
+/** The words above the lists of a book. tabs: names; now: the open one; choose(name). */
+export const tabRow = (tabs, now, choose) => h('div', { class: 'rtabs', role: 'group', 'aria-label': 'lists' },
+  ...tabs.map(name => h('button', { type: 'button', 'aria-pressed': String(name === now), data: { k: 'tab-' + name }, onclick: () => choose(name) }, name)))
+
 /** rows: readset.js contentsRows(), or { title, depth } while the book is not counted. go(index). */
 export function contentsPanel (rows, go) {
   if (!rows.length) return [h('p', { class: 'small' }, 'This book has no list of chapters.')]

@@ -144,7 +144,11 @@ import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWord
 import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, providerRound, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, pluginTold, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
-import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
+import { marksSection } from './markview.js'
+import { countMarks, stayWords } from './markwords.js'
+import { marksToFile, takeMarks } from './markfile.js'
+import { twoPlaces } from './otherplace.js'
+import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportShown, exportParts, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
 import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, holdsHealth, lineWanted, swapLine, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K, markHash } from './health.js'
 
@@ -1684,7 +1688,13 @@ function deleteKept (hash, idx) {
 // Asks first when anything is on disk; kept files need an explicit choice.
 async function removeTorrent (hash, done = () => {}) {
   const name = lib.get(hash)?.n || cacheTorrent(hash)?.name || hash.slice(0, 12)
-  if (engine.mode !== 'bridge') { release(hash); lib.remove(hash); done(); return }
+  const marked = bookMarks.files().filter(f => f.b === hash && f.m.length)
+  const stays = stayWords(countMarks(marked.flatMap(f => f.m)), marked.length) // '' without marks in its books
+  if (engine.mode !== 'bridge') {
+    const go = () => { release(hash); lib.remove(hash); done() }
+    if (stays) confirmBox('remove torrent?', [h('p', {}, h('strong', {}, name)), h('p', {}, 'The torrent leaves your library. ' + stays)], [{ label: 'remove', danger: true, run: go }]); else go()
+    return
+  }
   await refreshCache()
   const finish = async kept => {
     release(hash) // a torrent being played cannot be deleted (409)
@@ -1703,13 +1713,14 @@ async function removeTorrent (hash, done = () => {}) {
     h('p', {}, plan.cached > 0
       ? `It leaves the library, and the bridge deletes its ${fmtBytes(plan.cached)} of cached data and its record of the magnet.`
       : 'It leaves the library, and the bridge forgets its record of the magnet.'),
+    stays && h('p', {}, stays),
     plan.kept.length > 0 && h('p', {}, plural(plan.kept.length, 'kept file') + ' on disk:'),
     plan.kept.length > 0 && h('ul', { class: 'kept' }, plan.kept.map(k => h('li', {}, h('span', { class: 'mono path' }, k.localPath || k.path), ' · ', fmtBytes(k.length))))
   ], plan.kept.length
     ? [{ label: 'remove, keep files', run: () => finish('leave') }, { label: 'remove and delete files', danger: true, run: () => finish('delete') }]
     : [{ label: 'remove', danger: true, run: () => finish(null) }])
   const plan = forgetPlan(cacheTorrent(hash))
-  if (plan.confirm) ask(plan); else finish(null)
+  if (plan.confirm || stays) ask(plan); else finish(null)
 }
 
 /* -------------------------------------------- peek: covers and tags from inside the files */
@@ -5008,6 +5019,7 @@ function bookView (c, id) {
     next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
     // where it came from is said once, under the title (lookupLines)
     summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary)),
+    b.texts && marksSection({ files: b.texts.map(t => ({ key: key(t.ref.h, t.ref.i), name: t.title + ' (' + t.ext.toUpperCase() + ')', rows: readAt(t.ref.h, t.ref.i)?.m ?? [], facts: bookFacts(t) })), whole: openMarks, open: readMark, again: () => refreshSection(true) }),
     // the pieces a book came in are files, and stay in the files view; only chapters with names are listed
     b.marks.length > 1 && h('section', { class: 'dsec' }, h('details', { class: 'chaps', open: openChapters.has(b.id), ontoggle: ev => { ev.target.open ? openChapters.add(b.id) : openChapters.delete(b.id) } },
       h('summary', { data: { k: 'chapters' } }, plural(b.marks.length, 'chapter')), h('div', { class: 'list' }, b.marks.map((m, n) => markRow(b, b, n, cur))))),
@@ -5021,17 +5033,18 @@ function bookView (c, id) {
 function formsBlock (b) {
   const t = b.texts[0]
   const facts = bookFacts(t)
-  const r = readRow(t, { facts, here: !!refMark(t.ref.h, t.ref.i) })
+  const two = twoPlaces(readAt(t.ref.h, t.ref.i), facts)
+  const r = readRow(two ? { ...t, reading: two.reading } : t, { facts, here: !!refMark(t.ref.h, t.ref.i) })
   const l = b.forms.listen && listenRow(b)
   const first = l && (b.last === 'listen' || r.save) ? 'listen' : 'read'
   const line = l && wholeLine(b, facts)
   const cls = f => f === first ? 'btn' : 'btn sec'
   const start = f => f === first ? { padStart: '' } : {}
-  const row = (f, x, button) => h('div', { class: 'form' }, h('span', { class: 'w' }, f), h('div', { class: 'p' }, x.line, x.small && h('small', {}, x.small)), button)
+  const row = (f, x, button) => h('div', { class: 'form' }, h('span', { class: 'w' }, f), h('div', { class: 'p' }, x.line, x.small && h('small', {}, x.small), x.other && h('small', {}, x.other)), button)
   const other = langLine(b)
   return [
     h('div', { class: 'two' },
-      row('read', r, r.save
+      row('read', { ...r, other: two?.other }, r.save
         ? !remoteOnly([t.ref]) && h('button', { class: cls('read'), type: 'button', data: { k: 'copy', ...start('read') }, onclick: () => saveFile(t.ref.h, t.ref.i) }, r.button)
         : h('a', { class: cls('read'), href: href.read(t.ref.h, t.ref.i), data: { k: 'read', ...start('read') } }, r.button)),
       l && row('listen', l, inDock(b) && dockOn()
@@ -5101,6 +5114,9 @@ function keptOf (map, k, read) {
 const bookFacts = t => { const k = key(t.ref.h, t.ref.i); return keptOf(kept.facts, k, async () => { const r = await RD.texts.read(k); if (!r) return null; const { readText } = await import('./bookplace.js'); const x = readText(r, r.s?.length); return x && { n: x.n, f: x.f, toc: x.toc } }) }
 const detailsHere = t => keptOf(kept.details, key(t.ref.h, t.ref.i), async () => readDetails(await RD.texts.read(DETAILS.key(t.ref.h, t.ref.i))))
 
+const openMarks = new Set() // files whose marks are all listed
+// to a mark: the reader opens where it was left and goes there, so there is a way back
+function readMark (k, c) { RD.mark = { k, c }; location.hash = href.read(...k.split(':').map((x, i) => i ? +x : x)) }
 const openChapters = new Set() // books whose chapter list is open: a redraw keeps it so
 
 // A chapter found by a search: a file, in whichever recording holds it.
@@ -6899,7 +6915,7 @@ const KEY_ACTIONS = {
   held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
-  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
+  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'bookmark', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
   'leave-field': () => document.activeElement?.blur(),
   'close-menu': () => DK.menu ? closeChoice() : ROW.menu ? closeRowMenu() : closeScope()
 }
@@ -13738,7 +13754,8 @@ function showReading ({ quiet = false } = {}) {
         h('small', { id: 'set-foot-n' }, h('span', { class: 'bnote' }, T.footNote))),
       tick('slide', T.slide, T.slideNote),
       tick('forward', T.forward, T.forwardNote),
-      tick('awake', T.awake, T.awakeNote)),
+      tick('awake', T.awake, T.awakeNote),
+      tick('other', T.other, T.otherNote)),
     h('p', { class: 'small readnote' }, T.under))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
@@ -13754,7 +13771,7 @@ const IO = {
   local: null, // snapshot({ art: false }) the preview compares with
   rev: null, // lib.revision() when `local` was taken
   mode: 'add',
-  take: { progress: true, edits: true, art: true },
+  take: { progress: true, edits: true, art: true, marks: false, back: false },
   backup: true,
   plan: null,
   error: null, // a notice above the drop zone
@@ -13815,9 +13832,10 @@ function repack (wait = 200) {
   const seq = ++IO.ex.seq
   updateSave()
   IO.ex.timer = setTimeout(async () => {
-    const { snap, list, parts } = IO.ex
+    const { snap, list, m } = IO.ex
     if (!snap) return
     try {
+      const parts = exportParts(exportShown(exportRows(m)), IO.ex.parts)
       const bytes = await pack(selectParts(snap, parts), await choosePlugins(list, parts))
       if (seq !== IO.ex.seq) return
       IO.ex.bytes = bytes
@@ -13851,7 +13869,6 @@ function exportColumn () {
   const parts = IO.ex.parts || EXPORT_DEFAULTS
   const hasPlugins = (PL.host?.list() || []).length > 0
   const out = [h('h2', { id: 'io-ex-h' }, 'export')]
-  if (!items.length && !hasPlugins) return h('section', { class: 'ioex', 'aria-labelledby': 'io-ex-h' }, out, empty(IO_TEXT.nothing))
   if (items.length) {
     const withArt = items.filter(e => e.th).slice(0, 8)
     const pics = [...withArt, ...items.filter(e => !e.th)].slice(0, 8).map(e => [e.th || null, e.h])
@@ -13859,8 +13876,9 @@ function exportColumn () {
   }
   const rows = m
     ? exportRows(m)
-    : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: 1 }, edits: { n: 1 }, art: { n: 1 }, plugins: { n: hasPlugins ? 1 : 0 }, settings: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…', off: false }))
-  const shown = rows.filter(r => items.length ? true : r.id === 'plugins' || r.needs === 'plugins')
+    : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: items.length }, edits: { n: items.length }, art: { n: items.length }, plugins: { n: hasPlugins ? 1 : 0 }, settings: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…' }))
+  const shown = exportShown(rows)
+  if (!shown.length) return h('section', { class: 'ioex', 'aria-labelledby': 'io-ex-h' }, out, empty(m ? IO_TEXT.nothing : IO.ex.status || '…'))
   const opt = r => {
     const { on, off } = exportTick(r, parts)
     return h('label', { class: 'opt' + (off ? ' off' : ''), title: r.hint || null },
@@ -13938,7 +13956,7 @@ async function readLibFile (file) {
   const kinds = new Map()
   const kindOf = e => { if (!kinds.has(e.h)) kinds.set(e.h, lib.kindOf(e)); return kinds.get(e.h) }
   IO.file = { name: plainFileName(file.name), size: file.size, data, counts: countParts(data.payload), checks, kindOf }
-  Object.assign(IO, { mode: 'add', take: { progress: true, edits: true, art: true }, backup: true })
+  Object.assign(IO, { mode: 'add', take: { progress: true, edits: true, art: true, marks: false, back: false }, backup: true })
   IO.local = await librarySnapshot({ art: false })
   IO.rev = lib.revision()
   await frame() // the status paints before the plan is worked out
@@ -13948,12 +13966,12 @@ async function readLibFile (file) {
   $('#io-im-h')?.focus()
 }
 // the library, and beside it where each book was left
-async function librarySnapshot (how) { return { ...await lib.snapshot(how), books: bookMarks.toFile() } }
+async function librarySnapshot (how) { return { ...await lib.snapshot(how), books: bookMarks.toFile(), marks: marksToFile(bookMarks.files()) } }
 const plainFileName = n => String(n || 'library file').replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 80)
 function replan () {
-  IO.plan = importPlan(IO.local, IO.file.data.payload, { mode: IO.mode, parts: IO.take, hasArt: lib.hasArt, kindOf: IO.file.kindOf })
+  IO.plan = importPlan(IO.local, IO.file.data.payload, { mode: IO.mode, parts: IO.take, marksHere: f => bookMarks.read(f), hasArt: lib.hasArt, kindOf: IO.file.kindOf })
 }
-const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h), p.lists.put.map(l => l.h), p.lists.remove.map(l => l.h), p.books])
+const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h), p.lists.put.map(l => l.h), p.lists.remove.map(l => l.h), p.books, p.marks && [p.marks.fresh, p.marks.gone]])
 
 function cancelImport () {
   Object.assign(IO, { stage: 'idle', file: null, plan: null, local: null, error: null, status: '' })
@@ -14004,8 +14022,10 @@ async function runImport () {
       showBackup({ quiet: true }); return
     }
     bookMarks.fromFile(p.books)
+    const marks = p.marks?.on ? await takeMarks(bookMarks, p.marks.take, { back: p.marks.back }) : null
     IO.undo = undoOf(p, before, res.stamps)
-    Object.assign(IO, { stage: 'result', result: resultModel(p, true, res.waiting), progress: null })
+    IO.undo.stays = { books: p.books?.length, marks: marks?.added }
+    Object.assign(IO, { stage: 'result', result: resultModel(p, true, res.waiting, marks), progress: null })
   } catch (err) {
     Object.assign(IO, { stage: 'preview', error: err.code === 'readonly' ? IO_TEXT.readOnly : String(err.message || err), progress: null })
   }
@@ -14015,10 +14035,11 @@ async function runImport () {
 
 async function undoImport () {
   if (!IO.undo) return
+  const { stays } = IO.undo
   const b = undoBatch(IO.undo, lib.stampOf)
   IO.undo = null
   const res = await lib.applyImport(b, { exactArt: true }).catch(err => ({ ok: false, err }))
-  IO.result = { line: res.ok ? undoneText(b.skipped) : IO_TEXT.fullStuck, note: null, undo: false, undone: true }
+  IO.result = { line: res.ok ? undoneText(b.skipped, stays) : IO_TEXT.fullStuck, note: null, undo: false, undone: true }
   showBackup({ quiet: true })
   $('#io-done')?.focus()
 }
@@ -14037,6 +14058,9 @@ function previewBlock () {
   })
   const pics = f.data.payload.items.filter(e => e.th).slice(0, 8).map(e => [e.th, e.h])
   const again = () => { replan(); showBackup({ quiet: true }) }
+  const tickOf = (id, label, note) => h('label', { class: 'opt' },
+    h('input', { type: 'checkbox', checked: IO.take[id] || null, data: { k: 'io-take:' + id }, onchange: ev => { IO.take[id] = ev.target.checked; again() } }),
+    h('span', {}, label, note && h('small', { class: 'small' }, note)))
   const row = r => {
     const head = [h('b', { class: r.bad ? 'bad' : null }, r.verb + ' ' + r.n), h('span', {}, r.words)]
     if (!r.names) return h('div', { class: 'plain' }, head)
@@ -14055,12 +14079,17 @@ function previewBlock () {
       model.take.map(t => h('label', { class: 'opt' },
         h('input', { type: 'checkbox', checked: IO.take[t.id] || null, data: { k: 'io-take:' + t.id }, onchange: ev => { IO.take[t.id] = ev.target.checked; again() } }),
         h('span', {}, t.label), h('span', { class: 'sz' }, t.count)))),
+    model.marks && h('fieldset', { class: 'ioparts iomarks' }, h('legend', { class: 'small' }, model.marks.line),
+      model.marks.here && h('p', { class: 'small' }, model.marks.here),
+      model.marks.add && tickOf('marks', model.marks.add.label, model.marks.add.note),
+      model.marks.back && IO.take.marks && h('p', { class: 'small' }, model.marks.back.line),
+      model.marks.back && IO.take.marks && tickOf('back', model.marks.back.label)),
     h('fieldset', { class: 'iomode' }, h('legend', { class: 'sr' }, 'how to import'),
       model.modes.map(m => h('label', {},
         h('input', { type: 'radio', name: 'io-mode', value: m.id, checked: IO.mode === m.id || null, 'aria-describedby': 'io-mode-' + m.id, data: { k: 'io-mode:' + m.id }, onchange: () => { IO.mode = m.id; again() } }),
         h('span', {}, m.label), h('small', { id: 'io-mode-' + m.id }, m.words)))),
     model.backupOffer && h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: IO.backup || null, data: { k: 'io-backup' }, onchange: ev => { IO.backup = ev.target.checked } }), IO_TEXT.backup),
-    ...(model.backupOffer ? backupNotes(PL.host?.list() || []) : []).map(t => h('p', { class: 'small' }, t)),
+    ...(model.backupOffer ? backupNotes(PL.host?.list() || [], IO.local.marks?.length > 0) : []).map(t => h('p', { class: 'small' }, t)),
     ...model.notices.map(n => h('p', { class: 'notice' }, n)),
     h('div', { class: 'ioact' },
       h('button', { class: 'btn' + (model.button.danger ? ' danger' : ''), type: 'button', data: { k: 'io-go' }, disabled: model.button.disabled || null, onclick: runImport }, model.button.label),
@@ -14205,7 +14234,7 @@ const bookMarks = createMarkStore({
   storage: safeStorage(),
   channel: marksLine,
   onStamp: (id, kind) => sync.changed(id, kind),
-  onChange: () => { RD.rev++; paintReads(); if (!RD.key) { clearTimeout(kept.timer); kept.timer = setTimeout(() => refreshSection(), 300) } },
+  onChange: () => { RD.rev++; paintReads(); RD.mounted?.news(); if (!RD.key) { clearTimeout(kept.timer); kept.timer = setTimeout(() => refreshSection(), 300) } },
   onFail: err => console.warn('places in books are kept in memory only', err)
 })
 function safeStorage () { try { return window.localStorage } catch { return null } }
@@ -15271,8 +15300,11 @@ async function openReader ({ hash, idx }) {
     copy: text => navigator.clipboard.writeText(text).then(() => true, () => false),
     site: location.hostname,
     onTitle: text => { document.title = text + ' \u00b7 Mote' },
-    onPlace: () => { RD.rev++ }
+    onPlace: () => { RD.rev++ },
+    lost: text => toast(text, 'bad')
   })
+  if (RD.mark?.k === k) RD.mounted.openAt(RD.mark.c)
+  RD.mark = null
   RD.broke = null
   RD.watch ??= new ResizeObserver(() => RD.mounted?.fit())
   RD.watch.observe(readerLayer)

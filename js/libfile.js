@@ -4,7 +4,8 @@
 // A `.mote` file is gzip of UTF-8 JSON: the v2 export (`{ v: 2, items, cols }`, EXPORT_VERSION in
 // library.js) plus additive keys, so a gunzipped `.mote` still imports into an older page and one
 // parser reads both. `lists` holds the playlists (playlists.js), part of the edits, and `books` where each ebook was
-// left (bookmarks.js toFile), part of the progress; an older page leaves both out.
+// left (bookmarks.js toFile), part of the progress, and `marks` the bookmarks, highlights and notes, a part of their own
+// (markfile.js); an older page leaves all three out.
 // `mote` says who wrote it and what it holds; `plugins` carries installed packages,
 // which an import never installs by itself (rule 10: each goes through the consent dialog).
 //
@@ -19,6 +20,7 @@ import { cleanMarks } from './mp4.js'
 import { PLAYLIST_LIMITS, cleanPlaylist } from './playlists.js'
 import { nwFits } from './netitem.js'
 import { fromFile as cleanBooks } from './bookmarks.js'
+import { cleanFileMarks, marksIn } from './markfile.js'
 
 export const LIMITS = {
   file: 64 * 1024 * 1024, // compressed, checked on File.size before anything is read
@@ -32,7 +34,7 @@ export const LIMITS = {
   lists: PLAYLIST_LIMITS.lists,
   cols: 256 * 1024 // characters of the collections' JSON: one synced document, the bridge's item limit
 }
-export const PARTS = ['progress', 'edits', 'art', 'plugins']
+export const PARTS = ['progress', 'edits', 'marks', 'art', 'plugins']
 export const FILE_REVISION = 1
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -83,8 +85,8 @@ function stripArt (e) {
 }
 
 /**
- * A copy of a v2 payload without the parts that are off. parts: { progress, edits, art } (missing =
- * on). progress: pos, w and the books; edits: ov, the collections and the playlists; art: every picture and picture reference.
+ * A copy of a v2 payload without the parts that are off. parts: { progress, edits, marks, art } (missing =
+ * on). progress: pos, w and the books; edits: ov, the collections and the playlists; marks: those in books; art: every picture and picture reference.
  */
 export function select (payload, parts = {}) {
   const out = { ...payload, items: (payload.items || []).map(s => {
@@ -96,6 +98,7 @@ export function select (payload, parts = {}) {
   }) }
   if (parts.edits === false) { delete out.cols; delete out.lists }
   if (parts.progress === false) delete out.books
+  if (parts.marks === false) delete out.marks
   return out
 }
 
@@ -114,6 +117,7 @@ export function countParts (payload) {
   }
   if (payload?.lists?.length) c.lists = payload.lists.length
   c.progress += payload?.books?.length || 0
+  if (payload?.marks?.length) c.marks = marksIn(payload.marks)
   return c
 }
 
@@ -122,6 +126,7 @@ function partsPresent (payload, plug) {
   return [
     c.progress > 0 && 'progress',
     (c.edits > 0 || payload.cols?.length > 0 || c.lists > 0) && 'edits',
+    payload.marks?.length > 0 && 'marks',
     c.art > 0 && 'art',
     plug?.length > 0 && 'plugins'
   ].filter(Boolean)
@@ -192,6 +197,7 @@ export async function pack (payload, plug, { now = Date.now() } = {}) {
   }
   if (payload.lists?.length) out.lists = payload.lists
   if (payload.books?.length) out.books = payload.books
+  if (payload.marks?.length) out.marks = payload.marks
   if (plug?.length) out.plugins = plug
   return gzip(JSON.stringify(out))
 }
@@ -208,9 +214,10 @@ export async function packBackup (payload, plug, { limits = LIMITS, now = Date.n
   throw new LibFileError('too-large')
 }
 
-/** The size of each part, gzipped on its own, and how much of it there is. hostList: host.list() rows. */
+/** The size of each part, gzipped on its own, and how much of it there is: 0 only where nothing of it would be in the file (libplan.js exportParts). hostList: host.list() rows. */
 export async function measure (payload, hostList) {
   const c = countParts(payload)
+  const edits = c.edits + (c.lists || 0) + (payload.cols?.length || 0)
   const items = payload.items || []
   const size = async v => (await gzip(JSON.stringify(v))).length
   const bare = select(payload, { progress: false, edits: false, art: false }).items
@@ -223,7 +230,9 @@ export async function measure (payload, hostList) {
   return {
     torrents: { n: c.torrents, bytes: await size(bare) },
     progress: { n: c.progress, bytes: c.progress ? await size([items.map(e => [e.pos, e.w]), payload.books]) : 0 },
-    edits: { n: c.edits + (c.lists || 0), bytes: c.edits || c.lists || payload.cols?.length ? await size([items.map(e => e.ov), payload.cols, payload.lists]) : 0 },
+    edits: { n: edits, bytes: edits ? await size([items.map(e => e.ov), payload.cols, payload.lists]) : 0 },
+    // the ones only a later version knows have a row as well
+    ...(payload.marks?.length && { marks: { n: c.marks || payload.marks.reduce((n, e) => n + e.m.length, 0), bytes: await size(payload.marks) } }),
     art: { n: c.art, bytes: c.art ? await size(pics) : 0 },
     plugins: { n: packages.length, bytes: packages.length ? await size(packages) : 0 },
     // unmarked: plugins that mark nothing as secret, or leave out a field that reads like a key
@@ -309,7 +318,7 @@ function cleanEntry (s, dropped, opts) {
 }
 
 /**
- * A migrated payload (plus the file's raw `plugins`, `lists` and `books`) -> what an import may use, and what was left out.
+ * A migrated payload (plus the file's raw `plugins`, `lists`, `books` and `marks`) -> what an import may use, and what was left out.
  * opts.cleanOverride: library.js's, so a file's edits pass the same rules as the page's own.
  */
 export function clean (payload, { limits = LIMITS, cleanOverride } = {}) {
@@ -340,8 +349,9 @@ export function clean (payload, { limits = LIMITS, cleanOverride } = {}) {
     if (!had || list.u > had.u) lists.set(list.h, list)
   }
   const books = cleanBooks(payload.books)
+  const marks = cleanFileMarks(payload.marks, Date.now(), dropped)
   return {
-    payload: { v: 2, items: [...byHash.values()], cols, ...(lists.size ? { lists: [...lists.values()] } : {}), ...(books.length ? { books } : {}) },
+    payload: { v: 2, items: [...byHash.values()], cols, ...(lists.size ? { lists: [...lists.values()] } : {}), ...(books.length ? { books } : {}), ...(marks.length ? { marks } : {}) },
     plugins,
     dropped
   }
@@ -376,8 +386,8 @@ export async function unpack (bytes, { migrate, cleanOverride, limits = LIMITS }
   if (Array.isArray(list) && list.length > limits.items) throw new LibFileError('too-many')
   let lib
   try { lib = migrate(raw) } catch (err) { throw new LibFileError(err?.newer ? 'newer' : 'not-library') }
-  const out = clean({ items: lib.items, cols: lib.cols, plugins: isObj(raw) ? raw.plugins : null, lists: isObj(raw) ? raw.lists : null, books: isObj(raw) ? raw.books : null }, { limits, cleanOverride })
-  if (!out.payload.items.length && !out.plugins.length && !out.payload.lists && !out.payload.books) throw new LibFileError('empty')
+  const out = clean({ items: lib.items, cols: lib.cols, plugins: isObj(raw) ? raw.plugins : null, lists: isObj(raw) ? raw.lists : null, books: isObj(raw) ? raw.books : null, marks: isObj(raw) ? raw.marks : null }, { limits, cleanOverride })
+  if (!out.payload.items.length && !out.plugins.length && !out.payload.lists && !out.payload.books && !out.payload.marks) throw new LibFileError('empty')
   const legacy = !isObj(raw) || !isObj(raw.mote)
   const f = !legacy && finite(raw.mote.f) ? raw.mote.f : null
   const written = !legacy && Array.isArray(raw.mote.parts) ? raw.mote.parts.filter(p => PARTS.includes(p)) : null
