@@ -37,6 +37,11 @@ describe('how sure', () => {
     expect(reckon(p, { c: 66000 + 39000 })).toMatchObject({ degree: 'chapter', c: 66000, T: 66000 / 13.9 })
     expect(reckon(p, { c: 66000 + 300 }).degree).toBe('about')
   })
+  it('a pair whose lengths speak for its neighbour: only the chapter', () => {
+    const p = made(); const c = facts.toc[3][2] + 4000
+    const q = { ...p, pairs: p.pairs.map((x, i) => i === 3 ? { ...x, doubt: true } : x) }
+    expect([reckon(p, { c }).degree, reckon(q, { c }).degree, reckon(q, { c: facts.toc[4][2] + 900 }).degree]).toEqual(['about', 'chapter', 'about'])
+  })
   it('there and back is the same place', () => {
     const p = made()
     for (let c = 500; c < facts.n; c += 3777) expect(Math.abs(reckon(p, { T: reckon(p, { c }).T }).c - c)).toBeLessThanOrEqual(1)

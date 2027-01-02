@@ -124,12 +124,12 @@ When a book has both forms, you can read on where you heard, and hear on where y
 - On the book's page, **read from where you heard** and **listen from where you read** do the same. Open the book once before; Mote counts its words then.
 - When you open a book you heard further than you read, Mote offers **read from there** or **stay here**.
 
-The two places stay apart: a switch never writes one from the other. What you left is one press away: **back to** in the dock, **back to where you last read** or the foot of the page in the book. The place you heard changes only once the recording plays on from the new one. **back to** stays until you have listened for ten minutes, also when you close Mote; after several switches it leads to the first place you left. A recording you had finished offers **back to finished**.
+The two places stay apart: a switch never writes one from the other. What you left is one press away: **back to** in the dock, **back to where you last read** or the foot of the page in the book. The place you heard changes only once the recording plays on from the new one. **back to** stays until you have listened for ten minutes in all, also when you close Mote in between, or until the recording was heard on elsewhere; after several switches it leads to the first place you left. A recording you had finished offers **back to finished**.
 
 **What Mote can tell.** It pairs the chapters by their names, numbers, order and lengths. It does not listen to the recording, and nothing is sent anywhere. Inside a chapter it reckons the place from the lengths, so it is never exact, and each time a card says how sure it is:
 
 - **about here**: most likely in the lines marked at their side. A switch aims a little before the place.
-- **by chapter**: only the chapter is known, and you get its start.
+- **by chapter**: only the chapter is known, and you get its start. Also where the lengths leave a doubt about the chapters around it.
 
 A page that is not read aloud, such as the title page, says so and offers the next part that is.
 

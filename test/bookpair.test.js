@@ -121,6 +121,20 @@ describe('what goes together', () => {
       expect(pair(bookOf(l.slice(0, 6)), readBy(s.slice(0, 6), () => ''), { lang })).toMatchObject({ ask: ['language', 'names'] })
     }
   })
+  it('both together, so that the numbers come out even: nearly always asked about, and a true pair hardly ever', () => {
+    const c = { wrong: 0, asked: 0 }
+    for (const sd of [0.1, 0.2, 0.35, 0.5]) {
+      for (let s = 1; s <= 60; s++) {
+        const r = seeded(s * 31 + 3); const n = 12 + Math.floor(r.next() * 30); const l = lengths(r, n, sd); const d = aloud(r, l).map((x, i) => [x, i])
+        const p = pair(bookOf(l), readBy(d.map(x => x[0])), { lang: ['', ''] })
+        if (p.ask.length) c.asked++
+        d.splice(Math.floor(r.next() * n), 1); d.splice(Math.floor(r.next() * n), 0, [1000, -1])
+        const q = pair(bookOf(l), readBy(d.map(x => x[0])), { lang: ['', ''] })
+        if (q.verdict !== 'none' && !q.ask.length && q.pairs.filter(x => d[x.j0][1] !== x.i0).length > 2) c.wrong++
+      }
+    }
+    expect([c.wrong <= 10, c.asked <= 5, c]).toEqual([true, true, c])
+  })
   it('a part counted as a chapter, or a chapter left out and the rest counted on: asked about, and the lengths pair them', () => {
     for (const kind of ['interlude', 'left out']) {
       for (const n of [12, 24, 40]) {

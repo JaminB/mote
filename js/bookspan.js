@@ -123,7 +123,7 @@ export function reckon (p, { c = null, T = null }) {
     const half = halfAt((b.T - a.T) / 60, f, p.one) + pad / 2
     const at = { c: Math.round(a.c + f * (b.c - a.c)), T: t0 + f * (b.T - t0), half, halfChars: half * rate, pair, c0: a.c, t0: a.T, lo: a, hi: b }
     const close = a.by === 'shown' && b.by === 'shown' && b.T - a.T < SPAN.near && Math.abs(Math.log(rate / p.book.rate)) <= Math.log(SPAN.slip)
-    if (p.answer !== 2 && 2 * at.halfChars <= SPAN.pages * PAIR.page) return { degree: 'about', ...(close && { exact: 'paragraph' }), ...at }
+    if (p.answer !== 2 && !pair?.doubt && 2 * at.halfChars <= SPAN.pages * PAIR.page) return { degree: 'about', ...(close && { exact: 'paragraph' }), ...at }
     if (pair) return { ...at, degree: 'chapter', c: pair.c0, T: pair.t0, c0: pair.c0, t0: pair.t0 }
     return { ...at, degree: 'guess' }
   }

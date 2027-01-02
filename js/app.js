@@ -7168,7 +7168,20 @@ function savePlace () {
 // Where the listener was surely awake, when the timer stopped a book: kept until they went back or on.
 const awakeAt = b => { const [, id, t] = /^(.*)\|(\d+)$/.exec(lib.pref('awake') || '') || []; return id === b.id ? +t : null }
 function forgetAwake (b = dk.book.b) { wayBack.clear(); if (awakeAt(b) != null) lib.setPref('awake', null) } // another book keeps its own
+// Paused, and heard on elsewhere meanwhile: what was offered here is out of date. -> is it?
+function backIsOld () {
+  const now = backHere() && !dockOn() && bookAt(S.play.hash, S.play.idx)
+  return !!now && heardBack.newer(lastHeard(now.chapters), heardTo(now.b))
+}
 function goBack () {
+  if (wayBack.time == null && backIsOld()) {
+    const { chapters } = bookAt(S.play.hash, S.play.idx)
+    const moved = newerPlace(chapters, { at: dk.book.at, t: playhead() }, S.play.kept || 0)
+    heardBack.take()
+    if (!moved) return drawTime()
+    toast(`Moved to ${fmtTime(bookTime(chapters, moved.at, moved.t))}, heard on another device.`)
+    return moveBook(moved.at, moved.t, { quiet: true })
+  }
   const first = wayBack.time == null && backHere() ? heardBack.take() : null
   if (first?.done) {
     const { chapters } = dk.book
@@ -8157,6 +8170,7 @@ function drawBook (now) {
     setText(dk.chapLeft, left == null ? '' : fmtDuration(Math.max(1, left / (audio.playbackRate || 1))) + ' left in chapter')
   }
   if (dk.drag == null && n !== dk.mark) { dk.mark = n; markNowPlaying() }
+  if (wayBack.time == null) backIsOld()
   const first = wayBack.time == null && backHere() ? heardBack.first : null
   const back = wayBack.time ?? (first?.done ? 'finished' : first?.T)
   const words = back != null ? 'back to ' + (first?.done ? back : fmtTime(back)) : sleepText(sleeper)
@@ -14442,6 +14456,7 @@ if (!engine.supported() && !HOST && held?.kind !== 'bridge') {
 LINKS.resume()
 // covers and tags from inside the files: whatever is in the library and still has something to read
 lib.onChange(schedulePeekScan)
+lib.onChange(() => heardBack.tidy(lib.has)) // removed here or on another device
 schedulePeekScan()
 lib.onChange(wantInfo)
 wantInfo()

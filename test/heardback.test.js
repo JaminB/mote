@@ -68,6 +68,33 @@ describe('the way back to the place heard', () => {
     w.hear(5000, BACK.heard - 1); expect(w.back.first).not.toBe(null)
     w.hear(6000, 2); expect([w.back.first, w.text]).toEqual([null, undefined])
   })
+  it('the ten minutes are counted over all visits, and then a switch goes back to the newest place', () => {
+    const w = browser(); w.save(2784)
+    w.back.switched(K, at(2784), w.last); let T = w.hear(840, 200)
+    for (let i = 0; i < 2; i++) { w.reload(); w.now += 3600; w.play(T); expect(w.back.first.T).toBe(2784); T = w.hear(T, 180) }
+    w.reload(); w.play(T); T = w.hear(T, 60)
+    expect([w.back.first, w.text]).toEqual([null, undefined])
+    w.back.switched(K, at(T), w.last); w.hear(100, 3)
+    expect(w.back.first.T).toBe(T)
+  })
+  it('heard on elsewhere while it is paused here: no way back to the old place', () => {
+    const w = browser(); w.save(2784)
+    w.back.switched(K, at(2784), w.last); w.hear(840, 20)
+    expect([w.back.newer(w.last, at(861)), w.back.first.T]).toEqual([false, 2784])
+    w.last = w.now + 60
+    expect([w.back.newer(w.last, at(9000)), w.back.first, w.text]).toEqual([true, null, undefined])
+    // switched, not heard yet: the newer place is the one that is left
+    w.now += 100; w.back.switched(K, at(9000), w.last); w.last += 60
+    expect([w.back.newer(w.last, at(12000)), w.back.first.T, w.back.newer(w.last, at(12000))]).toEqual([true, 12000, false])
+  })
+  it('goes with its torrent', () => {
+    const w = browser(); w.save(2784)
+    w.back.switched('b'.repeat(40) + ':0', at(70), 0); w.hear(5, 3)
+    w.back.switched(K, at(2784), w.last); w.hear(840, 3)
+    w.back.tidy(h => h[0] !== K[0])
+    expect([w.back.first, backRows(w.text).map(r => r.T)]).toEqual([null, [70]])
+    w.back.tidy(() => false); expect(w.text).toBe(undefined)
+  })
   it('nothing was heard: nothing to go back to. A place nobody knows neither', () => {
     const w = browser()
     for (const was of [{ T: null, started: false, finished: false }, at(null)]) { w.back.switched(K, was, 0); w.hear(840, 3); expect([w.back.first, w.text]).toEqual([null, undefined]) }
@@ -78,7 +105,7 @@ describe('the way back to the place heard', () => {
     const w = browser()
     for (let i = 0; i < 5; i++) { w.now += 1e5; w.back.switched(String(i).repeat(40) + ':99999', at(360000), 0); w.hear(5, 3) }
     expect([w.text.length <= 200, backRows(w.text).map(r => r.k[0])]).toEqual([true, ['4', '3', '2'].slice(0, backRows(w.text).length)])
-    expect(backRows('x|1|2,,' + K + '|-5|3,' + K + '|5|9')).toEqual([{ k: K, T: 5, done: false, at: 9 }])
+    expect(backRows('x|1|2|0,,' + K + '|-5|3|0,' + K + '|5|9,' + K + '|5|9|12')).toEqual([{ k: K, T: 5, done: false, at: 9, heard: 12 }])
     expect(backRows(null)).toEqual([])
   })
 })

@@ -22,8 +22,10 @@ export const PAIR = {
   short: 0.6, // a recording under this share of what the words would take is shortened
   page: 1500, // characters
   agree: 0.75, // lengths that go together so well are no accident
-  close: 0.95, // and so well that they need no names, over this many:
+  close: 0.97, // and so well that they need no names, over this many:
   many: 12,
+  slip: 4.5, // a run of chapters fits its neighbours so much better: asked about
+  doubt: 3, // and so much: only the chapter is said there
   hand: 200 // characters the changes made by hand may take (bookmarks.js MARK_LIMITS.extra, of JSON)
 }
 // written with a sign for a syllable or a word: fewer are read in a second (a guess, none was measured)
@@ -395,20 +397,40 @@ function pairOnce (T, A, hand) {
   return { trust: said.trust, T, A, pairs: taken, rate, share, all: chars / Math.max(1, secs), chapters: body.length, paired: body.filter(t => inText.has(t)).length }
 }
 
-/** The same two lists by order and length alone -> { is: 'same' chapters, 'other' ones, or 'unclear' where the lengths do not say, q: that pairing, r: how well its lengths agree } */
-function byLength ({ T, A, pairs }, over) {
+/**
+ * Where a run of pairs would fit much better one or two chapters further on or back: the numbers went on counting over something that
+ * is missing, or that is not in the book. -> { gain: how much better, run: those pairs }
+ */
+function slipped ({ T, pairs, rate }) {
+  // measured against how far this reading strays from its own pace; of several readers that is far
+  const usual = Math.max(0.04, 1.5 * (median(pairs.map(q => Math.abs(q.x))) ?? 0))
+  const bad = (chars, secs) => { const x = off(chars, secs, rate) / Math.hypot(usual, 5 / spoken(secs)); return Math.min(8, x * x / 2) }
+  let best = { gain: 0, run: [] }
+  for (const d of [-2, -1, 1, 2]) {
+    let sum = 0; let from = 0
+    pairs.forEach((q, n) => {
+      const t = T[q.i0 + d]
+      const more = q.i1 - q.i0 > 1 || q.j1 - q.j0 > 1 || q.words || q.byHand || !t || t.c1 <= t.c0 ? -2 : bad(q.chars, q.secs) - bad(t.c1 - t.c0, q.secs)
+      if (sum <= 0) { sum = 0; from = n }
+      sum += more
+      if (n > from && sum > best.gain) best = { gain: sum, run: pairs.slice(from, n + 1) }
+    })
+  }
+  return best
+}
+/** The same two lists by order and length alone -> { is: 'same' chapters, 'other' ones, or 'unclear' where the lengths do not say, q: that pairing, r: how well its lengths agree, other: the pairs that differ } */
+function byLength ({ T, A, pairs }) {
   const bare = list => list.map(x => ({ ...x, ch: null, seq: null, part: null, words: [] }))
   const q = pairOnce(bare(T), bare(A), [])
   const long = q.pairs.filter(x => x.secs >= 60)
   const r = long.length > 2 ? together(long.map(x => x.chars), long.map(x => x.secs)) : 0
   const at = new Map(q.pairs.map(x => [x.j0, x.i0]))
   const both = pairs.filter(x => at.has(x.j0))
-  const other = both.filter(x => at.get(x.j0) !== x.i0).length
-  // over: one of them is without a partner
-  const out = is => ({ is, r, q: { ...q, T, A, pairs: q.pairs.map(x => judge(T, A, x, q.rate, [], false)) } })
+  const others = both.filter(x => at.get(x.j0) !== x.i0); const other = others.length
+  const out = is => ({ is, r, other: others, q: { ...q, T, A, pairs: q.pairs.map(x => judge(T, A, x, q.rate, [], false)) } })
   if (r < PAIR.agree) return out('unclear')
   // several readers, each at a pace of their own: fewer are paired so, but all of those as the numbers say
-  if (over && q.share >= PAIR.most && other >= 2) return out('other')
+  if (q.share >= PAIR.most && other >= 2) return out('other')
   if (q.share < PAIR.good) return out(!other && both.length >= Math.max(5, pairs.length * 0.6) ? 'same' : 'unclear')
   return out('same')
 }
@@ -469,17 +491,20 @@ export function pairBook ({ facts, v, lang = ['', ''], hand = '' }) {
   const verdict = reason ? 'none' : p.share >= PAIR.good ? 'good' : 'partial'
   const ask = []
   let instead = null
+  let differ = []
   if (!reason) {
     // is a chapter, or a part, left without a partner, or two taken together that no name holds together
     const joined = x => (x.i1 - x.i0 > 1 && !(p.A[x.j0].ch?.[1] > p.A[x.j0].ch?.[0])) || (x.j1 - x.j0 > 1 && !p.A[x.j0].piece && p.A[x.j0].ch?.[0] !== p.A[x.j0 + 1].ch?.[0])
     const over = p.pairs.some(joined) || p.paired < p.chapters || sum(p.pairs, x => x.j1 - x.j0) < p.A.filter(a => a.kind === 'body').length
     // numbers can be one off for half a book, by an interlude that was counted or a chapter that was left out, and still look
     // right: the lengths are paired without them, and have to come to the same
-    const plain = !given.length && byNames && words <= p.pairs.length / 2 ? byLength(p, over) : null
+    const plain = !given.length && byNames && words <= p.pairs.length / 2 ? byLength(p) : null
     const by = plain?.is
-    if (by === 'other' || (by === 'unclear' && over)) ask.push('numbers')
+    if (plain && plain.r >= PAIR.agree) differ = plain.other
+    const slip = given.length ? null : slipped(p)
+    if (by === 'other' || (by === 'unclear' && over) || slip?.gain >= PAIR.slip) ask.push('numbers')
     // where the reader says they go together, what the lengths say is the better pairing
-    if (by === 'other' && plain.r > r) instead = plain.q
+    if (by === 'other' && plain.r > r && (over || plain.q.share >= PAIR.good)) instead = plain.q
     // two languages that are not known are no doubt of their own where everything else agrees
     // without names: lengths that follow each other so closely, over so many chapters, are no other book's
     const alone = !byNames && verdict === 'good' && long.length >= PAIR.many && r >= PAIR.close
@@ -493,5 +518,11 @@ export function pairBook ({ facts, v, lang = ['', ''], hand = '' }) {
     if (!single && spread > 0.12) ask.push('readers')
   }
   const q = instead ?? p
+  // where the lengths speak for a neighbour, or do not come to the same pair, only the chapter is said, and no place inside it
+  if (!reason && !given.length) {
+    const { gain, run } = slipped({ ...q, T: p.T })
+    for (const x of gain >= PAIR.doubt ? run : []) x.doubt = true
+    for (const x of instead ? [] : differ) x.doubt = true
+  }
   return { verdict, reason, ask, by: given.length ? 'hand' : byNames && !instead ? 'names' : 'order', T: p.T, A: p.A, pairs: q.pairs, rate: q.rate, chapters: p.chapters, paired: q.paired }
 }
