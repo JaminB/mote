@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { openEpub } from '../js/epub.js'
 import { countBook } from '../js/bookplace.js'
 import { clock, readTiming } from '../js/booktiming.js'
-import { TIMING, fitTiming, timingOf } from '../js/timingfit.js'
+import { TIMING, timingOf } from '../js/timingfit.js'
 import { createPair, listenAt, readAt, reckon } from '../js/bookspan.js'
 import { alongStep, mayTurn, ALONG_TEXT } from '../js/alongwords.js'
 import { listenWords, readWords, standLine } from '../js/pairwords.js'
@@ -78,7 +78,7 @@ describe('reading it', () => {
     expect(few.timing.files[2]).toBe(1100) // and its file is no longer as long as the recording's
     expect(pair(few.timing).timed).toBe(null)
     expect((await open({ chapters: TEXT, secs, par: lie(9) })).timing.rows.length / 6).toBeGreaterThan(TEXT.flat().length * 0.8)
-    expect((await open({ chapters: TEXT, secs, par: (c, s, a, b) => [(5000 - a) + 's', (5000 - a + 2) + 's'] })).timing).toBe(null)
+    expect((await open({ chapters: TEXT, secs, par: (c, s, a) => [(5000 - a) + 's', (5000 - a + 2) + 's'] })).timing).toBe(null)
   })
   it('a record that was changed, or is another book\u2019s, is none', () => {
     const { timing, facts } = plain; const bad = f => { const x = structuredClone(timing); f(x); return timingOf(x, facts) }
@@ -140,10 +140,16 @@ describe('for which recordings it counts', () => {
     expect(pair(plain.timing, { shown: [show(3, 30, 70, 1)] }).timed).not.toBe(null)
     expect(pair(plain.timing, { shown: [show(3, 30, 70, 1), show(6, 30, 70, 2)] }).timed).toBe(null)
   })
-  it('a part that is not read aloud keeps its own word', async () => {
-    const b = await open({ chapters: [...TEXT.slice(0, 5), ['She wrote ' + 'a list of names '.repeat(400)], ...TEXT.slice(5)], secs: (c, s, t) => c === 5 ? 0.01 : t.length / 13.9 })
-    const p = createPair({ facts: b.facts, v: named(b.lens.filter((_, i) => i !== 5)), lang: EN, timing: { ...b.timing, files: b.timing.files } })
-    expect(p.timed == null || reckon(p, { c: b.facts.toc[5][2] + 3000 }).exact !== 'sentence').toBe(true)
+  it('beside what it speaks of: a part that is not read aloud, and words it leaves out', async () => {
+    const more = [...TEXT.slice(0, 5), ['She wrote ' + 'a list of names '.repeat(400)], ...TEXT.slice(5)]
+    const quiet = (c, pars) => '<smil>' + (c === 5 ? '' : (c === 7 ? [...pars.slice(0, 10), ...pars.slice(30)] : pars).join('')) + '</smil>'
+    const b = await open({ chapters: more, smil: quiet }); const sound = b.lens.filter((_, i) => i !== 5)
+    const p = createPair({ facts: b.facts, v: soundOf(sound.map((x, i) => ['Chapter ' + (i < 5 ? i + 1 : i + 2), x])), lang: EN, timing: b.timing })
+    expect(p.timed).not.toBe(null)
+    expect(reckon(p, { c: b.facts.toc[5][2] + 3000 })).toMatchObject({ degree: 'beside', lost: false })
+    const from = sound.slice(0, 6).reduce((x, y) => x + y, 0); const T = from + b.at[7][20][0]; const at = reckon(p, { T })
+    expect([at.degree, at.exact, at.lo.by, at.hi.by]).toEqual(['about', undefined, 'timing', 'timing'])
+    expect(at.T - at.lo.T).toBeLessThan(at.hi.T - at.lo.T); expect(Math.abs(at.T - T)).toBeLessThan(1)
   })
 })
 
@@ -193,10 +199,7 @@ describe('a huge one', () => {
     expect(b.timing.rows.length).toBe(16000 * 6)
     expect(await best(b.read)).toBeLessThan(40 + 12 * await best(a.read)) // four times as much; its square would be sixteen
     expect(await best(b.fit)).toBeLessThan(40 + 12 * await best(a.fit))
+    const looks = x => { const p = x.fit(); return () => { for (let i = 0; i < 20000; i++) readAt(p, i % p.total) } } // one look is a search, not a walk
+    expect(await best(looks(b))).toBeLessThan(40 + 3 * await best(looks(a)))
   }, 120000)
-  it('the time of a look is that of a search', () => {
-    const p = pair(plain.timing); const t = performance.now()
-    for (let i = 0; i < 20000; i++) readAt(p, i % p.total)
-    expect(performance.now() - t).toBeLessThan(4000)
-  })
 })
