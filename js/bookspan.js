@@ -163,13 +163,13 @@ export function listenAt (p, c, end = c) {
   return { ...start, pair: at.pair ?? start.pair, from: Math.max(0, Math.round(want - start.halfChars)), to: Math.min(p.n, Math.round(want + start.halfChars)), back: 0 }
 }
 
-/** From the recording to the page. -> { degree, exact, c: where the book is opened, the start of the span, from, to, part: how far into the chapter, 0 to 1 } */
+/** From the recording to the page. -> { degree, exact, c: where the book is opened, the start of the span, mid: the middle of it, from, to, part: how far into the chapter, 0 to 1 } */
 export function readAt (p, T) {
   const at = reckon(p, { T })
   if (!at || at.degree === 'guess' || at.degree === 'beside') return at
   if (at.degree === 'chapter') return { ...at, from: null, to: null, part: (T - at.pair.t0) / (at.pair.t1 - at.pair.t0) }
   const from = Math.max(at.c0, Math.round(at.c - at.halfChars))
-  return { ...at, c: from, from, to: Math.min(at.hi.c, Math.round(at.c + at.halfChars)), part: null }
+  return { ...at, c: from, mid: at.c, from, to: Math.min(at.hi.c, Math.round(at.c + at.halfChars)), part: null }
 }
 
 /** Seconds into the recording as a place the player takes: { at, t }. */

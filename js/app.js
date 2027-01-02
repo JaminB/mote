@@ -5642,6 +5642,11 @@ function soundFor (hash, idx) {
     show: (c, T, n) => pairs.now.show(heardOf(now()), { h: hash, i: idx }, n, c, T),
     hears: paused => inDock(now()) && (paused || dockOn()) ? bookNow() : null,
     play: T => { listenFrom(now(), T); leaveReader() },
+    along: T => listenFrom(now(), T),
+    sound: () => ({ on: inDock(now()), playing: dockOn(), T: bookNow(), total: dk?.book?.chapters.reduce((n, c) => n + (c.dur || 0), 0) ?? 0, rate: audio.playbackRate, rates: rateChoices(audio.playbackRate, BOOK_RATES) }),
+    toggle: () => toggleDock(),
+    skip: d => skipBook(d),
+    setRate: r => setBookRate(r),
     open: () => { leaveReader(); openRecording(now()) }
   }
 }
@@ -9147,6 +9152,7 @@ hear('play', syncPlayIcon)
 hear('play', () => { if (dc && !dc.player) playElement() })
 hear('pause', syncPlayIcon)
 for (const type of ['play', 'pause']) hear(type, () => { restSoon(); drawSounds() })
+for (const type of ['play', 'pause', 'seeked', 'ratechange']) hear(type, () => RD.mounted?.sound()) // the bar under an open book
 hear('seeked', () => { savePlace(); if (dk?.book) lib.flush(); drawTime(); mediaPosition() })
 hear('pause', () => { savePlace(); drawTime(); mediaPosition() })
 hear('pause', () => {
