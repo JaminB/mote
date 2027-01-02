@@ -14,6 +14,9 @@
 // Level 3 adds at (TV -> phone): where its bridge tells the phone its address (pad-meet.js), '' for nowhere.
 // Level 4 adds the keys shuffle and repeat (phone -> TV; to: what it is to be, so one sent twice changes nothing), and shuffle and repeat in play (TV -> phone) while a song
 // plays: the phone offers the two only then, so neither an older page nor a book is ever asked.
+// A book open on the TV: state carries book (title, chapter, percent; nothing else of it) and the phone may press the
+// strip's keys (page-prev, page-next, contents, larger, smaller, listen, shut). No level of its own: only a TV that
+// tells of a book is ever sent them, and an older phone drops the field and drives the book with the arrows.
 // Both MACs cover the DTLS fingerprints of the two ends as each saw them in the SDP. The tracker that
 // carried the SDP could put itself in the middle with fingerprints of its own, but then the two ends see
 // different fingerprints, the MACs cannot match, and nothing after the handshake is accepted. With the
@@ -31,7 +34,7 @@ export const MAX_TEXT = 512 // characters of a field's value either way
 export const NONCE_BYTES = 16
 export const FEATURES = 4 // the feature level this code speaks
 
-export const KEYS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next', 'shuffle', 'repeat'])
+export const KEYS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next', 'shuffle', 'repeat', 'page-prev', 'page-next', 'contents', 'larger', 'smaller', 'listen', 'shut'])
 export const NO_WHY = new Set(['gone', 'used', 'bad', 'busy'])
 export const NOPE_WHY = new Set(['edge']) // a nope with no why (or one this remote does not know) is a refusal
 export const NOPE_OF = new Set(['text', 'go', 'sub', 'rate']) // what a nope may be about besides a key
@@ -39,7 +42,7 @@ export const KINDS = new Set(['video', 'audio', 'book'])
 export const FIELD_KINDS = new Set(['text', 'search', 'secret'])
 // The section strip, in order: a closed list, never a route (the page maps each to its own hash).
 export const GO_TO = ['home', 'movies', 'shows', 'music', 'books']
-export const LAYERS = new Set(['page', 'menu', 'dialog', 'player', 'dock'])
+export const LAYERS = new Set(['page', 'menu', 'dialog', 'player', 'dock', 'reader'])
 export const SHAPES = new Set(['poster', 'square', 'wide'])
 export const MAX_SUBS = 8
 export const MAX_RATES = 8
@@ -152,6 +155,12 @@ export function checkPlay (p) {
   }
 }
 
+/** The book open on the TV: { title, chapter, pct: 0 to 100, -1 while not counted }; null for none or malformed. */
+export function checkBook (b) {
+  if (!isObj(b) || !str(b.title, 300) || !str(b.chapter, MAX_CHAP_TITLE) || !int(b.pct, -1, 100)) return null
+  return { title: cleanLine(b.title, 300), chapter: cleanLine(b.chapter, MAX_CHAP_TITLE), pct: b.pct }
+}
+
 /** A book's chapter as the TV reports it: { i, n, title } with i in 0..n-1; null for none or malformed. */
 export function checkChap (c) {
   if (!isObj(c) || !int(c.n, 1, 9999) || !int(c.i, 0, c.n - 1) || !str(c.title ?? '', MAX_CHAP_TITLE * 2)) return null
@@ -193,7 +202,9 @@ export function fromTv (m) {
     case 'art': return checkArt(m)
     case 'state': {
       if (!seqOk(m.ack)) return null
+      const book = checkBook(m.book)
       return {
+        ...(book && { book }),
         t: 'state',
         ack: m.ack,
         view: str(m.view, 32) ? m.view : '',
@@ -212,7 +223,7 @@ export function fromTv (m) {
 }
 
 /** The state message the TV sends, with every text cut to what the remote accepts. */
-export function stateMessage ({ ack = 0, view = '', focus = '', typing = null, play = null, gesture = false, others = [], pivot = '', layer = 'page', offer = false } = {}) {
+export function stateMessage ({ ack = 0, view = '', focus = '', typing = null, play = null, gesture = false, others = [], pivot = '', layer = 'page', offer = false, book = null } = {}) {
   return {
     t: 'state',
     ack,
@@ -231,7 +242,9 @@ export function stateMessage ({ ack = 0, view = '', focus = '', typing = null, p
     others: others.slice(0, 4).map(n => cut(n, MAX_TEXT)),
     pivot: GO_TO.includes(pivot) ? pivot : '',
     layer: LAYERS.has(layer) ? layer : 'page',
-    offer: !!offer
+    offer: !!offer,
+    // these three of a book and no more: never a quote or a note
+    ...(book && { book: { title: cut(book.title, 300), chapter: cut(book.chapter, MAX_CHAP_TITLE), pct: Number.isInteger(book.pct) ? book.pct : -1 } })
   }
 }
 

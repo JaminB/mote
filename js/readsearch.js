@@ -97,7 +97,8 @@ export function createSearch (env) {
         timer = timers.setTimeout(run, WAIT)
       })
       field.addEventListener('keydown', ev => {
-        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); env.shut() } else if (ev.key === 'Enter') {
+        const first = ev.key === 'ArrowDown' && list.querySelector('button') // a TV's remote has no Tab
+        if (first) { ev.preventDefault(); ev.stopPropagation(); first.focus() } else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); env.shut() } else if (ev.key === 'Enter') {
           ev.preventDefault(); ev.stopPropagation()
           if (timer || !found || found.q !== query.trim()) { run(); return }
           const all = inOrder()

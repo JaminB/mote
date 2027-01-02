@@ -19,6 +19,8 @@ export const TEXT_TYPES = new Set(['', 'text', 'search', 'url', 'email', 'tel', 
 export const FOCUS_IDLE_MS = 10000 // remote focus mode ends after this long without a remote press
 
 const DIRS = new Set(['up', 'down', 'left', 'right'])
+// the phone's strip for an open book -> the reader's own names
+const STRIP_KEYS = { 'page-prev': 'read-prev', 'page-next': 'read-next', contents: 'read-contents', larger: 'read-larger', smaller: 'read-smaller', listen: 'read-listen', shut: 'read-close' }
 
 /**
  * A press -> the action to perform, or null (nothing to do here: the remote is told "no").
@@ -35,6 +37,7 @@ const DIRS = new Set(['up', 'down', 'left', 'right'])
  */
 export function padAction (k, ctx = {}) {
   if (ctx.reader && !ctx.menu && !ctx.modal && (DIRS.has(k) || k === 'ok' || k === 'back')) return 'read-' + (k === 'back' ? 'escape' : k)
+  if (Object.hasOwn(STRIP_KEYS, k)) return ctx.reader && !ctx.menu && !ctx.modal ? STRIP_KEYS[k] : null
   if (DIRS.has(k)) {
     if (ctx.typing) return k === 'left' || k === 'right' ? 'caret:' + k : 'blur-move:' + k
     if (ctx.theater && !ctx.modal && !ctx.focused && (k === 'left' || k === 'right')) return k === 'left' ? 'seek-back' : 'seek-forward'
@@ -89,7 +92,7 @@ export const stripOf = pivot => Object.hasOwn(STRIP_OF, pivot ?? '') ? STRIP_OF[
 export const padGo = (to, ctx = {}) => Object.hasOwn(GO_HASH, to ?? '') && !ctx.menu && !ctx.modal && !ctx.theater ? GO_HASH[to] : null
 
 /** What a remote's arrows move in now, for the phone (pad-wire LAYERS). ctx: padAction's. */
-export const layerOf = (ctx = {}) => ctx.menu ? 'menu' : ctx.modal ? 'dialog' : ctx.theater ? 'player' : ctx.full ? 'dock' : 'page'
+export const layerOf = (ctx = {}) => ctx.menu ? 'menu' : ctx.modal ? 'dialog' : ctx.reader ? 'reader' : ctx.theater ? 'player' : ctx.full ? 'dock' : 'page'
 
 // The speeds a book offers the phone: BOOK_RATES (stages.js) is too long for its sheet.
 export const PHONE_BOOK_RATES = [0.75, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5]

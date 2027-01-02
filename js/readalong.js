@@ -9,7 +9,7 @@ import { ALONG, ALONG_TEXT, alongStep, beginsWords, mayTurn, playsWords } from '
  *   toggle(), skip(seconds), setRate(r), pair(facts, lang)
  * page() -> { c, end } or null; room(less): characters on a page, which is to lose so many pixels; known(), lang(), chapter(c); mark(span or null): readlisten.js; go(c, still): turns to a place by
  * itself, a promise, when still() holds once its turn comes; jump(c): the reader's own jump; free(): nothing stands open that a turn would take away; here(): the place open now;
- * fit(): the bar came or went; left(c): the pages followed until now, and c is the place they left; seen(): is the page on the screen
+ * fit(had): the bar came or went, had: it took the focus with it; left(c): the pages followed until now, and c is the place they left; seen(): is the page on the screen
  */
 export function createReadAlong ({ env, page, room, known, lang, chapter, mark, go, jump, free, here, fit, left, seen, button, timers, now = Date.now }) {
   const pic = (name, label, run, k) => { const b = button('', run, { k }); b.setAttribute('class', 'ric'); b.setAttribute('aria-label', label); b.replaceChildren(icon(name)); return b }
@@ -55,9 +55,10 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
   }
   function show (on) {
     if (on === !el.hidden) return
+    const had = !on && el.contains(el.ownerDocument?.activeElement) // asked first: hiding may drop the focus
     el.hidden = !on
     if (!on) marks(null)
-    fit()
+    fit(had)
   }
   function hide () {
     const was = stop()
@@ -96,7 +97,9 @@ export function createReadAlong ({ env, page, room, known, lang, chapter, mark, 
     set(deg, w.begins ? beginsWords(chapter(w.c)) : w.label)
     deg.setAttribute('class', w.begins ? 'begins' : 'deg')
     set(does, w.begins ? ' ' : (w.label && (w.text || w.act) ? ' \u00b7 ' : '') + w.text)
+    const had = act === el.ownerDocument?.activeElement
     set(act, w.act ? ALONG_TEXT[w.act] : ''); act.hidden = !w.act
+    if (had && act.hidden) play.focus({ preventScroll: true })
     if (speeds !== s.rates.join() + s.rate) {
       speeds = s.rates.join() + s.rate
       rate.replaceChildren(...s.rates.map(r => h('option', { value: String(r) }, r + '\u00d7'))); rate.value = String(s.rate)

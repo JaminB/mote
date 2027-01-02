@@ -25,6 +25,12 @@ describe('padAction', () => {
     expect(['left', 'right', 'up', 'down', 'ok', 'back'].map(k => padAction(k, c))).toEqual(['read-left', 'read-right', 'read-up', 'read-down', 'read-ok', 'read-escape'])
     expect([padAction('home', c), padAction('left', { ...c, modal: true }), padAction('back', { ...c, modal: true })]).toEqual(['home', 'move:left', 'close-modal'])
   })
+  it('the phone’s strip for a book: each key has its one meaning, and none outside a book', () => {
+    const keys = ['page-prev', 'page-next', 'contents', 'larger', 'smaller', 'listen', 'shut']
+    expect(keys.map(k => padAction(k, { reader: true }))).toEqual(['read-prev', 'read-next', 'read-contents', 'read-larger', 'read-smaller', 'read-listen', 'read-close'])
+    for (const ctx of [{}, { theater: true }, { dock: true, book: true }, { reader: true, modal: true }, { reader: true, menu: true }]) expect(keys.map(k => padAction(k, ctx))).toEqual(keys.map(() => null))
+    expect([layerOf({ reader: true }), layerOf({ reader: true, modal: true }), layerOf({ reader: true, menu: true })]).toEqual(['reader', 'dialog', 'menu'])
+  })
   it('in the theater with nothing focused: seeks sideways and plays on ok', () => {
     const c = { theater: true }
     expect(padAction('left', c)).toBe('seek-back')

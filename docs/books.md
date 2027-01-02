@@ -41,7 +41,7 @@ A book opens when all of it is here. Until then a card says how much has arrived
 
 - **Touch or mouse**: press the right side for the next page, the left side for the one before, and the middle for the controls. A swipe and the wheel turn too. A mouse resting at the top or the foot brings the controls, and they go when it leaves.
 - **Keyboard**: the keys are in the table under [Keyboard shortcuts](playing.md#keyboard-shortcuts).
-- **A [remote](remotes.md) or a TV's arrows**: left and right turn. Up, or ok, shows the controls; back puts them away, and then closes the book.
+- **A [remote](remotes.md) or a TV's arrows**: left and right turn. Up, or ok, shows the controls; back puts away what is open, then the controls, and then closes the book. What a phone as the remote shows while you read is under [Remotes](remotes.md#while-a-book-is-open).
 
 A book that is read from right to left turns the other way: its left side is next.
 

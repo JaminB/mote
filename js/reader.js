@@ -47,7 +47,9 @@ const isSvg = (book, name) => book.type(name) === 'image/svg+xml' || (!book.type
  *   prefs { read(), write(text), speed(), setSpeed(n), lay(), setLay(on) }: what this browser chose (lay: this book in its own layout) and how fast it reads; wake(): a screen lock,
  *   where the browser has one; screen { is(), toggle() }: full screen, null where there is none
  *   listen: the book's recording (readlisten.js), null without one
- * -> { act(name), at(): what is on the screen, news(): the marks changed, maybe by another device, openAt(c), leave(), destroy() }
+ * moved(): the place or the chapter shown may be another
+ * -> { act(name): also 'no' where a press by name is refused and 'edge' where there is nothing to do, told(): what a remote
+ * is told of the book, at(): what is on the screen, news(): the marks changed, maybe by another device, openAt(c), leave(), destroy() }
  */
 export function mountReader (layer, env) {
   const { file, timers = globalThis, now = Date.now, frame: makeFrame = createFrame } = env
@@ -201,7 +203,7 @@ export function mountReader (layer, env) {
     jump: c => { unmark(); then(() => jumpTo(c)) },
     free: () => !!pos && !shown?.modal && !picture && dragging == null && !notes.open && settle == null,
     here: () => placeNow(),
-    fit: () => { layer.style.setProperty('--r-along', along.high + 'px'); fit() },
+    fit: had => { layer.style.setProperty('--r-along', along.high + 'px'); if (had) rescue(); fit() },
     left: c => { ways.jumped(c); drawPlace() },
     seen: () => !!pos && !gone && seen?.visibilityState !== 'hidden',
     button,
@@ -228,6 +230,7 @@ export function mountReader (layer, env) {
     park()
     closed()
     notes.shutBar()
+    if (!modal && card.contains(layer.ownerDocument?.activeElement)) layer.focus({ preventScroll: true })
     shown = { kind, modal }; saying = null
     aloud?.shut()
     card.removeAttribute?.('data-side')
@@ -465,6 +468,7 @@ export function mountReader (layer, env) {
     nextLine()
     if (known) offerCopy()
   }
+  const kept = b => { b.setAttribute('data-pad', 'no'); return b } // the owner's own to press: not a remote's
   function offerCopy () {
     const offer = copyOffer(env.marks.read(id), env.marks.copies(id, known.f), known)
     if (!offer || moved) return
@@ -475,7 +479,7 @@ export function mountReader (layer, env) {
         const p = env.marks.read(id)?.place
         if (p) jump(itemOf(known.s, readPlace(p, p[3], known).c), { quiet: true })
       }, { go: true }),
-      button('start fresh', () => { env.marks.change(id, (d, seen) => setFresh(naming(d, seen), known.f, now(), seen)); shutCard() }, { link: true }))
+      kept(button('start fresh', () => { env.marks.change(id, (d, seen) => setFresh(naming(d, seen), known.f, now(), seen)); shutCard() }, { link: true })))
   }
 
   /* ------------------------------------------------------------- the place on another device */
@@ -667,6 +671,11 @@ export function mountReader (layer, env) {
   }
   const atLast = async () => pos && pos.piece === pos.pieces - 1 && frame.pages.page() >= frame.pages.count() - 1 && (await beside(pos.item, 1)) == null
 
+  // a control that had the focus and is gone (the way back, the bar of the recording): the focus stays on one that is there
+  // Asked about the element that had it before anything was hidden: a browser may drop the focus at once.
+  const focused = () => layer.ownerDocument?.activeElement
+  const rescue = () => (shows() ? prevChapter : layer).focus({ preventScroll: true })
+  function hold (had) { if (had && had !== layer && layer.contains(had) && had.closest?.('[hidden]')) rescue() }
   const chapterName = () => {
     const c = placeNow()
     const e = known?.toc.length && c != null ? chapterAt(known.toc, c) : null
@@ -690,6 +699,8 @@ export function mountReader (layer, env) {
   const chapterOf = c => (known?.toc.length ? chapterAt(known.toc, c)?.[1] : null) ?? ''
   function drawPlace () {
     if (!pos) return
+    env.moved?.()
+    const had = focused()
     const name = chapterName(); const p = pct(); const state = footState()
     const form = set.foot === 'page' && !known?.pages.length ? 'chapter' : set.foot
     const words = S.footWords(form, state)
@@ -708,6 +719,7 @@ export function mountReader (layer, env) {
     setText(metaPrint, form !== 'page' && state.page != null ? `page ${state.page} of the print${p == null ? '' : ' \u00b7 '}` : '')
     setText(metaNum, p == null ? '' : p + ' %')
     line.hidden = p == null
+    hold(had)
     if (p == null) return
     if (dragging == null) {
       const share = atEnd ? 100 : known.n ? placeNow() / known.n * 100 : 0
@@ -1128,13 +1140,22 @@ export function mountReader (layer, env) {
     return false
   }
 
+  // a line at the foot holds the arrows only while the focus is in it
+  const inCard = () => !!shown && (shown.modal || card.contains(layer.ownerDocument?.activeElement))
   const stepFocus = by => {
-    const all = (shown ? [card] : notes.bar.contains(layer.ownerDocument?.activeElement) ? [notes.bar] : [...bars, ...(along?.open ? [along.el] : [])]).flatMap(b => [...b.querySelectorAll('button, a')]).filter(b => !b.disabled && !b.hidden && b.offsetParent !== null)
+    const all = (inCard() ? [card] : notes.bar.contains(layer.ownerDocument?.activeElement) ? [notes.bar] : [...bars, ...(along?.open ? [along.el] : [])]).flatMap(b => [...b.querySelectorAll('button, a, select, input')]).filter(b => !b.disabled && !b.hidden && b.offsetParent !== null && b.getAttribute('type') !== 'range')
     const at = all.indexOf(layer.ownerDocument?.activeElement)
     all[at < 0 ? 0 : (at + by + all.length) % all.length]?.focus()
   }
+  // a remote cannot open a list to choose from: ok goes to its next choice
+  function nextOption (el) {
+    const all = [...el.querySelectorAll('option')].map(o => o.getAttribute('value'))
+    el.value = all[(all.indexOf(el.value) + 1) % all.length]
+    el.dispatchEvent(new Event('change'))
+  }
   /** What a key, a remote's button, a press or a button asks for. -> was there something to do */
   function act (name) {
+    if (name === 'close') { env.close(); return true }
     if (picture) {
       if (name === 'escape' || name === 'ok') picture.close()
       else if (name === 'larger' || name === 'smaller') picture.zoom(name === 'larger' ? ZOOM.step : 1 / ZOOM.step)
@@ -1154,7 +1175,7 @@ export function mountReader (layer, env) {
       if (shown?.kind === name) shutCard(); else { cover(); ({ type: showType, contents: showContents, search: showSearch })[name]() }
       return true
     }
-    if (name === 'listen') { cover(); aloud?.listen(); return !!aloud }
+    if (name === 'listen') { if (!aloud) return 'edge'; cover(); aloud.listen(); return true }
     if (name === 'escape' && !shown?.modal && notes.shutBar()) { if (pos) frame.pages.unselect(); return true }
     if (name === 'escape' && (shown?.kind === 'listen' || shown?.kind === 'arrive')) { shutCard(); return true }
     if (name === 'hit-prev') return !shown?.modal && search.step(-1)
@@ -1174,20 +1195,25 @@ export function mountReader (layer, env) {
     }
     if (name === 'larger' || name === 'smaller') { change('size', S.stepSize(shape.size, name === 'larger' ? 1 : -1)); return true }
     if (name === 'full') { env.screen?.toggle(); return !!env.screen }
-    const does = ['prev', 'next', 'chapter-prev', 'chapter-next'].includes(name) && !walking && !shown?.modal ? name : name.startsWith('chapter-') ? name : R.readerDoes(name, { rtl, card: !!shown?.modal, controls: shows(), walking })
+    const does = ['prev', 'next', 'chapter-prev', 'chapter-next'].includes(name) && !walking && !shown?.modal ? name : name.startsWith('chapter-') ? name : R.readerDoes(name, { rtl, card: !!shown?.modal || (['up', 'down', 'escape'].includes(name) && inCard()), controls: shows(), walking })
     switch (does) {
       case 'next': if (!along?.same()) then(() => turn(1)); return true
       case 'prev': then(() => turn(-1)); return true
       case 'chapter-next': then(() => chapter(1)); return true
       case 'chapter-prev': then(() => chapter(-1)); return true
       case 'show': controls(true); return true
-      case 'walk': if (shown) card.querySelector('button')?.focus(); else controls(true, { walk: true }); return true
+      case 'walk': { const first = shown && card.querySelector('button'); if (first) first.focus(); else controls(true, { walk: true }); return true }
       case 'hide': controls(false); return true
       case 'step:1': stepFocus(1); return true
       case 'step:-1': stepFocus(-1); return true
-      // a press that comes by a name (a remote's ok) does not answer what is the owner's own to answer
-      case 'click': if (!active?.closest?.('[data-owner]')) active?.click?.(); return true
-      case 'shut-card': shutCard(); return true
+      // a press that comes by a name (a remote's ok) does not answer what is the owner's own to answer, nor take anything away
+      case 'click': {
+        const kept = active?.closest?.('[data-owner], [data-pad="no"]')
+        if (kept && kept !== layer) return 'no'
+        if (active?.tagName === 'SELECT') nextOption(active); else active?.click?.()
+        return true
+      }
+      case 'shut-card': if (shown?.kind === 'hint') env.tell(); shutCard(); return true
       case 'close': env.close(); return true
     }
     return false
@@ -1215,6 +1241,8 @@ export function mountReader (layer, env) {
   return {
     act,
     fit,
+    /** What a remote is told of the open book: these three and nothing else. */
+    told: () => pos ? { title: book.details.title || file.title, chapter: chapterName(), pct: pct() } : null,
     /** What is on the screen, for the page around it and for the checks. */
     at: () => ({ open: !!pos, item: pos?.item, piece: pos?.piece, page: pos ? frame.pages.page() : null, place: placeNow(), percent: pct(), counted: !!known, card: shown?.kind ?? null, controls: shows(), ended }),
     controlled: () => !pos || shows() || !!shown?.modal || !notes.bar.hidden,
@@ -1236,6 +1264,7 @@ export function mountReader (layer, env) {
       over.abort()
       for (const t of [uiTimer, restTimer, tick, settle]) timers.clearTimeout(t)
       awake.stop()
+      pos = null
       along?.stop(); layer.style.setProperty('--r-along', '0px') // the next book has the same layer
       search.stop()
       picture?.close()
