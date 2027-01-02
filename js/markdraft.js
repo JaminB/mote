@@ -1,0 +1,69 @@
+// Notes that could not be stored yet: no room in the book's document, or a store that took nothing. Each is kept in this
+// browser under a key of its own, so two tabs never write over each other's, until its text is stored, its highlight is
+// removed or the book's marks are cleared. Written at once: a page that closes has no later. Never synced, never in a file.
+import { cleanMarks } from './bookmarks.js'
+import { joinNotes, noteIn, plainNote } from './markwords.js'
+
+const KEY = 'mote:note-waits:'
+const MOST = 70000 // letters: what one of them may be when it is read back
+const keyOf = ({ b, i }, mark = '') => `${KEY}${b}:${i}:${mark}`
+
+/**
+ * storages: those to try, the one that lasts longest first. What none takes is in memory, until the page is closed.
+ * A draft: { text, was: the note it was written over, row: the mark [id, kind, c0, c1, at, quote], at: unix seconds }
+ */
+export function createDrafts (storages) {
+  const here = storages.filter(Boolean)
+  const memory = new Map()
+  function read (key) {
+    if (memory.has(key)) return memory.get(key) // newer than what a storage that is full still has
+    for (const s of here) {
+      try {
+        const d = JSON.parse(s.getItem(key))
+        const [b, i, mark] = key.slice(KEY.length).split(':')
+        const row = cleanMarks({ h: '_bmaaaaaaaaaaaa', u: 0, k: 1, b, i: +i, m: [d.row] })?.m?.[0]
+        if (typeof d.text === 'string' && d.text.length <= MOST && typeof d.was === 'string' && Number.isFinite(d.at) && row?.[0] === mark) return { text: d.text, was: d.was, row: row.slice(0, 6), at: d.at }
+      } catch { /* none here, or not one of ours */ }
+    }
+    return null
+  }
+  function drop (key, but = null) { memory.delete(key); for (const s of here) try { if (s !== but) s.removeItem(key) } catch { /* nothing to take away */ } }
+  function keys (from) {
+    const out = new Set([...memory.keys()].filter(k => k.startsWith(from)))
+    for (const s of here) try { for (let i = 0; i < s.length; i++) { const k = s.key(i); if (k?.startsWith(from)) out.add(k) } } catch { /* shut */ }
+    return [...out].sort()
+  }
+  return {
+    get: (file, mark) => read(keyOf(file, mark)),
+    /** -> will it be there after a reload? */
+    set (file, draft) {
+      const key = keyOf(file, draft.row[0])
+      for (const s of here) {
+        try { s.setItem(key, JSON.stringify(draft)) } catch { continue } // full: the next one
+        drop(key, s)
+        return true
+      }
+      memory.set(key, draft)
+      return false
+    },
+    drop: (file, mark) => drop(keyOf(file, mark)),
+    /** Those of a book. cleared: when its marks were cleared as a whole (readTogether's c): what is not newer goes. */
+    of (file, cleared = 0) {
+      const all = keys(keyOf(file)).map(k => [k, read(k)]).filter(([, d]) => d)
+      for (const [k, d] of all) if (d.at <= cleared) drop(k)
+      return all.map(([, d]) => d).filter(d => d.at > cleared)
+    },
+    clear (file) { for (const k of keys(keyOf(file))) drop(k) }
+  }
+}
+
+/** A book's rows with the waiting texts in them, in the order of the book. -> { rows, waits: a Set of the ids that are not stored as they read */
+export function withDrafts (rows, drafts) {
+  const by = new Map(rows.map(r => [r[0], r]))
+  for (const d of drafts) {
+    const row = by.get(d.row[0]) ?? d.row
+    const there = plainNote(noteIn(row))
+    by.set(row[0], [...row.slice(0, 6), there && there !== d.was ? joinNotes(there, d.text, d.was, row[4]) : d.text])
+  }
+  return { rows: [...by.values()].sort((a, b) => a[2] - b[2] || a[3] - b[3] || a[4] - b[4]), waits: new Set(drafts.map(d => d.row[0])) }
+}

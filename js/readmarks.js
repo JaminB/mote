@@ -7,8 +7,10 @@ import { h } from './ui.js'
 import { plural } from './format.js'
 import { putMark, takeAway, markId, MARK_LIMITS } from './bookmarks.js'
 import { putRows } from './markfile.js'
+import { withDrafts } from './markdraft.js'
 import { shownText } from './bookfind.js'
-import { MARK_TEXT, countMarks, countLine, markLine, isBookmark, noteIn, plainNote, notePieces } from './markwords.js'
+import { CLEAR_TEXT } from './markclear.js'
+import { MARK_TEXT, countMarks, countLine, markLine, isBookmark, noteIn, plainNote, notePieces, joinNotes } from './markwords.js'
 
 const LIST = 5000 // characters of a choice that **copy** takes
 export const NOTE = { most: MARK_LIMITS.note, count: MARK_LIMITS.note - 200 }
@@ -43,20 +45,20 @@ export function barPlace (box, bar, view, touch) {
 
 /**
  * env: store (markstore.js), id { b, i }, naming(doc, seen), now, timers, view { width(), height() }
+ *   drafts (markdraft.js); file(): saves the marks as a text file, where that can be done here
  *   page(): { pages (bookframe.js), tree: the open piece, start: characters before its chapter, place: of the open page } or null
  *   facts(): { n, toc } once the book is counted, else null; goTo(c, then), search(text), copy(text)
- *   card(kind, title, onShut, ...kids), shut(), say(text, undo): a line at the foot, with **undo** where that is given, told(text): for a screen reader
+ *   card(kind, title, onShut, ...kids), shut(), say(text, { label, run }): a line at the foot, with a button where one is given, told(text): for a screen reader
  *   button(label, run, { go, link, k }), lists(): the sheet with the lists is drawn again if it is open
  */
 export function createReaderMarks (env) {
-  const { store, id, now = Date.now, timers = globalThis } = env
+  const { store, id, drafts, now = Date.now, timers = globalThis } = env
   const inner = h('div', { class: 'in' })
   const over = h('div', { class: 'rmarks', 'aria-hidden': 'true' }, inner)
   const ribbon = h('i', { class: 'rribbon', 'aria-hidden': 'true', hidden: true })
   const bar = h('div', { class: 'rsel', role: 'toolbar', 'aria-label': 'chosen words', hidden: true })
   const toggle = h('button', { type: 'button', class: 'ric rbm', 'aria-label': 'bookmark', 'aria-pressed': 'false', data: { k: 'bookmark' }, onclick: () => { bookmark() } }, h('i', {}))
   const waiting = new Set() // ids that are being stored: not drawn yet
-  const drafts = new Map() // id -> { text, was }: a note's text that could not be kept, and the note it was written over. It is there when the card is opened again
   let drawn = [] // [{ row, boxes }]
   let mine = [] // the rows as they were drawn last
   let sig = ''
@@ -79,6 +81,8 @@ export function createReaderMarks (env) {
     return 'failed'
   }
   const said = why => MARK_TEXT[why] ?? MARK_TEXT.full
+  /** Why a mark is not stored; the way out is a file of its own. */
+  const sayWhy = (text, why) => env.say(text, ['failed', 'gone', 'full', 'many'].includes(why) && env.file && rows().length ? { label: MARK_TEXT.file, run: () => env.file() } : undefined)
   const away = things => d => { const r = takeAway(d, things, now()); return r.ok ? r.doc : null }
 
   async function make (kind, c0, c1, quote) {
@@ -87,13 +91,17 @@ export function createReaderMarks (env) {
     const why = await change((d, seen) => putMark(d, { id: mark, kind, c0, c1, quote }, now(), seen), d => away([{ id: mark, at: d.m?.find(r => r[0] === mark)?.[4] }])(d))
     waiting.delete(mark)
     redraw()
-    if (why) env.say(said(why))
+    if (why) sayWhy(said(why), why)
     return why ? null : mark
   }
   async function remove (list) {
     const why = await change(d => takeAway(d, list.map(r => ({ id: r[0], at: r[4] })), now()), (d, seen) => putRows(d, list, now(), seen, true))
     redraw()
-    if (why) env.say(why === 'failed' ? MARK_TEXT.stays : said(why))
+    if (why) sayWhy(why === 'failed' ? MARK_TEXT.stays : said(why), why)
+    else {
+      for (const r of list) drafts.drop(id, r[0])
+      tryAgain() // there is room now
+    }
     return !why
   }
   /** texts: the note, and what has no room in it, each a mark of its own on the same words. All of it or nothing. -> a promise of null or why it is not stored. */
@@ -131,7 +139,7 @@ export function createReaderMarks (env) {
       if (await remove(on)) {
         env.told('bookmark taken off')
         // one that stands at the beginning of this page comes back with a second press, as it was
-        if (on.length > 1 || on[0][2] !== p.place) env.say(`${plural(on.length, 'bookmark')} taken off.`, () => { putBack(on) })
+        if (on.length > 1 || on[0][2] !== p.place) env.say(`${plural(on.length, 'bookmark')} taken off.`, { label: 'undo', run: () => { putBack(on) } })
       }
     } else {
       const words = wordsIn(p.tree, p.place - p.start, p.place - p.start + 400)?.text ?? ''
@@ -243,9 +251,9 @@ export function createReaderMarks (env) {
   /* ------------------------------------------------------------- a note */
 
   function openNote (mark) {
-    const row = find(mark)
+    const draft = drafts.get(id, mark)
+    const row = find(mark) ?? draft?.row
     if (!row) return
-    const draft = drafts.get(mark)
     const was = draft?.was ?? plainNote(noteIn(row))
     const field = h('textarea', { class: 'rfield', rows: '4', maxlength: String(NOTE.most), 'aria-label': 'your note', data: { k: 'note' } })
     field.value = draft?.text ?? noteIn(row)
@@ -263,7 +271,7 @@ export function createReaderMarks (env) {
       const got = await keepNote(mine)
       if (note !== mine) return
       count()
-      if (got) fail(said(got)); else env.shut()
+      if (got) fail(said(got)); else env.shut() // what did not fit is in the field, and waits once the card is closed
     }
     field.addEventListener('input', count)
     field.addEventListener('keydown', ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); env.shut() } })
@@ -275,7 +283,7 @@ export function createReaderMarks (env) {
       if (!mine.over) leaveNote(mine)
     },
     h('p', { class: 'rquote' }, row[5]), field, left, why,
-    h('div', { class: 'acts' }, save, env.button('remove the highlight', () => { mine.over = true; drafts.delete(mark); env.shut(); const r = find(mark); if (r) remove([r]) }, { link: true, k: 'remove' })))
+    h('div', { class: 'acts' }, save, env.button('remove the highlight', () => { mine.over = true; drafts.drop(id, mark); env.shut(); const r = find(mark); if (r) remove([r]) }, { link: true, k: 'remove' })))
     note = mine
   }
   /**
@@ -290,37 +298,71 @@ export function createReaderMarks (env) {
     return (mine.busy = busy)
   }
   /** The card or the page goes: what is in the field is stored at once, since nobody may come back to it, with what was written elsewhere. */
-  const leaveNote = mine => putDown(mine, true).then(got => { if (got) env.say(said(got)) })
+  const leaveNote = mine => putDown(mine, true).then(got => {
+    if (!got) return
+    if (MARK_TEXT[got] && !['failed', 'gone', 'full'].includes(got)) { env.say(said(got)); return }
+    const what = got === 'failed' ? MARK_TEXT.unsaved : MARK_TEXT.noRoom
+    if (mine.waits) env.say(what + MARK_TEXT.waits); else env.say(what + MARK_TEXT.memory, { label: MARK_TEXT.copy, run: () => { env.copy(mine.whole) } })
+  })
+  /** The notes that wait. Those from before the book's marks were cleared, on any device, are gone with them. */
+  const waiters = () => drafts.of(id, store.read(id)?.c ?? 0)
+  /** They are tried again: when the book is opened, and when a mark was removed. One whose highlight is gone is left for the reader to open. */
+  let trying = false
+  async function tryAgain () {
+    if (trying || !store.durable) return
+    trying = true
+    for (const d of waiters()) {
+      const row = find(d.row[0])
+      if (!row || note?.mark === row[0]) continue
+      const got = await putDown({ mark: row[0], field: { value: d.text }, was: d.was, row }, true)
+      if (got === 'kept' || got === 'parts') env.say(said(got)); else if (!got) env.say(MARK_TEXT.fits)
+    }
+    trying = false
+  }
+  /** What was typed is written down before it is stored, and until it is. */
+  function wait (mine, text, row) {
+    mine.whole = text
+    mine.waits = drafts.set(id, { text, was: mine.was, row: row.slice(0, 6), at: Math.max(Math.floor(now() / 1000), (store.read(id)?.c ?? 0) + 1) })
+  }
   async function putDown (mine, leaving = false) {
     const { mark, field } = mine
     const typed = plainNote(field.value)
     const row = find(mark) ?? null
     const there = row ? plainNote(noteIn(row)) : mine.was
-    if (typed === there || typed === mine.was) { drafts.delete(mark); return null }
+    if (typed === there || typed === mine.was) { drafts.drop(id, mark); return null }
+    // all of it stands already: this tab said before that it goes, or went before it could take the draft away
+    const [first, ...rest] = notePieces(typed, NOTE.most)
+    if (row && rest.length && first === there && rest.every(t => rows().some(r => r[0] !== mark && r[1] === row[1] && r[2] === row[2] && r[3] === row[3] && plainNote(noteIn(r)) === t))) {
+      field.value = mine.was = there
+      drafts.drop(id, mark)
+      return null
+    }
     const other = there !== mine.was && there
     let text = typed
     if (other && !typed) { // emptied, but not of this text
-      drafts.delete(mark)
+      drafts.drop(id, mark)
       if (leaving) return 'still'
       field.value = mine.was = there
       return 'now'
     }
     if (other) {
-      field.value = text = there + '\n\n' + typed
+      field.value = text = joinNotes(there, typed, mine.was, row[4])
       mine.was = there
-      if (!leaving) { drafts.set(mark, { text, was: there }); return 'meanwhile' }
+      if (text === there) { drafts.drop(id, mark); return leaving ? null : 'now' }
+      if (!leaving) { wait(mine, text, row); return 'meanwhile' }
     }
     const texts = notePieces(text, NOTE.most)
     const before = mine.was
     // one that was removed elsewhere meanwhile is made again: the reader has just written in it
     mine.row = row ?? mine.row
-    drafts.set(mark, { text, was: before })
-    mine.was = texts[0] // in memory it stands already: what is typed until it is stored was written over this
+    wait(mine, text, mine.row)
+    // in memory it stands already: what is typed until it is stored was written over this, and a second asking finds nothing new
+    mine.was = texts[0]
+    if (texts.length > 1) field.value = texts[0]
     const why = await putNote(mine.row, texts)
-    if (why) mine.was = before
-    else {
-      if (drafts.get(mark)?.text === text) drafts.delete(mark)
-      if (texts.length > 1 && field.value === text) field.value = texts[0]
+    if (!why) { if (drafts.get(id, mark)?.text === text) drafts.drop(id, mark) } else {
+      mine.was = before
+      if (texts.length > 1) field.value = field.value === texts[0] ? text : [field.value, ...texts.slice(1)].join('\n\n')
     }
     redraw()
     return why ?? (texts.length > 1 ? 'parts' : other ? 'kept' : null)
@@ -330,14 +372,15 @@ export function createReaderMarks (env) {
 
   /** tab: 'bookmarks' or 'highlights'. */
   function list (tab) {
-    const all = rows().filter(r => isBookmark(r) === (tab === 'bookmarks'))
+    const { rows: known, waits } = withDrafts(rows(), waiters())
+    const all = known.filter(r => isBookmark(r) === (tab === 'bookmarks'))
     if (!all.length) return [h('p', { class: 'small' }, tab === 'bookmarks' ? MARK_TEXT.noBookmarks : MARK_TEXT.noHighlights)]
     const facts = env.facts()
     return [h('ul', { class: 'rl rml' }, ...all.map(r => {
-      const line = markLine(r, facts, { now: now() })
-      return h('li', {}, h('button', { type: 'button', disabled: !facts || null, data: { k: 'mark-' + r[0] }, onclick: () => { env.shut(); go(r[2], r[0]) } },
+      const line = markLine(r, facts, { now: now(), waits: waits.has(r[0]) })
+      return h('li', {}, h('button', { type: 'button', disabled: !facts || null, data: { k: 'mark-' + r[0] }, onclick: () => { env.shut(); if (waits.has(r[0])) { env.goTo(r[2], () => openNote(r[0])) } else go(r[2], r[0]) } },
         h('span', { class: 'q' }, line.words), line.note && h('span', { class: 'nt' }, line.note), h('small', {}, line.small)))
-    })), h('p', { class: 'small' }, countLine(countMarks(all)))]
+    })), h('p', { class: 'small' }, countLine(countMarks(all)), env.file && ' · ', env.file && env.button(CLEAR_TEXT.save, () => env.file(), { link: true, k: 'marks-file' }))]
   }
   /** To a place, and at a highlight its bar: so it can be read, noted and removed there. */
   function go (c, mark = null) {
@@ -360,10 +403,13 @@ export function createReaderMarks (env) {
     get wrote () { return wrote },
     /** The stored marks may be others. */
     news () {
+      waiters()
       redraw()
       if (held?.row && !find(held.row[0])) shutBar()
       env.lists()
     },
+    /** The first page stands: what had to wait the last time is tried again. */
+    start () { tryAgain() },
     /** The page goes: what stands in an open note is kept. */
     leave () { if (note) leaveNote(note) }
   }

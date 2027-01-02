@@ -2001,6 +2001,8 @@ body.remote-open .reader { visibility: hidden; }
 .ymarks li button { width: 100%; padding: var(--s3) 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
 .ymarks li button:hover .q { color: var(--accent); }
 .ymarks li small { color: var(--dim); font-size: var(--t-small); }
+.opt.marktoo { align-items: baseline; }
+.opt.marktoo small { display: block; }
 .readset .opt { color: var(--text); }
 .readnote { max-width: 72ch; }
 

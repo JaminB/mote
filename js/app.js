@@ -146,6 +146,9 @@ import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { marksSection } from './markview.js'
 import { countMarks, stayWords } from './markwords.js'
+import { clearMarks, goneBooks, CLEAR_TEXT } from './markclear.js'
+import { createDrafts, withDrafts } from './markdraft.js'
+import { marksText, marksFileName } from './marktext.js'
 import { marksToFile, takeMarks } from './markfile.js'
 import { twoPlaces } from './otherplace.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportShown, exportParts, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
@@ -1690,9 +1693,14 @@ async function removeTorrent (hash, done = () => {}) {
   const name = lib.get(hash)?.n || cacheTorrent(hash)?.name || hash.slice(0, 12)
   const marked = bookMarks.files().filter(f => f.b === hash && f.m.length)
   const stays = stayWords(countMarks(marked.flatMap(f => f.m)), marked.length) // '' without marks in its books
+  let too = false
+  const tooTick = stays && [
+    h('label', { class: 'opt marktoo' }, h('input', { type: 'checkbox', data: { pad: 'no' }, onchange: ev => { too = ev.target.checked } }), h('span', {}, CLEAR_TEXT.too, h('small', { class: 'small' }, CLEAR_TEXT.everywhere + ' ' + CLEAR_TEXT.placeToo))),
+    saveFirst(marked)]
+  const marksGo = async () => { if (too) await clearBooks(marked, false) }
   if (engine.mode !== 'bridge') {
-    const go = () => { release(hash); lib.remove(hash); done() }
-    if (stays) confirmBox('remove torrent?', [h('p', {}, h('strong', {}, name)), h('p', {}, 'The torrent leaves your library. ' + stays)], [{ label: 'remove', danger: true, run: go }]); else go()
+    const go = () => { release(hash); lib.remove(hash); marksGo(); done() }
+    if (stays) confirmBox('remove torrent?', [h('p', {}, h('strong', {}, name)), h('p', {}, 'The torrent leaves your library. ' + stays), ...tooTick], [{ label: 'remove', danger: true, run: go }]); else go()
     return
   }
   await refreshCache()
@@ -1705,6 +1713,7 @@ async function removeTorrent (hash, done = () => {}) {
       if (e.status !== 404) { toast(bridgeError(e.status, e.message), 'bad'); return } // 404: the bridge never had it
     }
     lib.remove(hash)
+    await marksGo()
     await refreshCache()
     done()
   }
@@ -1714,6 +1723,7 @@ async function removeTorrent (hash, done = () => {}) {
       ? `It leaves the library, and the bridge deletes its ${fmtBytes(plan.cached)} of cached data and its record of the magnet.`
       : 'It leaves the library, and the bridge forgets its record of the magnet.'),
     stays && h('p', {}, stays),
+    ...(tooTick || []),
     plan.kept.length > 0 && h('p', {}, plural(plan.kept.length, 'kept file') + ' on disk:'),
     plan.kept.length > 0 && h('ul', { class: 'kept' }, plan.kept.map(k => h('li', {}, h('span', { class: 'mono path' }, k.localPath || k.path), ' · ', fmtBytes(k.length))))
   ], plan.kept.length
@@ -5019,7 +5029,14 @@ function bookView (c, id) {
     next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
     // where it came from is said once, under the title (lookupLines)
     summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary)),
-    b.texts && marksSection({ files: b.texts.map(t => ({ key: key(t.ref.h, t.ref.i), name: t.title + ' (' + t.ext.toUpperCase() + ')', rows: readAt(t.ref.h, t.ref.i)?.m ?? [], facts: bookFacts(t) })), whole: openMarks, open: readMark, again: () => refreshSection(true) }),
+    b.texts && marksSection({
+      files: b.texts.map(t => ({ key: key(t.ref.h, t.ref.i), name: t.title + ' (' + t.ext.toUpperCase() + ')', ...marksAt({ b: t.ref.h, i: t.ref.i }), facts: bookFacts(t) })),
+      whole: openMarks,
+      open: readMark,
+      again: () => refreshSection(true),
+      save: k => saveMarks([markedFile(k, b)]),
+      clear: k => askClear([markedFile(k, b)])
+    }),
     // the pieces a book came in are files, and stay in the files view; only chapters with names are listed
     b.marks.length > 1 && h('section', { class: 'dsec' }, h('details', { class: 'chaps', open: openChapters.has(b.id), ontoggle: ev => { ev.target.open ? openChapters.add(b.id) : openChapters.delete(b.id) } },
       h('summary', { data: { k: 'chapters' } }, plural(b.marks.length, 'chapter')), h('div', { class: 'list' }, b.marks.map((m, n) => markRow(b, b, n, cur))))),
@@ -5117,6 +5134,43 @@ const detailsHere = t => keptOf(kept.details, key(t.ref.h, t.ref.i), async () =>
 const openMarks = new Set() // files whose marks are all listed
 // to a mark: the reader opens where it was left and goes there, so there is a way back
 function readMark (k, c) { RD.mark = { k, c }; location.hash = href.read(...k.split(':').map((x, i) => i ? +x : x)) }
+const noteDrafts = createDrafts([safeStorage(), safeSession()])
+/** A book's marks as they read here: with the notes that wait for room. -> { rows, waits } */
+function marksAt (file) { const t = bookMarks.read(file); return withDrafts(t?.m ?? [], noteDrafts.of(file, t?.c ?? 0)) }
+function markedFile (k, b) {
+  const [hh, i] = k.split(':')
+  const t = b.texts.find(t => key(t.ref.h, t.ref.i) === k)
+  return { b: hh, i: +i, ti: t.title || b.title, au: b.author, m: marksAt({ b: hh, i: +i }).rows, facts: bookFacts(t) }
+}
+/** One file for each book, one after the other. files: { b, i, ti, au, facts? } */
+async function saveMarks (files) {
+  const taken = new Set()
+  try {
+    const { readText } = await import('./bookplace.js')
+    for (const f of files) {
+      const r = f.facts ? null : await RD.texts.read(key(f.b, f.i))
+      const text = marksText({ title: f.ti, author: f.au, rows: marksAt(f).rows, facts: f.facts ?? (r && readText(r, r.s?.length)) })
+      if (!await downloadBytes(new TextEncoder().encode(text), marksFileName(f.ti, taken))) return
+    }
+    if (saver) toast(files.length === 1 ? 'Saved.' : `${files.length} files saved.`)
+  } catch (err) { toast(saver ? saveFailed(err) : 'Not saved. ' + (err.message || err), 'bad') }
+}
+const saveFirst = files => h('p', {}, h('button', { class: 'link', type: 'button', onclick: () => saveMarks(files) }, files.length === 1 ? CLEAR_TEXT.first : 'save them as text files first'))
+/** place: the place in the book stays. */
+async function clearBooks (files, place) {
+  let ok = true
+  for (const f of files) { noteDrafts.clear(f); if (!await clearMarks(bookMarks, f, { place })) ok = false }
+  if (!ok) toast(CLEAR_TEXT.failed, 'bad')
+  refreshSection(true)
+}
+/** files: markstore.js files(), or markedFile(). gone: their torrents are not here any more, so nothing of them is kept. */
+function askClear (files, { gone = false, then = () => {} } = {}) {
+  confirmBox(CLEAR_TEXT.title, [
+    h('p', {}, gone ? CLEAR_TEXT.asksAll(files) : CLEAR_TEXT.asks(files[0].m, files[0].ti)),
+    h('p', {}, CLEAR_TEXT.everywhere + ' ' + (gone ? CLEAR_TEXT.placeToo : CLEAR_TEXT.place)),
+    saveFirst(files)
+  ], [{ label: CLEAR_TEXT.clear, danger: true, padNo: true, run: () => clearBooks(files, !gone).then(then) }])
+}
 const openChapters = new Set() // books whose chapter list is open: a redraw keeps it so
 
 // A chapter found by a search: a file, in whichever recording holds it.
@@ -13738,6 +13792,7 @@ function showReading ({ quiet = false } = {}) {
   if (document.activeElement !== qInput) qInput.value = ''
   document.title = 'reading \u00b7 Mote'
   const set = readChoices()
+  const left = goneBooks(bookMarks.files(), hh => lib.has(hh))
   const T = SETTINGS_TEXT
   const fk = focusKeyOf(document.activeElement)
   const tick = (k, label, note) => h('div', { class: 'bfield' },
@@ -13756,7 +13811,10 @@ function showReading ({ quiet = false } = {}) {
       tick('forward', T.forward, T.forwardNote),
       tick('awake', T.awake, T.awakeNote),
       tick('other', T.other, T.otherNote)),
-    h('p', { class: 'small readnote' }, T.under))
+    h('p', { class: 'small readnote' }, T.under),
+    ...left.slice(0, 1).map(() => h('p', { class: 'small readnote' }, CLEAR_TEXT.kept(left.length) + ' ',
+      h('button', { class: 'link', type: 'button', data: { k: 'left-save' }, onclick: () => saveMarks(left) }, CLEAR_TEXT.saveAll), ' · ',
+      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => askClear(left, { gone: true, then: () => showReading({ quiet: true }) }) }, CLEAR_TEXT.clear))))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
 
@@ -15267,6 +15325,8 @@ async function openReader ({ hash, idx }) {
     way: () => RD.fetch.way(),
     read: (start, length, signal) => { const file = RD.fetch.file(); return file ? readRange(file, start, start + length - 1, 60000, signal) : Promise.reject(new Error('the torrent is gone')) },
     marks: bookMarks,
+    drafts: noteDrafts,
+    saveMarks: known => { const t = bookMarks.read({ b: hash, i: idx }); saveMarks([{ b: hash, i: idx, ti: t?.ti || file.title, au: t?.au, facts: known }]) },
     texts: RD.texts,
     sign: RD.sign,
     digest: globalThis.crypto?.subtle ? bytes => crypto.subtle.digest('SHA-256', bytes) : undefined,
@@ -15301,7 +15361,7 @@ async function openReader ({ hash, idx }) {
     site: location.hostname,
     onTitle: text => { document.title = text + ' \u00b7 Mote' },
     onPlace: () => { RD.rev++ },
-    lost: text => toast(text, 'bad')
+    lost: (text, act) => toast(text, 'bad', act ? { ...act, stay: true } : null)
   })
   if (RD.mark?.k === k) RD.mounted.openAt(RD.mark.c)
   RD.mark = null

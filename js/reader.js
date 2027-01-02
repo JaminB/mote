@@ -15,6 +15,7 @@ import { otherFormat } from './bookstart.js'
 import * as R from './reading.js'
 import * as S from './readset.js'
 import { typePanel, contentsPanel, tabRow } from './readpanels.js'
+import { createDrafts } from './markdraft.js'
 import { createReaderMarks } from './readmarks.js'
 import { createOffer, offerWords } from './otherplace.js'
 import { bookLink, LINK_TEXT } from './booklink.js'
@@ -33,6 +34,7 @@ const isSvg = (book, name) => book.type(name) === 'image/svg+xml' || (!book.type
  * layer: the element it lives in. env:
  *   file { hash, idx, name, ext, title, torrent, size } (the last five may be known later), way() -> the facts of wayWords, with `whole` once it can be read, and `fail`, a sentence
  *   read(start, length, signal), marks (markstore.js), texts (createTexts), sign (bookstart.js createSign), digest or undefined
+ *   drafts (markdraft.js); saveMarks({ n, toc } or null): the marks as a text file
  *   told(), tell(): was the first-time card seen; memory: places are not kept; again: no bridge, so the book is fetched each time
  *   vertical(): said once; onKey(ev): a key pressed in the book, as the page's own keys are heard -> was it used
  *   start(): fetch what is missing (again); close(), browse(), showFile() (fileWords: what its button says), saveCopy(), onTitle(text), onPlace()
@@ -127,9 +129,11 @@ export function mountReader (layer, env) {
     card: (kind, title, run, ...kids) => { showCard(kind, true, title, ...kids); closing = run },
     shut: () => shutCard(),
     focus: () => layer.focus({ preventScroll: true }),
-    say (text, undo) {
-      if (gone) { env.lost?.(text); return }
-      lines.unshift({ kind: 'mark', text, buttons: [button('fine', shutCard), ...(undo ? [button('undo', () => { shutCard(); undo() }, { link: true, k: 'undo' })] : [])] })
+    drafts: env.drafts ?? createDrafts([]),
+    file: env.saveMarks && (() => env.saveMarks(known)),
+    say (text, act) {
+      if (gone) { env.lost?.(text, act); return }
+      lines.unshift({ kind: 'mark', text, buttons: [button('fine', shutCard), ...(act ? [button(act.label, () => { shutCard(); act.run() }, { link: true, k: act.label === 'undo' ? 'undo' : 'act' })] : [])] })
       if (shown && !shown.modal) shutCard(); else nextLine()
     },
     told: text => setText(said, text),
@@ -371,6 +375,7 @@ export function mountReader (layer, env) {
     keeper.open(placeNow() ?? from?.[0] ?? 0)
     opening(t, from)
     notes.redraw()
+    notes.start()
     offer.start(Math.max(from?.[2] ?? 0, offered))
     if (asked != null) { const c = asked; asked = null; if (have) then(() => jumpTo(c)); else whenCounted.then(() => { if (!gone) then(() => jumpTo(c)) }) }
     if (have) env.sign.done('count'); else await (counting ?? count())
@@ -771,6 +776,7 @@ export function mountReader (layer, env) {
     showCard('more', true, 'more', acts(
       button(env.screen.is() ? 'leave full screen' : 'full screen', () => { shutCard(); env.screen.toggle() }, { k: 'full' }),
       button('about this file', () => showAbout(), { k: 'file-about' }),
+      env.saveMarks && env.marks.read(id)?.m.length ? button('save my marks as a text file', () => { shutCard(); env.saveMarks(known) }, { k: 'marks-file' }) : null,
       button('close', shutCard, { link: true })))
   }
 

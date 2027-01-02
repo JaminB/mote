@@ -8,6 +8,8 @@ import { epubOf, page } from './bookkit.js'
 import { createMarkStore } from '../js/markstore.js'
 import { putMark, setPlace, takeAway } from '../js/bookmarks.js'
 import { database } from './markkit.js'
+import { MemStorage } from './storage.js'
+import { createDrafts } from '../js/markdraft.js'
 import { createSign, SIGN } from '../js/bookstart.js'
 import { mountReader } from '../js/reader.js'
 
@@ -840,18 +842,26 @@ describe('marks in the reader', () => {
     await r.press('ok'); expect(r.marks.read(ID).m).toEqual([])
   })
   it('a mark that cannot be stored is said at once, also over another line, and after the book was closed', async () => {
-    const db = database(); const r = await open({ db, over: { told: () => false, lost: vi.fn() } })
+    const db = database(); const r = await open({ db, over: { told: () => false, lost: vi.fn(), drafts: createDrafts([new MemStorage()]), saveMarks: vi.fn() } })
     expect(r.at().card).toBe('hint'); db.fail = new Error('full')
     await r.press('bookmark'); expect([r.at().card, r.text('.rcard')]).toEqual(['mark', 'This mark could not be saved.fine'])
     r.button('fine').click(); db.fail = null
     await sel(r, 5, 9); await click(r, 'note'); r.$('textarea').value = 'why'; db.fail = new Error('full')
-    r.reader.destroy(); await flush(); expect(r.env.lost).toHaveBeenCalledWith('This mark could not be saved.')
+    r.reader.destroy(); await flush(); expect(r.env.lost).toHaveBeenCalledWith('This note could not be saved. What you wrote is kept in this browser, in the list of highlights, until it can be.', undefined)
   })
   it('two bookmarks on one page: the message has **undo**', async () => {
     const db = database()
     const r = await open({ db, before: m => m.change(ID, d => putMark(putMark(d, { id: 'mark0001', kind: 1, c0: 10, c1: 10 }, 1.7e12).doc, { id: 'mark0002', kind: 1, c0: 40, c1: 40 }, 1.7e12).doc) })
     await r.press('bookmark'); expect([r.marks.read(ID).m, r.text('.rcard')]).toEqual([[], '2 bookmarks taken off.fineundo'])
     r.button('undo').click(); await flush(); expect([r.marks.read(ID).m.length, r.at().card]).toEqual([2, null])
+  })
+  it('a full room leads to the text file, as do the list and **more**', async () => {
+    const full = m => m.change(ID, d => { let out = d; for (let i = 0; i < 1000; i++) out = { ...out, m: [...(out.m ?? []), ['m' + String(i).padStart(7, '0'), 1, 500, 500, 1.7e9, '']] }; return out })
+    const saveMarks = vi.fn(); const r = await open({ db: database(), before: full, over: { saveMarks, screen: { is: () => false, toggle () {} } } })
+    await r.press('bookmark'); expect(r.text('.rcard')).toContain('fill the room'); r.button('save my marks as a text file').click(); await flush()
+    expect([saveMarks.mock.calls.length, saveMarks.mock.calls[0][0].n, r.at().card]).toEqual([1, 620, null])
+    await r.press('contents'); r.button('bookmarks').click(); r.button('save as a text file').click(); expect(saveMarks).toHaveBeenCalledTimes(2)
+    await r.press('escape'); r.$('[data-k=about]').click(); r.button('save my marks as a text file').click(); expect(saveMarks).toHaveBeenCalledTimes(3)
   })
   it('made before the book was counted, it learns which book it is', async () => {
     const db = database(); let go; const hold = new Promise(resolve => { go = resolve })
