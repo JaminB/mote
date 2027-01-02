@@ -233,3 +233,22 @@ describe('the press in the reader', () => {
     expect([a.attrs.class, a.style.left, a.style.width, b.style.left, lines.mock.calls[0][2]]).toEqual(['wash', '50px', '300px', '50px', true])
   })
 })
+
+describe('a pairing that only the lengths made, where the reader said yes', () => {
+  // the recording is cut every so many minutes, whatever the chapters are
+  const SECS = S.map(x => x - 20); const all = SECS.reduce((a, b) => a + b, 0); const N = 9
+  const cutByTime = soundOf(Array.from({ length: N }, () => ['', all / N]), { narrator: 'Ada Finch' })
+  const heard = c => { const i = facts.toc.findLastIndex(e => e[2] <= c); return SECS.slice(0, i).reduce((a, b) => a + b, 0) + (c - facts.toc[i][2]) / L[i] * SECS[i] }
+  const shown = (...of) => of.map(([f, off = 0], i) => { const c = Math.round(f * facts.n); const at = fileAt(cutByTime, heard(c) + off); return ['place00' + i, c, at.file, at.t, i + 1] })
+  const yes = rows => createPair({ facts, v: cutByTime, lang: EN, row: [1, 1], shown: rows })
+  it('several places that bear each other out go before it', () => {
+    expect([yes([]).book.reason != null, yes([]).state]).toEqual([true, 'go'])
+    for (const fs of [[0.2, 0.8], [0.15, 0.5, 0.85], [0.1, 0.3, 0.45, 0.7, 0.9]]) expect([fs.length, yes(shown(...fs.map(f => [f]))).places.left.length]).toEqual([fs.length, 0])
+    const p = yes(shown([0.15], [0.5], [0.85])); const c = Math.round(facts.n * 0.6)
+    expect([reckon(p, { c }).degree, Math.abs(reckon(p, { c }).T - heard(c)) < 60]).toEqual(['about', true])
+  })
+  it('a wrong one among them is left out all the same', () => {
+    const p = yes(shown([0.15], [0.4, 900], [0.5], [0.85]))
+    expect([p.places.used.map(x => x.id), p.places.left.map(x => x.id)]).toEqual([['place000', 'place002', 'place003'], ['place001']])
+  })
+})

@@ -12,6 +12,9 @@ export const SHOW = {
   wide: 3, // times the span that is right 9 times in 10: beyond that it is no reading any more
   ends: 0.08, // of a recording in one piece: what stands before and behind the words, nobody knows
   pace: 0.05, // and so the pace is not known better than this
+  seeds: 12, // the newest places that are asked for a pace of their own
+  other: 1.3, // times slower or faster than the usual one that pace may be
+  two: 1.15, // and where there are only two of them, which always have one
   apart: 600 // characters two places lie apart at least when they bear each other out
 }
 
@@ -32,15 +35,17 @@ export function fileAt (v, T) {
 
 /**
  * places: placesIn(); pairs: what bookpair.js paired; ends: { c0, c1, total }; rate: characters a second; one: one person reads;
- * pad: bookspan.js padOf().
- * -> { used: those to reckon from, left: those left out, pairs: without what the used ones speak against }
+ * pad: bookspan.js padOf(); weak: Mote did not trust the pairing, and has it only because the reader said that the two go together.
+ * -> { used: those to reckon from, left: those left out, pairs: without what the used ones speak against; alone: { rate, ends: of
+ *      both the points [c, T] that go with the places }, where they are used instead of all pairs }
  *
  * A place goes with the chapters when it lies where the lengths have it, give or take. One that does not counts only when another
  * such place bears it out: then the pairing is wrong there, and not the reader twice. Of what is left the longest row in which book
  * and recording both go on, at about the pace of the reading, is used; of two as long the one that lies
- * nearer to where the lengths have it, and then the newer one.
+ * nearer to where the lengths have it, and then the newer one. A weak pairing counts for less than that: where more places go
+ * together at one pace than go with it, it is given up.
  */
-export function weigh (places, { pairs = [], ends, rate, one, pad = 0 }) {
+export function weigh (places, { pairs = [], ends, rate, one, pad = 0, weak = false }) {
   const loose = secs => SHOW.wide * errorOf(secs / 60, one)
   // how far from it, as a part of what is let through: 1 and more is too far
   const inPair = (q, p) => {
@@ -65,15 +70,43 @@ export function weigh (places, { pairs = [], ends, rate, one, pad = 0 }) {
   const backed = p => all.some(q => !q.fits && Math.abs(q.c - p.c) >= SHOW.apart && Math.abs(q.T - p.T) <= 3600 && (q.c < p.c ? goes(q, p) : goes(p, q)))
   const row = all.filter(p => p.fits || backed(p))
   const worth = new Map([...row].sort((a, b) => a.at - b.at).map((p, i) => [p, 1 - Math.min(1, p.far) / (row.length + 1) + i * 1e-6]))
+  const used = longest(row, goes, p => worth.get(p))
+  const own = weak ? together(all, used.length, { rate, ends, loose }) : null
+  if (own) return { used: own.used, left: all.filter(p => !own.used.includes(p)), pairs: [], alone: own }
+  const against = q => used.some(p => !p.fits && ((p.c >= q.c0 && p.c < q.c1) || (p.T >= q.t0 && p.T < q.t1)) && inPair(q, p) > 1)
+  return { used, left: all.filter(p => !used.includes(p)), pairs: used.some(p => !p.fits) ? pairs.filter(q => !against(q)) : pairs }
+}
+
+// Of places in the book's order the row that is worth most, in which each goes with the one before it.
+function longest (row, goes, worth) {
   const best = []
   row.forEach((p, i) => {
-    best[i] = { sum: worth.get(p), by: -1 }
-    for (let k = 0; k < i; k++) if (goes(row[k], p) && best[k].sum + worth.get(p) > best[i].sum) best[i] = { sum: best[k].sum + worth.get(p), by: k }
+    best[i] = { sum: worth(p), by: -1 }
+    for (let k = 0; k < i; k++) if (goes(row[k], p) && best[k].sum + worth(p) > best[i].sum) best[i] = { sum: best[k].sum + worth(p), by: k }
   })
   let at = best.reduce((m, x, i) => m < 0 || x.sum > best[m].sum ? i : m, -1)
-  const taken = new Set()
-  for (; at >= 0; at = best[at].by) taken.add(row[at])
-  const used = [...taken].reverse()
-  const against = q => used.some(p => !p.fits && ((p.c >= q.c0 && p.c < q.c1) || (p.T >= q.t0 && p.T < q.t1)) && inPair(q, p) > 1)
-  return { used, left: all.filter(p => !taken.has(p)), pairs: used.some(p => !p.fits) ? pairs.filter(q => !against(q)) : pairs }
+  const out = []
+  for (; at >= 0; at = best[at].by) out.push(row[at])
+  return out.reverse()
+}
+
+// More than `than` places that lie on one line, at a pace somebody reads at: { used, rate, ends }, or null.
+function together (all, than, { rate, ends, loose }) {
+  const asked = [...all].sort((a, b) => b.at - a.at).slice(0, SHOW.seeds).sort((a, b) => a.c - b.c)
+  let got = null
+  for (const [i, a] of asked.entries()) {
+    for (const b of asked.slice(i + 1)) {
+      const own = (b.c - a.c) / (b.T - a.T)
+      const off = Math.abs(Math.log(own / rate)) // not a number, and so never small, where it goes backwards
+      if (b.c - a.c < SHOW.apart || !(off <= Math.log(SHOW.other))) continue
+      const used = longest(all, (x, y) => y.c > x.c && y.T > x.T && Math.abs((y.T - x.T) - (y.c - x.c) / own) <= Math.max(45, loose(y.T - x.T)), () => 1)
+      if (used.length < 2 || used.length <= than || (used.length === 2 && off > Math.log(SHOW.two))) continue
+      if (!got || used.length > got.used.length || (used.length === got.used.length && off < got.off)) got = { used, rate: own, off }
+    }
+  }
+  if (!got) return null
+  // do the two begin together, and end together? An omnibus and a recording of one of its books do not
+  const [first, last] = [got.used[0], got.used.at(-1)]
+  const fits = (chars, secs) => chars >= 0 && secs >= 0 && Math.abs(secs - chars / got.rate) <= loose(secs) + SHOW.ends * secs + SHOW.slack
+  return { used: got.used, rate: got.rate, ends: [fits(first.c - ends.c0, first.T) && [ends.c0, 0], fits(ends.c1 - last.c, ends.total - last.T) && [ends.c1, ends.total]].filter(Boolean) }
 }
