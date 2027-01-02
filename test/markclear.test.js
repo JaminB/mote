@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { database } from './markkit.js'
 import { createMarkStore } from '../js/markstore.js'
-import { putMark, setPlace, setFinished, setFresh, setBook, takeAway } from '../js/bookmarks.js'
+import { putMark, setPlace, setFinished, setFresh, setBook, setAnswer, takeAway } from '../js/bookmarks.js'
 import { clearMarks, goneBooks, CLEAR_TEXT } from '../js/markclear.js'
 import { createDrafts, withDrafts } from '../js/markdraft.js'
 import { MemStorage } from './storage.js'
@@ -28,6 +28,13 @@ describe('a book\'s marks cleared as a whole', () => {
     expect([a.ids(), b.ids(), b.s.read(F).place.slice(0, 2)]).toEqual([['after000'], ['after000'], [700, 900]])
     // the offline one comes back with its old state once more, and after a reload
     const again = createMarkStore({ backend: a.db, now }); await a.s.settled(); await again.load(); expect(again.read(F).m.map(r => r[0])).toEqual(['after000'])
+  })
+  it('that the book and its recording go together, and what was paired by hand, stays with the place and goes with the torrent', async () => {
+    clock.t = NOW; const a = await browser(); const rec = 'c'.repeat(40) + ':3'; mark(a, 'one')
+    a.s.change(F, d => setAnswer(setPlace(d, 100, 900, NOW), rec, 1, '1-2', NOW)); const was = a.s.read(F).p[rec]
+    clock.t += 5000; await clearMarks(a.s, F, { now }); const t = a.s.read(F).p[rec]
+    expect([was[0], was[2], t[0], t[2], a.ids()]).toEqual([1, '1-2', 1, '1-2', []])
+    await clearMarks(a.s, F, { place: false, now }); expect(a.s.read(F).p).toEqual({})
   })
   it('with the torrent: nothing is left, not even the title; an offline browser that reads on keeps only what is new', async () => {
     clock.t = NOW; const a = await browser(); const b = await browser()

@@ -12,6 +12,8 @@ import { MemStorage } from './storage.js'
 import { createDrafts } from '../js/markdraft.js'
 import { createSign, SIGN } from '../js/bookstart.js'
 import { mountReader } from '../js/reader.js'
+import { createPair } from '../js/bookspan.js'
+import { soundOf } from './pairbooks.js'
 
 const HASH = 'a'.repeat(40)
 const ID = { b: HASH, i: 2 }
@@ -53,6 +55,8 @@ function fakeFrame (told, log, { hears = true, hides = () => false } = {}) {
     page: () => open,
     go: (p, slide = false) => { open = Math.max(0, Math.min(p, pages.count() - 1)); log.push(['go', open, slide]); return open },
     first: () => length() ? from() + open * PER : null,
+    last: () => length() ? Math.min(from() + length(), from() + (open + 1) * PER) - 1 : null,
+    lines: (a, b) => { const top = Math.max(a, from() + open * PER); const end = Math.min(b, from() + (open + 1) * PER); return end > top ? [{ edge: 20, top: top % PER * 6, height: (end - top) * 6, rtl: false }] : [] },
     pageOf: at => Math.floor(Math.max(0, at - from()) / PER),
     pageOfId: id => ids.has('b-' + id) ? Math.floor(ids.get('b-' + id) / PER) : null,
     move: (by, slide) => { if (open + by < 0 || open + by >= pages.count()) return false; pages.go(open + by, slide); return true },
@@ -797,6 +801,36 @@ describe('notes, links, pictures and search', () => {
   })
 })
 
+describe('with a recording', () => {
+  const pair = facts => createPair({ facts, v: soundOf([['First', 40], ['Second', 40], ['Third', 29]]), lang: ['en', 'en'], row: [1, 5] })
+  // a page is 100 characters here: a pace for which these chapters are long enough
+  const sound = o => ({ pair, heard: () => ({ T: null, at: 0 }), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: { title: 'The Paper Lighthouse', kind: 'EPUB' }, arrive: null, ...o })
+  it('has **listen from here** among its controls; without one there is none', async () => {
+    const r = await open({ over: { listen: sound() } })
+    expect([r.button('listen from here') != null, r.button('listen') != null, (await open()).button('listen from here')]).toEqual([true, true, undefined])
+    await r.press('next', 'listen')
+    expect([r.at().card, r.$('.rspans').children.length]).toEqual(['listen', 1])
+    r.button('not now').click(); await flush()
+    expect([r.at().card, r.$('.rspans').children.length]).toEqual([null, 0])
+    await r.press('listen', 'escape'); expect([r.at().card, r.env.close.mock.calls.length]).toEqual([null, 0])
+    await r.press('listen', 'next'); expect(r.at()).toMatchObject({ card: null, page: 2 })
+  })
+  it('comes from the recording to its place, writes nothing by that, and one press goes back', async () => {
+    const before = marks => marks.change(ID, d => setPlace(d, 120, 620, 5000))
+    const r = await open({ before, over: { listen: sound({ arrive: 85 }) } })
+    const at = r.at()
+    expect([at.card, at.item, r.place()]).toEqual(['arrive', 2, [120, 620]])
+    r.button('back to where you last read').click(); await flush()
+    expect([r.at().item, r.at().page, r.place()]).toEqual([0, 1, [120, 620]])
+  })
+  it('a line that stood there comes again after the card', async () => {
+    const r = await open({ over: { listen: sound({ arrive: 85 }), told: () => false } })
+    expect(r.at().card).toBe('arrive')
+    r.button('close').click(); await flush()
+    expect(r.at().card).toBe('hint')
+  })
+})
+
 describe('marks in the reader', () => {
   const sel = (r, from, to) => r.tell({ type: 'select', from, to, touch: false })
   const click = async (r, k) => { r.$(`[data-k=${k}]`).click(); await flush() }
@@ -904,6 +938,20 @@ describe('the place on another device', () => {
     await new Promise(resolve => setTimeout(resolve, 1000)); await flush()
     expect([r.at().place, r.text('.rcard')]).toEqual([200, expect.stringContaining('On another device you went further: Third.')])
   })
+  it('beside the place from the recording: one at a time, the newer first; staying brings the other, going does not', async () => {
+    const N = 37200; const book = { ...three, files: { ...three.files, 'one.xhtml': page(`<p>${words(15000, 'a')}</p>`), 'two.xhtml': page(`<p>${words(15000, 'b')}</p>`), 'three.xhtml': page(`<p>${words(7200, 'c')}</p>`) } }
+    const sound = at => ({ pair: facts => createPair({ facts, v: soundOf([['First', 900], ['Second', 900], ['Third', 432]]), lang: ['en', 'en'], row: [1, 5] }), heard: () => ({ T: 2000, at }), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: { title: 'The Paper Lighthouse', kind: 'EPUB' }, arrive: null })
+    const both = (at, c = 20000) => open({ book, before: m => { m.change(ID, d => setPlace(d, 5000, N, (SEC - 5000) * 1000)); m.applyRemote([{ ...theirs(c, SEC - 600), pos: [c, N, SEC - 600] }]) }, over: { listen: sound(at) } })
+    const a = await both(SEC - 900); expect(a.at().card).toBe(null); await later(); expect(a.at().card).toBe('offer')
+    a.button('stay here').click(); await flush(); expect(a.at().card).toBe('form')
+    a.button('stay here').click(); await flush(); await later(); expect(a.at().card).toBe(null)
+    const b = await both(SEC - 900); await later(); b.$('[data-k=go]').click(); await flush(); await later(); expect(b.at()).toMatchObject({ card: null, place: 20000 })
+    const c = await both(SEC - 60); await later(); expect(c.at().card).toBe('form')
+    c.button('read from there').click(); await flush(); expect(c.at()).toMatchObject({ card: 'arrive', item: 2 })
+    c.button('close').click(); await new Promise(resolve => setTimeout(resolve, 1100)); await flush(); expect(c.at()).toMatchObject({ card: null, item: 2 })
+    // theirs is this very page: nothing to say of it, and the recording's turn comes
+    const d = await both(SEC - 900, 5010); await later(); expect(d.at().card).toBe('form')
+  }, 20000)
   it('on this very page, turned off, and while a card is open: nothing', async () => {
     const r = await open({ before: own(100) }); r.marks.applyRemote([theirs(150, SEC - 60)]); await later(); expect(r.at().card).toBe(null)
     const off = await open({ before: own(100), over: { prefs: { read: () => 'other=0', write () {}, speed: () => 0 } } }); off.marks.applyRemote([theirs(510, SEC - 60)]); await later(); expect(off.at().card).toBe(null)

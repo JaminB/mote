@@ -333,6 +333,8 @@ const after = (now, ...were) => Math.min(horizon(now), Math.max(sec(now), ...wer
 export const setPlace = (d, c, n, now, seen = null) => ({ ...d, pos: [c, n, after(now, d.c, d.pos?.[2], seen?.c, seen?.place?.[2])] })
 export const setFinished = (d, yes, now, seen = null) => ({ ...d, w: [yes ? 1 : 0, after(now, d.c, d.w?.[1], seen?.c, seen?.w?.[1])] })
 export const setFresh = (d, f, now, seen = null) => ({ ...d, s: [f, after(now, d.c, d.s?.[1], seen?.c, seen?.s?.[1])] })
+/** Do the book and a recording ('<40 hex>:<first file>') go together? hand: what was paired by hand (bookpair.js), behind the answer. */
+export const setAnswer = (d, rec, answer, hand, now, seen = null) => ({ ...d, p: { ...d.p, [rec]: [answer, after(now, d.c, d.p?.[rec]?.[1], seen?.c, seen?.p?.[rec]?.[1]), ...(hand ? [hand] : [])] } })
 export const addBack = (d, c, now, seen = null) => tidy({ ...d, j: [...(d.j ?? []), [c, after(now, d.c, seen?.c, ...(d.j ?? []).map(SECOND))]] })
 /** What the book is, once it is known. A place written before the count was done gets its total. */
 export function setBook (d, { f, n, ti, au }, now, seen = null) {

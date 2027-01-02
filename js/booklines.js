@@ -148,16 +148,16 @@ export function listenRow (b, { now = Date.now() } = {}) {
 
 /**
  * The one line for the whole book, of one with both forms: where it was read to (above the line) and heard to (below it).
- * facts: for its chapters' ticks. -> { ticks: [%], marks: [{ at: %, text, below, side: '' | 'l' | 'r' }], fill, gap: [from, width] | null }, or
+ * facts: for its chapters' ticks; same: both are one place, as far as Mote can tell. -> { ticks: [%], marks: [{ at: %, text, below, side: '' | 'l' | 'r' }], fill, gap: [from, width] | null }, or
  * null when nothing was begun. side: near an end the word moves inwards and the stroke stays at the place.
  */
-export function wholeLine (b, facts = null) {
+export function wholeLine (b, facts = null, same = false) {
   const r = b.reading; const p = b.progress
   const read = r?.started && (r.finished || r.n > 0) ? r.done * 100 : null
   const heard = p.started ? p.done * 100 : null
   if (read == null && heard == null) return null
   const side = at => at < 9 ? 'l' : at > 91 ? 'r' : ''
-  const marks = [read != null && { at: read, text: 'read to here', below: false, side: side(read) }, heard != null && { at: heard, text: 'heard to here', below: true, side: side(heard) }].filter(Boolean)
+  const marks = same && (read ?? heard) != null ? [{ at: read ?? heard, text: 'you are here', below: false, side: side(read ?? heard) }] : [read != null && { at: read, text: 'read to here', below: false, side: side(read) }, heard != null && { at: heard, text: 'heard to here', below: true, side: side(heard) }].filter(Boolean)
   const ats = marks.map(m => m.at).sort((x, y) => x - y)
   // at most some twenty ticks: a hundred are a grey bar
   const starts = facts?.n > 0 ? facts.toc.filter(e => e[0] === 0 && e[2] > 0).map(e => 100 * e[2] / facts.n) : []

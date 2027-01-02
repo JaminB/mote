@@ -23,6 +23,8 @@ import { findLink, noteOf, NOTE_TEXT } from './booknote.js'
 import { createFinder, FIND_TEXT } from './bookfind.js'
 import { createSearch } from './readsearch.js'
 import { openPicture, ZOOM } from './bookpicture.js'
+import { createReadListen } from './readlisten.js'
+import { PAIR_TEXT } from './pairwords.js'
 
 const MAX_FILE = 1024 ** 3
 const KEEP = 4 // items held ready
@@ -43,6 +45,7 @@ const isSvg = (book, name) => book.type(name) === 'image/svg+xml' || (!book.type
  *   copy(text) -> a promise of whether it is on the clipboard; site: the host name Mote is on, which no link of a book may open
  *   prefs { read(), write(text), speed(), setSpeed(n), lay(), setLay(on) }: what this browser chose (lay: this book in its own layout) and how fast it reads; wake(): a screen lock,
  *   where the browser has one; screen { is(), toggle() }: full screen, null where there is none
+ *   listen: the book's recording (readlisten.js), null without one
  * -> { act(name), at(): what is on the screen, news(): the marks changed, maybe by another device, openAt(c), leave(), destroy() }
  */
 export function mountReader (layer, env) {
@@ -113,7 +116,7 @@ export function mountReader (layer, env) {
   const back = button('\u2039', () => env.close(), { k: 'close' })
   back.setAttribute('aria-label', 'close the book')
   for (const b of [back, more]) b.setAttribute('class', 'ric')
-  const words2 = () => [button('contents', () => act('contents'), { k: 'contents' }), button('search', () => act('search'), { k: 'search' }), button('type', () => act('type'), { k: 'type' })].map(b => { b.setAttribute('class', 'rw'); return b })
+  const words2 = long => [env.listen && button(long ? PAIR_TEXT.listen : PAIR_TEXT.short, () => act('listen'), { k: 'listen' }), button('contents', () => act('contents'), { k: 'contents' }), button('search', () => act('search'), { k: 'search' }), button('type', () => act('type'), { k: 'type' })].filter(Boolean).map(b => { b.setAttribute('class', 'rw'); return b })
   const notes = createReaderMarks({
     store: env.marks,
     id,
@@ -140,7 +143,7 @@ export function mountReader (layer, env) {
     button,
     lists: () => { if (shown?.kind === 'contents' && tab !== 'contents') drawContents() }
   })
-  const top = h('div', { class: 'rbar t', role: 'toolbar', 'aria-label': 'book' }, h('div', { class: 'in' }, back, h('div', { class: 'bk' }, barTitle, barChapter), h('span', { class: 'sp' }), h('div', { class: 'rwords wide' }, ...words2()), notes.toggle, more))
+  const top = h('div', { class: 'rbar t', role: 'toolbar', 'aria-label': 'book' }, h('div', { class: 'in' }, back, h('div', { class: 'bk' }, barTitle, barChapter), h('span', { class: 'sp' }), h('div', { class: 'rwords wide' }, ...words2(true)), notes.toggle, more))
   // the line for the whole book: a range the finger drags, over what is drawn
   const fill = h('i', { class: 'fill' }); const knob = h('i', { class: 'kn' }); const ticks = h('span', { class: 'tr' }); const was = h('i', { class: 'was', hidden: true })
   const drawing = h('span', { class: 'rdraw', 'aria-hidden': 'true' }, ticks, fill, was, knob)
@@ -154,23 +157,46 @@ export function mountReader (layer, env) {
   const prevChapter = button('previous chapter', () => act('chapter-prev'), { link: true, k: 'chapter-prev' })
   const foot = h('div', { class: 'rbar b' }, h('div', { class: 'in' }, line, h('div', { class: 'rmeta' }, h('span', { class: 'lead' }, metaName, metaBack, metaForm), metaPct),
     h('div', { class: 'rchap' }, prevChapter, button('next chapter', () => act('chapter-next'), { link: true, k: 'chapter-next' })),
-    h('div', { class: 'rwords narrow' }, ...words2())))
+    h('div', { class: 'rwords narrow' }, ...words2(false))))
   const said = h('p', { class: 'sr', role: 'status', 'aria-live': 'polite' })
   const card = h('div', { class: 'rcard', role: 'group', hidden: true })
   const mid = h('div', { class: 'rmid' })
   const bars = [top, foot]
   for (const b of bars) b.hidden = true
-  layer.replaceChildren(stage, ...notes.layers, headLine, footLine, mid, top, foot, card, said)
+  const aloud = env.listen && createReadListen({
+    env: env.listen,
+    page: () => { const c = placeNow(); const end = pos && frame.pages.last(); return c == null ? null : { c, end: Math.max(c, end == null ? c + 1500 : startsOf(sums.slice(0, pos.item))[pos.item] + end) } },
+    known: () => known,
+    lang: () => book.details.language ?? '',
+    lines: (from, to) => { const c = startsOf(sums.slice(0, pos.item))[pos.item]; return frame.pages.lines(from - c, to - c) },
+    jump: (c, done) => { unmark(); then(async () => { const was = placeNow(); const to = itemOf(known.s, c); if (to && !(to.item === pos.item && to.at >= frame.pages.first() && to.at <= (frame.pages.last() ?? -1))) await jumpTo(c); if (!gone) done(placeNow() !== was) }) },
+    back: () => act('way'),
+    own: () => env.marks.read(id)?.own ?? null,
+    since: () => { const t = env.marks.read(id); return (t?.own ?? t?.place)?.[2] ?? 0 },
+    other: () => offer.due(),
+    answered: at => offer.drop(at),
+    chapter: c => chapterOf(c),
+    card: (...of) => { if (shown && !shown.modal && saying) lines.unshift(saying); controls(false); showCard(...of); return card },
+    shut: () => shutCard(),
+    say: (...of) => sayLine(...of),
+    button,
+    acts: (...of) => acts(...of),
+    height: () => env.view.height()
+  })
+  layer.replaceChildren(stage, ...(aloud ? [aloud.layer] : []), ...notes.layers, headLine, footLine, mid, top, foot, card, said)
   const setText = (el, text) => { if (el.textContent !== text) el.replaceChildren(text) }
 
   let shown = null // the card: { kind, modal }
+  let saying = null // the line that stands in it
   let closing = null // what is to be done when it goes
   const closed = () => { const run = closing; closing = null; run?.() }
   const SHEETS = ['type', 'contents', 'search']
   function showCard (kind, modal, title, ...kids) {
     closed()
     notes.shutBar()
-    shown = { kind, modal }
+    shown = { kind, modal }; saying = null
+    aloud?.shut()
+    card.removeAttribute?.('data-side')
     card.setAttribute('class', 'rcard' + (SHEETS.includes(kind) ? ' sheet ' + kind : kind === 'note' ? ' note' : kind === 'mine' ? ' mine' : modal ? ' big' : ''))
     card.setAttribute('data-kind', kind)
     if (kind === 'end') layer.setAttribute('data-end', '') // a page of its own, after the last one: it covers no words
@@ -190,7 +216,8 @@ export function mountReader (layer, env) {
   function shutCard () {
     if (!shown) return
     const inside = card.contains(layer.ownerDocument?.activeElement)
-    shown = null
+    shown = null; saying = null
+    aloud?.shut()
     layer.removeAttribute('data-end')
     card.hidden = true
     card.replaceChildren()
@@ -204,8 +231,11 @@ export function mountReader (layer, env) {
   const sayLine = (kind, text, ...buttons) => { lines.push({ kind, text, buttons }); nextLine() }
   function nextLine () {
     if (shown || !lines.length || !pos) return
-    const { kind, text, buttons } = lines.shift()
-    showCard(kind, false, null, h('p', {}, text), buttons.length ? acts(...buttons) : null)
+    const next = lines.shift()
+    showCard(next.kind, false, null, h('p', {}, next.text), next.buttons.length ? acts(...next.buttons) : null)
+    saying = next
+    // what the recording offers waits behind a newer place of another device, until that was answered
+    if (next.kind === 'offer') closing = () => aloud?.again()
   }
 
   const shows = () => !top.hidden
@@ -377,6 +407,9 @@ export function mountReader (layer, env) {
     notes.redraw()
     notes.start()
     offer.start(Math.max(from?.[2] ?? 0, offered))
+    // a mark the book was opened at is what the reader wants to see
+    const led = asked != null
+    if (aloud) whenCounted.then(() => { if (!gone && pos) aloud.begin(() => set.form && !moved && !led) })
     if (asked != null) { const c = asked; asked = null; if (have) then(() => jumpTo(c)); else whenCounted.then(() => { if (!gone) then(() => jumpTo(c)) }) }
     if (have) env.sign.done('count'); else await (counting ?? count())
   }
@@ -419,9 +452,9 @@ export function mountReader (layer, env) {
       const { c } = readPlace(place, place[3], known)
       const here = placeNow()
       const to = itemOf(known.s, c)
-      if (here == null || !to || Math.abs(c - here) < 2 || (to.item === pos.item && frame.pages.shows(to.at))) return
+      if (here == null || !to || Math.abs(c - here) < 2 || (to.item === pos.item && frame.pages.shows(to.at))) { aloud?.again(); return }
       const w = offerWords(known, here, c, place[2], now())
-      sayLine('offer', w.title + ' ' + w.text, button(w.go, () => { shutCard(); unmark(); then(() => jumpTo(c)) }, { go: true, k: 'go' }), button(w.stay, shutCard, { link: true, k: 'stay' }))
+      sayLine('offer', w.title + ' ' + w.text, button(w.go, () => { aloud?.forget(); shutCard(); unmark(); then(() => jumpTo(c)) }, { go: true, k: 'go' }), button(w.stay, shutCard, { link: true, k: 'stay' }))
     },
     timers
   })
@@ -566,6 +599,7 @@ export function mountReader (layer, env) {
     frame.update()
     since = now(); from = placeNow()
     markHits()
+    aloud?.draw()
     drawPlace()
     notes.redraw()
   }
@@ -762,6 +796,7 @@ export function mountReader (layer, env) {
     atEnd = false
     frame.update()
     markHits()
+    aloud?.draw()
     drawPlace()
     notes.shutBar()
     notes.redraw()
@@ -850,6 +885,7 @@ export function mountReader (layer, env) {
     anchor = first
     atEnd = false
     frame.update()
+    aloud?.draw()
     drawPlace()
     notes.shutBar()
     notes.redraw(true)
@@ -1019,7 +1055,7 @@ export function mountReader (layer, env) {
       case 'link': if (shows()) controls(false); follow(ev); return true
       case 'key': return env.onKey(ev)
       case 'select': if (!shown?.modal) notes.chosen(ev); return true
-      case 'shifted': notes.shutBar(); notes.redraw(); return true
+      case 'shifted': aloud?.draw(); notes.shutBar(); notes.redraw(); return true
       case 'moved': if (ev.scrolled) scrolled(); else arrived(); return true
       case 'move': {
         const near = ev.y < R.EDGE || ev.y > ev.height - R.EDGE
@@ -1056,9 +1092,11 @@ export function mountReader (layer, env) {
       if (shown?.kind === name) shutCard(); else { if (shown) shutCard(); ({ type: showType, contents: showContents, search: showSearch })[name]() }
       return true
     }
+    if (name === 'listen') { if (shown) shutCard(); aloud?.listen(); return !!aloud }
+    if (name === 'escape' && !shown?.modal && notes.shutBar()) { if (pos) frame.pages.unselect(); return true }
+    if (name === 'escape' && (shown?.kind === 'listen' || shown?.kind === 'arrive')) { shutCard(); return true }
     if (name === 'hit-prev') return !shown?.modal && search.step(-1)
     if (name === 'ok' && !shown?.modal && !walking && search.step(1)) return true
-    if (name === 'escape' && !shown?.modal && notes.shutBar()) { if (pos) frame.pages.unselect(); return true }
     if (name === 'bookmark') { if (shown?.modal) return false; notes.bookmark(); return true }
     // Escape takes the marks of a search away before it does anything else
     if (name === 'escape' && !shown?.modal && search.on()) { unmark(); return true }
