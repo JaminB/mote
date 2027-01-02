@@ -26,6 +26,7 @@ export class El {
     return { contains: c => all().includes(c), add: c => put([...new Set([...all(), c])]), remove: c => put(all().filter(x => x !== c)), toggle (c, on = !this.contains(c)) { this[on ? 'add' : 'remove'](c); return on } }
   }
 
+  set classList (own) { Object.defineProperty(this, 'classList', { value: own, configurable: true }) } // a test may bring its own
   get dataset () { return Object.fromEntries(Object.entries(this.attrs).filter(([k]) => k.startsWith('data-')).map(([k, v]) => [k.slice(5), v])) }
   get ownerDocument () { let p = this; while (p.parent) p = p.parent; return p.tagName === '#DOCUMENT' ? p : null }
   get isConnected () { return !!this.ownerDocument }

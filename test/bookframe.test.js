@@ -80,6 +80,8 @@ class Node2 extends El {
     super(tag)
     this.namespaceURI = ns
     this.rect = { left: 0, top: 0, right: 10, bottom: 10 }
+    const has = () => (this.attrs.class ?? '').split(' ').filter(Boolean)
+    this.classList = { add: c => { this.attrs.class = [...new Set([...has(), c])].join(' ') }, remove: c => { this.attrs.class = has().filter(x => x !== c).join(' ') } }
   }
 
   hasAttribute (k) { return k in this.attrs }
