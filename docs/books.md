@@ -54,19 +54,33 @@ Press **type** to change how the page looks. The page changes behind the panel a
 | Row | Choices |
 | --- | --- |
 | **size** | eight steps, from 15 to 30 px |
-| **letters** | **serif**, **sans** or **clear** (wider, more open). Each uses a font your device already has; nothing is fetched |
+| **letters** | **serif**, **sans** or **clear** (wider, more open). Each uses a font your device already has; nothing is fetched. **book's own**, where the book brings fonts: see [The book's own layout](#the-books-own-layout) |
 | **paper** | **paper**, **sepia**, **dark** or **black**. A book first opens on **dark** |
 | **lines** | **close**, **normal** or **open** |
 | **margins** | **narrow**, **normal** or **wide** |
 | **columns** | **one** or **two**, only in a wide window (1100 px or more, wider than high) |
 | **turning** | **pages**, or **one long page**: the chapter scrolls |
 | **even edges** | both edges straight, with words broken at the end of a line |
+| **the book's own layout** | the page as the book sets it, for this book alone |
 
 **even edges** is on by itself only where a line holds about 45 letters and the browser can break words in the book's language. Where it cannot, or the book does not say its language, the switch is off and says why. Which languages a browser can break differs from one browser to the next.
 
-These choices are kept in this browser, for every book. **back to Mote's choice** returns them all.
+These choices are kept in this browser, for every book; **the book's own layout** is kept for each book by itself. **back to Mote's choice** returns them all.
 
 In **one long page**, the wheel or a finger scrolls the chapter. At its end, scroll once more with the wheel, or press the right side, to go on to the next chapter.
+
+## The book's own layout
+
+Mote sets every book in its own type. For verse, a textbook, or anything else whose layout says something, press **type** and turn on **the book's own layout**. The page then has the book's indents, alignment, spacing, tables, and the sizes of its headings and pictures. Two things stay yours: the size of the letters, which the book's own sizes follow, and **even edges**, which decides whether text the book sets straight on both sides is.
+
+- **Colors** of the book are shown on the light **paper** only, and only where they can be read. On **sepia**, **dark** and **black** the colors stay Mote's.
+- **The book's fonts** are a choice of their own: **book's own** under **letters**. It is there when the book brings fonts Mote can use. A book without them is shown in **serif**. Mote uses at most 16 fonts of a book, up to 4 MB each and 16 MB together, and no scrambled ones.
+- **Moving pictures** stand still on their first frame while the layout is on.
+- **A layout that hides the book's words** is turned off again, and the page says so.
+
+Mote reads the book's style sheets, keeps what it knows, and writes its own from that. Left out are: anything from the internet, pictures behind the words, parts that move or stay in one place over the page, and lines set from top to bottom. Very large style sheets are used in part or not at all. So a page can differ from what another program shows.
+
+The switch is kept in this browser for the last 16 books or more that you turned it on for. It is not sent to your bridge and not part of a library file. Your place in the book is the same with it on or off.
 
 ## Contents, the whole book, the way back
 
@@ -148,7 +162,7 @@ A book that is only pictures has no words, so its place is not kept.
 A book is a small website in a file. Mote shows its words, pictures, tables and drawings, and nothing else:
 
 - programs in the book are not run, and nothing in it can reach the internet. A picture it wants from there is left out, with **not shown** in its place;
-- the book's own fonts, colors and layout are not used: the type and paper are yours;
+- the book's own fonts, colors and layout are used only when you ask for them (see [The book's own layout](#the-books-own-layout));
 - sound, video and fields to fill in are not shown;
 - a link to a website asks first, and shows the address (see [Notes, links, pictures and tables](#notes-links-pictures-and-tables));
 - lines set from top to bottom, as in some Japanese books, are shown level.

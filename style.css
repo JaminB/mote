@@ -1946,6 +1946,7 @@ body.remote-open .reader { visibility: hidden; }
 .rcard.sheet h3 { padding-right: 40px; min-height: 30px; }
 .rshut { position: absolute; top: var(--s3); right: var(--s3); width: 40px; height: 40px; border: 0; background: none; color: var(--p-dim); font-size: 22px; }
 .trow { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: var(--s3); min-height: 52px; border-bottom: 1px solid var(--p-line); }
+.trow.long { grid-template-columns: minmax(0, 1fr) auto; }
 .tname { color: var(--p-dim); font-size: var(--t-small); }
 .seg, .sws { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
 .seg { border: 1px solid var(--p-ctl); border-radius: var(--r); overflow: hidden; }

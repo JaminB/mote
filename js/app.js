@@ -116,7 +116,7 @@ import {
 } from './labels.js'
 import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
 import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, sharedRead, startPlan, tabModel, tickedOf, writeWishes } from './uses.js'
-import { readSettings, packSettings, SETTINGS_TEXT, FOOTS } from './readset.js'
+import { readSettings, packSettings, SETTINGS_TEXT, FOOTS, hasOwnLayout, keepOwnLayout } from './readset.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, playsAlone, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -15279,6 +15279,8 @@ async function openReader ({ hash, idx }) {
     prefs: {
       read: () => lib.pref('read'),
       write: text => lib.setPref('read', text || null),
+      lay: () => hasOwnLayout(lib.pref('readlay'), hash, idx),
+      setLay: on => lib.setPref('readlay', keepOwnLayout(lib.pref('readlay'), hash, idx, on) || null),
       speed: () => lib.pref('readSpeed'),
       setSpeed: n => lib.setPref('readSpeed', n)
     },
