@@ -218,3 +218,30 @@ describe('the order', () => {
     expect(performance.now() - at).toBeLessThan(6000)
   }, 20000)
 })
+
+describe('a copy that was added', () => {
+  const film = (n, year = 2000, title = 'Kite Winter') => plug(title, { hash: hash(n), size: GB, fields: { kind: 'movie', title, year } }, n)
+  const raw = (n, i = null) => libraryWork({ kind: 'file', item: { h: hash(n), i, name: 'kw', title: 'kw.' + n, size: GB, media: true } }, ctx())
+  const movie = (n, title, year) => ({ ...raw(n), id: 'movie:' + title + n, kind: 'film', raw: false, title, year, item: { kind: 'movie', item: { id: title + n } } })
+  const cards = (list, mine) => gather(list, mine).map(w => [w.title, w.copies.map(c => parseInt(c.hash, 16)).sort()])
+  it('stays in its card, whichever of its rows came first', () => {
+    for (const n of [1, 2, 3]) expect(cards([raw(n), film(1), film(2), film(3)])).toEqual([['Kite Winter', [1, 2, 3]]])
+    expect(cards([raw(1), raw(3), film(1), film(2), film(3)])).toEqual([['Kite Winter', [1, 2, 3]]])
+    expect(cards([raw(1), movie(9, 'Kite Winter', 2000), film(1), film(2)])).toEqual([['Kite Winter', [1, 2, 9]]])
+    expect(cards([movie(2, 'Kite Winter', null), film(1), film(2)])).toEqual([['Kite Winter', [1, 2]]])
+  })
+  it('also when the library reads another name in it, if it was added here', () => {
+    const list = [movie(2, 'Kw', null), film(1), film(2)]
+    expect(cards(list, new Set([hash(2)]))).toEqual([['Kw', [1, 2]]])
+    expect(ranked(gather(list, new Set([hash(2)])), ask('kite winter'), {})).toHaveLength(1)
+    expect(cards(list)).toEqual([['Kw', [2]], ['Kite Winter', [1]]]) // a plugin's word alone joins no others to it
+  })
+  it('another film of that name, and a torrent of several files, stay apart', () => {
+    expect(cards([raw(1), film(1), film(2, 1980)])).toEqual([['Kite Winter', [1]], ['Kite Winter', [2]]])
+    expect(cards([raw(1, 0), raw(1, 1), film(1), film(2)])).toHaveLength(3)
+  })
+  it('each copy knows the library item it is', () => {
+    const [w] = gather([movie(9, 'Kite Winter', 2000), raw(1), film(1)]); expect(w.item.kind).toBe('movie')
+    expect(gather([raw(1), plug('Kite Winter', { hash: hash(1), fields: { kind: 'movie', title: 'Kite Winter', year: 2000, resolution: '720p' } })])[0].copies[0].quality).toBe('720p'); expect(w.copies.map(c => c.lib.kind)).toEqual(['file', 'file'])
+  })
+})

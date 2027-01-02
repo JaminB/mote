@@ -185,6 +185,13 @@ export function nextSweep (map, now) {
   for (const [k, { at }] of map) { const left = at + FIND_MS.again - now; if (left <= 0) old.push(k); else wait = Math.min(wait ?? left, left) }
   return { old, wait }
 }
+/** The word where a copy is added: null when it is in the library or cannot be. What the library says counts. done: for a row whose hash is not known before it is added, 'fetching…' or { hash }. */
+export function addWord (c, done, has) {
+  const x = c.row?.x
+  if (c.inLib || !(c.lib || x?.hash || x?.resolvable)) return null
+  if (c.lib || x.hash || !done) return 'add'
+  return typeof done === 'string' ? done : has(done.hash) ? 'in library' : 'add'
+}
 /** A plugin's row that is a page at its site and nothing else. */
 export const linkOnly = c => !c.lib && !c.row.x.hash && !c.row.x.resolvable
 /** What only a hand at this device opens, never a remote: a network's find, a stranger's site. */

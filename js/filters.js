@@ -20,25 +20,42 @@ const WORDS = [
  * never a filter. -> { keys: Set, words: what is searched for, at: [{ key, from, to, words }] the places of those words, and the words }
  */
 export function readTyped (text, motes = []) {
-  const ws = String(text ?? '').trim().split(/\s+/).filter(Boolean)
-  const at = []
-  for (let i = 0; i < ws.length; i++) {
-    const w = ws[i].toLowerCase()
-    if (w === 'on' && ws[i + 1]) {
-      const name = fold(ws[i + 1])
-      const mote = name.length > 1 && motes.find(m => fold(m.name) === name || fold(m.name).startsWith(name + ' ') || (name.length > 2 && fold(m.name).startsWith(name)))
-      const key = mote ? 'at:' + mote.id : /^(?:here|this)$/.test(name) ? 'at:here' : null
-      if (key) { at.push({ key, from: i, to: i + 2 }); i++; continue }
-    }
-    const hit = WORDS.find(([re]) => re.test(w))
-    if (hit) at.push({ key: hit[1], from: i, to: i + 1 })
-  }
+  const ws = wordsOf(text); const at = places(ws, motes)
   const taken = new Set(at.flatMap(x => Array.from({ length: x.to - x.from }, (_, n) => x.from + n)))
   const rest = ws.filter((_, i) => !taken.has(i))
   // "4k" or "music" alone, or nothing but such words: they are what is searched for
   if (!rest.some(w => !/^-/.test(w))) return { keys: new Set(), words: ws.join(' '), at: [] }
   for (const x of at) x.words = ws.slice(x.from, x.to).map(fold)
   return { keys: new Set(at.map(x => x.key)), words: rest.join(' '), at }
+}
+/** What plugins and networks are sent: all that was typed but "on <a linked Mote's name>". Such a name leaves to nobody, also when nothing else was typed. */
+export function outgoing (text, motes = []) {
+  const ws = wordsOf(text); const gone = places(ws, motes).filter(x => x.mote)
+  return ws.filter((_, i) => !gone.some(x => i >= x.from && i < x.to)).join(' ')
+}
+const wordsOf = text => String(text ?? '').trim().split(/\s+/).filter(Boolean)
+// how many of the words from i on are this name: its first word (or three letters of it), then as many of the others as stand there
+function nameLength (ws, i, name) {
+  const ns = fold(name).split(/\s+/).filter(Boolean); const first = fold(ws[i])
+  if (first.length < 2 || !ns.length || !(ns[0] === first || (first.length > 2 && ns[0].startsWith(first)))) return 0
+  let n = 1
+  while (n < ns.length && ws[i + n] && (fold(ws[i + n]) === ns[n] || (i + n === ws.length - 1 && ns[n].startsWith(fold(ws[i + n]))))) n++ // the last one may not be typed to its end
+  return n
+}
+function places (ws, motes) {
+  const at = []
+  for (let i = 0; i < ws.length; i++) {
+    const w = ws[i].toLowerCase()
+    if (w === 'on' && ws[i + 1]) {
+      const name = fold(ws[i + 1])
+      const best = motes.map(m => ({ id: m.id, n: nameLength(ws, i + 1, m.name) })).reduce((a, b) => b.n > a.n ? b : a, { n: 0 })
+      if (best.n) { at.push({ key: 'at:' + best.id, from: i, to: i + 1 + best.n, mote: true }); i += best.n; continue }
+      if (/^(?:here|this)$/.test(name)) { at.push({ key: 'at:here', from: i, to: i + 2 }); i++; continue }
+    }
+    const hit = WORDS.find(([re]) => re.test(w))
+    if (hit) at.push({ key: hit[1], from: i, to: i + 1 })
+  }
+  return at
 }
 /** The field without the words that stand for this filter. */
 export function without (text, key, motes) {

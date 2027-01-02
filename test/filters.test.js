@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { apply, chips, filterOf, langWord, press, readTyped, without, CHIPS_SHOWN } from '../js/filters.js'
+import { apply, chips, filterOf, langWord, press, outgoing, readTyped, without, CHIPS_SHOWN } from '../js/filters.js'
 
 const GB = 1e9
 const MOTES = [{ id: 'm1', name: 'Attic' }, { id: 'm2', name: 'Living Room' }]
@@ -60,5 +60,21 @@ describe('chips', () => {
     const on = press(press(new Set(), 'res:720p'), 'res:1080p')
     expect([...on]).toEqual(['res:1080p']); expect(chips(films, on)[0]).toMatchObject({ key: 'res:1080p', on: true, n: 2 })
     expect([...press(on, 'res:1080p')]).toEqual([]); expect([...press(on, 'now')]).toEqual(['res:1080p', 'now'])
+  })
+})
+
+describe('what leaves this computer', () => {
+  const motes = [{ id: 'm1', name: 'Desk' }, { id: 'm2', name: 'Living Room' }]
+  const out = text => outgoing(text, motes)
+  it('never the name of a linked Mote that was typed as a filter', () => {
+    expect(['harbor on desk', 'harbor on des', 'harbor on Living Room 4k', 'harbor on living ro', 'on desk', 'on desk 4k', 'on desk harbor on living'].map(out)).toEqual(['harbor', 'harbor', 'harbor 4k', 'harbor', '', '4k', 'harbor'])
+  })
+  it('all else as it was typed', () => {
+    expect(['the kites of music', '  on   the road ', 'harbor on here', 'desk', 'living room'].map(out)).toEqual(['the kites of music', 'on the road', 'harbor on here', 'desk', 'living room'])
+    expect(outgoing('harbor on desk', [])).toBe('harbor on desk'); expect(outgoing(null)).toBe('')
+  })
+  it('a name of several words is one filter', () => {
+    expect(readTyped('harbor on living room', motes)).toMatchObject({ words: 'harbor', at: [{ key: 'at:m2', from: 1, to: 4 }] })
+    expect(readTyped('harbor on living things', motes).words).toBe('harbor things')
   })
 })

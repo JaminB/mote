@@ -12,8 +12,8 @@ import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItem
 import * as PO from './playorder.js'
 import { W as RANK_W, nameFit, nearest } from './rank.js'
 import { askOf, gather, libraryOnly, libraryWork, ranked, rowWork, stand } from './works.js'
-import { barred, createFind, findView, linkOnly, nextSweep, askAgain as askAfresh, emptyWords, nextChange, sayings, sourceState, statusLine, troubles, stepTo, stillAsking, wantsDetails, FIND_MS, LAYER_TEXT, MIN_LETTERS } from './searchlayer.js'
-import { readTyped } from './filters.js'
+import { addWord, barred, createFind, findView, linkOnly, nextSweep, askAgain as askAfresh, emptyWords, nextChange, sayings, sourceState, statusLine, troubles, stepTo, stillAsking, wantsDetails, FIND_MS, LAYER_TEXT, MIN_LETTERS } from './searchlayer.js'
+import { outgoing, readTyped } from './filters.js'
 import { rowMenu, actAfter } from './rowmenu.js'
 import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
@@ -3921,16 +3921,16 @@ const qInput = $('#q')
 const TYPED = createTyped()
 // n: the page of one network's find, in the layer; off: sources switched off for this search; seq: the order the answers came in;
 // opener, openerKey: what had the focus; left, back: a search another page took the place of, and may come back; none of it is stored
-// job: what a press is opening, doing: what it says meanwhile; old: when its plugins' answers go, next: the list is drawn after the key
+// job: what a press is opening, doing: what it says meanwhile; added: what was put into the library from here, so that it stays in its card; old: when its plugins' answers go, next: the list is drawn after the key
 qInput.title = HINT
-const FL = { find: createFind(), n: null, off: new Set(), seq: 0, opener: null, openerKey: null, left: null, back: null, rest: 0, late: 0, soon: 0, look: 0, sheet: null, sheetShut: null, info: null, looked: new Map(), asked: new Set(), shown: null, sent: null, job: 0, auto: null, old: 0, next: 0, doing: new Map(), over: 0 }
+const FL = { find: createFind(), n: null, off: new Set(), seq: 0, opener: null, openerKey: null, left: null, back: null, rest: 0, late: 0, soon: 0, look: 0, sheet: null, sheetShut: null, info: null, looked: new Map(), asked: new Set(), shown: null, sent: null, job: 0, auto: null, old: 0, next: 0, doing: new Map(), added: new Set(), over: 0 }
 const FIND_PHONE = matchMedia('(max-width: 900px)') // the pane is a sheet (style.css .find)
 const SCOPE_OF = { movies: 'kind:film', movie: 'kind:film', collection: 'kind:film', shows: 'kind:show', show: 'kind:show', music: 'kind:music', artist: 'kind:music', album: 'kind:music', audiobooks: 'kind:book', book: 'kind:book' }
 /** What is on screen: the search while it is open, else the page's own view. */
 const viewNow = () => FL.find.open ? 'search' : pageRoute().view
 const findMotes = () => R.list.map(r => ({ id: r.id, name: r.name || 'a Mote' }))
-/** The words that go out: all that was typed, also what the page takes for a filter. null: no search is open. */
-const wordsNow = () => FL.find.open ? FL.find.text.trim().split(/\s+/).join(' ') : null
+/** The words that go out: what was typed, also what the page takes for a filter, but never a linked Mote's name. null: no search is open. */
+const wordsNow = () => FL.find.open ? outgoing(FL.find.text, findMotes()) : null
 
 qInput.addEventListener('focus', ev => openFind({ from: ev.relatedTarget }))
 qInput.addEventListener('input', ev => {
@@ -4142,7 +4142,7 @@ const FOUND_MAX = 300 // of one group of the library: a broad word is narrowed, 
 /** Everything there is for what is typed: the library's and the linked ones' at once, the plugins' as they answered. */
 function findWorks () {
   const { words, at } = readTyped(FL.find.text, findMotes())
-  const typed = at.length ? { ask: askOf(parseQuery(wordsNow())), at } : null
+  const typed = at.length ? { ask: askOf(parseQuery(FL.find.text)), at } : null
   const ctx = findCtx(); FL.over = 0
   const q = parseQuery(words)
   if (emptyQuery(q)) return []
@@ -4172,7 +4172,7 @@ function findWorks () {
   // until the plugins answer for a filter typed just now, what they said without it stands
   const recs = findAsks().map(a => a.rec?.seq ? a : { ...a, rec: PL.results.get(findKey(a.s, words)) }).filter(a => a.rec?.seq).sort((a, b) => a.rec.seq - b.rec.seq)
   for (const { s, rec } of recs) rec.pages.forEach((x, n) => works.push(stand(rowWork(x, { id: s.pid, sid: s.id, name: s.name, via: null }, n), ctx)))
-  return ranked(gather(works), ask, HL.me || {}, typed)
+  return ranked(gather(works, FL.added), ask, HL.me || {}, typed)
 }
 // Only the library's own torrents, and the rows of a plugin that holds `health`, are asked about by themselves; the rest
 // after "check the sources" (rule 10). Never what only a linked Mote lists, and never one that may be private.
@@ -4236,14 +4236,15 @@ function drawFind () {
   const motes = findMotes(); const words = wordsNow()
   const at = FINDV.el.contains(document.activeElement) ? document.activeElement.dataset.k : null
   const asks = findAsks()
-  if (words.trim()) FL.find.results(findWorks())
+  const any = FL.find.text.trim()
+  if (any) FL.find.results(findWorks())
   const v = FL.find.view(motes)
   const held = PL.contrib.search.length ? findHeld() : null
   const off = !navigator.onLine
   const list = asks.map(a => ({ name: a.name, state: off && a.state === 'failed' ? 'off' : a.state, err: a.rec?.err, soon: a.rec?.again > 0 }))
   const waits = FL.rest > 0 || stillAsking(list)
   const net = words.trim() && !FL.n ? netFindSection(words) : null
-  const empty = !v.list.length && !v.waiting && words.trim() && !(net && !net.hidden)
+  const empty = !v.list.length && !v.waiting && any && !(net && !net.hidden)
   FL.shown = { ...v, all: FL.find.all, text: FL.find.text, checked: FL.find.checked, canCheck: healthHere(), page: pivotOf(pageRoute()) || 'the page',
     status: off ? null : statusLine(list),
     says: sayings({
@@ -4254,7 +4255,7 @@ function drawFind () {
     }),
     troubles: [FL.over > 0 && `${FL.over} more in the library: narrow the search to see them`, ...troubles(list)].filter(Boolean),
     empty: empty ? emptyWords(v, { asking: waits, motes: R.list.length, plugins: asks.length, near: v.hidden || waits ? null : nearest(FL.find.words(motes), [...cat().movies, ...cat().shows, ...cat().albums, ...cat().books].map(x => x.title)) }) : null,
-    recent: FL.find.recent(), deck: words.trim() ? [] : findDeck(), net,
+    recent: FL.find.recent(), deck: any ? [] : findDeck(), net,
     more: asks.filter(a => a.rec?.more && !a.rec.loading).map(a => ({ id: findKey(a.s), label: `more from ${a.name}` })),
     lone: FL.n && words.trim() ? netFindSection(words, FL.n) : null }
   FINDV.update(FL.shown)
@@ -4287,7 +4288,7 @@ async function playFind (w, c) {
   const l = c.lib
   if (l) {
     if (c.reads) return goFind(href.read(l.text.ref.h, l.text.ref.i))
-    if (c.opens) return goFind(l.kind === 'file' ? href.torrent(l.item.h, l.item.i ?? undefined) : findPage(w))
+    if (c.opens) return goFind(l.kind === 'file' ? href.torrent(l.item.h, l.item.i ?? undefined) : findPage({ item: l }))
     if (l.kind === 'movie') return playRef(l.v.parts[0])
     if (l.kind === 'show') {
       const mine = l.ep ? [l.ep] : l.item.episodes.filter(ep => ep.versions.some(v => v.parts[0]?.h === l.hash))
@@ -4312,6 +4313,7 @@ async function openRow (c, play) {
     const { magnet, fields } = x.hash ? { magnet: x.magnet, fields: x.fields } : await sourceResult(pid, x, sid)
     if (!still()) return
     const hash = x.hash || parseMagnet(magnet)?.hash
+    if (hash) FL.added.add(hash)
     const auto = FL.auto = play && hash ? { hash, idx: null } : null // as a share link that says play
     if (auto) S.autoplay = auto
     if (await openFromPlugin(magnet, pid, fields, still) !== true && S.autoplay === auto) S.autoplay = null
@@ -4332,17 +4334,19 @@ async function addFind (c) {
     const { magnet, fields } = x.hash ? { magnet: x.magnet, fields: x.fields } : await sourceResult(pid, x, sid)
     const r = pluginDeps().lib.add(magnet, fields?.title || x.title, pid, fields)
     toast(r?.added ? 'Added to the library' : 'Already in the library'); meetsAdd()
-    doing(c, 'in library')
+    const hash = x.hash || parseMagnet(magnet)?.hash
+    if (hash) FL.added.add(hash)
+    doing(c, x.hash || !hash ? null : { hash })
   } catch (err) { doing(c, null); toast(`${pluginName(pid)}: ${err.message}`, 'bad') }
 }
 /** What one copy can do besides play: its page here, into the library, its page at its site. */
-function findActs (w, c) {
-  const out = []; const x = c.row?.x; const now = FL.doing.get(c.id)
-  const page = c.lib && findPage(w)
+function findActs (_, c) {
+  const out = []; const x = c.row?.x; const add = addWord(c, FL.doing.get(c.id), h => lib.has(h))
+  const page = c.lib && findPage({ item: c.lib })
   if (page) out.push({ k: 'details:' + c.id, label: 'details', to: page, run: () => FL.find.remember() })
   else if (x?.hash || x?.resolvable) out.push({ k: 'details:' + c.id, label: 'details', run: () => { FL.find.remember(); openRow(c, false) } })
-  if (now) out.push({ k: 'add:' + c.id, label: now, off: true })
-  else if (!c.inLib && (c.lib || x?.hash || x?.resolvable)) out.push({ k: 'add:' + c.id, label: 'add', pad: c.lib ? 'no' : undefined, run: () => addFind(c) })
+  if (add && add !== 'add') out.push({ k: 'add:' + c.id, label: add, off: true })
+  else if (add) out.push({ k: 'add:' + c.id, label: 'add', pad: c.lib ? 'no' : undefined, run: () => addFind(c) })
   if (c.link) out.push({ k: 'page:' + c.id, label: 'its page', href: c.link })
   return out
 }

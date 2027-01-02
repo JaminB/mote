@@ -240,6 +240,28 @@ function readRow (row, source, n) {
 /* ------------------------------------------------------------------ one work, one card */
 
 const nameKey = w => w.kind + '|' + tokens(w.title).join(' ')
+/**
+ * A torrent just added has no name of its own yet, or the library reads another one in it. The plugin's row of the same hash
+ * says which card it belongs to, for what has no name or year here and for what was added from the search (mine: hashes).
+ * For any other a plugin's word is not enough. -> names: nameKey -> [{ x: that row, hash }], of: library work -> the row, as: those rows
+ */
+function kinOf (list, mine) {
+  const held = new Map(); const kin = { names: new Map(), of: new Map(), as: new Set() }
+  for (const w of list) if (w.item) for (const h of new Set(w.copies.map(c => c.hash))) { if (!held.has(h)) held.set(h, []); held.get(h).push(w) }
+  for (const x of list) {
+    const hash = !x.item && !x.raw && x.copies[0]?.hash
+    const all = hash && held.get(hash)
+    if (!all) continue
+    const named = all.filter(w => !w.raw); const w = named.length ? named[0] : all[0]
+    if ((named.length || all.length) > 1 || kin.of.has(w)) continue // it holds several works, or a row spoke for it already
+    if (!w.raw && !mine.has(hash) && !(nameKey(w) === nameKey(x) && !w.year)) continue
+    const key = nameKey(x); const same = kin.names.get(key) || []
+    if (same.length >= WORK_LIMITS.twins) continue
+    same.push({ x, hash }); kin.names.set(key, same); kin.of.set(w, x); kin.as.add(x)
+  }
+  const late = w => !w.item ? 3 : !kin.of.has(w) ? 0 : w.raw ? 2 : 1 // what has its own name stands first
+  return { kin, sorted: kin.of.size ? list.map(w => [late(w), w]).sort((a, b) => a[0] - b[0]).map(x => x[1]) : list }
+}
 const maker = w => tokens(w.by || '').join(' ')
 function sameWork (a, b) {
   for (const k of IDS) if (a.ids[k] && b.ids[k]) return a.ids[k] === b.ids[k]
@@ -253,7 +275,7 @@ function addCopy (w, c, byHash) {
     for (const s of c.from) if (!twin.from.some(x => x.kind === s.kind && x.id === s.id)) twin.from.push(s)
     for (const k of ['size', 'dur', 'lang', 'res', 'form', 'seeds', 'note', 'link', 'row']) twin[k] ??= c[k]
     if (c.seeds > twin.seeds) twin.seeds = c.seeds
-    twin.quality ||= c.quality
+    if (c.quality && (!twin.quality || (twin.lib?.kind === 'file' && twin.lib.item.i == null))) twin.quality = c.quality // better than "a torrent"
     return
   }
   if (w.copies.length >= WORK_LIMITS.copies) return
@@ -264,23 +286,29 @@ function addCopy (w, c, byHash) {
  * Works -> works, each once. One that is there keeps its place and its id whatever comes after it, and two that stood
  * apart are never made one later, so what is on screen never goes.
  */
-export function gather (list) {
+export function gather (list, mine = new Set()) {
   const out = []; const byHash = new Map(); const home = new Map(); const byId = new Map(); const byName = new Map()
   const note = w => {
     for (const k of IDS) if (w.ids[k]) { const id = w.kind + '|' + k + '|' + w.ids[k]; if (!byId.has(id)) byId.set(id, w) }
   }
-  for (const x of list) {
+  const { kin, sorted } = kinOf(list, mine)
+  const near = x => (byName.get(nameKey(x)) || []).slice(0, WORK_LIMITS.twins).find(y => sameWork(y, x))
+  // a card that holds a library copy which a plugin's row of this very name speaks for
+  const akin = x => { const k = (kin.names.get(nameKey(x)) || []).find(k => home.has(k.hash) && sameWork(k.x, x)); return k && home.get(k.hash) }
+  for (const x of sorted) {
     const twin = x.copies.find(c => c.hash && !c.lib && home.has(c.hash))
     let w = twin && home.get(twin.hash)
     if (!w && !x.raw) for (const k of IDS) w ||= x.ids[k] ? byId.get(x.kind + '|' + k + '|' + x.ids[k]) : null
     const key = nameKey(x)
     const named = byName.get(key) || []
-    if (!w && !x.raw && !x.item) w = named.slice(0, WORK_LIMITS.twins).find(y => sameWork(y, x))
+    const as = x.item ? kin.of.get(x) : x.raw ? null : x
+    if (!w && as) w = near(as) || akin(as)
     if (!w) {
       w = { ...x, ids: { ...x.ids }, copies: [] }
       out.push(w)
       if (!x.raw && named.push(w) === 1) byName.set(key, named)
     } else {
+      if (x.item || kin.as.has(x)) w.also = uniq([...w.also, x.title, ...x.also])
       for (const k of ['year', 'by', 'pic', 'about', 'dur']) w[k] ||= x[k]
       for (const k of IDS) w.ids[k] ||= x.ids[k]
       if (w.raw && !x.raw) Object.assign(w, { title: x.title, kind: x.kind, raw: false })

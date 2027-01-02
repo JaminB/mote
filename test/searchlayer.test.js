@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { h } from './fakedom.js'
-import { askAgain, barred, createFind, linkOnly, nextSweep, emptyWords, findView, marked, nextChange, sayings, sourceState, statusLine, stepTo, stillAsking, troubles, wantsDetails, FIND_MAX, FIND_MS, LAYER_TEXT } from '../js/searchlayer.js'
+import { addWord, askAgain, barred, createFind, linkOnly, nextSweep, emptyWords, findView, marked, nextChange, sayings, sourceState, statusLine, stepTo, stillAsking, troubles, wantsDetails, FIND_MAX, FIND_MS, LAYER_TEXT } from '../js/searchlayer.js'
 
 const MOTES = [{ id: 'm1', name: 'Attic' }]
 let uid = 0
@@ -121,6 +121,14 @@ describe('the sources', () => {
     expect(nextSweep(map, 1000)).toEqual({ old: [], wait: FIND_MS.again - 1000 })
     expect(nextSweep(map, FIND_MS.again + 5000)).toEqual({ old: ['a', 'b'], wait: 4000 })
     expect(nextSweep(new Map(), 1)).toEqual({ old: [], wait: null })
+  })
+  it('"in library" is what the library says', () => {
+    const held = new Set(['a']); const has = h => held.has(h); const row = (inLib, x = {}) => ({ inLib, lib: false, row: { x } })
+    expect(addWord(row(true, { hash: 'a' }), undefined, has)).toBeNull()
+    expect(addWord(row(false, { hash: 'a' }), { hash: 'a' }, has)).toBe('add') // it was added and taken away
+    const r = row(false, { resolvable: true })
+    expect([undefined, 'fetching…', { hash: 'a' }, { hash: 'b' }].map(d => addWord(r, d, has))).toEqual(['add', 'fetching…', 'in library', 'add'])
+    expect(addWord(row(false, { link: 'https://site.example/' }), undefined, has)).toBeNull()
   })
   it('a remote opens no network\'s row and no row that is a link only', () => {
     const row = x => ({ lib: false, row: { x } })
