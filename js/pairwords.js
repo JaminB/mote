@@ -10,6 +10,7 @@ export const PAIR_TEXT = {
   read: 'read',
   about: 'about here',
   paragraph: 'in this paragraph',
+  sentence: 'at the same sentence',
   chapter: 'by chapter',
   far: 'far from the place you showed',
   ask: 'do these two go together?',
@@ -73,6 +74,7 @@ function backWords (chars) {
 
 /* ------------------------------------------------------------- the switch */
 
+const SELF = 'This book says itself which words are spoken when.'
 /** From the page to the recording. at: bookspan.js listenAt(). -> { label, title, text, go, other, T } */
 export function listenWords (p, at) {
   if (at.degree === 'guess') return { label: p.shown ? PAIR_TEXT.far : '', title: 'Mote can only guess here.', text: p.shown ? 'The place you showed is far from this page.' : 'It knows no place near this page.', go: '', other: 'choose the place in the recording', T: null }
@@ -96,8 +98,10 @@ export function listenWords (p, at) {
       T: at.T
     }
   }
+  const self = at.lo?.by === 'timing'
+  if (at.exact === 'sentence') return { label: PAIR_TEXT.sentence, title: 'Listen from the marked sentence', text: `${SELF} The recording starts at ${timeIn(p, at.T)}.`, go: 'listen', other: '', T: at.T }
   const shown = at.lo?.by === 'shown' || at.hi?.by === 'shown'
-  const how = at.exact ? 'You showed Mote two places close by.' : at.pair && shown ? 'Mote reckons the place from its chapter and from what you showed.' : at.pair ? 'Mote paired the chapters and reckons the place inside this one from its length.' : p.shown ? 'Mote reckons the place from the one you showed.' : 'Mote reckons the place from the lengths.'
+  const how = self ? SELF : at.exact ? 'You showed Mote two places close by.' : at.pair && shown ? 'Mote reckons the place from its chapter and from what you showed.' : at.pair ? 'Mote paired the chapters and reckons the place inside this one from its length.' : p.shown ? 'Mote reckons the place from the one you showed.' : 'Mote reckons the place from the lengths.'
   return { label: at.exact ? PAIR_TEXT.paragraph : PAIR_TEXT.about, title: 'Listen from about here', text: `${how} The recording starts most likely ${at.exact ? 'in the tinted paragraph' : 'in the marked lines'}: at about ${timeIn(p, at.T)}.`, go: 'listen', other: '', T: at.T }
 }
 
@@ -112,6 +116,7 @@ export function readWords (p, at, T) {
     const one = at.pair.i1 - at.pair.i0 === 1 && at.part != null
     return { label: PAIR_TEXT.chapter, title: `You were listening in ${where}${one ? ', ' + shareWords((T - p.book.A[partAt(p, T)].t0) / (p.book.A[partAt(p, T)].t1 - p.book.A[partAt(p, T)].t0)) : ''}.`, text: 'This is the chapter\u2019s start.' }
   }
+  if (at.exact === 'sentence') return { label: '', title: 'You were listening here.', text: '' }
   return { label: at.exact ? PAIR_TEXT.paragraph : PAIR_TEXT.about, title: `You were listening at ${timeIn(p, T)}.`, text: `That is most likely in the ${at.exact ? 'tinted paragraph' : 'marked lines'}.` }
 }
 
@@ -176,13 +181,14 @@ export function furtherWords (how, p, c, T) {
   const heard = how.is === 'heard'
   const at = heard ? reckon(p, { T }) : reckon(p, { c })
   if (!at || at.degree === 'guess' || (at.degree === 'beside' && !at.next)) return null
-  const there = at.degree === 'beside' ? 'where the next chapter begins' : at.degree === 'chapter' ? 'at the start of that chapter' : 'about there'
+  const there = at.exact === 'sentence' ? 'at that sentence' : at.degree === 'beside' ? 'where the next chapter begins' : at.degree === 'chapter' ? 'at the start of that chapter' : 'about there'
   return heard
     ? { strong: `You heard further than you read, by about ${by}.`, go: 'read', label: 'read from where you heard', text: `opens the book ${there}, and the place you read to stays one press away.` }
     : { strong: `You read further than you heard, by about ${by}.`, go: 'listen', label: 'listen from where you read', text: `starts ${there}, and the place you heard to stays one press away.` }
 }
 /** The line under the two rows: { tone: 'go' | 'ask' | 'apart', strong, text, act: 'check' | 'answer' | 'together' | 'show' | null } */
 export function standLine (p) {
+  if (p.state === 'go' && p.timed) return { tone: 'go', strong: '', text: `Read and listen go together here, ${p.timed.kind === 1 ? 'sentence by sentence' : 'paragraph by paragraph'}: the book itself says which words are spoken when.`, act: p.pairs?.length || p.shown ? 'check' : 'answer' }
   if (p.state === 'go') return { tone: 'go', strong: '', text: 'Read and listen go together here: ' + howWords(p), act: p.pairs?.length || p.shown ? 'check' : 'answer' }
   if (p.state === 'ask') return { tone: 'ask', strong: 'Do the book and the recording go together?', text: askWords(p), act: 'answer' }
   if (p.reason === 'one-piece') return { tone: 'apart', strong: 'The recording is one piece without chapters.', text: p.places.left.length ? 'The place you showed does not fit its length, so it is left out.' : 'Mote cannot find a page in it until you have shown it one place.', act: p.places.left.length ? 'check' : 'show' }

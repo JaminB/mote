@@ -2,6 +2,7 @@
 // beside it reads aloud. Pure, and nothing here is stored. library.js runs markTexts() after books.js has found the
 // audiobooks: it only reads what that found and never changes a file that is heard.
 import { extOf, kindOf } from './infer.js'
+import { otherFormat, textKind, TEXT_FILE_MAX } from './bookstart.js'
 import { slug } from './naming.js'
 import { parseBookName, bookId, personish } from './books.js'
 
@@ -84,6 +85,11 @@ function pick (files) {
 }
 /** May this file be made a book to read by hand? */
 export const mayBeText = p => kindOf(p) === 'ebook' || /^(?:pdf|txt|html?|rtf|docx?|djvu?)$/.test(extOf(p))
+
+/** In a list of files: can this one be filed as a book with one press? Only ever by the reader's word (pick). */
+export const mayFile = f => !!textKind(extOf(f.p)) && f.m?.type !== 'ebook' && !base(f.p).startsWith('._') && f.l > 0 && f.l <= TEXT_FILE_MAX
+/** Has its row a **read** button? */
+export const readsInRow = f => f.m?.kind === 'ebook' ? !otherFormat(extOf(f.p)) : f.m?.type === 'ebook' && !!textKind(extOf(f.p))
 
 /* -------------------------------------------------------------- whose it is */
 
@@ -315,13 +321,15 @@ export const UNREAD = readState(null)
 
 /* ------------------------------------------------------- which one is read */
 
-const RANK = ['epub', 'pdf', 'azw3', 'mobi', 'azw', 'fb2', 'cbz']
+const RANK = ['epub', 'html', 'htm', 'txt', 'pdf', 'azw3', 'mobi', 'azw', 'fb2', 'cbz']
+// an EPUB that can be read, then plain text and HTML (booktext.js), then what Mote cannot read
+const worth = t => t.lock ? 2 : t.ext === 'epub' ? 0 : textKind(t.ext) ? 1 : 2
 const rank = t => { const n = RANK.indexOf(t.ext); return n < 0 ? RANK.length : n }
 /**
  * The files of a book to read, the one **read** opens first: where the user last read, else an EPUB that can be
- * read, this library's own, the one with its own cover, the biggest. texts: [{ ref, ext, size, at, here, lock, cover }]
+ * read, else plain text or HTML, this library's own, the one with its own cover, the biggest. texts: [{ ref, ext, size, at, here, lock, cover }]
  */
 export const textOrder = texts => [...texts].sort((a, b) =>
-  (b.at || 0) - (a.at || 0) || (a.ext !== 'epub' || a.lock ? 1 : 0) - (b.ext !== 'epub' || b.lock ? 1 : 0) ||
+  (b.at || 0) - (a.at || 0) || worth(a) - worth(b) ||
   (b.here ? 1 : 0) - (a.here ? 1 : 0) || rank(a) - rank(b) || (b.cover ? 1 : 0) - (a.cover ? 1 : 0) || b.size - a.size ||
   (a.ref.h + a.ref.i < b.ref.h + b.ref.i ? -1 : 1))

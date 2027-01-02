@@ -6,12 +6,13 @@
 // piece is in the frame. The next and the one before are made ready in memory.
 import { h } from './ui.js'
 import { openEpub } from './epub.js'
+import { openTextBook } from './booktext.js'
 import { createStyles } from './bookcss.js'
 import { cleanParsed, pieces, placeSvg, readTo } from './bookclean.js'
 import { createFrame, hearPages, PICTURES } from './bookframe.js'
 import { countBook, itemDoc, startsOf, itemOf, pieceOf, firstAt, readPlace, percent, chapterAt, chapterStep, createKeeper, readText, writeText, offeredAt } from './bookplace.js'
 import { copyOffer, setPlace, setBook, setFinished, setFresh, addBack, useCopy } from './bookmarks.js'
-import { otherFormat } from './bookstart.js'
+import { otherFormat, textKind, TEXT_FILE_MAX } from './bookstart.js'
 import * as R from './reading.js'
 import * as S from './readset.js'
 import { typePanel, contentsPanel, tabRow } from './readpanels.js'
@@ -25,6 +26,7 @@ import { createSearch } from './readsearch.js'
 import { openPicture, ZOOM } from './bookpicture.js'
 import { createReadListen } from './readlisten.js'
 import { createReadAlong } from './readalong.js'
+import { readTiming } from './booktiming.js'
 import { PAIR_TEXT } from './pairwords.js'
 
 const MAX_FILE = 1024 ** 3
@@ -201,7 +203,7 @@ export function mountReader (layer, env) {
     mark: span => { if (pos) aloud.mark(span) },
     go: (c, still) => new Promise((resolve, reject) => then(() => still() && !gone ? turnTo(c).then(() => resolve(true), err => { if (!gone) console.warn('reader', err); reject(err) }) : resolve(false), true)),
     jump: c => { unmark(); then(() => jumpTo(c)) },
-    free: () => !!pos && !shown?.modal && !picture && dragging == null && !notes.open && settle == null,
+    free: () => !!pos && !shown?.modal && !aloud.stands(shown?.kind) && !picture && dragging == null && !notes.open && settle == null,
     here: () => placeNow(),
     fit: had => { layer.style.setProperty('--r-along', along.high + 'px'); if (had) rescue(); fit() },
     left: c => { ways.jumped(c); drawPlace() },
@@ -346,6 +348,7 @@ export function mountReader (layer, env) {
   function unfit () {
     const why = otherFormat(file.ext) ? 'format' : file.size > MAX_FILE ? 'too-large' : null
     if (why) showWhy(why)
+    else if (textKind(file.ext) && file.size > TEXT_FILE_MAX) { showWhy('too-large', { letters: true }); return true }
     return !!why
   }
   function begin () {
@@ -377,9 +380,12 @@ export function mountReader (layer, env) {
     env.sign.on(key)
     const late = timers.setTimeout(() => { if (!pos && !gone) { drawn = ''; screen('opening', closeCross(), h('p', { class: 'way', role: 'status' }, h('b', {}, R.READ_TEXT.opening))) } }, R.OPENING_AFTER)
     try {
-      const start = await read(0, Math.min(2, file.size))
-      zipped = start[0] === 0x50 && start[1] === 0x4b
-      const b = await openEpub(read, file.size)
+      const kind = textKind(file.ext)
+      if (!kind) {
+        const start = await read(0, Math.min(2, file.size))
+        zipped = start[0] === 0x50 && start[1] === 0x4b
+      }
+      const b = kind ? await openTextBook(read, file.size, { kind }) : await openEpub(read, file.size)
       if (gone) return
       if (b.reason && !(b.reason === 'fixed-layout' && agreed.fixed)) return showWhy(b.reason)
       const hole = b.spine.findIndex(s => s.linear && !s.there)
@@ -449,7 +455,7 @@ export function mountReader (layer, env) {
     offer.start(Math.max(from?.[2] ?? 0, offered))
     // a mark the book was opened at is what the reader wants to see
     const led = asked != null
-    if (aloud) whenCounted.then(() => { if (!gone && pos) { along.look(); aloud.begin(() => set.form && !moved && !led && !along.open) } })
+    if (aloud) whenCounted.then(timed).then(() => { if (!gone && pos) { along.look(); aloud.begin(() => set.form && !moved && !led && !along.open) } })
     if (asked != null) { const c = asked; asked = null; if (have) then(() => jumpTo(c)); else whenCounted.then(() => { if (!gone) then(() => jumpTo(c)) }) }
     if (have) env.sign.done('count'); else await (counting ?? count())
   }
@@ -519,6 +525,12 @@ export function mountReader (layer, env) {
     env.texts.write(key, writeText(got, now()))
     settled()
     counted()
+  }
+  /** What the book says of its own timing is there, where it says something. */
+  async function timed () {
+    if (gone || !book.timings.length) return
+    along.look() // not waited for
+    await env.listen.time(known, () => readTiming(book, known, { signal: over.signal, pause: () => new Promise(resolve => soon(resolve)) })).catch(err => { if (!gone) console.warn('reader', err) })
   }
   /** The whole book is counted. */
   function settled () {
@@ -1103,7 +1115,7 @@ export function mountReader (layer, env) {
 
   function showAbout () {
     if (!book) return
-    const rows = R.aboutRows({ file: file.name, size: file.size, version: book.version, torrent: file.torrent, details: book.details, language: languageName(book.details.language), left: known?.left })
+    const rows = R.aboutRows({ file: file.name, size: file.size, version: book.version, format: book.format, torrent: file.torrent, details: book.details, language: languageName(book.details.language), left: known?.left })
     showCard('about', true, 'about this file', h('dl', {}, ...rows.map(r => h('div', {}, h('dt', {}, r.name), h('dd', {}, r.text, r.note && h('small', {}, r.note))))),
       env.again && h('p', { class: 'small' }, R.READ_TEXT.again),
       acts(button(toFile, () => env.showFile()), button('save a copy', () => env.saveCopy()), button('close', shutCard, { link: true })))
@@ -1177,7 +1189,7 @@ export function mountReader (layer, env) {
     }
     if (name === 'listen') { if (!aloud) return 'edge'; cover(); aloud.listen(); return true }
     if (name === 'escape' && !shown?.modal && notes.shutBar()) { if (pos) frame.pages.unselect(); return true }
-    if (name === 'escape' && (shown?.kind === 'listen' || shown?.kind === 'arrive')) { shutCard(); return true }
+    if (name === 'escape' && aloud?.stands(shown?.kind)) { shutCard(); return true }
     if (name === 'hit-prev') return !shown?.modal && search.step(-1)
     if (name === 'ok' && !shown?.modal && !walking && search.step(1)) return true
     if (name === 'bookmark') { if (shown?.modal) return false; notes.bookmark(); return true }

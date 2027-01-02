@@ -203,6 +203,27 @@ for (const row of rows) {
 }
 check('still the policy had nothing to stop', !t.said.policy.length, t.said.policy.slice(0, 3))
 
+/* ---- 2b. the same as a one-file HTML page and as a plain text file (js/booktext.js), as the reader makes them ready ---- */
+await t.ev(`const B = await import('/js/booktext.js'), P = await import('/js/bookplace.js')
+  K.asFile = async (source, kind) => {
+    const bytes = new TextEncoder().encode(source)
+    const book = await B.openTextBook(async (from, n) => bytes.slice(from, from + n), bytes.length, { kind })
+    const c = K.C.cleanParsed(await P.itemDoc(book, book.spine[0]), { entry: () => null })
+    await K.book.show(K.C.pieces(c.root)[0], K.source)
+    return K.doc().body.textContent.length
+  }`)
+for (const kind of ['html', 'text']) {
+  for (const row of [...rows, null]) {
+    const what = row === null ? `K.H.hostileChapter('${FAR}')` : `'<html><body><p>The file.</p>' + K.H.waysOut('${FAR}')[${JSON.stringify(row)}]`
+    const long = await t.ev(`return K.asFile(${what}, '${kind}')`)
+    await sleep(150)
+    await pressAll()
+    await sleep(150)
+    await quiet(`as a ${kind} file (${long} characters): ${row ?? 'the whole hostile chapter'}`)
+  }
+}
+check('the files gave the policy nothing to stop', !t.said.policy.length, t.said.policy.slice(0, 3))
+
 /* ---- 3. each picture of the book in a tab of its own ---- */
 await t.ev(`const c = K.clean('<html><body>${PICS}</body></html>'); await K.book.show(c.root, K.source)`)
 await sleep(800)

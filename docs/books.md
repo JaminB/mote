@@ -1,6 +1,6 @@
 # Reading ebooks
 
-Mote opens EPUB files and shows them as pages. For how a book that is read to you plays, see [Audiobooks](playing.md#audiobooks).
+Mote opens EPUB files and shows them as pages, and plain text and one-file HTML pages that you [add to books](#text-and-html-files). For how a book that is read to you plays, see [Audiobooks](playing.md#audiobooks).
 
 ## A book in your library
 
@@ -27,6 +27,17 @@ A library from before this version is looked through once for books. Nothing is 
 ### A book in a linked library
 
 **read** on a book of a [linked library](devices.md) first adds its torrent to yours, then opens it. Someone who may not add torrents here cannot open it.
+
+## Text and HTML files
+
+A `.txt`, `.html` or `.htm` file is never a book by itself: a readme or a release note stays a file. To read one as a book, open its torrent under **files** and press **add to books** in its row. The row then has **read**, and the book is under **books** with the title from the file's name. To change the title or author, or to undo it, press **edit** on the book's page; **reset** there makes it a file again.
+
+- In a text file a blank line ends a paragraph. A text file has no list of chapters.
+- The encoding is read from the file: UTF-8, UTF-16 when the file begins with its mark, else Windows-1252. A text in another encoding shows wrong letters.
+- In an HTML file the headings are the chapters. It is shown by the same rules as a chapter of an EPUB ([What Mote leaves out](#what-mote-leaves-out)): nothing is fetched, no program runs, and pictures and style sheets that lie beside it are not shown.
+- A file over 8 MB, or one with zero bytes or other signs that it is no text, is not opened. Neither is an HTML file with more than 200,000 elements.
+
+Places, bookmarks, highlights, search and [read and listen](#read-and-listen) work as for an EPUB.
 
 ## Open a book
 
@@ -165,7 +176,8 @@ The two places stay apart: a switch never writes one from the other. What you le
 - **about here**: most likely in the lines marked at their side. A switch aims a little before the place.
 - **by chapter**: only the chapter is known, and you get its start. Also where the lengths leave a doubt about the chapters around it.
 
-- **in this paragraph**: only between two places you showed it, less than two minutes apart. The paragraph is tinted; Mote never claims the sentence.
+- **in this paragraph**: only between two places you showed it, less than two minutes apart. The paragraph is tinted; from places you showed Mote never claims the sentence.
+- **at the same sentence**: only where the book itself says which words are spoken when, see below. The sentence is tinted.
 
 A page that is not read aloud, such as the title page, says so and offers the next part that is.
 
@@ -178,9 +190,13 @@ The marked lines are where the place lay 9 times in 10, measured at the ends of 
 
 A bar at the foot has pause, 30 seconds back and on (in a wide window), the speed, how sure Mote is, and what the page does. When the span grows to a page or more, as in the middle of a long chapter, the page stays and the bar says so; the pages turn again where the span is small enough. A small window, large letters or several readers make that rarer. When a chapter begins and your page is still before it, the bar offers **turn to it**.
 
+When the recording cannot be played, the bar says so, with **try again**. No page turns by itself while a card about the open page stands.
+
 Turn a page yourself and the pages stop following; the sound goes on. **follow again** brings you to where it is. The **×** closes the bar and the recording plays on. A page that turned by itself is not a page you read: your place stays where you left it until you turn one yourself, and the foot of the page then leads back. The bar also comes when you open a book whose recording is playing.
 
 **When Mote asks.** Before the first switch it may ask whether the two go together, but only when it has a doubt: the numbers and the lengths disagree, only a part could be paired, or there are too few chapters or names to tell. A language that is not stated is no doubt by itself when the chapters agree. Answer **yes, the same words**, **the same book, but shortened or another edition** or **keep them apart**. **answer** and **they do go together** on the book's page ask again.
+
+**A book with its own timing.** Some EPUBs say themselves which words are spoken when (media overlays; there are tools that make such a book from an audiobook). Mote reads that when you open the book. It uses it for your recording only when every chapter it paired is as long in both, within a second, or two seconds an hour for a long one and never more than three, and when there are at least four such chapters. Credits in a file of their own do no harm; credits spoken inside the first chapter do. With fewer chapters, or a recording in one piece, the same length proves little: show Mote two places first, apart from each other and not near an end, each pressed as its first word is spoken. Then **listen from here** starts with the marked sentence, and **listen, and the text follows** tints the sentence being spoken. Else the book is treated like any other. Mote never plays or looks for the sound inside an EPUB.
 
 **When it does not work.** Two languages that are both known always stay apart. A recording in one piece without chapters gives Mote nothing to go by until you show it a place. A shortened recording, or another book's, is not paired unless you say so.
 
@@ -222,10 +238,11 @@ A book is a small website in a file. Mote shows its words, pictures, tables and 
 | The card says | What it means |
 | --- | --- |
 | This book is locked by its seller. | The file is protected. Mote does not open locked books and does not unlock them. The shop's own program can read it. |
-| Mote cannot read this kind of book yet. | Mote reads EPUB, not Kindle files (`.mobi`, `.azw`, `.azw3`), FictionBook (`.fb2`) or comics (`.cbz`). **save a copy** and open it with another program. |
+| Mote cannot read this kind of book yet. | Mote reads EPUB, plain text and HTML, not Kindle files (`.mobi`, `.azw`, `.azw3`), FictionBook (`.fb2`) or comics (`.cbz`). **save a copy** and open it with another program. |
 | This book is made of fixed pages. | Each page was drawn for one size. **open it so** shows its words and pictures one after the other. |
 | This file is not a whole book. | A part is missing in the file. If it is one chapter, **read the rest** opens the others. |
-| This book is too large to open here. | Mote opens books up to 1 GB. |
+| This file is not a book. | A `.txt` or `.html` file filed as a book is not text, or holds no words. |
+| This book is too large to open here. | Mote opens books up to 1 GB, and text and HTML files up to 8 MB. |
 | This book did not open last time. | The page closed while the book was opening. **try again**, or **the book's page**. |
 
 > [!NOTE]

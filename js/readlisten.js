@@ -10,6 +10,7 @@ import { askKids } from './pairview.js'
 
 /**
  * env: of app.js, null where the library has no recording of this book:
+ *   time(facts, read) -> a promise, once the book's own timing is known: kept from before, or what read() gives,
  *   pair(facts, lang) -> bookspan.js createPair() or null, heard() -> { T, at, finished }, play(T) and open() (both leave the reader),
  *   answer(0, 1 or 2), show(c, T, n: characters of the book) -> a promise of { id, undo() -> a promise of whether } or null: **this is the place**, hears(paused): seconds into the recording in the dock while it plays, or also while it is paused, or null, info { title, kind, sound }, arrive: seconds into the recording the reader came from, or null
  * page() -> { c, end } of the open page; known(): the counted book; lang(); lines(from, to): bookframe.js, in characters of the book;
@@ -21,17 +22,18 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
   const layer = h('div', { class: 'rspans', 'aria-hidden': 'true' })
   let marked = null // { from, to }
   let steady = null // the same, of what plays while the pages are open: a card's own marks go before it
-  const markOf = span => span?.from != null ? { from: span.from, to: Math.max(span.from + 1, span.to), whole: span.exact === 'paragraph' } : null
+  const markOf = span => span?.from != null ? { from: span.from, to: Math.max(span.from + 1, span.to), whole: span.exact === 'paragraph', each: span.exact === 'sentence' } : null
   let came = null // { T, at }: where the recording was heard to, when the reader came from there
   let held = null // what begin() has to look at again, once the other device's place was answered
   /** The lines are marked where they stand now. -> the side of the window the card has to leave free, or null */
   function draw () {
     const marks = marked ?? steady
-    const found = marks ? lines(marks.from, marks.to, marks.whole) : []
+    const found = marks ? lines(marks.from, marks.to, marks.each ? 'each' : marks.whole) : []
+    const wash = marks?.whole || marks?.each
     layer.replaceChildren(...found.map(l => {
-      const el = h('i', marks.whole ? { class: 'wash' } : {})
-      el.style.left = Math.round(marks.whole ? (l.rtl ? l.edge - l.width : l.edge) : l.rtl ? l.edge + 8 : l.edge - 10) + 'px'
-      if (marks.whole) el.style.width = Math.round(l.width) + 'px'
+      const el = h('i', wash ? { class: 'wash' } : {})
+      el.style.left = Math.round(wash ? (l.rtl && !marks.each ? l.edge - l.width : l.edge) : l.rtl ? l.edge + 8 : l.edge - 10) + 'px'
+      if (wash) el.style.width = Math.round(l.width) + 'px'
       el.style.top = Math.round(l.top) + 'px'
       el.style.height = Math.round(l.height) + 'px'
       return el
@@ -77,7 +79,7 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
     const to = listenAt(p, at.c, at.end)
     const w = listenWords(p, to)
     const turns = along().may(to)
-    const open = ['about', 'chapter'].includes(to.degree) && button(turns ? ALONG_TEXT.listen : ALONG_TEXT.stay, () => { shut(); along().start(to.T, turns) }, { k: 'along' })
+    const open = ['about', 'chapter'].includes(to.degree) && button(to.exact === 'sentence' ? ALONG_TEXT.follow : turns ? ALONG_TEXT.listen : ALONG_TEXT.stay, () => { shut(); along().start(to.T, turns) }, { k: 'along' })
     show('listen', w, to, [w.go && button(w.go, () => env.play(to.T), { go: true, k: 'go' }), open, w.other && button(w.other, () => env.open(), { k: 'other', go: !w.go }), no()].filter(Boolean))
   }
 
@@ -95,7 +97,7 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
     }
     const to = readAt(p, T)
     const w = readWords(p, to, T)
-    if (mayShow(p)) w.text += ' ' + PAIR_TEXT.find
+    if (mayShow(p) && to.exact !== 'sentence') w.text += ' ' + PAIR_TEXT.find
     if (to.degree === 'guess' || (to.degree === 'beside' && !to.next)) { show('arrive', w, null, [button('close', shut, { k: 'not' })]); return }
     const had = own()
     jump(to.c, moved => show('arrive', w, to, [moved && had && button('back to where you last read', () => { shut(); back() }, { k: 'back' }), button('close', shut, { link: moved && !!had, k: 'not' })].filter(Boolean)))
@@ -117,6 +119,8 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
 
   return {
     layer,
+    /** Is this a card that speaks of the page that is open? No page turns under it by itself. */
+    stands: kind => kind === 'listen' || kind === 'arrive',
     tie,
     listen,
     draw,

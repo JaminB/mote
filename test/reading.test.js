@@ -43,7 +43,7 @@ describe('what cannot be read', () => {
     expect(card('locked:apple')[1]).toContain('Apple’s lock')
     expect(card('locked')[1]).toContain('a lock Mote does not know')
     expect(card('locked:toString')[1]).toContain('a lock Mote does not know')
-    expect(card('format', { ext: 'azw3' })).toEqual(['Mote cannot read this kind of book yet.', 'This is a Kindle file (.azw3). Mote reads EPUB. You can save a copy and open it with another program.', 'save a copy | show the file'])
+    expect(card('format', { ext: 'azw3' })).toEqual(['Mote cannot read this kind of book yet.', 'This is a Kindle file (.azw3). Mote reads EPUB, plain text and HTML. You can save a copy and open it with another program.', 'save a copy | show the file'])
     expect(card('incomplete', { size: 1.2 * MB, have: 1.2 * MB - 38 * 1024 })).toEqual(['This file is not all here yet.', '38.0 KB of 1.2 MB are missing.', 'try again | show the file'])
     expect(card('incomplete')[1]).toBe('Some of it has not arrived.')
     expect(card('chapter', { chapter: 7 })).toEqual(['This file is not a whole book.', 'Chapter 7 is not in the file. The rest can be read.', 'read the rest | show the file'])

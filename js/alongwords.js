@@ -22,38 +22,42 @@ export const ALONG_TEXT = {
   turns: 'the pages turn by themselves',
   stays: 'the page stays where you put it',
   again: 'follow again',
+  follow: 'listen, and the text follows',
+  follows: 'the text follows',
   turn: 'turn to it',
+  retry: 'try again',
   starts: 'starting\u2026',
   shut: 'Close this bar. The sound goes on.'
 }
 
-/** Pages turn by themselves only where the span is under a page. at: bookspan.js readAt() or listenAt(); room: characters on a page. */
-export const mayTurn = (at, room) => at?.degree === 'about' && at.from != null && at.to - at.from < room
+/** Pages turn by themselves only where the span is under a page, or the sentence is known. at: bookspan.js readAt() or listenAt(); room: characters on a page. */
+export const mayTurn = (at, room) => at?.exact === 'sentence' || (at?.degree === 'about' && at.from != null && at.to - at.from < room)
 
 /**
  * What the sound asks of the open page. p: bookspan.js createPair() or null; T: seconds into the recording; page: { c, end } of the
  * open page or null; room: characters on a page; led: the pages follow; put: the
  * reader chose that the page stays, so following is not offered.
  * -> { label: the degree, text: what the page does, begins: a chapter does, which is said instead of both, act: 'again' | 'turn' | null, c: where act or the turn
- *      leads, turn: the page turns by itself now, span: { from, to, exact } to be marked, or null }
+ *      leads, turn: the page turns by itself now, span: { from, to, exact } to be marked, or null, until: where that ends, in seconds, or null }
  */
 export function alongStep ({ p, T, page, room, led, put = false }) {
-  const out = { label: '', text: ALONG_TEXT.stays, begins: false, act: null, c: null, turn: false, span: null }
+  const out = { label: '', text: ALONG_TEXT.stays, begins: false, act: null, c: null, turn: false, span: null, until: null }
   const at = p?.state === 'go' && T != null ? readAt(p, T) : null
   if (!at) return out
   const about = at.degree === 'about'
   if (about) {
-    out.label = at.exact ? PAIR_TEXT.paragraph : PAIR_TEXT.about
+    out.label = PAIR_TEXT[at.exact ?? 'about']
+    out.until = at.until ?? null
     out.span = { from: at.from, to: at.to, exact: at.exact }
   } else if (at.degree === 'chapter') out.label = PAIR_TEXT.chapter
   else if (at.degree === 'beside') out.label = at.lost ? 'not found in the book' : PAIR_TEXT.notThere
   else if (p.shown) out.label = PAIR_TEXT.far
   const turns = mayTurn(at, room); const c = turns ? Math.min(at.mid, p.n - 1) : null
   // on: the middle is past the page. Back, which only the listener brings about: the whole span is before it
-  if (turns && led) return { ...out, text: at.exact ? '' : ALONG_TEXT.turns, c, turn: !page || c > page.end || at.to < page.c }
+  if (turns && led) return { ...out, text: at.exact === 'sentence' ? ALONG_TEXT.follows : at.exact ? '' : ALONG_TEXT.turns, c, turn: !page || c > page.end || at.to < page.c }
   // a chapter has just begun, and the page is still before it
   const pair = about || at.degree === 'chapter' ? at.pair : null
-  if (pair && page && page.end < pair.c0 && T - pair.t0 < ALONG.begins) return { ...out, text: '', begins: true, act: 'turn', c: pair.c0 }
+  if (pair && at.exact !== 'sentence' && page && page.end < pair.c0 && T - pair.t0 < ALONG.begins) return { ...out, text: '', begins: true, act: 'turn', c: pair.c0 }
   if (turns && !put) return { ...out, text: '', act: 'again', c }
   return out
 }
