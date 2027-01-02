@@ -3,7 +3,7 @@
 // never looked for. Whether it counts for a recording is timingfit.js's to say. Pure.
 import { itemDoc, startsOf } from './bookplace.js'
 import { bodyIn } from './bookclean.js'
-import { parseDocument, DomError } from './source-dom.js'
+import { parseDocument } from './source-dom.js'
 import { resolvePath } from './epub.js'
 import { TIMING } from './timingfit.js'
 
@@ -33,8 +33,19 @@ function clipsOf (book, name, raw, max) {
       if (to?.hash && sound && t0 != null && t1 > t0) out.push({ text: to, sound, t0, t1 })
     }
   }
-  walk(parseDocument(raw, 'xml', () => {}, { ...TIMING, depth: 64 }))
+  walk(parseDocument(raw, 'xml', () => {}, { input: TIMING.input, elements: TIMING.marks, depth: 64 }))
   return out
+}
+
+// What the parser takes a step for, counted before it takes any
+function marksIn (s, max) {
+  let n = 0; let gap = false
+  for (let i = 0; i < s.length && n <= max; i++) {
+    const c = s.charCodeAt(i); const space = c <= 32
+    if (c === 60 || c === 61 || c === 47 || (space && !gap)) n++ // < = /
+    gap = space
+  }
+  return n
 }
 
 const BLOCK = /^(?:p|div|li|blockquote|section|article|td|dd|dt|body)$/
@@ -78,19 +89,26 @@ function forward (times) {
 
 /**
  * Reads what a book says of its own timing. facts: what was counted of it. pause(): a promise, between two files; signal: stops it.
- * -> a promise of the record above, or null where there is nothing of use in it
+ * -> a promise of the record above; without rows where there is nothing of use in it, which is kept as well: it is not read again
  */
 export async function readTiming (book, facts, { pause = async () => {}, signal, now = Date.now } = {}) {
+  const nothing = { v: 1, f: facts.f, n: facts.n, at: now(), files: [], rows: new Int32Array(0) }
+  const sizes = book.timings.map(book.size)
+  if (!sizes.length || sizes.length > TIMING.lists || Math.max(...sizes) > TIMING.input || sizes.reduce((a, b) => a + b) > TIMING.all) return nothing
   const clips = []
   for (const name of book.timings) {
     if (clips.length >= TIMING.entries) break
     signal?.throwIfAborted()
-    try { for (const c of clipsOf(book, name, await book.text(name), TIMING.entries - clips.length)) clips.push(c) } catch (err) {
-      if (!(err instanceof DomError) && (!err.code || err.code === 'incomplete')) throw err // the file could not be read: another time
+    let raw
+    try { raw = await book.text(name, TIMING.input) } catch (err) {
+      if (!err.code || err.code === 'incomplete') throw err // the file could not be read: another time
+      return nothing
     }
+    if (marksIn(raw, TIMING.marks) > TIMING.marks) return nothing
+    for (const c of clipsOf(book, name, raw, TIMING.entries - clips.length)) clips.push(c)
     await pause()
   }
-  if (!clips.length) return null
+  if (!clips.length) return nothing
   const starts = startsOf(facts.s)
   const wants = new Map()
   for (const c of clips) { if (!wants.has(c.text.name)) wants.set(c.text.name, new Set()); wants.get(c.text.name).add(c.text.hash) }
@@ -115,7 +133,7 @@ export async function readTiming (book, facts, { pause = async () => {}, signal,
   const lens = [...files.values()].map(f => f[1]); const begin = startsOf(lens)
   all.sort((a, b) => a[0] - b[0] || a[3] - b[3] || a[4] - b[4])
   const good = forward(all.map(x => begin[x[3]] + x[4])).map(i => all[i])
-  if (!good.length || good.length < all.length * TIMING.kept) return null
+  if (!good.length || good.length < all.length * TIMING.kept) return nothing
   const rows = []
   for (const [i, [from, to, kind, file, t0, t1]] of good.entries()) {
     const next = good[i + 1]
@@ -123,5 +141,5 @@ export async function readTiming (book, facts, { pause = async () => {}, signal,
     const c = Math.round(t0 * 100); const d = Math.round(end[1] * 100)
     if (end[0] > from && d > c) rows.push(from, end[0], file, c, d, kind)
   }
-  return rows.length ? { v: 1, f: facts.f, n: facts.n, at: now(), files: lens, rows: Int32Array.from(rows) } : null
+  return rows.length ? { v: 1, f: facts.f, n: facts.n, at: nothing.at, files: lens, rows: Int32Array.from(rows) } : nothing
 }

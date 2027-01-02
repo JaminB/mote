@@ -901,7 +901,7 @@ describe('the recording plays with the pages open', () => {
 })
 
 describe('a book that says itself which words are spoken when', () => {
-  const LINES = Array.from({ length: 3 }, (_, c) => Array.from({ length: 14 }, (_, s) => 'abcdefghijklmn'[s] + ' lamp went out at the gate ' + 'of salt '.repeat((c + s) % 3) + 'again.'))
+  const LINES = Array.from({ length: 4 }, (_, c) => Array.from({ length: 24 }, (_, s) => 'abcdefghijklmnopqrstuvwx'[s] + ' lamp went out at the gate ' + 'of salt '.repeat((c + s) % 3) + 'again.'))
   const begun = async ({ other = 0, kept = null, ...o } = {}) => {
     const made = spokenEpub({ chapters: LINES }); let timing = kept; let t = 1e6
     const v = soundOf(made.lens.map((x, i) => ['Chapter ' + (i + 1), x + other * (i % 2 ? -1 : 1)]), { narrator: 'Ada Finch' })

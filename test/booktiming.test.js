@@ -42,7 +42,7 @@ describe('reading it', () => {
   it('a book that says nothing of it costs nothing', async () => {
     const { bytes } = spokenEpub({ chapters: [['One.']] }); const { read, size } = reader(bytes); const b = await openEpub(read, size)
     expect(b.timings).toEqual(['OEBPS/c0.smil'])
-    expect(await readTiming({ ...b, timings: [] }, { s: [1] })).toBe(null)
+    expect(await readTiming({ ...b, timings: [] }, { s: [1] }, { now: () => 7 })).toMatchObject({ at: 7, files: [], rows: new Int32Array(0) })
   })
   it('times as they are written', () => {
     expect(['0:01:02.5', '1:02.5', '62.5s', '62.5', '200ms', '1.5min', '1h', 'npt=62.5s'].map(clock)).toEqual([62.5, 62.5, 62.5, 62.5, 0.2, 90, 3600, 62.5])
@@ -62,7 +62,7 @@ describe('reading it', () => {
       const b = await openEpub(read, size); const facts = await countBook(b, { ...await b.contents(), digest })
       return readTiming(new Proxy(b, { get: (t, k) => ['bytes', 'head', 'text'].includes(k) ? (name, ...of) => { asked.push(name); return t[k](name, ...of) } : t[k] }), facts)
     }
-    for (const bad of [() => 'https://sound.example/a.mp3', () => '//sound.example/a.mp3', () => '../../../../a.mp3', () => 'file:///c:/a.mp3', () => '']) expect((await spy(bad))?.files ?? null).toBe(null)
+    for (const bad of [() => 'https://sound.example/a.mp3', () => '//sound.example/a.mp3', () => '../../../../a.mp3', () => 'file:///c:/a.mp3', () => '']) expect((await spy(bad)).files).toEqual([])
     expect((await spy(c => `gone/${c}.mp3`)).files).toHaveLength(2)
     expect(asked.every(x => /^OEBPS\/c\d\.(?:smil|xhtml)$/.test(x))).toBe(true)
   })
@@ -78,7 +78,7 @@ describe('reading it', () => {
     expect(few.timing.files[2]).toBe(1100) // and its file is no longer as long as the recording's
     expect(pair(few.timing).timed).toBe(null)
     expect((await open({ chapters: TEXT, secs, par: lie(9) })).timing.rows.length / 6).toBeGreaterThan(TEXT.flat().length * 0.8)
-    expect((await open({ chapters: TEXT, secs, par: (c, s, a) => [(5000 - a) + 's', (5000 - a + 2) + 's'] })).timing).toBe(null)
+    expect((await open({ chapters: TEXT, secs, par: (c, s, a) => [(5000 - a) + 's', (5000 - a + 2) + 's'] })).timing.files).toEqual([])
   })
   it('a record that was changed, or is another book\u2019s, is none', () => {
     const { timing, facts } = plain; const bad = f => { const x = structuredClone(timing); f(x); return timingOf(x, facts) }
@@ -102,23 +102,48 @@ describe('for which recordings it counts', () => {
     const p = pair(plain.timing, o); const q = pair(null, o)
     expect([p.timed, reckon(p, { c: spot(4, 9) })]).toEqual([null, reckon(q, { c: spot(4, 9) })])
   })
-  it('within two seconds an hour, and not more', () => {
-    const off = s => pair(plain.timing, { v: named(plain.lens.map((x, i) => i === 4 ? x + s : x)) }).timed != null
+  it('every chapter within two seconds an hour: one that is not ends it, however many are', () => {
+    const off = (s, by = () => 0) => pair(plain.timing, { v: named(plain.lens.map((x, i) => i === 4 ? x + s : x + by(i))) }).timed != null
     expect([off(0.9), off(-0.9), off(1.1), off(30)]).toEqual([true, true, false, false])
-    expect(pair(plain.timing, { v: named(plain.lens.map(x => x + 0.5)) }).timed).toBe(null) // each is near, all together are not
+    expect(off(0.5, () => 0.5)).toBe(true) // each is near: the total does not count
   })
-  it('other files than the book names: joined, split, and one for all', async () => {
+  it('credits in files of their own, and a bonus: the total need not agree', () => {
+    const more = soundOf([['Opening Credits', 34], ...plain.lens.map((x, i) => ['Chapter ' + (i + 1), x]), ['End Credits', 51], ['Interview with the author', 900]])
+    const p = pair(plain.timing, { v: more })
+    expect(reckon(p, { c: spot(3, 7) + 1 })).toMatchObject({ exact: 'sentence', t0: expect.closeTo(34 + begin[3] + plain.at[3][7][0], 1) })
+    expect(readAt(p, 10).exact).toBe(undefined)
+    expect(pair(plain.timing, { v: named(plain.lens.map((x, i) => i ? x : x + 20)) }).timed).toBe(null) // spoken inside the first chapter: every sentence of it is off
+  })
+  it('four chapters that agree, not three', async () => {
+    const of = async n => { const b = await open({ chapters: TEXT.slice(0, n), secs }); return createPair({ facts: b.facts, v: named(b.lens), lang: EN, row: [1, 1], timing: b.timing }).timed != null }
+    expect([await of(3), await of(4)]).toEqual([false, true])
+  })
+  it('files that hold several chapters, chapters marked in one file, and one sound file in the book', async () => {
     const sum = (i, k) => plain.lens.slice(i, k).reduce((a, b) => a + b, 0)
     const two = soundOf([0, 2, 4, 6, 8].map(i => [`Chapters ${i + 1}-${i + 2}`, sum(i, i + 2)]))
     const marks = soundOf([['All', sum(0, 10)]], { marks: begin.map((t, i) => [0, t, 'Chapter ' + (i + 1)]) })
-    const whole = soundOf([['', sum(0, 10)]])
-    const c = spot(5, 8) + 2; const T = begin[5] + plain.at[5][8][0]
-    for (const x of [two, marks, whole]) expect(reckon(pair(plain.timing, { v: x, row: [1, 1] }), { c })).toMatchObject({ exact: 'sentence', t0: expect.closeTo(T, 1) })
     const one = await open({ chapters: TEXT, secs, one: true }); expect(one.timing.files).toHaveLength(1)
-    for (const x of [v, marks, whole]) expect(reckon(pair(one.timing, { v: x }), { c })).toMatchObject({ exact: 'sentence', t0: expect.closeTo(T, 1) })
-    // the same total, and chapters that begin where the book has none
+    const c = spot(5, 8) + 2; const T = begin[5] + plain.at[5][8][0]
+    for (const t of [plain.timing, one.timing]) for (const x of [two, marks, v]) expect(reckon(pair(t, { v: x, row: [1, 1] }), { c })).toMatchObject({ exact: 'sentence', t0: expect.closeTo(T, 1) })
     expect(pair(one.timing, { v: named(plain.lens.map((x, i) => x + (i % 2 ? -6 : 6))) }).timed).toBe(null)
-    expect(pair(plain.timing, { v: named([...plain.lens.slice(0, 8).map(x => x * 0.9), sum(8, 10) + 0.1 * sum(0, 8)]) }).timed).toBe(null)
+  })
+  describe('in one piece the lengths are too little', () => {
+    const total = plain.lens.reduce((a, b) => a + b, 0); const v = soundOf([['', total]], { narrator: 'Ada Finch' })
+    const show = (c, s, off = 0, n = c) => ['place00' + n, spot(c, s), 0, begin[c] + plain.at[c][s][0] + off, n]
+    const timed = (shown, x = v) => pair(plain.timing, { v: x, shown }).timed != null
+    it('the same total says nothing: no sentence is named', () => {
+      const p = pair(plain.timing, { v }); expect([p.state, p.reason, p.timed]).toEqual(['apart', 'one-piece', null])
+      expect(pair(plain.timing, { v: soundOf([['', total + 1]]) }).timed).toBe(null)
+    })
+    it('two places the reader showed, apart from each other and from the ends, bear it out', () => {
+      expect(timed([show(2, 10), show(6, 10, 1.5)])).toBe(true)
+      expect(timed([show(2, 10)])).toBe(false)
+      expect(timed([show(4, 10, 0, 1), show(4, 40, 0, 2)])).toBe(false) // close together
+      expect(timed([show(0, 2), show(9, 30)])).toBe(false) // at the ends, where two readings of one length agree
+      expect(timed([show(2, 10), show(6, 10, 9)])).toBe(false)
+      expect(timed([show(2, 10), show(6, 10), show(7, 10, 9)])).toBe(false) // all of them
+      expect(timed([show(2, 10, 10), show(6, 10, 10)], soundOf([['', total + 10]]))).toBe(false) // an opening of ten seconds
+    })
   })
   it('never over what the lengths rule out, two languages, or the reader\u2019s word', () => {
     expect(pair(plain.timing, { lang: ['de', 'en'] })).toMatchObject({ state: 'apart', reason: 'language', timed: null })
@@ -183,20 +208,36 @@ describe('what is said and done', () => {
 })
 
 describe('a huge one', () => {
-  const list = n => { const one = ['She went on.']; return { chapters: [Array.from({ length: n }, () => one[0])], secs: () => 1 } }
+  const list = n => ({ chapters: Array.from({ length: 8 }, () => Array.from({ length: n / 8 }, () => 'She went on.')), secs: () => 1 })
   const time = async f => { const t = performance.now(); await f(); return performance.now() - t }
   const best = async f => Math.min(await time(f), await time(f), await time(f))
-  it('no more than 100,000 entries are read, and what is left does not fit the recording', async () => {
-    const fake = { timings: Array.from({ length: 30 }, (_, i) => 'o' + i), find: () => ({ name: 'a', hash: 'x' }), text: vi => Promise.resolve(vi === 'a' ? '<html><body><p id="x">One.</p></body></html>' : '<smil>' + '<par><text src="a#x"/><audio src="s.mp3" clipBegin="1s" clipEnd="2s"/></par>'.repeat(9000) + '</smil>'), spine: [{ name: 'a', type: 'application/xhtml+xml', there: true }] }
-    let read = 0; const text = fake.text
-    fake.text = n => { if (n !== 'a') read++; return text(n) }
-    await readTiming(fake, { s: [4], n: 4, f: 'f'.repeat(32) })
-    expect(read).toBe(Math.ceil(TIMING.entries / 9000))
+  // a book of `n` timing files that hold `body`; size: what the directory says of them
+  const lists = (n, body, size = body.length) => { const read = []; return { read, timings: Array.from({ length: n }, (_, i) => 'o' + i), size: () => size, find: () => ({ name: 'a', hash: 'x' }), text: async name => { if (name === 'a') return '<html><body><p id="x">One.</p></body></html>'; read.push(name); return body }, spine: [{ name: 'a', type: 'application/xhtml+xml', there: true }] } }
+  const looked = async b => { const r = await readTiming(b, { s: [4], n: 4, f: 'f'.repeat(32) }); return [r.rows.length, b.read.length] }
+  it('no more than 100,000 entries are read', async () => {
+    const b = lists(30, '<smil>' + '<par><text src="a#x"/><audio src="s.mp3" clipBegin="1s" clipEnd="2s"/></par>'.repeat(9000) + '</smil>')
+    b.size = () => 1000; await looked(b)
+    expect(b.read.length).toBe(Math.ceil(TIMING.entries / 9000))
   }, 60000)
+  it('files too large, too many, or too large together: none is read', async () => {
+    for (const b of [lists(3, '<a/>', TIMING.input + 1), lists(TIMING.lists + 1, '<a/>'), lists(9, '<a/>', TIMING.input)]) expect(await looked(b)).toEqual([0, 0])
+  })
+  it('one made of marks ends it all, before it is parsed', async () => {
+    for (const x of ['<', ' =', 'a b ', '</', '\n<']) {
+      const b = lists(8, '<smil ' + x.repeat(TIMING.marks + 9)); // the next is not read
+      expect(await looked(b)).toEqual([0, 1])
+    }
+  })
+  it('a book that was looked through for nothing is known as such', async () => {
+    const r = await readTiming(lists(3, '<'.repeat(500000)), plain.facts); expect(timingOf(structuredClone(r), plain.facts)).toEqual(r)
+    expect([pair(r).timed, timingOf({ ...r, files: [3] }, plain.facts), timingOf(r, { ...plain.facts, f: 'e'.repeat(32) })]).toEqual([null, null, null])
+    await expect(readTiming({ ...lists(1, ''), text: async () => { throw Object.assign(new Error('gone'), { code: 'incomplete' }) } }, plain.facts)).rejects.toThrow('gone')
+    expect((await readTiming({ ...lists(1, ''), text: async () => { throw Object.assign(new Error('bad'), { code: 'damaged' }) } }, plain.facts)).files).toEqual([])
+  })
   it('reading and fitting grow with the length and not faster', async () => {
-    const make = async n => { const b = await open(list(n)); return { read: () => readTiming(b.book, b.facts), fit: () => createPair({ facts: b.facts, v: soundOf([['', n]]), lang: EN, timing: b.timing }), timing: b.timing } }
+    const make = async n => { const b = await open(list(n)); return { read: () => readTiming(b.book, b.facts), fit: () => createPair({ facts: b.facts, v: named(b.lens), lang: EN, timing: b.timing }), timing: b.timing } }
     const [a, b] = [await make(4000), await make(16000)]
-    expect(b.timing.rows.length).toBe(16000 * 6)
+    expect([b.timing.rows.length, b.fit().timed?.n]).toEqual([16000 * 6, 16000])
     expect(await best(b.read)).toBeLessThan(40 + 12 * await best(a.read)) // four times as much; its square would be sixteen
     expect(await best(b.fit)).toBeLessThan(40 + 12 * await best(a.fit))
     const looks = x => { const p = x.fit(); return () => { for (let i = 0; i < 20000; i++) readAt(p, i % p.total) } } // one look is a search, not a walk

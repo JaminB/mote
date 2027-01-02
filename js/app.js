@@ -5650,7 +5650,7 @@ function soundFor (hash, idx) {
     heard: () => heardNow(now()),
     time: async (facts, read) => {
       let x = timingOf(await RD.texts.read(TIMINGS.key(hash, idx)), facts)
-      if (!x) { x = await read(); if (x) RD.timings.write(TIMINGS.key(hash, idx), x) }
+      if (!x) { x = await read(); RD.timings.write(TIMINGS.key(hash, idx), x) }
       kept.timing.set(k, x)
     },
     answer: a => pairs.now.answer(heardOf(now()), { h: hash, i: idx }, a),
