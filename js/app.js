@@ -15372,10 +15372,11 @@ function remoteCss () {
 
 // What the layer covers cannot be reached by Tab or a screen reader either.
 function fitRemote () {
-  const open = !rlayer.hidden; const full = (open && REMOTE_FULL.matches) || RD.at.open()
+  // the layers themselves are asked: on the way out of a book the address is still the book's
+  const open = !rlayer.hidden; const book = !readerLayer.hidden; const full = (open && REMOTE_FULL.matches) || book
   document.body.classList.toggle('remote-open', open)
   for (const el of [$('#skip'), $('header.top'), view]) el.inert = full
-  dock.inert = (open && REMOTE_LOW.matches) || RD.at.open()
+  dock.inert = (open && REMOTE_LOW.matches) || book
   rlayer.setAttribute('aria-modal', String(open && REMOTE_FULL.matches))
   if (open) rlayer.style.setProperty('--top-h', $('header.top').offsetHeight + 'px')
 }
