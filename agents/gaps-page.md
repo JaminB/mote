@@ -754,3 +754,5 @@ Topics, in the order they stand below:
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio (or converted dock file) the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).
+* The book's own layout has been run in headless Chrome and Edge only, with made-up books; never in Firefox or Safari or with real
+  books.
