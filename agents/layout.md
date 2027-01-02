@@ -33,6 +33,8 @@ js/bookmarks.js the stored document of a book: place, finished, marks; what seve
 js/markstore.js where those documents are kept (IndexedDB), between tabs, with the bridge; what was worked out of a book (tested)
 js/reading.js   the reader, pure: words of every card, what a press, swipe, wheel and key do, the page's measures (tested)
 js/reader.js    the reader's layer over the page: opening, turning, controls, cards, the place (tested over a stand-in frame)
+js/bookcss.js   a book's style sheets to Mote's own: allowed properties, values and selectors written anew, colors that can be read, which fonts, every bound (tested)
+js/bookstill.js the first frame of a moving GIF, PNG or WebP (tested)
 js/booklink.js  which links out of a book the reader is asked about, and which are never offered (tested)
 js/booknote.js  which links in a book are notes, and what a note says as plain text (tested)
 js/bookfind.js  search in a book, pure: folding, matching, order, the cap (tested)
