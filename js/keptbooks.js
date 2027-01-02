@@ -105,7 +105,8 @@ export function createKeptBooks (backend, { now = Date.now, estimate, room = KEP
     },
     remove: (h, i) => dropWhere((a, b) => a === h && b === i),
     removeTorrent: h => dropWhere(a => a === h),
-    prune: has => dropWhere(h => !has(h)),
+    // what left the library goes; a library that cannot be written does not hold all that is in it, so it decides nothing
+    prune: lib => lib.status().readOnly ? Promise.resolve() : dropWhere(h => !lib.has(h)),
     clear: () => dropWhere(() => true)
   }
 }

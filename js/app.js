@@ -14920,7 +14920,7 @@ await dropStored(bookMarks, noteDrafts) // before the bridge brings what other d
 if (bookMarks.durable) lib.dropMarks(lib.indexedMarks()) // an older page put them in the library's index
 RD.texts = createTexts(idb)
 keptBooks = createKeptBooks(idb, { estimate: navigator.storage?.estimate && (() => navigator.storage.estimate()) })
-if (!lib.status().readOnly) keptBooks.prune(lib.has) // a library that could not be read says nothing of what left it
+keptBooks.prune(lib)
 RD.details = createTexts(idb, DETAILS.max, DETAILS.mine)
 RD.timings = createTexts(idb, TIMINGS.max, TIMINGS.mine)
 // Ebooks in torrents that were here before Mote listed them as books: their file lists are looked through when the page is
@@ -14994,7 +14994,7 @@ LINKS.resume()
 // covers and tags from inside the files: whatever is in the library and still has something to read
 lib.onChange(schedulePeekScan)
 lib.onChange(() => heardBack.tidy(lib.has)) // removed here or on another device
-lib.onChange(() => keptBooks.prune(lib.has)) // a torrent that left the library takes its kept book along
+lib.onChange(() => keptBooks.prune(lib)) // a torrent that left the library takes its kept book along
 schedulePeekScan()
 lib.onChange(wantInfo)
 wantInfo()

@@ -136,10 +136,16 @@ describe('books kept without the bridge', () => {
     await s.kept.removeTorrent(G)
     expect(await names(s.kept)).toEqual(['a2'])
     await s.keep(G, 1, 10)
-    await s.kept.prune(h => h === G)
+    await s.kept.prune({ status: () => ({ readOnly: false }), has: h => h === G })
     expect(await names(s.kept)).toEqual(['b1'])
     await s.kept.clear()
     expect([await names(s.kept), s.db.stores.get(KEPT).size]).toEqual([[], 0])
+  })
+  it('a library that cannot be written (a newer page\'s, or damaged) says nothing of what left it', async () => {
+    const s = setup()
+    await s.keep(H, 1, 10); await s.keep(G, 1, 10)
+    await s.kept.prune({ status: () => ({ readOnly: true }), has: () => false })
+    expect(await names(s.kept)).toEqual(['a1', 'b1'])
   })
   it('says how much', () => {
     expect(KEPT_TEXT.total(2, 3 * 1024 * 1024)).toBe('2 books · 3.0 MB of 64 MB')
