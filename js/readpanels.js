@@ -10,9 +10,9 @@ const choice = (name, list, now, choose) => row(name, h('div', { class: 'seg', r
 
 /**
  * set: the choices; px: the size on the screen; even: readset.js evenRule(); two: the window has room for two columns.
- * change(key, value), reset(). -> the elements of the panel.
+ * lay: is the book's own layout on; fonts: does it bring letters. change(key, value), layOut(on), reset(). -> the elements of the panel.
  */
-export function typePanel ({ set, px, even, two, change, reset }) {
+export function typePanel ({ set, px, even, two, lay, fonts, change, layOut, reset }) {
   const at = SIZES.indexOf(px)
   const small = (label, by, k) => {
     const to = at + by
@@ -24,14 +24,16 @@ export function typePanel ({ set, px, even, two, change, reset }) {
     h('div', { class: 'dots' }, ...SIZES.map((n, i) => press(h('i', {}), i === at, () => change('size', i), 'size-' + i, { 'aria-label': `${n} px` }))),
     small('larger', 1, 'more'))
   const letters = h('div', { class: 'seg', role: 'group', 'aria-label': 'letters' },
-    ...Object.keys(LETTERS).map(k => { const b = press(k, k === set.letters, () => change('letters', k), 'letters-' + k); b.style.fontFamily = LETTERS[k].face; return b }))
+    ...Object.keys(LETTERS).filter(k => k !== 'own' || fonts).map(k => { const b = press(k === 'own' ? SETTINGS_TEXT.own : k, k === set.letters, () => change('letters', k), 'letters-' + k); b.style.fontFamily = LETTERS[k].face; return b }))
   const papers = h('div', { class: 'sws', role: 'group', 'aria-label': 'paper' },
     ...['paper', 'sepia', 'dark', 'black'].map(k => {
       const b = press(k, k === set.paper, () => change('paper', k), 'paper-' + k)
       b.style.background = PAPERS[k].bg; b.style.color = PAPERS[k].text
       return b
     }))
-  const toggle = h('button', { type: 'button', class: 'tgl', role: 'switch', 'aria-checked': String(even.on), 'aria-label': 'even edges', disabled: !even.can || null, data: { k: 'even' }, onclick: () => change('even', !even.on) }, h('i', {}))
+  const toggle = (label, on, run, k, disabled = null) => h('button', { type: 'button', class: 'tgl', role: 'switch', 'aria-checked': String(on), 'aria-label': label, disabled, data: { k }, onclick: run }, h('i', {}))
+  const own = row(SETTINGS_TEXT.layout, toggle(SETTINGS_TEXT.layout, lay, () => layOut(!lay), 'layout'))
+  own.setAttribute('class', 'trow long')
   return [
     row('size', size),
     row('letters', letters),
@@ -40,8 +42,9 @@ export function typePanel ({ set, px, even, two, change, reset }) {
     choice('margins', [['narrow', 'narrow'], ['normal', 'normal'], ['wide', 'wide']], set.margins, v => change('margins', v)),
     two && set.turn !== 'long' && choice('columns', [['one', 'one'], ['two', 'two']], set.cols, v => change('cols', v)),
     choice('turning', [['pages', 'pages'], ['long', 'one long page']], set.turn, v => change('turn', v)),
-    row('even edges', toggle),
+    row('even edges', toggle('even edges', even.on, () => change('even', !even.on), 'even', !even.can || null)),
     even.why && h('p', { class: 'small rwhy' }, even.why),
+    own,
     h('p', { class: 'small' }, SETTINGS_TEXT.kept + ' ', h('button', { type: 'button', class: 'rlk', data: { k: 'motes' }, onclick: reset }, SETTINGS_TEXT.motes))
   ].filter(Boolean)
 }

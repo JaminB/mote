@@ -3,6 +3,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { createFrame, frameHtml, framePolicy, bookBlob, picturesNear, hearPages, SANDBOX, SHEET, PAGE_SHEET, PICTURES } from '../js/bookframe.js'
 import { cleanChapter, pieces } from '../js/bookclean.js'
 import { pngBytes } from './hostilebook.js'
+import { fontBytes } from './fontkit.js'
+import { FONT_LIMITS, OWN_SHEET } from '../js/bookcss.js'
 import { El, doc as fakeDoc } from './fakedom.js'
 
 const NONCE = '0123456789abcdef0123456789abcdef'
@@ -23,7 +25,7 @@ describe('the frame, as text', () => {
 
 describe('the sources of the reader', () => {
   // every module for books from 0.12.0 on; the ones that are not there yet are held once they are
-  const NEW = /^(?:book(?:clean|css|frame|zip|place|marks|pair|name|page|link|note|find|picture)|epub|reader|reading|readsearch|texts)\.js$/
+  const NEW = /^(?:book(?:clean|css|frame|zip|place|marks|pair|name|page|link|note|find|picture|still)|epub|reader|reading|readsearch|texts)\.js$/
   const files = readdirSync('js').filter(f => NEW.test(f))
   const code = f => readFileSync('js/' + f, 'utf8').replace(/^\s*(?:\/\/|\/?\*).*$/gm, '')
   it('never let the browser parse a book, and carry no node over', () => {
@@ -221,7 +223,7 @@ describe('the frame', () => {
 
 /* ---- a piece as pages. The stand-in lays 10 characters on a page of 100 px with 20 px between two; '_' is not drawn ---- */
 const PER = 10
-async function paged (body, { rtl = false, look = {} } = {}) {
+async function paged (body, { rtl = false, look = {}, own } = {}) {
   const w = world()
   const told = vi.fn(() => true)
   const textsOf = n => n.isText ? [n] : n.children.flatMap(textsOf)
@@ -238,7 +240,7 @@ async function paged (body, { rtl = false, look = {} } = {}) {
   f.getBoundingClientRect = () => ({ left: shift() - (rtl ? 100 : 0), right: shift() })
   const shape = { size: 20, lead: 1.5, top: 1, foot: 2, cols: 1, gap: 20, column: 100, width: 100, left: 5, high: 300, ...look }
   const paper = { bg: 'black', text: 'white', dim: 'x', line: 'x', accent: 'x', plate: 'x', chosen: 'x' }
-  book.pages.look(shape, paper, { face: 'serif', rtl, lang: 'en', even: true })
+  book.pages.look(shape, paper, { face: 'serif', rtl, lang: 'en', even: true, own })
   const show = async b => { const [t] = pieces(cleanChapter(`<html><body>${b}</body></html>`, { entry: r => r }).root); await book.show(t, { size: () => 20, head: async () => { throw new Error('no') }, whole: async () => new Uint8Array(0) }) }
   await show(body)
   return { ...w, w, book, pages: book.pages, told, flow: f, show, box: f.parent }
@@ -313,6 +315,94 @@ describe('a piece as pages', () => {
     w.under = flow.all().find(e => e.attrs['data-to'])
     expect(pages.linkAt(1, 1)).toEqual({ to: '#note', out: null })
     w.under = flow.all().find(e => e.tagName === 'B'); expect(pages.linkAt(1, 1)).toBe(null)
+  })
+})
+
+describe('the book\'s own layout', () => {
+  const files = { 'f.ttf': fontBytes(), 'no.ttf': new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'a.png': pngBytes() }
+  const source = { size: n => files[n]?.length ?? (n === 'big.ttf' ? FONT_LIMITS.file + 1 : 9), head: async n => files[n], whole: vi.fn(async n => { if (!files[n]) throw new Error('gone'); return files[n] }) }
+  const style = (o = {}) => ({ layout: '#own p{margin-left:2em}', colors: '#own p{color:#112233}', fonts: '#own p{font-family:"m-f1",var(--face)}', faces: [{ name: 'f.ttf', family: 'm-f1', weight: 'bold', style: 'normal', range: 'u+20-7e' }], ...o })
+  const paper = { bg: 'x', text: 'x', dim: 'x', line: 'x', accent: 'x', plate: 'x', chosen: 'x' }
+  const on = { layout: true, letters: true, colors: true }
+  const tree = body => pieces(cleanChapter(`<html><body>${body}</body></html>`, { entry: r => r }).root)[0]
+  async function worn (own, s = style(), body = '<p>abc</p>') {
+    const p = await paged('<p>x</p>', { own })
+    const css = () => p.inner.documentElement.children.filter(e => e.tagName === 'STYLE')
+    const wear = o => p.pages.look({ size: 20, lead: 1.5, top: 1, cols: 1, gap: 20, width: 100, left: 5, high: 300 }, paper, { face: 'serif', own: o })
+    const show = (b = body, x = s) => p.book.show(tree(b), source, x)
+    return { ...p, css, wear, show, said: await show() }
+  }
+  it('off: no second sheet, and a picture as ever', async () => {
+    const p = await worn(undefined, null, '<p>abc<img src="a.png"/></p>')
+    expect([p.css(), p.els('img')[0].style.width, p.said]).toEqual([[], '8px', undefined])
+  })
+  it('a sheet with Mote\'s nonce and words; colors, layout and letters each by themselves', async () => {
+    const p = await worn(on)
+    const [el] = p.css()
+    expect(el.attrs).toEqual({ nonce: '07'.repeat(16) })
+    expect(el.textContent).toBe(`@font-face{font-family:"m-f1";src:url("blob:1");font-weight:bold;font-style:normal;unicode-range:u+20-7e}\n${OWN_SHEET}\n${Object.values(style()).slice(0, 3).join('\n')}`)
+    expect([p.made[0].type, p.flow.attrs.id, p.flow.children[0].attrs.class]).toEqual(['font/ttf', 'own', 'm-body'])
+    p.wear({ ...on, colors: false }); expect(el.textContent).not.toContain('color:#1')
+    p.wear({ letters: true }); expect([el.textContent.includes('margin-left'), el.textContent.includes('m-f1')]).toEqual([false, true])
+    p.wear({ layout: true }); expect(el.textContent).toBe(OWN_SHEET + '\n#own p{margin-left:2em}')
+    p.wear({}); expect([el.textContent, p.css().length]).toEqual(['', 1])
+  })
+  it('a sheet that does not read like one of Mote\'s is not used at all', async () => {
+    const p = await worn(on, style({ colors: 'p{background:url(x)}' })); expect(p.css()).toEqual([])
+  })
+  it('a picture leaves its width to the book, and stands still', async () => {
+    const p = await worn(on, style(), '<p>abc<img src="a.png"/></p>')
+    expect([p.els('img')[0].style['--w'], p.els('img')[0].style.width]).toEqual(['8px', undefined])
+    const gif = Uint8Array.from([71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 0, 0, 0, ...Array(2).fill([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0]).flat(), 0x3b])
+    files['m.gif'] = gif
+    await p.show('<p><img src="m.gif"/></p>'); await tick()
+    expect(p.made.at(-1).size).toBe(gif.length - 15)
+    const webp = new Uint8Array(40); webp.set(new TextEncoder().encode('RIFF....WEBPVP8X')); webp[20] = 2; files['m.webp'] = webp
+    await p.show('<p><img src="m.webp"/></p>'); await tick()
+    expect(p.els('img')).toEqual([])
+  })
+  it('fonts: held until the book is closed; none too large, damaged or beyond the limits', async () => {
+    source.whole.mockClear()
+    const face = (name, i = 0) => ({ name, family: 'm-f' + i, weight: 'normal', style: 'normal', range: '' })
+    const p = await worn(on, style({ faces: ['f.ttf', 'no.ttf', 'gone.ttf', 'big.ttf'].map(face) }))
+    await p.show()
+    expect([source.whole.mock.calls.map(c => c[0]), p.made.length, p.css()[0].textContent.match(/@font-face/g).length, p.revoked]).toEqual([['f.ttf', 'no.ttf', 'gone.ttf'], 1, 1, []])
+    for (let i = 0; i < 30; i++) files[`f${i}.ttf`] = files['f.ttf']
+    await p.show('<p>a</p>', style({ faces: Array.from({ length: 30 }, (_, i) => face(`f${i}.ttf`, i)) }))
+    expect(source.whole.mock.calls).toHaveLength(FONT_LIMITS.faces)
+    p.book.destroy(); expect(p.revoked).toHaveLength(14)
+  })
+  it('all fonts of a book have one limit together', async () => {
+    const large = new Uint8Array(FONT_LIMITS.file); large.set(files['f.ttf'])
+    for (let i = 0; i < 6; i++) files[`l${i}`] = large
+    const p = await worn(on, style({ faces: Array.from({ length: 6 }, (_, i) => ({ name: 'l' + i, family: 'm-f' + i, weight: 'normal', style: 'normal', range: '' })) }))
+    expect(p.made).toHaveLength(4)
+  })
+  it('letters are waited for, but not for long', async () => {
+    const p = await worn(on)
+    const load = vi.fn(async () => {}); p.inner.fonts = new Set([{ load }])
+    await p.show(); expect(load).toHaveBeenCalledTimes(1)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    p.inner.fonts = new Set([{ load: () => new Promise(() => {}) }])
+    let done = false; const shown = p.show().then(() => { done = true })
+    await tick(); expect(done).toBe(false)
+    vi.advanceTimersByTime(3000); await shown; expect(done).toBe(true)
+  })
+  it('a piece that came meanwhile wins', async () => {
+    const p = await worn(on)
+    const a = p.show('<p>aaa</p>', style({ faces: [{ name: 'f1.ttf', family: 'm-f1', weight: 'normal', style: 'normal', range: '' }] })); const b = p.show('<p>bbb</p>')
+    await Promise.all([a, b]); expect(p.flow.textContent).toBe('bbb')
+  })
+  it('a layout that hides the words is taken off, and said', async () => {
+    const p = await worn(on)
+    const hidden = by => { const make = p.inner.createRange; p.inner.createRange = () => { const r = make(); const all = r.getClientRects; return Object.assign(r, { getClientRects: () => by(p.css()[0]?.textContent ?? '') ? [] : all().map(x => ({ ...x, bottom: 20 })) }) } }
+    hidden(css => css.includes('margin-left'))
+    expect(await p.show(`<p>${letters(150)}</p>`)).toBe(undefined) // few words say nothing
+    expect(await p.show(`<p>${letters(300)}</p>`)).toBe('hidden')
+    expect(p.css()[0].textContent).not.toContain('margin-left')
+    p.wear(on); hidden(() => true) // hidden in Mote's layout too: not the book's doing
+    expect(await p.show(`<p>${letters(300)}</p>`)).toBe(undefined)
+    expect(p.css()[0].textContent).toContain('margin-left')
   })
 })
 

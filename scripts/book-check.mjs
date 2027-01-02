@@ -3,7 +3,8 @@
 //   node scripts/book-check.mjs [chrome | edge | <path of a Chromium browser>]
 //
 // It serves this working copy on 127.0.0.1, opens a page of its own in a headless browser with an empty temporary
-// profile, and shows it a hostile book (test/hostilebook.js) as the reader will. It also turns the pages of a made-up one. A second server on 127.0.0.1 stands
+// profile, and shows it a hostile book (test/hostilebook.js) as the reader will. It also turns the pages of a made-up one,
+// and shows both again in the book's own layout (js/bookcss.js), with hostile style sheets and with sheets made to be slow. A second server on 127.0.0.1 stands
 // for a stranger's: a request, or a mere connection, that reaches it is a way out. It fails on that, on any program that
 // ran, on a frame that went elsewhere, and on anything that runs when a picture of the book is opened in a tab of its
 // own. No name but 127.0.0.1 resolves. It first shows the same book without any protection: a check that finds nothing
@@ -285,6 +286,94 @@ const places = await t.ev(`const P = K.paged.pages, out = []
   return out`)
 check('every page is found again by the place of its first word', !places.length, places.slice(0, 5))
 await t.ev('K.paged.destroy(); document.body.lastElementChild.remove()')
+hits = []
+
+/* ---- 5c. the book's own layout and letters ---- */
+await t.ev(`const more = document.createElement('div'); more.style.cssText = 'position:fixed;inset:0 auto auto 0;z-index:2'; document.body.append(more)
+  const S = await import('/js/bookcss.js'), R = await import('/js/reading.js'), T = await import('/test/fontkit.js'), D = await import('/js/source-dom.js')
+  K.S = S; K.sheets = K.H.hostileSheets(${JSON.stringify(FAR)}); K.more = more
+  K.files.set('f.ttf', T.fontBytes())
+  K.own = await K.F.createFrame(more, { pages: () => true })
+  const paper = { bg: '#f7f5ef', text: '#1e1d1a', dim: '#63615a', line: '#dcd8cc', accent: '#0f766e', plate: '#eee', chosen: '#dcebe6' }
+  K.wear = (on, long = false) => K.own.pages.look(R.pageShape({ width: 800, height: 600 }), paper, { face: 'serif', rtl: false, lang: 'en', even: true, long, own: { layout: on, letters: on, colors: on } })
+  // a chapter as the reader makes it ready: css linked from it; body: its inside; all of its first piece is shown
+  K.wearOne = async (css, body, on = true) => {
+    const book = { fonts: ['f.ttf'], size: () => css.length, text: async () => css, find: (_, ref) => ref === 's.css' || K.files.has(ref) ? { name: ref } : null }
+    const doc = D.parseDocument('<html><head><link rel="stylesheet" href="s.css"/></head><body>' + body + '</body></html>', 'xhtml', undefined, K.C.CHAPTER_LIMITS)
+    const t0 = performance.now()
+    const mine = on ? await S.createStyles(book).of(doc, 'one.xhtml') : null
+    const c = K.C.cleanParsed(doc, { entry: r => K.files.has(r) ? r : null, inline: mine?.inline })
+    const style = mine?.sheet(c.root) ?? null
+    const t1 = performance.now()
+    K.wear(on)
+    const said = await K.own.show(K.C.pieces(c.root)[0], K.source, style)
+    K.own.pages.go(0); const count = K.own.pages.count(); const first = K.own.pages.first()
+    return { read: Math.round(t1 - t0), shown: Math.round(performance.now() - t1), count, first, said, lines: style ? style.layout.split('\\n').length : 0, fonts: [...(K.ownDoc().fonts)].map(f => f.status) }
+  }
+  K.ownDoc = () => more.querySelector('iframe').contentDocument
+  K.stands = () => { const d = K.ownDoc(), r = e => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round).join() }; return [r(d.documentElement), r(d.body), r(d.querySelector('.page')), d.defaultView.getComputedStyle(d.querySelector('.page')).position] }
+  K.plain = '<div id="top"><h1>A made-up chapter</h1><p class="a" title="x">Some <span>made-up</span> words to press. <a href="#top">press</a></p><table><tr><td>press</td></tr></table><ul><li>one</li></ul><p><img src="a.png"/></p>' + '<p>More words that fill a page. </p>'.repeat(40) + '</div>'`)
+t.said.policy.length = 0
+const pressOwn = async () => { for (const [x, y] of [[60, 60], [120, 110], [400, 300]]) for (const button of ['left', 'middle']) for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await t.cmd('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : button, clickCount: type === 'mouseMoved' ? 0 : 1 }) }
+await t.ev('await K.wearOne("", K.plain)')
+const stood = await t.ev('return K.stands()')
+const good = await t.ev(`return [await K.wearOne('@font-face{font-family:f;src:url(f.ttf)}p{font-family:f;margin-left:30px;color:#123456}.a{text-align:right}', K.plain), (() => { const d = K.ownDoc(), s = d.defaultView.getComputedStyle(d.querySelector('p')); return [s.marginLeft, s.color, s.textAlign, s.fontFamily] })()]`)
+check('the book\'s own rules, colors and font are used', good[0].fonts.join() === 'loaded' && good[1][0] === '30px' && good[1][1] === 'rgb(18, 52, 86)' && good[1][2] === 'right' && good[1][3].startsWith('m-f1'), good)
+await quiet('the book\'s own layout, with a font of the book')
+for (const name of await t.ev('return Object.keys(K.sheets)')) {
+  const r = await t.ev(`const css = K.sheets[${JSON.stringify(name)}]; const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;').replace(/\\0/g, '')
+    const inline = [...css.matchAll(/\\{([^{}]*)\\}/g)].map(m => '<p style="' + esc(m[1]) + '">press</p>').join('')
+    return K.wearOne(css, '<style>' + esc(css) + '</style>' + K.plain + inline)`)
+  await pressOwn(); await sleep(60)
+  const now = await t.ev('return K.stands()')
+  await quiet(`own layout: ${name}`)
+  if (now.join() !== stood.join() || r.fonts.length || r.first == null) check(`own layout: ${name}: the frame stands as it stood, and its words are there`, false, { now, stood, r })
+}
+const wholeOwn = await t.ev(`return K.wearOne(Object.values(K.sheets).join('\\n}\\n'), ${JSON.stringify(PICS)} + Object.values(K.H.waysOut('${FAR}')).join(''))`)
+await pressOwn(); await sleep(1500)
+await quiet('the whole hostile chapter with all hostile sheets, in its own layout')
+check('the frame stands as it stood, no tab was opened, and the policy had nothing to stop', (await t.ev('return K.stands()')).join() === stood.join() && (await b.tabs()).filter(x => x.url !== 'about:blank').length === 1 && !t.said.policy.length, { wholeOwn, policy: t.said.policy.slice(0, 3) })
+const fits = await t.ev(`const out = [], where = () => { const b = K.ownDoc().querySelector('h1').getBoundingClientRect(); return [b.left >= 0 && b.right <= 800 && b.top >= 0 && b.bottom <= 600, K.own.pages.count()] }
+  await K.wearOne('h1{break-before:page}p{margin-left:20em;width:90em}', K.plain); out.push(where())
+  K.wear(true, true); K.own.pages.go(0); const box = K.ownDoc().querySelector('.page'); out.push(where(), box.scrollWidth <= box.clientWidth, box.scrollHeight > box.clientHeight)
+  return out`)
+check('a break before the first words leaves no empty page, and one long page is no wider than the window', fits[0][0] && fits[1][0] && fits[2] && fits[3], fits)
+const hidden = await t.ev(`return [await K.wearOne('p{display:none}', '<p>' + 'some made-up words '.repeat(40) + '</p>'), await K.wearOne('p{text-indent:-9999px;margin-left:-9999px;height:0;overflow:hidden;font-size:0;line-height:0;color:#f7f5ef;position:absolute;left:-9999px;opacity:0}', '<p>' + 'some made-up words '.repeat(40) + '</p>')]`)
+check('a layout that hides the words is taken off; ways to hide them that are not understood hide nothing', hidden[0].said === 'hidden' && !hidden[1].said && hidden[1].first === 0, hidden)
+// sheets made to be slow, over the most a piece may hold
+const BIG = `'<div>'.repeat(60) + '<p class="x y">some <b>words</b></p>'.repeat(9000) + '</div>'.repeat(60)`
+const slow = {
+  'nothing': '""',
+  '100,000 rules': `'p.x{margin-left:1em}'.repeat(100000)`,
+  '5,000 chains of descendants': `'div div div div p b{margin-left:1em}'.repeat(5000)`,
+  '5,000 mixed chains': `'div>div div>div p>b{margin-left:1em}'.repeat(5000)`,
+  'every element, 5,000 times': `'*{margin-left:1em}'.repeat(5000)`,
+  'chains of :has()': `'div:has(div:has(p:has(b))) *{margin-left:1em}'.repeat(5000)`,
+  'the largest letters, lines and room': `'*{font-size:900em;line-height:900;padding:900em;border:900px solid;margin:900em}'`,
+  'large letters alone': `'*{font-size:900em;line-height:900}'`,
+  'a column for each': `'p{break-before:column}b{break-after:page;display:block}'`,
+  'boxes in boxes': `'div{display:inline-block;padding:1px}b{display:table}p{display:table-cell}'`,
+  'floats in floats': `'div,p,b{float:left;width:99%}'`,
+  'as many floats as there may be': `'div{float:left;width:99%}p:nth-child(40n){float:left;width:50%}'`,
+  'nth of everything': `'p:nth-child(3n+1) b:nth-of-type(2n+1){margin-left:1em}'.repeat(5000)`,
+  'words before everything': `'*::before{content:"' + 'x '.repeat(25) + '"}'.repeat(3)`
+}
+// and boxes in each other, as deep as they keep the book's kinds and as deep as a piece may be
+for (const d of ['inline-block', 'table', 'table-cell', 'list-item', 'block;float:left', 'inline-block;width:99%;border:1px solid', 'table-cell;margin:1em;width:auto', 'block;break-before:column;break-inside:avoid']) for (const n of [30, 110]) slow[`${n * 2} deep: ${d}`] = [`'div,span{display:${d}}'`, `'<div><span>a'.repeat(${n}) + 'words' + '</span></div>'.repeat(${n})`]
+for (const [name, it] of Object.entries(slow)) {
+  const [css, body] = Array.isArray(it) ? it : [it, BIG]
+  const r = await t.ev(`return K.wearOne(${css}, ${body})`)
+  check(`made to be slow: ${name}: shown within 10 s`, r.read + r.shown < 10000 && r.first != null, r)
+}
+await quiet('sheets made to be slow')
+// past bookcss.js: the same sheets as the book wrote them, in the frame's own sheet. The policy must hold them alone.
+await t.ev(`await K.wearOne('p{float:none}', K.plain); const d = K.ownDoc(), nonce = [...d.querySelectorAll('style')].at(-1).nonce
+  for (const css of Object.values(K.sheets)) { const s = d.createElement('style'); s.setAttribute('nonce', nonce); s.textContent = css; d.documentElement.append(s) }`)
+await sleep(1500); await pressOwn(); await sleep(500)
+await quiet('the hostile sheets as the book wrote them: nothing is asked, by the other layers alone')
+check('there the policy did stop things (the check can see it)', t.said.policy.length > 5, t.said.policy.length)
+t.said.policy.length = 0
+await t.ev('K.own.destroy(); K.more.remove()')
 hits = []
 
 /* ---- 6. if the allow-list had a hole ---- */

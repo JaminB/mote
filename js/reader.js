@@ -6,6 +6,7 @@
 // piece is in the frame. The next and the one before are made ready in memory.
 import { h } from './ui.js'
 import { openEpub } from './epub.js'
+import { createStyles } from './bookcss.js'
 import { cleanParsed, pieces, placeSvg, readTo } from './bookclean.js'
 import { createFrame, hearPages, PICTURES } from './bookframe.js'
 import { countBook, itemDoc, startsOf, itemOf, pieceOf, firstAt, readPlace, percent, chapterAt, chapterStep, createKeeper, readText, writeText } from './bookplace.js'
@@ -35,7 +36,7 @@ const isSvg = (book, name) => book.type(name) === 'image/svg+xml' || (!book.type
  *   start(): fetch what is missing (again); close(), browse(), showFile() (fileWords: what its button says), saveCopy(), onTitle(text), onPlace()
  *   crashed: this book broke the page the last time. view: { width(), height(), still() }, timers, now, frame: a stand-in in tests
  *   copy(text) -> a promise of whether it is on the clipboard; site: the host name Mote is on, which no link of a book may open
- *   prefs { read(), write(text), speed(), setSpeed(n) }: what this browser chose and how fast it reads; wake(): a screen lock,
+ *   prefs { read(), write(text), speed(), setSpeed(n), lay(), setLay(on) }: what this browser chose (lay: this book in its own layout) and how fast it reads; wake(): a screen lock,
  *   where the browser has one; screen { is(), toggle() }: full screen, null where there is none
  * -> { act(name), at(): what is on the screen, leave(), destroy() }
  */
@@ -67,6 +68,10 @@ export function mountReader (layer, env) {
   let tick = null
   const prefs = env.prefs ?? {}
   let set = S.readSettings(prefs.read?.())
+  let lay = !!prefs.lay?.()
+  let styles = null // the book's style sheets, asked for only while its layout or its letters are used
+  const letters = () => set.letters === 'own' && !book?.fonts.length ? 'serif' : set.letters
+  const own = () => ({ layout: lay, letters: letters() === 'own', colors: set.paper === 'paper' })
   const speed = S.createSpeed({ stored: prefs.speed?.(), save: n => prefs.setSpeed?.(n) })
   const ways = S.createBack()
   const awake = S.createAwake({ request: env.wake, timers, on: () => set.awake })
@@ -272,6 +277,7 @@ export function mountReader (layer, env) {
       const hole = b.spine.findIndex(s => s.linear && !s.there)
       if (hole >= 0 && !agreed.holes && !env.marks.read(id)?.place) return showWhy('chapter', { chapter: hole + 1 })
       book = b
+      styles = createStyles(book)
       const title = book.details.title || file.title
       headLine.replaceChildren(title); barTitle.replaceChildren(title)
       env.onTitle(title)
@@ -392,7 +398,7 @@ export function mountReader (layer, env) {
 
   /* ------------------------------------------------------------- items and pieces */
 
-  const ready = new Map() // item -> a promise of { trees, firsts, ids, blank }
+  const ready = new Map() // item -> a promise of { trees, firsts, ids, style, blank }
   const firstItem = () => Math.max(0, book.spine.findIndex(s => s.linear && s.there))
   function prepare (i) {
     if (ready.has(i)) return ready.get(i)
@@ -406,11 +412,16 @@ export function mountReader (layer, env) {
     const item = book.spine[i]
     const entry = ref => book.find(item.name, ref)?.name ?? null
     let root
+    let style = null
     if (item.there && /^image\//.test(book.type(item.name))) root = { tag: 'div', attrs: {}, children: [{ tag: 'img', attrs: {}, pic: item.name, children: [] }] } // a page that is a picture
     else {
       const doc = await itemDoc(book, item, () => over.signal.throwIfAborted())
       if (!doc) root = words(R.READ_TEXT.missing)
-      else root = (await withDrawings(cleanParsed(doc, { entry }))).root
+      else {
+        const mine = lay || own().letters ? await styles.of(doc, item.name) : null
+        root = (await withDrawings(cleanParsed(doc, { entry, inline: mine?.inline }))).root
+        style = mine?.sheet(root) ?? null
+      }
     }
     const trees = pieces(root)
     let last = 0
@@ -421,7 +432,7 @@ export function mountReader (layer, env) {
       if (x.attrs?.id && !ids.has(x.attrs.id)) ids.set(x.attrs.id, n)
       if (x.pic != null || x.svg || x.tag === 'img' || (x.text != null && x.text.trim())) full = true
     }))
-    return { trees, firsts, ids, blank: !full }
+    return { trees, firsts, ids, style, blank: !full }
   }
   function walk (n, see) { see(n); for (const c of n.children ?? []) walk(c, see) }
   async function withDrawings (chapter) {
@@ -452,9 +463,9 @@ export function mountReader (layer, env) {
     rtl = R.fromRight({ rtl: book.rtl, language: book.details.language ?? '' })
     shape = R.pageShape({ width: env.view.width(), height: env.view.height() }, set)
     if (!canBreak.has(lang)) canBreak.set(lang, frame.pages.breaks(lang))
-    even = S.evenRule(shape, { lang, breaks: canBreak.get(lang), language: languageName(lang), letters: set.letters, chosen: set.even })
-    const { face, track } = S.LETTERS[set.letters]
-    frame.pages.look(shape, S.PAPERS[set.paper], { face, track, rtl, lang, even: even.on, long: set.turn === 'long' })
+    even = S.evenRule(shape, { lang, breaks: canBreak.get(lang), language: languageName(lang), letters: letters(), chosen: set.even })
+    const { face, track } = S.LETTERS[letters()]
+    frame.pages.look(shape, S.PAPERS[set.paper], { face, track, rtl, lang, even: even.on, long: set.turn === 'long', own: own() })
     layer.setAttribute('data-paper', set.paper)
     line.setAttribute('dir', rtl ? 'rtl' : 'ltr'); range.setAttribute('dir', rtl ? 'rtl' : 'ltr')
     for (const [k, v] of Object.entries({ '--r-left': shape.left, '--r-width': shape.width, '--r-top': shape.top, '--r-foot': shape.foot })) layer.style.setProperty(k, v + 'px')
@@ -466,8 +477,14 @@ export function mountReader (layer, env) {
     if (gone) return
     const n = piece ?? (end ? item.trees.length - 1 : name != null && item.ids.has('b-' + name) ? item.ids.get('b-' + name) : at != null ? pieceOf(item.firsts, at) : 0)
     if (!shape) look()
-    await frame.show(item.trees[n], source)
+    const seen = await frame.show(item.trees[n], source, item.style)
     if (gone) return
+    if (seen === 'hidden' && lay) {
+      setLay(false)
+      look()
+      sayLine('lay', S.SETTINGS_TEXT.hides)
+      return go(i, { at, id: name, end, piece, slide })
+    }
     pos = { item: i, piece: n, pieces: item.trees.length, firsts: item.firsts }
     const p = frame.pages
     p.go(end ? p.count() - 1 : name != null ? p.pageOfId(name) ?? 0 : at != null ? p.pageOf(at) : 0, slide)
@@ -629,21 +646,30 @@ export function mountReader (layer, env) {
     if (!pos) return
     showCard('type', true, 'type', ...typeKids())
   }
-  const typeKids = () => [closeSheet(), ...typePanel({ set, px: shape.size, even, two: shape.two, change, reset: () => apply(S.motesChoice(set)) })]
+  const typeKids = () => [closeSheet(), ...typePanel({ set: { ...set, letters: letters() }, px: shape.size, even, two: shape.two, lay, fonts: book.fonts.length > 0, change, layOut: on => apply(set, on), reset: () => apply(S.motesChoice(set), false) })]
+  function setLay (on) { lay = on; ready.clear(); prefs.setLay?.(on) }
   function change (key, value) { apply({ ...set, [key]: value }) }
   /** A choice: kept, and the page changes behind the panel with the same words on it. */
-  function apply (next) {
+  function apply (next, on = lay) {
+    const was = own()
     set = next
+    if (on !== lay) setLay(on)
     prefs.write?.(S.packSettings(set))
     if (!set.awake) awake.stop()
     layer.setAttribute('data-paper', set.paper)
     if (!pos || !frame) return
-    refit()
+    if (own().layout !== was.layout || own().letters !== was.letters) redress(); else refit()
     if (shown?.kind === 'type') {
       const k = layer.ownerDocument?.activeElement?.getAttribute?.('data-k')
       card.replaceChildren(h('h3', {}, 'type'), ...typeKids())
       if (k) ([...card.querySelectorAll('button')].find(b => b.getAttribute('data-k') === k && !b.disabled) ?? card.querySelector('button'))?.focus()
     }
+  }
+  /** The same words in the book's own layout or letters, or out of them: the chapter is made ready again. */
+  function redress () {
+    ready.clear()
+    look()
+    then(() => { if (pos) return go(pos.item, anchor != null ? { at: anchor } : { piece: pos.piece }) }, true)
   }
   /** The same first word under another look: nothing is turned and nothing written. */
   function refit () {
@@ -680,8 +706,8 @@ export function mountReader (layer, env) {
   function keep () { const c = placeNow(); if (c == null) owed = true; else keeper.turn(c) }
 
   /** One thing after the other; a key that is held down does not pile up turns. */
-  function then (fn) {
-    if (waiting > 2) return
+  function then (fn, always = false) {
+    if (waiting > 2 && !always) return
     waiting++
     work = work.then(fn).catch(failed).finally(() => { waiting-- })
   }
