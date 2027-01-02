@@ -1085,3 +1085,68 @@ describe('the place on another device', () => {
     expect(r.$('.rmarks').querySelectorAll('i')).toHaveLength(1)
   })
 })
+
+// A share link's place (#341): shown as a jump, and the reader's own place, finished and marks stay as they were until they read on.
+describe('a place from a share link', () => {
+  const T = Date.now() - 100000
+  const mine = c => m => m.change(ID, d => putMark(setPlace(d, c, 620, T), { id: 'mark0001', kind: 1, c0: 10, c1: 10 }, T).doc)
+  const kept = r => structuredClone(r.marks.read(ID))
+  const timed = async fn => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); try { await fn() } finally { vi.useRealTimers() } }
+  const wait = async () => { vi.advanceTimersByTime(60000); await flush() }
+  const link = async (r, c, done) => { r.reader.openAt(c, { link: true, done }); await flush() }
+
+  it('is shown; nothing is written, however long it stands or the reader goes back', () => timed(async () => {
+    const r = await open({ settle: false, before: mine(100) }); const done = vi.fn()
+    await link(r, 400, done); const was = kept(r)
+    expect([r.at().place, done.mock.calls.length, r.text('.rway2')]).toEqual([400, 1, expect.stringContaining('where you were')])
+    await wait(); expect(kept(r)).toEqual(was)
+    await r.press('way'); expect(r.at().place).toBe(100)
+    await wait(); r.reader.destroy(); expect(kept(r)).toEqual(was)
+  }))
+  it('read on from there: the new place is kept, and the own one stays a way back', () => timed(async () => {
+    const r = await open({ settle: false, before: mine(100) })
+    await link(r, 300); await r.press('next'); await wait()
+    const t = r.marks.read(ID)
+    expect([t.own[0], t.j.map(x => x[0]), t.m.length, t.w]).toEqual([350, [100], 1, null])
+  }))
+  it('a jump elsewhere from there keeps the own place too', () => timed(async () => {
+    const r = await open({ settle: false, before: mine(100) })
+    await link(r, 300); r.reader.openAt(550); await flush(); await wait()
+    const t = r.marks.read(ID)
+    expect(t.j.map(x => x[0])).toContain(100)
+    expect(t.own[0]).toBe(550)
+  }))
+  it('beyond the end of the book leads to its last page, and finishes nothing', () => timed(async () => {
+    for (const c of [621, 2 ** 40, 1e300]) {
+      const r = await open({ settle: false, before: mine(100) })
+      await link(r, c); const was = kept(r)
+      expect([r.at().item, r.at().page, r.at().card]).toEqual([2, 1, null])
+      await wait(); r.reader.destroy(); expect(kept(r)).toEqual(was)
+      expect(was.w).toBe(null)
+    }
+  }))
+  it('what is no place does nothing', async () => {
+    for (const c of [0, -5, NaN, Infinity]) {
+      const r = await open({ before: mine(100) }); await link(r, c)
+      expect([r.at().place, r.env.lost]).toEqual([100, undefined])
+    }
+  })
+  it('for someone who never opened the book, nothing is written', () => timed(async () => {
+    const r = await open({ settle: false })
+    await link(r, 400); await wait(); r.reader.destroy()
+    expect(r.marks.read(ID)).toBe(null)
+  }))
+  it('is on a page that can be seen, also after the reader was closed at the end of a book with its controls up', async () => {
+    const r = await open()
+    await r.press('next', 'next', 'next', 'next', 'next', 'next', 'next', 'next')
+    expect([r.at().card, r.layer.attrs['data-end']]).toEqual(['end', ''])
+    r.layer.setAttribute('data-ui', 'on')
+    r.reader.destroy()
+    expect([r.layer.attrs['data-end'], r.layer.attrs['data-ui']]).toEqual([undefined, undefined])
+  })
+  it('comes with the book still being counted', async () => {
+    const r = await open({ settle: false, before: mine(100) }); const done = vi.fn()
+    r.reader.openAt(400, { link: true, done }); expect(done).not.toHaveBeenCalled()
+    await flush(); expect([r.at().place, done.mock.calls.length]).toEqual([400, 1])
+  })
+})

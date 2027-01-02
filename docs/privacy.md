@@ -129,7 +129,7 @@ A [link in a book](books.md#notes-links-pictures-and-tables) is a stranger's. No
 
 ## Share links
 
-A share link holds the torrent's hash, and optionally which file to play and from when. The name is left out unless you tick **Include the name**. Trackers in a link are only shareable ones: none with a private address, a login, or a passkey in its path or query. A passkey hidden in the tracker's host name is caught by its shape only, so a short one can slip through: check a private tracker's link before you share it. Anyone with the link can open the torrent.
+A share link holds the torrent's hash, and optionally which file to play and from when (for a book, how far into it: how much of it you have read, unless you untick **Start at your place**). The name is left out unless you tick **Include the name**. Trackers in a link are only shareable ones: none with a private address, a login, or a passkey in its path or query. A passkey hidden in the tracker's host name is caught by its shape only, so a short one can slip through: check a private tracker's link before you share it. Anyone with the link can open the torrent.
 
 ## The bridge's log
 

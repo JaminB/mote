@@ -72,7 +72,7 @@ import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, TIMINGS, LOOKED } from './markstore.js'
 import { timingOf } from './timingfit.js'
-import { setFinished } from './bookmarks.js'
+import { setFinished, sharePlace } from './bookmarks.js'
 import { langCode, mayBeOne, readState as readingOf, mayFile, readsInRow } from './texts.js'
 import { compare, listenAt } from './bookspan.js'
 import { createPairs, heardTo, recordingKey } from './pairkeep.js'
@@ -5485,7 +5485,7 @@ function bookView (c, id) {
           awake != null && awake !== false && h('button', { class: 'btn sec', type: 'button', data: { k: 'awake' }, title: 'Where you were when the sleep timer stopped it: the last time you used a control', onclick: () => { forgetAwake(b); const w = placeAt(b.chapters, awake); playBookAt(b.chapters, w.at, w.t) } }, 'back to ' + fmtTime(awake)),
           going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, b.texts ? 'listen from the start' : 'start over'),
           remoteOnly(refs) ? addButton(refs) : [
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(refs[0].h, null) }, [icon('share'), 'share']),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => shareBook(b, refs[0].h) }, [icon('share'), 'share']),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => finishBook(b) }, finishHere(b).done ? 'mark unfinished' : 'mark finished'),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => editItem('book', b) }, 'edit')],
           b.forms.listen && h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
@@ -9500,14 +9500,28 @@ async function saveAll (hash) {
 
 /* -------------------------------------------------------------------- share */
 
-async function openShare (hash, idx, time = 0) {
+// A book's page: the link is the torrent's, as for a recording, and may open a book of it at this browser's place.
+function shareBook (b, hash) {
+  const text = b.texts?.find(t => !remoteOnly([t.ref]) && sharePlace(readAt(t.ref.h, t.ref.i)))
+  return text ? openShare(text.ref.h, text.ref.i, 0, { hash, on: !b.forms.listen }) : openShare(hash, null)
+}
+
+// bare: { hash, on }, the link without the place, and whether the place is ticked at first
+async function openShare (hash, idx, time = 0, bare = null) {
   if (netOf(hash)) return NETWORKS_OFFERED ? shareNetLink(hash, idx) : toast(NET_TEXT.share)
+  // an ebook's time field is this browser's own place in it, in characters (docs/books.md)
+  const place = idx != null ? sharePlace(readAt(hash, idx)) : 0
+  if (place) time = place
   const e = lib.get(hash) || {}
-  const state = { play: idx != null || (e.files || []).some(f => f.m.kind === 'video' || f.m.kind === 'audio'), time: time > 0 }
+  const playable = x => (x.files || []).some(f => f.m.kind === 'video' || f.m.kind === 'audio')
+  const state = { play: idx != null || playable(e), time: time > 0 && (bare?.on ?? true) }
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
   const info = h('span', {})
   const refresh = async () => {
-    const link = await makeShareUrl({ hash, name: state.name ? e.n || '' : '', trackers: shareTrackers(e.tr), file: idx, play: state.play, time: state.time ? time : 0 }, HOST ? linkBase(location, C.state?.site) : undefined)
+    const without = bare && !state.time
+    const h2 = without ? bare.hash : hash
+    const x = without ? lib.get(h2) || {} : e
+    const link = await makeShareUrl({ hash: h2, name: state.name ? x.n || '' : '', trackers: shareTrackers(x.tr), file: without ? null : idx, play: without ? state.play && playable(x) : state.play, time: state.time ? time : 0 }, HOST ? linkBase(location, C.state?.site) : undefined)
     url.value = link; info.textContent = `${link.length} characters`
   }
   const opt = (label, hint, prop, disabled) => h('label', { class: 'opt' },
@@ -9515,8 +9529,8 @@ async function openShare (hash, idx, time = 0) {
   const close = modal(
     h('h3', {}, 'Share'), h('p', {}, idx != null ? (e.files?.[idx]?.m.label || 'This file') : (e.n || 'This torrent')),
     url,
-    opt('Play on open', '', 'play'),
-    time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
+    opt(place ? 'Open the book' : 'Play on open', '', 'play'),
+    time > 0 && opt(place ? 'Start at your place' : 'Start at ' + fmtTime(time), '', 'time'),
     e.n && opt('Include the name', 'longer link; the name loads from peers anyway', 'name'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
       h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(sourceOf({ h: hash, n: e.n, ...copyOf(e.tr, cacheTorrent(hash)?.magnet) }).magnet); toast('Magnet link copied') } }, 'Copy magnet'),
@@ -15930,7 +15944,10 @@ async function openReader ({ hash, idx }) {
     onPlace: () => { RD.rev++ },
     lost: (text, act) => toast(text, 'bad', act ? { ...act, stay: true } : null)
   })
+  // a share link's place (handleShare) waits until the book stands there, also while it is still coming
+  const linked = S.start.get(k)
   if (RD.mark?.k === k) RD.mounted.openAt(RD.mark.c)
+  else if (linked) RD.mounted.openAt(linked, { link: true, done: () => S.start.delete(k) })
   RD.mark = null
   RD.broke = null; RD.arrive = null
   RD.watch ??= new ResizeObserver(() => RD.mounted?.fit())

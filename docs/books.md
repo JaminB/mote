@@ -223,6 +223,14 @@ Mote keeps the place while you read, and the book opens there again. The place i
 
 A book that is only pictures has no words, so its place is not kept.
 
+### Send a place to somebody
+
+To send somebody the page you are on, press **share** on the book's page, or **Share link** on the book's file, and keep **Start at your place** ticked. **Open the book** makes the link open the reader at once. On the page of a book that also has a recording, the box is not ticked at first. A finished book has no place to send.
+
+The link says which torrent, which file and how many characters come before your place, and stays short. It carries no bookmarks, highlights or notes. The other person's Mote opens the book there without counting it as their reading: their own place, **finished** and marks stay as they were, and **‹ back to** returns to their place. Once they turn a page from the link's page, that becomes their place, and the old one stays a way back. A place past the end of their copy opens the last page.
+
+A link without a place opens as before. An older Mote ignores the place.
+
 ## What Mote leaves out
 
 A book is a small website in a file. Mote shows its words, pictures, tables and drawings, and nothing else:
