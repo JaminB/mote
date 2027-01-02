@@ -272,3 +272,14 @@ describe('share links, current format', () => {
     expect(await decodeShare(old)).toMatchObject({ hash: HASH, name: 'Sintel', file: 2, play: true, trackers: [KNOWN_TRACKERS[6]] })
   })
 })
+
+describe('an ebook\'s place in a link', () => {
+  const hash = 'ab'.repeat(20)
+  it('is the time field, and the link stays short', () => {
+    for (const time of [1, 400, 250000, 64e6]) {
+      const s = encodeLink({ hash, file: 2, play: true, time })
+      expect(s.length).toBeLessThan(40)
+      expect(decodeLink(s)).toMatchObject({ hash, file: 2, play: true, time, name: '', trackers: [] })
+    }
+  })
+})

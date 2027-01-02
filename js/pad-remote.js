@@ -139,8 +139,9 @@ export function hintKeeper (put, ms, timers = globalThis) {
 }
 
 /** Which buttons do something in the page's state. play: checkPlay's or null; f: the level both ends speak. */
-export function liveKeys (play, f = 1) {
+export function liveKeys (play, f = 1, book = null) {
   const on = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home'])
+  if (book) for (const { k } of BOOK_KEYS) on.add(k)
   if (!play) return on
   for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute']) on.add(k)
   if (f >= 2 && play.chap) { on.add('chap-prev'); on.add('chap-next') }
@@ -162,6 +163,17 @@ export function modesOf (play, f = 1) {
 }
 /** What a press on one of them asks for; undefined for any other key. */
 export const modeWanted = (play, k) => k === 'shuffle' ? !play.shuffle : k === 'repeat' ? cycleRepeat(play.repeat) : undefined
+
+/* ---- a book open on the TV ---- */
+
+/** The strip it brings, in order; the first two are the large ones. */
+export const BOOK_KEYS = [
+  ['page-prev', 'previous page'], ['page-next', 'next page'], ['contents', 'contents'], ['larger', 'larger'], ['smaller', 'smaller'],
+  ['listen', 'listen from here'], ['shut', 'close the book']
+].map(([k, label]) => ({ k, label }))
+
+/** The line under the book's title: the chapter and how far. book: checkBook's. */
+export const bookLine = book => [book.chapter, book.pct >= 0 ? `${book.pct} %` : ''].filter(Boolean).join(' \u00b7 ')
 
 /* ---- the screens ---- */
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  decode, encode, fromPad, fromTv, checkPlay, checkTyping, stateMessage, fingerprint, nonce, macText, mac, sameMac, bucket,
+  MAX_CHAP_TITLE, decode, encode, fromPad, fromTv, checkPlay, checkTyping, stateMessage, fingerprint, nonce, macText, mac, sameMac, bucket,
   MAX_MSG, MAX_TEXT, KEYS, FEATURES, GO_TO, level, artOk, artParts, checkArt, checkChap, ART_MAX, ART_CHUNK, ART_PARTS, MAX_SUBS
 } from '../js/pad-wire.js'
 import { newPad, newInst } from '../js/pad-pair.js'
@@ -103,6 +103,24 @@ describe('checkPlay / checkTyping', () => {
     expect(checkTyping({ kind: 'secret', label: 'password', value: 'hunter2' })).toEqual({ kind: 'secret', label: 'password', value: '' })
     expect(checkTyping({ kind: 'text' })).toEqual({ kind: 'text', label: '', value: '' })
     expect(checkTyping({ kind: 'code', label: '' })).toBeNull()
+  })
+})
+
+describe('a book open on the TV', () => {
+  const book = { title: 'The Paper Lighthouse', chapter: 'First', pct: 12 }
+  it('takes the strip’s keys, and no others', () => {
+    for (const k of ['page-prev', 'page-next', 'contents', 'larger', 'smaller', 'listen', 'shut']) expect(fromPad({ t: 'key', k, s: 1 })).toEqual({ t: 'key', k, s: 1, r: false })
+    for (const k of ['page', 'close', 'open', 'quote']) expect(fromPad({ t: 'key', k, s: 1 })).toBeNull()
+  })
+  it('tells the title, the chapter and the percent, and nothing else', () => {
+    const m = stateMessage({ book: { ...book, quote: 'secret words', notes: 3 }, layer: 'reader' })
+    expect([m.book, m.layer]).toEqual([book, 'reader'])
+    expect(fromTv({ ...m, book: { ...book, note: 'x' } }).book).toEqual(book)
+    expect(fromTv(stateMessage({ book: { title: 't'.repeat(900), chapter: 'c'.repeat(900), pct: null } })).book).toEqual({ title: 't'.repeat(300), chapter: 'c'.repeat(MAX_CHAP_TITLE), pct: -1 })
+    expect('book' in stateMessage({})).toBe(false)
+  })
+  it.each([null, 'x', [], {}, { title: 1, chapter: '', pct: 1 }, { title: 'a', chapter: 'b', pct: 101 }, { title: 'a', chapter: 'b', pct: 1.5 }, { title: 'a', chapter: 'b'.repeat(999), pct: 1 }, { title: 'a'.repeat(301), chapter: '', pct: 1 }])('refuses the book %j', bad => {
+    expect('book' in fromTv({ t: 'state', ack: 0, book: bad })).toBe(false)
   })
 })
 
