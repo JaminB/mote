@@ -29,7 +29,7 @@ import { paletteOf } from './palette.js'
 import { playingModel, sourceWords, playingLayout, stagePlan, dockCover, restAt, onInput, onlyWakes, padOnlyWakes, songMark } from './playing.js'
 import { reach, enqueue, unclear, backWords, goneWords, lostWords, once, focusAfter as queueFocus } from './queue.js'
 import { bookRefs, bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
-import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
+import { rewindFor, backFrom, resumePlace, newerPlace, lastHeard, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
 import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, posterUrl, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT } from './matchpick.js'
@@ -72,7 +72,12 @@ import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './markstore.js'
 import { setFinished } from './bookmarks.js'
-import { mayBeOne, readState as readingOf } from './texts.js'
+import { langCode, mayBeOne, readState as readingOf } from './texts.js'
+import { compare, listenAt } from './bookspan.js'
+import { createPairs, heardTo, recordingKey } from './pairkeep.js'
+import { createHeardBack } from './heardback.js'
+import { askKids, checkKids } from './pairview.js'
+import { PAIR_TEXT, furtherWords, standLine } from './pairwords.js'
 import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, unshownLine, wholeLine } from './booklines.js'
 import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
@@ -5495,11 +5500,13 @@ function formsBlock (b) {
   const r = readRow(two ? { ...t, reading: two.reading } : t, { facts, here: !!refMark(t.ref.h, t.ref.i) })
   const l = b.forms.listen && listenRow(b)
   const first = l && (b.last === 'listen' || r.save) ? 'listen' : 'read'
-  const line = l && wholeLine(b, facts)
+  const p = l && pairOf(b)
+  const how = p && bothPlaces(b, p)
+  const line = l && wholeLine(b, facts, how?.is === 'same')
   const cls = f => f === first ? 'btn' : 'btn sec'
   const start = f => f === first ? { padStart: '' } : {}
   const row = (f, x, button) => h('div', { class: 'form' }, h('span', { class: 'w' }, f), h('div', { class: 'p' }, x.line, x.small && h('small', {}, x.small), x.other && h('small', {}, x.other)), button)
-  const other = langLine(b)
+  const other = p ? '' : langLine(b)
   return [
     h('div', { class: 'two' },
       row('read', { ...r, other: two?.other }, r.save
@@ -5513,8 +5520,104 @@ function formsBlock (b) {
       h('span', { class: 'fill', style: { width: line.fill.toFixed(2) + '%' } }),
       line.gap && h('span', { class: 'fill gap', style: { left: line.gap[0].toFixed(2) + '%', width: line.gap[1].toFixed(2) + '%' } }),
       line.marks.map(m => h('span', { class: ['mk', m.below && 'b', m.side].filter(Boolean).join(' '), style: { left: m.at.toFixed(2) + '%' } }, h('span', {}, m.text)))),
-    other && h('p', { class: 'small' }, other)
+    other && h('p', { class: 'small' }, other),
+    ...(p ? pairBlock(b, p, how) : l && !other && !r.save && kept.none.has(key(t.ref.h, t.ref.i)) ? [h('p', { class: 'small' }, PAIR_TEXT.once)] : [])
   ].filter(Boolean)
+}
+
+/* ---- a book and its recording: bookpair.js pairs them, bookspan.js reckons, pairkeep.js knows both places ---- */
+
+const pairs = { made: null, get now () { return (pairs.made ??= createPairs({ marks: bookMarks })) } } // bookMarks is made further down
+// the recording that is heard: the dock's, else the one the page plays
+const heardOf = b => inDock(b) ? versionFor(b, { h: S.play.hash, i: S.play.idx }) : b.versions[0]
+const heardNow = b => {
+  if (!inDock(b)) return heardTo(b)
+  // paused here, and heard on another device meanwhile: that place counts (resumeDock goes there too)
+  const fresh = bookAt(S.play.hash, S.play.idx)
+  if (fresh && !dockOn() && !(heardBack.pending && backHere()) && lastHeard(fresh.chapters) > (S.play.kept || 0) + 1) return heardTo(fresh.b)
+  return { ...heardTo(b), T: bookNow(), started: true, finished: false, ...(dockOn() && { at: nowSec() }) }
+}
+const pairOf = (b, { t = b.texts[0], facts = bookFacts(t), lang = '' } = {}) => b.forms.listen && canRead(t) ? pairs.now.of(heardOf(b), t.ref, facts, [langCode(lang) || t.lang, b.lang]) : null
+const pairInfo = (b, t = b.texts[0]) => ({ title: t.title || b.title, kind: t.ext.toUpperCase(), sound: b.title })
+function bothPlaces (b, p) {
+  const r = b.texts[0].reading; const heard = heardNow(b)
+  if (r.finished || heard.finished || !(r.started || heard.started) || (heard.started && heard.T == null)) return null
+  return compare(p, r.started ? Math.round(r.n > 0 ? Math.min(1, r.c / r.n) * p.n : r.c) : 0, heard.T ?? 0)
+}
+function pairBlock (b, p, how) {
+  const t = b.texts[0]
+  const link = (k, label, run) => h('button', { class: 'link', type: 'button', data: { k: 'pair-' + k }, onclick: run }, label)
+  const w = furtherWords(how, p, t.reading.c, heardNow(b).T)
+  const line = standLine(p)
+  const act = { check: () => checkPair(b), answer: () => askPair(b), together: () => askPair(b) }[line.act]
+  return [
+    how?.is === 'same' && h('p', { class: 'small' }, PAIR_TEXT.same),
+    w && h('p', { class: 'pside' }, h('b', {}, w.strong), ' ', link(w.go, w.label, w.go === 'read' ? () => readHeard(b, heardNow(b).T) : () => listenFrom(b, listenAt(p, t.reading.c)?.T)), ' ' + w.text),
+    h('p', { class: 'pside ' + line.tone }, line.strong && h('b', {}, line.strong), line.strong && ' ', line.text, act && ' ', act && link(line.act, { check: 'check', answer: 'answer', together: PAIR_TEXT.together }[line.act], act))
+  ].filter(Boolean)
+}
+const pairButton = (label, run, { go = false, link = false, k = null } = {}) => h('button', { type: 'button', class: link ? 'link' : go ? 'btn' : 'btn sec', data: { k }, onclick: run }, label)
+function askPair (b) {
+  const p = pairOf(b)
+  const close = modal(h('h2', {}, PAIR_TEXT.ask), ...askKids({ p, info: pairInfo(b), button: pairButton, shut: () => close(), done: a => { pairs.now.answer(heardOf(b), b.texts[0].ref, a, p.hand); close(); refreshSection(true) } }))
+  $('#modal input:checked')?.focus()
+}
+function checkPair (b) {
+  const keep = (a, text) => pairs.now.answer(heardOf(b), b.texts[0].ref, a, text)
+  const close = modal(h('h2', {}, PAIR_TEXT.check), ...checkKids({
+    look: () => pairOf(b),
+    hand: text => { keep(pairOf(b).answer || 1, text); refreshSection(true) },
+    apart: () => { keep(0, pairOf(b).hand); close(); refreshSection(true) },
+    button: pairButton,
+    shut: () => close()
+  }))
+}
+// A switch never leaves a place behind without a way back to it: the dock's "back to", the reader's "where you were".
+function listenFrom (b, T) {
+  if (T == null) return playBook(b)
+  const was = heardNow(b)
+  const here = inDock(b)
+  if (here) savePlace() // the place that is left, to the second
+  const v = heardOf(here ? bookAt(S.play.hash, S.play.idx)?.b ?? b : b)
+  const { at, t } = placeAt(v.chapters, T)
+  heardBack.switched(recordingKey(v), was, lastHeard(v.chapters))
+  if (here) { wayBack.clear(); moveBook(at, t, { hold: false, quiet: true, switched: true }) } else playBookAt(v.chapters, at, t, { switched: true })
+}
+function readHeard (b, T) {
+  const { ref } = b.texts[0]
+  RD.arrive = { key: key(ref.h, ref.i), T }
+  if (inDock(b)) pauseAudio()
+  setFull(false)
+  location.hash = href.read(ref.h, ref.i)
+}
+// The recording in the full-screen dock, paused where it was left: there a chapter is chosen.
+function openRecording (b, tries = 40) {
+  if (!inDock(b) && tries === 40) { const { at, t } = resumePlace(b.chapters); playBookAt(b.chapters, at, t, { hold: true }) }
+  if (inDock(b) && !dock.hidden && !RD.at.open()) setFull(true); else if (tries) setTimeout(() => openRecording(b, tries - 1), 250)
+}
+/** The recording of an open book, for the reader (readlisten.js); null where the library has none. */
+function soundFor (hash, idx) {
+  const k = key(hash, idx)
+  const book = () => { const hit = localCat().byRef.get(k); return hit?.kind === 'book' && hit.item.forms.listen ? hit.item : null }
+  const text = b => b.texts.find(t => t.ref.h === hash && t.ref.i === idx) ?? b.texts[0]
+  const b = book()
+  if (!b) return null
+  const now = () => book() ?? b // it may be parted from its recording meanwhile
+  const arrive = RD.arrive?.key === k ? RD.arrive.T : null
+  return {
+    arrive,
+    info: pairInfo(b, text(b)),
+    pair: (facts, lang) => {
+      const p = pairOf(now(), { t: text(now()), facts, lang })
+      // the book's own word on its language, which a look at the file (peekText) may not have brought yet: its page says the same then
+      if (langCode(lang) && langCode(lang) !== text(now()).lang) lib.learn(hash, idx, { lang: langCode(lang) })
+      return p
+    },
+    heard: () => heardNow(now()),
+    answer: a => pairs.now.answer(heardOf(now()), { h: hash, i: idx }, a),
+    play: T => { listenFrom(now(), T); leaveReader() },
+    open: () => { leaveReader(); openRecording(now()) }
+  }
 }
 // A file of the book besides the one **read** opens: another format, or another edition.
 function otherFile (t, first) {
@@ -5557,7 +5660,7 @@ function finishBook (b) {
 
 // What the reader worked out of a book while it was open (its length, its chapters), and what its file says of itself:
 // both are kept in this browser, read when a page first asks, and drawn when they are there.
-const kept = { facts: new Map(), details: new Map(), timer: null }
+const kept = { facts: new Map(), details: new Map(), none: new Set(), timer: null } // none: books never opened here
 function keptOf (map, k, read) {
   if (map.has(k)) return map.get(k)
   map.set(k, null)
@@ -5569,7 +5672,7 @@ function keptOf (map, k, read) {
   })
   return null
 }
-const bookFacts = t => { const k = key(t.ref.h, t.ref.i); return keptOf(kept.facts, k, async () => { const r = await RD.texts.read(k); if (!r) return null; const { readText } = await import('./bookplace.js'); const x = readText(r, r.s?.length); return x && { n: x.n, f: x.f, toc: x.toc } }) }
+const bookFacts = t => { const k = key(t.ref.h, t.ref.i); return keptOf(kept.facts, k, async () => { const r = await RD.texts.read(k); if (!r) { if (!kept.none.has(k)) { kept.none.add(k); refreshSection() } return null } kept.none.delete(k); const { readText } = await import('./bookplace.js'); const x = readText(r, r.s?.length); return x && { n: x.n, f: x.f, toc: x.toc, s: x.s } }) }
 const detailsHere = t => keptOf(kept.details, key(t.ref.h, t.ref.i), async () => readDetails(await RD.texts.read(DETAILS.key(t.ref.h, t.ref.i))))
 
 const openMarks = new Set() // files whose marks are all listed
@@ -7426,8 +7529,13 @@ const nowSec = () => Math.floor(Date.now() / 1000)
 
 const sleeper = createSleep()
 const wayBack = createWayBack()
+const heardBack = createHeardBack({ pref: () => lib.pref('back'), setPref: v => lib.setPref('back', v), now: nowSec })
+const backHere = () => !!S.play && !!dk?.book && recordingKey(dk.book) === heardBack.key // it is about the book in the dock
 let pausedAt = 0 // when the dock's book was paused (ms); 0 once the listener chose a place themselves
 let heardAt = 0 // the last tick of listening (ms)
+
+// Something else is asked for: what was switched to and never heard is forgotten.
+function forgetSwitch (hash, idx) { const b = bookAt(hash, idx); if (!b || recordingKey(b) !== heardBack.key) heardBack.clear() }
 
 // Play a book from where the listener was, a little before it after a while away (or from its start).
 function playBook (b, { fromStart = false } = {}) {
@@ -7440,8 +7548,9 @@ function playBook (b, { fromStart = false } = {}) {
   if (awake) S.wayBack = { id: b.id, time: awake }
 }
 // t seconds into file `at`. hold: moving through a paused book leaves it paused. alone: the file before it came to its end.
-function playBookAt (chapters, at, t, { hold = false, alone = false } = {}) {
+function playBookAt (chapters, at, t, { hold = false, alone = false, switched = false } = {}) {
   const { ref } = chapters[at]
+  if (!switched) heardBack.plays(recordingKey({ chapters }), bookTime(chapters, at, t), lastHeard(bookAt(ref.h, ref.i)?.chapters ?? chapters), backHere())
   if (!alone) started(ref.h, ref.i)
   adoptRemote(ref.h) // before its place is kept: the library has nowhere to keep it otherwise
   const k = key(ref.h, ref.i)
@@ -7451,9 +7560,9 @@ function playBookAt (chapters, at, t, { hold = false, alone = false } = {}) {
     return
   }
   S.exact.set(k, t)
-  // the place is kept now, not when the file has loaded: the page may be closed before that
-  lib.setProgress(ref.h, ref.i, Math.max(1, t), 0)
-  lib.flush()
+  // the place is kept now, not when the file has loaded: the page may be closed before that. Not after a switch from reading: the
+  // place that was heard stays until this one is
+  if (!switched) { lib.setProgress(ref.h, ref.i, Math.max(1, t), 0); heardBack.saved(); lib.flush() }
   S.going = k // until it is there, the file being left keeps no place of its own (goingWithin)
   if (hold) S.hold.add(k); else S.hold.delete(k)
   openFile(ref.h, ref.i)
@@ -7462,13 +7571,13 @@ function playBookAt (chapters, at, t, { hold = false, alone = false } = {}) {
 const playhead = () => audio.readyState ? audio.currentTime : S.play?.from || 0
 const bookNow = () => dk?.book ? bookTime(dk.book.chapters, dk.book.at, playhead()) : null
 // The listener goes somewhere in the book in the dock: a big jump can be taken back.
-function moveBook (at, t, { hold = !dockOn(), quiet = false } = {}) {
+function moveBook (at, t, { hold = !dockOn(), quiet = false, switched = false } = {}) {
   const { chapters, marks } = dk.book
   const to = bookTime(chapters, at, t)
   if (!quiet) wayBack.jump(bookNow(), to)
   pausedAt = 0
   sleeper.touch({ time: to, chapter: markAt(marks, at, t) })
-  playBookAt(chapters, at, t, { hold })
+  playBookAt(chapters, at, t, { hold, switched })
   drawTime()
 }
 function seekBook (time) { const { at, t } = placeAt(dk.book.chapters, time); moveBook(at, t) }
@@ -7506,6 +7615,7 @@ function resumeDock () {
   sleeper.touch({ time: bookNow(), chapter: dk.mark })
   if (moved) {
     const from = bookNow(); const to = bookTime(book.chapters, moved.at, moved.t)
+    if (backHere()) heardBack.take()
     wayBack.jump(from, to)
     toast(`Moved to ${to == null ? 'the newer place' : fmtTime(to)}, heard on another device.`)
   }
@@ -7518,11 +7628,12 @@ const goingWithin = () => !!S.going && localCat().byRef.get(S.going)?.item?.id =
 // few seconds in between. A place that did not change is not kept again: its new stamp would pass a
 // page left paused for a day off as newer than what was heard since on another device.
 function savePlace () {
-  if (!S.play || !dk?.book || !audio.readyState || audio.ended || S.play.from != null || goingWithin()) return
+  if (!S.play || !dk?.book || !audio.readyState || audio.ended || S.play.from != null || goingWithin() || (heardBack.pending && backHere())) return
   audioSaved = Date.now()
   if (Math.abs(audio.currentTime - (S.play.place ?? -9)) < 0.5) return
   S.play.place = audio.currentTime; S.play.kept = nowSec()
   lib.setProgress(S.play.hash, S.play.idx, Math.max(1, audio.currentTime), audio.duration, { tail: chapterTail(dk.book.at, dk.book.chapters.length) })
+  if (backHere()) heardBack.saved()
 }
 
 /* the sleep timer (listening.js) */
@@ -7530,9 +7641,31 @@ function savePlace () {
 // Where the listener was surely awake, when the timer stopped a book: kept until they went back or on.
 const awakeAt = b => { const [, id, t] = /^(.*)\|(\d+)$/.exec(lib.pref('awake') || '') || []; return id === b.id ? +t : null }
 function forgetAwake (b = dk.book.b) { wayBack.clear(); if (awakeAt(b) != null) lib.setPref('awake', null) } // another book keeps its own
+// Paused, and heard on elsewhere meanwhile: what was offered here is out of date. -> is it?
+function backIsOld () {
+  const now = backHere() && !dockOn() && bookAt(S.play.hash, S.play.idx)
+  return !!now && heardBack.newer(lastHeard(now.chapters), heardTo(now.b))
+}
 function goBack () {
-  const time = wayBack.time
+  if (wayBack.time == null && backIsOld()) {
+    const { chapters } = bookAt(S.play.hash, S.play.idx)
+    const moved = newerPlace(chapters, { at: dk.book.at, t: playhead() }, S.play.kept || 0)
+    heardBack.take()
+    if (!moved) return drawTime()
+    toast(`Moved to ${fmtTime(bookTime(chapters, moved.at, moved.t))}, heard on another device.`)
+    return moveBook(moved.at, moved.t, { quiet: true })
+  }
+  const first = wayBack.time == null && backHere() ? heardBack.take() : null
+  if (first?.done) {
+    const { chapters } = dk.book
+    stopAudio()
+    setWatchedAll(chapters.map(x => x.ref), true)
+    toast('Marked as finished')
+    return refreshSection(true)
+  }
+  const time = first ? first.T : wayBack.time
   forgetAwake()
+  if (time == null) return
   const { at, t } = placeAt(dk.book.chapters, time)
   moveBook(at, t, { quiet: true })
 }
@@ -7555,6 +7688,7 @@ function tickBook () {
   const heard = heardAt ? Math.min(5, (t - heardAt) / 1000) : 0
   heardAt = t
   if (wayBack.tick(heard)) forgetAwake()
+  if (backHere() && !convHeld() && heardBack.heard(heard, bookNow())) savePlace()
   const { chapters, marks } = dk.book
   const left = markLeft(marks, dk.mark, chapters, bookNow())
   const r = sleeper.tick({ chapter: dk.mark, chapterLeft: left == null ? Infinity : left / (audio.playbackRate || 1) })
@@ -7591,7 +7725,7 @@ function chapterMenu () {
 /* a finished book: the dock says so and leads on, when its series does */
 function bookOver () {
   const { b } = dk.book
-  forgetAwake()
+  forgetAwake(); if (backHere()) heardBack.take()
   const done = find(localCat(), 'book', b.id) || b
   const next = nextInSeries(localCat().books, done)
   stopAudio()
@@ -7686,7 +7820,7 @@ function startOpening (hash, idx, order = orderOf(hash, idx)) {
   if (S.play && !sameRecording({ hash, idx })) {
     savePlace(); lib.flush()
     if (!fader.own) fader.leave(!!order)
-    sleeper.set(0); wayBack.clear(); decks.level = 1
+    sleeper.set(0); wayBack.clear(); forgetSwitch(hash, idx); decks.level = 1
     dk = null // the paused dock's handlers must not act on the book coming in
   }
   S.over = null
@@ -8174,7 +8308,7 @@ async function playAudio (t, idx, opening = null) {
   const f = t.files[idx]
   const book = bookAt(hash, idx)
   // leaving for something else keeps the place; within a book the place is where it goes next
-  if (dk?.book && dk.book.b.id !== book?.b.id) { savePlace(); sleeper.set(0); wayBack.clear(); decks.level = 1 }
+  if (dk?.book && dk.book.b.id !== book?.b.id) { savePlace(); sleeper.set(0); wayBack.clear(); forgetSwitch(hash, idx); decks.level = 1 }
   S.over = null
   S.going = null
   pausedAt = 0
@@ -8417,6 +8551,7 @@ function drawDock () {
     chap: h('button', { class: 'chap', type: 'button', title: 'Chapters', onclick: chapterMenu }),
     chapLeft: h('span', { class: 'chleft' }),
     note: h('span', { class: 'note' }),
+    read: book?.b.texts && canRead(book.b.texts[0]) && h('button', { class: 'dread', type: 'button', title: 'Read on from here', onclick: () => readHeard(dk.book.b, bookNow()) }, PAIR_TEXT.read),
     moon: book && ib('moon', 'Sleep timer', sleepMenu),
     play: ib('play', 'Play', toggleDock, { cls: 'go', data: { padStart: '' } }),
     seek: book
@@ -8442,7 +8577,7 @@ function drawDock () {
       book ? by30('back30', 'Back 30 seconds', -30) : SB?.prev || ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
       book ? by30('ahead30', 'Ahead 30 seconds', 30) : SB?.fwd || ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
       SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, // on a phone's full screen the rest goes on a line below
-      chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon,
+      chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon, dk.read,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
       DS.full,
@@ -8508,8 +8643,10 @@ function drawBook (now) {
     setText(dk.chapLeft, left == null ? '' : fmtDuration(Math.max(1, left / (audio.playbackRate || 1))) + ' left in chapter')
   }
   if (dk.drag == null && n !== dk.mark) { dk.mark = n; markNowPlaying() }
-  const back = wayBack.time
-  const words = back != null ? 'back to ' + fmtTime(back) : sleepText(sleeper)
+  if (wayBack.time == null) backIsOld()
+  const first = wayBack.time == null && backHere() ? heardBack.first : null
+  const back = wayBack.time ?? (first?.done ? 'finished' : first?.T)
+  const words = back != null ? 'back to ' + (first?.done ? back : fmtTime(back)) : sleepText(sleeper)
   if (dk.note.textContent !== words) dk.note.replaceChildren(back != null ? h('button', { class: 'link', type: 'button', onclick: goBack }, words) : words)
   dk.moon.classList.toggle('on', !!sleeper.choice)
   dk.moon.title = sleepText(sleeper) || 'Sleep timer'
@@ -8973,7 +9110,7 @@ function drawQueue () {
   const k = queueFocus(had, at, S.queue)
   ;((k && QP.querySelector(`[data-k="${CSS.escape(k)}"]`)) || QP.parentElement).focus()
 }
-function stopAudio () { audio.pause(); fader.end(); dud = early = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); decks.level = 1; audioAsk++; dropConversion(false); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); gc(true); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
+function stopAudio () { audio.pause(); fader.end(); dud = early = null; decks.drop(); decks.settle(); S.opening = S.kept = null; savePlace(); sleeper.set(0); wayBack.clear(); heardBack.clear(); decks.level = 1; audioAsk++; dropConversion(false); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); gc(true); updateLive(); updateViewing(); if (pageRoute().view === 'book') refreshSection() }
 hear('play', syncPlayIcon)
 // a converted file's stand-in started by something else (the OS, a plugin) while no converter runs: start one,
 // which holds the element until there is sound
@@ -9100,7 +9237,7 @@ addEventListener('pagehide', () => {
   if (engine.mode === 'bridge' && VW.sender.holds()) engine.releaseViewing(VW.client)
   VW.sender.released()
 })
-hear('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1, true) } } })
+hear('ended', () => { if (S.play) { if (backHere()) heardBack.settle(); lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); if (backHere()) heardBack.saved(); if (!nextInBook()) { const song = songNow(); if (song && decks.fading) { if (!song.loading) fader.over() } else if (song) stepSong('end', song); else stepAudio(1, true) } } })
 // The next file of a book follows from its beginning, wherever it was left some other time.
 function nextInBook () {
   if (!dk?.book) return false
@@ -14110,6 +14247,7 @@ function showReading ({ quiet = false } = {}) {
       tick('slide', T.slide, T.slideNote),
       tick('forward', T.forward, T.forwardNote),
       tick('awake', T.awake, T.awakeNote),
+      tick('form', T.form, T.formNote),
       tick('other', T.other, T.otherNote)),
     h('p', { class: 'small readnote' }, T.under))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
@@ -14702,6 +14840,7 @@ if (!engine.supported() && !HOST && held?.kind !== 'bridge') {
 LINKS.resume()
 // covers and tags from inside the files: whatever is in the library and still has something to read
 lib.onChange(schedulePeekScan)
+lib.onChange(() => heardBack.tidy(lib.has)) // removed here or on another device
 schedulePeekScan()
 lib.onChange(wantInfo)
 wantInfo()
@@ -15658,13 +15797,14 @@ async function openReader ({ hash, idx }) {
     saveCopy: () => saveFile(hash, idx),
     copy: text => navigator.clipboard.writeText(text).then(() => true, () => false),
     site: location.hostname,
+    listen: soundFor(hash, idx),
     onTitle: text => { document.title = text + ' \u00b7 Mote' },
     onPlace: () => { RD.rev++ },
     lost: text => toast(text, 'bad')
   })
   if (RD.mark?.k === k) RD.mounted.openAt(RD.mark.c)
   RD.mark = null
-  RD.broke = null
+  RD.broke = null; RD.arrive = null
   RD.watch ??= new ResizeObserver(() => RD.mounted?.fit())
   RD.watch.observe(readerLayer)
 }

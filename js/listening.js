@@ -14,8 +14,8 @@ export function backFrom (chapters, { at, t }, by) {
   return now == null ? { at, t: Math.max(0, t - by) } : placeAt(chapters, now - by)
 }
 
-// when the listener was last heard from in this recording, in seconds
-const lastHeard = chapters => chapters.reduce((m, c) => Math.max(m, c.pos?.[2] || 0, c.w || 0), 0)
+/** When the listener was last heard from in this recording, in seconds. */
+export const lastHeard = chapters => chapters.reduce((m, c) => Math.max(m, c.pos?.[2] || 0, c.w || 0), 0)
 
 /** Where "resume" starts a recording: a little before the place it was left, by how long ago that was. */
 export function resumePlace (chapters, now = Date.now() / 1000) {
