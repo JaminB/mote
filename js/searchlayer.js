@@ -37,13 +37,13 @@ export const LAYER_TEXT = {
 
 /** The state of one search at a time. now(): the clock in ms. */
 export function createFind ({ now = Date.now } = {}) {
-  const S = { open: false, text: '', on: new Set(), scope: null, all: false, cur: null, at: 0, touched: false, checked: false, sorted: true }
+  const S = { open: false, text: '', on: new Set(), scope: null, all: false, cur: null, picked: false, at: 0, touched: false, checked: false, sorted: true }
   let works = new Map() // what is shown or waits, by the id it is known by here
   let ids = [] // in the order they rank now
   let shown = []
   const recent = []
   const wide = new Set() // the groups that show all they have
-  const clear = () => { wide.clear(); works = new Map(); ids = []; shown = []; S.cur = null; S.touched = false; S.checked = false; S.sorted = true; S.at = now() }
+  const clear = () => { wide.clear(); works = new Map(); ids = []; shown = []; S.cur = null; S.picked = S.touched = false; S.checked = false; S.sorted = true; S.at = now() }
   const typed = motes => readTyped(S.text, motes)
   const on = motes => new Set([...S.on, ...typed(motes).keys])
   const free = () => !S.touched && now() - S.at < FIND_MS.free
@@ -95,7 +95,7 @@ export function createFind ({ now = Date.now } = {}) {
     sortIn () { take(); S.touched = true },
     touch () { S.touched = true },
     check () { S.checked = true; S.touched = true },
-    pick (id) { if (works.has(id)) { S.cur = id; S.touched = true } },
+    pick (id) { if (works.has(id)) { S.cur = id; S.picked = S.touched = true } },
     /** "show 10 more" under a group. */
     widen (kind) { wide.add(kind); S.touched = true },
     more () { S.all = !S.all },
@@ -118,7 +118,7 @@ export function createFind ({ now = Date.now } = {}) {
     recent: () => recent.slice(),
     /** For coming back to it: what it takes to stand there again. */
     save: () => ({ text: S.text, on: new Set(S.on), scope: S.scope, cur: S.cur }),
-    restore (was) { this.start({ text: was.text, scope: was.scope }); S.on = new Set(was.on); S.cur = was.cur },
+    restore (was) { this.start({ text: was.text, scope: was.scope }); S.on = new Set(was.on); S.cur = was.cur; S.picked = !!was.cur },
     titles: () => [...works.values()].map(w => w.title),
     /** What is to be seen: { chips, rest, every, list, groups, top, cur, waiting, order, hidden } */
     view (motes = []) {
@@ -136,7 +136,9 @@ export function createFind ({ now = Date.now } = {}) {
         .filter(g => g.all.length).map(({ kind, label, all }) => { const works = wide.has(kind) ? all : all.slice(0, FIND_MAX.group); return { kind, label, works, more: all.length - works.length } })
       if (top?.whole) groups.sort((a, b) => b.works.includes(top) - a.works.includes(top)) // the title as typed stands first
       const first = top || groups[0]?.works[0] || null // the name as typed, else the first tile one sees
-      if (!list.some(w => w.id === S.cur)) S.cur = first?.id ?? null
+      const cur = list.find(w => w.id === S.cur)
+      if (!cur) S.picked = false
+      if (!cur || (!S.picked && first.r.tier > cur.r.tier)) S.cur = first?.id ?? null // nobody chose it: a better one takes its place
       const every = S.scope && keys.has(S.scope) ? apply([...all, ...late], new Set([...keys].filter(k => k !== S.scope)), motes).length : 0
       return {
         words: typed(motes).words,
@@ -388,7 +390,7 @@ export function findView (h, on) {
         const hit = t && h('div', { class: 'ftop' }, h('button', { class: 'ftopgo', type: 'button', data: { k: 'ftop', pad: 'skip' }, onclick: ev => on.press(t.id, ev) }, on.art(t, 'top'), h('span', { class: 'ftoph' }, h('span', { class: 'fh', dir: 'auto' }, title(t, m.words)), h('span', { class: 'fmeta', dir: 'auto' }, metaWords(t)), reason(t.r))),
           h('button', { class: 'btn', type: 'button', data: { k: 'ftopplay', pad: 'skip' }, onclick: () => on.play(t, t.copies[0]) }, verb(t.copies[0])))
         res.replaceChildren(...[...says, hit,
-          ...m.groups.flatMap(g => [(m.groups.length > 1 || g.kind === 'weak') && label(g.label), h('div', { class: 'fgrid' }, g.works.map(w => tile(w, m))), g.more > 0 && h('p', { class: 'fsay fend' }, quiet(`show ${g.more} more`, () => on.widen(g.kind), 'wide:' + g.kind))]), ...end].filter(Boolean))
+          ...m.groups.flatMap(g => [(m.groups.length > 1 || g.kind === 'weak') && label(g.label), h('div', { class: g.kind === 'weak' ? 'fgrid fmix' : 'fgrid' }, g.works.map(w => tile(w, m))), g.more > 0 && h('p', { class: 'fsay fend' }, quiet(`show ${g.more} more`, () => on.widen(g.kind), 'wide:' + g.kind))]), ...end].filter(Boolean))
       }
       const there = new Set(m.list.map(w => w.id))
       for (const id of kept.keys()) if (!there.has(id)) kept.delete(id)

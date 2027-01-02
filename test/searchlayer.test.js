@@ -111,6 +111,11 @@ describe('the sources', () => {
   it('the same words again only after ten minutes, unless it failed', () => {
     expect([askAgain(null, 1), askAgain(rec, 1), askAgain(rec, FIND_MS.again), askAgain({ at: 0, err: 'x' }, 1)]).toEqual([true, false, true, true])
   })
+  it('the card chosen by itself gives way to one that fits better, a picked one stays', () => {
+    const r = tier => ({ key: tier, s: 0.9, reason: '', tier }); const weak = work('weak', { r: r(0) }); const good = work('good', { r: r(3) })
+    const run = pick => { const f = createFind({ now: () => 0 }); f.start({ text: 'good' }); f.results([weak]); expect(f.view().cur.id).toBe('weak'); if (pick) f.pick('weak'); f.results([good, weak]); f.sortIn(); return f.view().cur.id }
+    expect([run(false), run(true)]).toEqual(['good', 'weak'])
+  })
   it('answers go ten minutes after they came, and it is known when the next one does', () => {
     const map = new Map([['a', { at: 0 }], ['b', { at: 5000 }], ['c', { at: 9000 }]])
     expect(nextSweep(map, 1000)).toEqual({ old: [], wait: FIND_MS.again - 1000 })

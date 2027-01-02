@@ -2073,6 +2073,7 @@ body.finding { overflow: hidden; }
 .fgl { margin: var(--s5) 0 var(--s3); font: var(--w-reg) var(--t-micro)/1.5 var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
 .fgl:first-child, .fsay + .fgl, .ftop + .fgl { margin-top: 0; }
 .fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: var(--s5) var(--s4); align-items: start; }
+.fgrid.fmix { align-items: end; } /* square and tall covers in one row: their names stand on one line */
 .ftile { display: block; width: 100%; min-width: 0; padding: 0; background: none; border: 0; text-align: left; }
 .ftile:focus-visible { outline: 0; }
 .find .art, .fsheet .art { position: relative; display: block; width: 100%; aspect-ratio: 2 / 3; border-radius: var(--r); overflow: hidden; background: var(--raised) center / cover no-repeat; }
