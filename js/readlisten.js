@@ -5,6 +5,7 @@ import { h } from './ui.js'
 import { listenAt, readAt, compare } from './bookspan.js'
 import { SHOW } from './pairplaces.js'
 import { PAIR_TEXT, listenWords, readWords, apartCard, apartWords, mayAnswer, mayShow, offerText } from './pairwords.js'
+import { ALONG_TEXT } from './alongwords.js'
 import { askKids } from './pairview.js'
 
 /**
@@ -13,21 +14,24 @@ import { askKids } from './pairview.js'
  *   answer(0, 1 or 2), show(c, T, n: characters of the book) -> a promise of { id, undo() -> a promise of whether } or null: **this is the place**, hears(paused): seconds into the recording in the dock while it plays, or also while it is paused, or null, info { title, kind, sound }, arrive: seconds into the recording the reader came from, or null
  * page() -> { c, end } of the open page; known(): the counted book; lang(); lines(from, to): bookframe.js, in characters of the book;
  * jump(c, done); back(): to the place left by the last jump; own(): the reader's own place [c, , at] or null; since(): when the place the book opened at was read;
- * other(): when a newer place of another device was read that is still to be offered, or 0; answered(at): none from before then is to be offered; chapter(c);
+ * other(): when a newer place of another device was read that is still to be offered, or 0; answered(at): none from before then is to be offered; chapter(c); along(): readalong.js;
  * card(kind, modal, title, ...kids), shut(), say(kind, text, ...buttons), button, acts, height(): of the window
  */
-export function createReadListen ({ env, page, known, lang, lines, jump, back, own, since, other, answered, chapter, card, shut, say, button, acts, height, now = Date.now }) {
+export function createReadListen ({ env, page, known, lang, lines, jump, back, own, since, other, answered, chapter, along, card, shut, say, button, acts, height, now = Date.now }) {
   const layer = h('div', { class: 'rspans', 'aria-hidden': 'true' })
   let marked = null // { from, to }
+  let steady = null // the same, of what plays while the pages are open: a card's own marks go before it
+  const markOf = span => span?.from != null ? { from: span.from, to: Math.max(span.from + 1, span.to), whole: span.exact === 'paragraph' } : null
   let came = null // { T, at }: where the recording was heard to, when the reader came from there
   let held = null // what begin() has to look at again, once the other device's place was answered
   /** The lines are marked where they stand now. -> the side of the window the card has to leave free, or null */
   function draw () {
-    const found = marked ? lines(marked.from, marked.to, marked.whole) : []
+    const marks = marked ?? steady
+    const found = marks ? lines(marks.from, marks.to, marks.whole) : []
     layer.replaceChildren(...found.map(l => {
-      const el = h('i', marked.whole ? { class: 'wash' } : {})
-      el.style.left = Math.round(marked.whole ? (l.rtl ? l.edge - l.width : l.edge) : l.rtl ? l.edge + 8 : l.edge - 10) + 'px'
-      if (marked.whole) el.style.width = Math.round(l.width) + 'px'
+      const el = h('i', marks.whole ? { class: 'wash' } : {})
+      el.style.left = Math.round(marks.whole ? (l.rtl ? l.edge - l.width : l.edge) : l.rtl ? l.edge + 8 : l.edge - 10) + 'px'
+      if (marks.whole) el.style.width = Math.round(l.width) + 'px'
       el.style.top = Math.round(l.top) + 'px'
       el.style.height = Math.round(l.height) + 'px'
       return el
@@ -37,7 +41,7 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
     return top > height() - end ? 'top' : 'bottom'
   }
   function show (kind, w, span, buttons) {
-    marked = span?.from != null ? { from: span.from, to: Math.max(span.from + 1, span.to), whole: span.exact === 'paragraph' } : null
+    marked = markOf(span)
     const side = draw()
     const keep = marked // a card that is shut for this one takes its own marks away, not these
     const el = card(kind, false, null, w.label && h('p', { class: 'rdeg' }, w.label), h('p', { class: 'rtit' }, w.title), w.text && h('p', {}, w.text), acts(...buttons))
@@ -72,7 +76,9 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
     }
     const to = listenAt(p, at.c, at.end)
     const w = listenWords(p, to)
-    show('listen', w, to, [w.go && button(w.go, () => env.play(to.T), { go: true, k: 'go' }), w.other && button(w.other, () => env.open(), { k: 'other', go: !w.go }), no()].filter(Boolean))
+    const turns = along().may(to)
+    const open = ['about', 'chapter'].includes(to.degree) && button(turns ? ALONG_TEXT.listen : ALONG_TEXT.stay, () => { shut(); along().start(to.T, turns) }, { k: 'along' })
+    show('listen', w, to, [w.go && button(w.go, () => env.play(to.T), { go: true, k: 'go' }), open, w.other && button(w.other, () => env.open(), { k: 'other', go: !w.go }), no()].filter(Boolean))
   }
 
   /** The book is opened where the recording was heard to. */
@@ -114,6 +120,8 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
     tie,
     listen,
     draw,
+    /** The lines the sound is in, marked while no card marks its own; null: none. */
+    mark (span) { steady = markOf(span); if (!marked) draw() },
     /** The card went. */
     shut () { marked = null; draw() },
     /** The book is counted. wanted(): may the place from the recording be offered. */

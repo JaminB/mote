@@ -5642,6 +5642,11 @@ function soundFor (hash, idx) {
     show: (c, T, n) => pairs.now.show(heardOf(now()), { h: hash, i: idx }, n, c, T),
     hears: paused => inDock(now()) && (paused || dockOn()) ? bookNow() : null,
     play: T => { listenFrom(now(), T); leaveReader() },
+    along: T => listenFrom(now(), T),
+    sound: () => ({ on: inDock(now()), playing: dockOn(), T: bookNow(), total: dk?.book?.chapters.reduce((n, c) => n + (c.dur || 0), 0) ?? 0, rate: audio.playbackRate, rates: rateChoices(audio.playbackRate, BOOK_RATES) }),
+    toggle: () => toggleDock(),
+    skip: d => skipBook(d),
+    setRate: r => setBookRate(r),
     open: () => { leaveReader(); openRecording(now()) }
   }
 }
@@ -7954,8 +7959,9 @@ function setFull (on) {
   const label = on ? 'Leave full screen' : 'Full screen'
   DS.full.replaceChildren(icon(on ? 'collapse' : 'expand'))
   DS.full.setAttribute('aria-label', label); DS.full.title = label + ' (f)'
-  if (on) DS.opener = document.activeElement
+  if (on) { DS.opener = document.activeElement; LAYERS.open(leaveView) }
   dressFull()
+  if (!on) LAYERS.shut(leaveView, [shutModal]) // a dialog may be about something else
   drawTie()
   if (on) {
     if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
@@ -7989,13 +7995,12 @@ function dressFull () {
   if (on !== PV.on) {
     PV.on = on
     dock.classList.toggle('pv', on)
-    if (on) { PV.input = Date.now(); LAYERS.open(leaveView); takeScenes() } else {
+    if (on) { PV.input = Date.now(); takeScenes() } else {
       shutQueue(false)
       if (ROW.menu?.btn === PV.menu) closeRowMenu(false)
       wakeView(); clearTimeout(PV.timer)
       if (!FC.done) freeFull() // what is read already stays, for when the view opens again with the same song
       PV.guard = false
-      LAYERS.shut(leaveView, [shutModal]) // a dialog may be about something else
     }
   }
   if (on) drawView(); else dressStage()
@@ -8250,7 +8255,7 @@ function fitView () {
 }
 // A dialog opened over the view: Back closes it, not the view under it.
 const shutModal = () => { if (!$('#modal').hidden) $('#modal').click() }
-new MutationObserver(() => { if ($('#modal').hidden) LAYERS.shut(shutModal); else if (PV.on) LAYERS.open(shutModal) }).observe($('#modal'), { attributeFilter: ['hidden'] })
+new MutationObserver(() => { if ($('#modal').hidden) LAYERS.shut(shutModal); else if (dock.classList.contains('full')) LAYERS.open(shutModal) }).observe($('#modal'), { attributeFilter: ['hidden'] })
 function fitStage () {
   const { clientWidth: w, clientHeight: hi } = PV.stage
   lookStage()
@@ -9147,6 +9152,7 @@ hear('play', syncPlayIcon)
 hear('play', () => { if (dc && !dc.player) playElement() })
 hear('pause', syncPlayIcon)
 for (const type of ['play', 'pause']) hear(type, () => { restSoon(); drawSounds() })
+for (const type of ['play', 'pause', 'seeked', 'ratechange']) hear(type, () => RD.mounted?.sound()) // the bar under an open book
 hear('seeked', () => { savePlace(); if (dk?.book) lib.flush(); drawTime(); mediaPosition() })
 hear('pause', () => { savePlace(); drawTime(); mediaPosition() })
 hear('pause', () => {

@@ -48,6 +48,8 @@ js/pairplaces.js  which of the places a reader showed can be reckoned from, and 
 js/heardback.js the way back to where a recording was heard, after a switch; when the new place may be written (tested)
 js/pairview.js  the question and **check**: drawing only (tested over a stand-in)
 js/readlisten.js  the switch inside the reader: its cards, the marked lines, the offer (tested over a stand-in)
+js/alongwords.js  listening with the pages open: when a page turns by itself, and the words of the bar (tested)
+js/readalong.js   the bar at the reader's foot while the recording plays, and the following (tested over a stand-in)
 js/booklink.js  which links out of a book the reader is asked about, and which are never offered (tested)
 js/booknote.js  which links in a book are notes, and what a note says as plain text (tested)
 js/bookfind.js  search in a book, pure: folding, matching, order, the cap (tested)
