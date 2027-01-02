@@ -120,8 +120,8 @@ export function createFind ({ now = Date.now } = {}) {
     },
     recent: () => recent.slice(),
     /** For coming back to it: what it takes to stand there again. */
-    save: () => ({ text: S.text, on: new Set(S.on), scope: S.scope, cur: S.cur }),
-    restore (was) { this.start({ text: was.text, scope: was.scope }); S.on = new Set(was.on); S.cur = was.cur; S.picked = !!was.cur; S.back = was.cur },
+    save: () => ({ text: S.text, on: new Set(S.on), scope: S.scope, cur: S.cur, of: (works.get(S.cur)?.copies || []).map(c => c.hash).filter(Boolean), all: S.all, wide: [...wide] }),
+    restore (was) { this.start({ text: was.text, scope: was.scope }); S.on = new Set(was.on); S.cur = was.cur; S.picked = !!was.cur; S.back = was.cur && { id: was.cur, of: was.of || [] }; S.all = !!was.all; for (const k of was.wide || []) wide.add(k) },
     titles: () => [...works.values()].map(w => w.title),
     /** What is to be seen: { chips, rest, every, list, groups, top, cur, waiting, order, hidden } */
     view (motes = []) {
@@ -139,7 +139,9 @@ export function createFind ({ now = Date.now } = {}) {
         .filter(g => g.all.length).map(({ kind, label, all }) => { const works = wide.has(kind) ? all : all.slice(0, FIND_MAX.group); return { kind, label, works, more: all.length - works.length } })
       if (top?.whole) groups.sort((a, b) => b.works.includes(top) - a.works.includes(top)) // the title as typed stands first
       const first = top || groups[0]?.works[0] || null // the name as typed, else the first tile one sees
-      if (S.back && list.some(w => w.id === S.back)) { S.cur = S.back; S.picked = true; S.back = null } // the one it was left with is here again
+      // the one it was left with is here again; played meanwhile, it is the library's now and has another id
+      const back = S.back && (list.find(w => w.id === S.back.id) || list.find(w => w.copies.some(c => S.back.of.includes(c.hash))))
+      if (back) { S.cur = back.id; S.picked = true; S.back = null }
       const cur = list.find(w => w.id === S.cur)
       if (!cur) S.picked = false
       if (!cur || (!S.picked && first.r.tier > cur.r.tier)) S.cur = first?.id ?? null // nobody chose it: a better one takes its place
@@ -284,7 +286,7 @@ const tone = s => s == null ? 'unk' : s >= 0.75 ? 'good' : s >= 0.4 ? 'mid' : 'p
  *   art(w, size) -> element, artKey(w) -> what it is drawn from; pick(id), play(w, copy), chip(key), clear(), more(), sortIn(),
  *   widen(kind), say(act, id), status(), where(), check(), near(text), mean(text); rows(w) and tail(w) -> [{ k, label, run | to | href, pad, off }],
  *   acts(w, copy) -> the same for one copy, seeds(copy) -> "212 seeders" or null, barred(copy): a remote does not open it,
- *   why(w) -> text; tiles(list) -> what the deck shows; icon(name) -> element
+ *   page(w) -> the address of its own page here or null; why(w) -> text; tiles(list) -> what the deck shows; icon(name) -> element
  * -> { veil, el, update(m), pane(w, m), tiles() }
  */
 export function findView (h, on) {
@@ -306,10 +308,13 @@ export function findView (h, on) {
   const el = h('div', { class: 'find', id: 'find', role: 'dialog', 'aria-label': LAYER_TEXT.label, hidden: true }, line, stat, body, foot)
 
   function tile (w, m) {
-    const sig = JSON.stringify([w.title, w.r.reason, tone(w.r.s), m.words, on.artKey(w), w.kind])
+    const page = on.page(w)
+    const sig = JSON.stringify([page, w.title, w.r.reason, tone(w.r.s), m.words, on.artKey(w), w.kind])
     let t = kept.get(w.id)
     if (t?.sig !== sig) {
-      const b = h('button', { class: 'ftile', type: 'button', data: { k: 'f:' + w.id, id: w.id }, title: metaWords(w), onclick: ev => on.press(w.id, ev), onfocus: () => on.pick(w.id) },
+      // with a page of its own it is a link: a middle click, or one with Ctrl, opens that in a new tab
+      const away = ev => page && (ev?.ctrlKey || ev?.metaKey || ev?.shiftKey)
+      const b = h(page ? 'a' : 'button', { class: 'ftile', ...(page ? { href: page } : { type: 'button' }), data: { k: 'f:' + w.id, id: w.id }, title: metaWords(w), onclick: ev => { if (away(ev)) return; ev?.preventDefault?.(); on.press(w.id, ev) }, onfocus: () => on.pick(w.id) },
         on.art(w, 'tile'), h('span', { class: 'ft', dir: 'auto' }, title(w, m.words)), reason(w.r))
       kept.set(w.id, t = { sig, el: b })
     }
