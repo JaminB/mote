@@ -807,11 +807,12 @@ export function mountReader (layer, env) {
 
   function showMore () {
     if (!book) return
-    if (!env.screen) return showAbout()
+    const file = env.saveMarks && env.marks.read(id)?.m.length
+    if (!env.screen && !file) return showAbout()
     showCard('more', true, 'more', acts(
-      button(env.screen.is() ? 'leave full screen' : 'full screen', () => { shutCard(); env.screen.toggle() }, { k: 'full' }),
+      env.screen && button(env.screen.is() ? 'leave full screen' : 'full screen', () => { shutCard(); env.screen.toggle() }, { k: 'full' }),
       button('about this file', () => showAbout(), { k: 'file-about' }),
-      env.saveMarks && env.marks.read(id)?.m.length ? button('save my marks as a text file', () => { shutCard(); env.saveMarks(known) }, { k: 'marks-file' }) : null,
+      file ? button('save my marks as a text file', () => { shutCard(); env.saveMarks(known) }, { k: 'marks-file' }) : null,
       button('close', shutCard, { link: true })))
   }
 

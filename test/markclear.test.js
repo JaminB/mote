@@ -83,6 +83,7 @@ describe('a book\'s marks cleared as a whole', () => {
     expect(CLEAR_TEXT.asks(m, 'The Salt Road')).toBe('1 bookmark, 2 highlights and 1 note in The Salt Road will be removed.')
     expect([CLEAR_TEXT.asks(m), CLEAR_TEXT.asksAll([{ m }, { m }]), CLEAR_TEXT.asksAll([{ m }])]).toEqual(['1 bookmark, 2 highlights and 1 note in this book will be removed.', '2 bookmarks, 4 highlights and 2 notes in 2 books will be removed.', '1 bookmark, 2 highlights and 1 note in 1 book will be removed.'])
     expect([CLEAR_TEXT.kept(1), CLEAR_TEXT.kept(2)]).toEqual(['Marks of 1 book that is no longer in your library are kept.', 'Marks of 2 books that are no longer in your library are kept.'])
+    expect([CLEAR_TEXT.failed(1, 1), CLEAR_TEXT.failed(1, 3)]).toEqual(['The marks could not be cleared. They are all still there.', 'The marks of 1 of 3 books could not be cleared. They are still there.'])
     expect(goneBooks([{ b: 'x', m }, { b: 'y', m }, { b: 'z', m: [] }], h => h === 'x').map(t => t.b)).toEqual(['y'])
   })
 })

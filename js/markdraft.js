@@ -1,6 +1,6 @@
 // Notes that could not be stored yet: no room in the book's document, or a store that took nothing. Each is kept in this
-// browser under a key of its own, so two tabs never write over each other's, until its text is stored, its highlight is
-// removed or the book's marks are cleared. Written at once: a page that closes has no later. Never synced, never in a file.
+// browser under a key of its own, until its text is stored, its highlight is removed or the book's marks are cleared. One for
+// each note: where two tabs both fail to store the same note, the later text is the one that waits. Written at once: a page that closes has no later. Never synced, never in a file.
 import { cleanMarks, MARK_LIMITS } from './bookmarks.js'
 import { joinNotes, noteIn, notePieces, plainNote } from './markwords.js'
 

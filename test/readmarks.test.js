@@ -402,6 +402,24 @@ describe('a note', () => {
     r.clock.t += 60000; elsewhere(r, '', r.clock.t); await flush(); r.clock.t += 60000; r.marks.start(); await flush()
     expect([r.rows()[0][6], r.storage.length]).toEqual(['never stored', 0])
   })
+  it('a write that failed once does not keep a waiting note from being tried again', async () => {
+    const r = await noted(); r.write('mine'); r.db.fail = new Error('full'); r.shut(); await flush(); r.db.fail = null
+    r.marks.start(); await flush(); expect([r.rows()[0][6], r.storage.length]).toEqual(['mine', 0])
+  })
+  it('opened and closed while its text is being stored, and that fails: the text still waits', async () => {
+    const r = await noted(); r.write('mine'); r.db.fail = new Error('full'); r.shut(); r.marks.press(56, 110); r.bar('note'); r.shut(); await flush()
+    expect([r.rows()[0][6], createDrafts([r.storage]).of(ID).map(d => d.text)]).toEqual([undefined, ['mine']])
+  })
+  it('an older save that fails does not put its text over a newer one that waits', async () => {
+    const r = await noted(); fill(r, 14); await flush(); r.write('one'); r.db.fail = new Error('full'); r.card.querySelector('[data-k=save]').click()
+    r.write('two ' + 'x'.repeat(3900)); r.shut(); await flush()
+    expect(createDrafts([r.storage]).of(ID).map(d => d.text.slice(0, 4))).toEqual(['two '])
+  })
+  it('closed unchanged, a note does not throw away what another tab has waiting', async () => {
+    const r = await noted(); const row = r.rows()[0].slice(0, 6)
+    createDrafts([r.storage]).set(ID, { text: 'the other tab', was: '', row, at: NOW / 1000, no: 1 }); r.shut(); await flush()
+    expect(createDrafts([r.storage]).of(ID).map(d => d.text)).toEqual(['the other tab'])
+  })
   it('**remove the highlight** takes both away', async () => {
     const r = await noted(); r.write('x'); r.clock.t += 1000; await r.press(r.card, 'remove'); expect([r.rows(), r.s.kind]).toEqual([[], null])
   })

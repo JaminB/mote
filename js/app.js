@@ -1707,7 +1707,7 @@ function deleteKept (hash, idx) {
 // Asks first when anything is on disk; kept files need an explicit choice.
 async function removeTorrent (hash, done = () => {}) {
   const name = lib.get(hash)?.n || cacheTorrent(hash)?.name || hash.slice(0, 12)
-  const marked = bookMarks.files().filter(f => f.b === hash && f.m.length)
+  const marked = markedBooks().filter(f => f.b === hash && f.m.length)
   const stays = stayWords(countMarks(marked.flatMap(f => f.m)), marked.length) // '' without marks in its books
   let too = false
   const tooTick = stays && [
@@ -5698,19 +5698,22 @@ function readMark (k, c) { RD.mark = { k, c }; location.hash = href.read(...k.sp
 const noteDrafts = createDrafts([safeStorage(), safeSession()])
 /** A book's marks as they read here: with the notes that wait for room. -> { rows, waits } */
 function marksAt (file) { const t = bookMarks.read(file); return withDrafts(t?.m ?? [], noteDrafts.of(file, t?.c ?? 0)) }
+/** markstore.js files(), with the notes that wait. */
+const markedBooks = () => bookMarks.files().map(f => ({ ...f, m: withDrafts(f.m, noteDrafts.of(f, f.c)).rows }))
 function markedFile (k, b) {
   const [hh, i] = k.split(':')
   const t = b.texts.find(t => key(t.ref.h, t.ref.i) === k)
   return { b: hh, i: +i, ti: t.title || b.title, au: b.author, m: marksAt({ b: hh, i: +i }).rows, facts: bookFacts(t) }
 }
 /** One file for each book, one after the other. files: { b, i, ti, au, facts? } */
-async function saveMarks (files) {
+async function saveMarks (asked) {
+  const files = asked.map(f => ({ ...f, rows: marksAt(f).rows })) // at once: they may be cleared while the first is being saved
   const taken = new Set()
   try {
     const { readText } = await import('./bookplace.js')
     for (const f of files) {
       const r = f.facts ? null : await RD.texts.read(key(f.b, f.i))
-      const text = marksText({ title: f.ti, author: f.au, rows: marksAt(f).rows, facts: f.facts ?? (r && readText(r, r.s?.length)) })
+      const text = marksText({ title: f.ti, author: f.au, rows: f.rows, facts: f.facts ?? (r && readText(r, r.s?.length)) })
       if (!await downloadBytes(new TextEncoder().encode(text), marksFileName(f.ti, taken))) return
     }
     if (saver) toast(files.length === 1 ? 'Saved.' : `${files.length} files saved.`)
@@ -5719,9 +5722,9 @@ async function saveMarks (files) {
 const saveFirst = files => h('p', {}, h('button', { class: 'link', type: 'button', onclick: () => saveMarks(files) }, files.length === 1 ? CLEAR_TEXT.first : 'save them as text files first'))
 /** place: the place in the book stays. */
 async function clearBooks (files, place) {
-  let ok = true
-  for (const f of files) if (await clearMarks(bookMarks, f, { place })) noteDrafts.clear(f); else ok = false
-  if (!ok) toast(CLEAR_TEXT.failed, 'bad')
+  let left = 0
+  for (const f of files) if (await clearMarks(bookMarks, f, { place })) noteDrafts.clear(f); else left++
+  if (left) toast(CLEAR_TEXT.failed(left, files.length), 'bad')
   refreshSection(true)
 }
 /** files: markstore.js files(), or markedFile(). gone: their torrents are not here any more, so nothing of them is kept. */
@@ -5730,7 +5733,7 @@ function askClear (files, { gone = false, then = () => {} } = {}) {
     h('p', {}, gone ? CLEAR_TEXT.asksAll(files) : CLEAR_TEXT.asks(files[0].m, files[0].ti)),
     h('p', {}, gone ? CLEAR_TEXT.everywhere + ' ' + CLEAR_TEXT.placeToo : CLEAR_TEXT.marks + ' ' + CLEAR_TEXT.place),
     saveFirst(files)
-  ], [{ label: CLEAR_TEXT.clear, danger: true, padNo: true, run: () => clearBooks(gone ? leftOf(files, bookMarks.files(), hh => lib.has(hh)) : files, !gone).then(then) }])
+  ], [{ label: CLEAR_TEXT.clear, danger: true, padNo: true, run: () => clearBooks(gone ? leftOf(files, markedBooks(), hh => lib.has(hh)) : files, !gone).then(then) }])
 }
 const openChapters = new Set() // books whose chapter list is open: a redraw keeps it so
 
@@ -14284,7 +14287,7 @@ function showReading ({ quiet = false } = {}) {
   if (document.activeElement !== qInput) qInput.value = ''
   document.title = 'reading \u00b7 Mote'
   const set = readChoices()
-  const left = goneBooks(bookMarks.files(), hh => lib.has(hh))
+  const left = goneBooks(markedBooks(), hh => lib.has(hh))
   const T = SETTINGS_TEXT
   const fk = focusKeyOf(document.activeElement)
   const tick = (k, label, note) => h('div', { class: 'bfield' },
@@ -14307,7 +14310,7 @@ function showReading ({ quiet = false } = {}) {
     h('p', { class: 'small readnote' }, T.under),
     ...left.slice(0, 1).map(() => h('p', { class: 'small readnote' }, CLEAR_TEXT.kept(left.length) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'left-save' }, onclick: () => saveMarks(left) }, CLEAR_TEXT.saveAll), ' · ',
-      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => { const then = () => showReading({ quiet: true }); const still = leftOf(left, bookMarks.files(), hh => lib.has(hh)); if (still.length) askClear(still, { gone: true, then }); else then() } }, CLEAR_TEXT.clear))))
+      h('button', { class: 'link', type: 'button', data: { k: 'left-clear', pad: 'no' }, onclick: () => { const then = () => showReading({ quiet: true }); const still = leftOf(left, markedBooks(), hh => lib.has(hh)); if (still.length) askClear(still, { gone: true, then }); else then() } }, CLEAR_TEXT.clear))))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
 

@@ -896,6 +896,7 @@ describe('marks in the reader', () => {
     expect([saveMarks.mock.calls.length, saveMarks.mock.calls[0][0].n, r.at().card]).toEqual([1, 620, null])
     await r.press('contents'); r.button('bookmarks').click(); r.button('save as a text file').click(); expect(saveMarks).toHaveBeenCalledTimes(2)
     await r.press('escape'); r.$('[data-k=about]').click(); r.button('save my marks as a text file').click(); expect(saveMarks).toHaveBeenCalledTimes(3)
+    const q = await open({ db: database(), before: full, over: { saveMarks } }); await q.press('escape'); q.$('[data-k=about]').click(); q.button('save my marks as a text file').click(); expect(saveMarks).toHaveBeenCalledTimes(4) // no full screen here
   })
   it('made before the book was counted, it learns which book it is', async () => {
     const db = database(); let go; const hold = new Promise(resolve => { go = resolve })

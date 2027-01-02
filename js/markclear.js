@@ -56,6 +56,6 @@ export const CLEAR_TEXT = {
   placeToo: 'Your place in the book goes with them.',
   first: 'save them as a text file first',
   too: 'remove them too',
-  failed: 'The marks could not be cleared. They are all still there.',
+  failed: (n, of) => n === of ? 'The marks could not be cleared. They are all still there.' : `The marks of ${n} of ${of} books could not be cleared. They are still there.`,
   kept: n => `Marks of ${n} ${n === 1 ? 'book that is' : 'books that are'} no longer in your library are kept.`
 }

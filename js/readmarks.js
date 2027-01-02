@@ -260,7 +260,7 @@ export function createReaderMarks (env) {
     const left = h('span', { class: 'small rleft', role: 'status' })
     const why = h('p', { class: 'small rfail', role: 'alert', hidden: true })
     const save = env.button('save', () => { settle() }, { go: true, k: 'save' })
-    const mine = { mark, field, was, row }
+    const mine = { mark, field, was, row, from: draft?.text }
     const count = () => {
       const n = field.value.length
       left.replaceChildren(n >= NOTE.count ? `${n.toLocaleString('en-US')} of ${NOTE.most.toLocaleString('en-US')} letters` : '')
@@ -309,14 +309,14 @@ export function createReaderMarks (env) {
   /** They are tried again: when the book is opened, and when a mark was removed. One whose highlight is gone is left for the reader to open. */
   let trying = false
   async function tryAgain () {
-    if (trying || !store.durable) return
+    if (trying) return
     trying = true
     for (const d of waiters()) {
       const row = find(d.row[0])
       if (!row || note?.mark === row[0]) continue
       // emptied since, and perhaps it was this text that was emptied: it waits for the reader, who finds it in the list
       if (!d.no && row[4] > d.row[4] && !noteIn(row)) continue
-      const got = await putDown({ mark: row[0], field: { value: d.text }, was: d.was, row }, true)
+      const got = await putDown({ mark: row[0], field: { value: d.text }, was: d.was, row, from: d.text }, true)
       if (got === 'kept' || got === 'parts') env.say(said(got)); else if (!got) env.say(MARK_TEXT.fits)
     }
     trying = false
@@ -326,12 +326,17 @@ export function createReaderMarks (env) {
     mine.whole = text
     mine.waits = drafts.set(id, { text, was: mine.was, row: row.slice(0, 6), at: Math.max(Math.floor(now() / 1000), (store.read(id)?.c ?? 0) + 1), ...(no && { no: 1 }) })
   }
+  /** Its waiting copy goes, but not one that another tab wrote meanwhile. */
+  function letGo (mine) {
+    const d = drafts.get(id, mine.mark)
+    if (d && (d.text === mine.whole || d.text === mine.from)) drafts.drop(id, mine.mark)
+  }
   async function putDown (mine, leaving = false) {
     const { mark, field } = mine
     const typed = plainNote(field.value)
     const row = find(mark) ?? null
     const there = row ? plainNote(noteIn(row)) : mine.was
-    if (typed === there || typed === mine.was) { drafts.drop(id, mark); return null }
+    if (typed === there || typed === mine.was) { letGo(mine); return null }
     // all of it stands already: this tab said before that it goes, or went before it could take the draft away
     if (row && typed.length > NOTE.most && stands(rows(), { text: typed, row })) {
       field.value = mine.was = there
@@ -341,7 +346,7 @@ export function createReaderMarks (env) {
     const other = there !== mine.was && there
     let text = typed
     if (other && !typed) { // emptied, but not of this text
-      drafts.drop(id, mark)
+      letGo(mine)
       if (leaving) return 'still'
       field.value = mine.was = there
       return 'now'
@@ -363,7 +368,8 @@ export function createReaderMarks (env) {
     const why = await putNote(mine.row, texts)
     if (!why) { if (drafts.get(id, mark)?.text === text) drafts.drop(id, mark) } else {
       mine.was = before
-      wait(mine, text, mine.row, true)
+      const d = drafts.get(id, mark)
+      if (!mine.over && (!d || d.text === text)) wait(mine, text, mine.row, true) // a newer text may wait by now
       if (texts.length > 1) field.value = field.value === texts[0] ? text : [field.value, ...texts.slice(1)].join('\n\n')
     }
     redraw()
