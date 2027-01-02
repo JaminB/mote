@@ -59,6 +59,51 @@ export function waysOut (far) {
   }
 }
 
+/** Style sheets that want out, name -> text: for bookcss.js, and for the frame with the book's own layout on. f.ttf: a font in the book. */
+export function hostileSheets (far) {
+  let n = 0
+  const u = what => `${far}/css-${++n}-${what}`
+  const rule = (k, v) => `p{${k}:${v}}`
+  return {
+    '@import by url': `@import url(${u('import')});`,
+    '@import by string, with media': `@import "${u('import')}" screen;`,
+    '@import with an escape': `@\\69mport '${u('import')}';@im\\port url("${u('import')}");`,
+    '@import inside a block and late': `@media screen{@import url(${u('import')});}p{float:none}@import '${u('import')}' layer(x) supports(display:block);`,
+    '@import behind a comment and an old sign': `<!--/*x*/@import/**/url(${u('import')});-->`,
+    '@charset and @namespace': `@charset "utf-8";@namespace url(${u('ns')});@namespace x "${u('ns')}";`,
+    'url plain': rule('background', `url(${u('url')})`),
+    'url in double quotes': rule('background-image', `url("${u('url')}")`),
+    'url in single quotes, spaced': rule('background-image', `url(  '${u('url')}'  )`),
+    'url in capitals': rule('background', `URL(${u('url')})`),
+    'url escaped': rule('background', `u\\72l(${u('url')})`) + rule('background', `\\000075rl("${u('url')}")`),
+    'url with an escape in the address': rule('background', `url(\\68ttp${far.slice(4)}/css-escaped)`),
+    'url without a scheme': rule('background', `url(${far.slice(5)}/css-noscheme)`),
+    'url with a modifier': rule('background', `url("${u('url')}" crossorigin(anonymous))`),
+    'src()': rule('background', `src("${u('src')}")`),
+    'url behind a color': rule('background', `#fff url(${u('url')}) no-repeat fixed 0 0`),
+    'url never closed': rule('background', `url(${u('url')}`),
+    'a string never closed': `p{content:"abc\n;background:url(${u('open')})}p::before{content:"\n}p{background:url(${u('open')})`,
+    'a comment in the way': `p{back/**/ground:url(${u('comment')});background:/*;*/url(/*x*/${u('comment')})}`,
+    'image-set, image, cross-fade, element, paint': ['image-set("X" 1x)', '-webkit-image-set(url(X) 1x)', 'image("X")', 'cross-fade(url(X),url(X))', 'element(#a)', 'paint(x)'].map(v => rule('background-image', v.replaceAll('X', u('set')))).join(''),
+    'every property that takes a picture': ['list-style-image', 'list-style', 'border-image', 'border-image-source', 'content', 'cursor', 'mask', 'mask-image', '-webkit-mask', '-webkit-mask-box-image', 'mask-border-source', 'filter', 'backdrop-filter', 'clip-path', 'shape-outside', 'offset-path', 'fill', 'stroke', 'marker', '-webkit-box-reflect', 'behavior', '-moz-binding', 'src'].map(k => rule(k, `url(${u(k)})`)).join(''),
+    'content before and after': `p::before{content:url(${u('content')})}p:after{content:"a" url(${u('content')}) / "x"}p::marker{content:url(${u('marker')})}`,
+    'custom properties': `:root{--x:url(${u('var')});--size:0px;--face:x}p{background:var(--x);color:var(--y,url(${u('var')}))}@property --x{syntax:"<url>";inherits:true;initial-value:url(${u('prop')})}`,
+    'attr() and env()': `p{background:attr(title type(<url>));background:env(x,url(${u('env')}));width:attr(width px)}`,
+    'a program in a value': 'p{width:expression(alert(1));background:url(javascript:alert(1));-ms-behavior:url(#default#time2)}',
+    'fonts from outside': `@font-face{font-family:f;src:url(${u('font')})}@font-face{font-family:f;src:url('${u('font')}')format("woff2"),url(data:font/ttf;base64,AAEAAAA)}p{font-family:f}`,
+    'a font by escapes': `@font-face{font-family:f;src:u\\72l(${u('font')})}@font-f\\61ce{font-family:f;src:url(${u('font')})}p{font-family:f}`,
+    'a font of the device by name': '@font-face{font-family:f;src:local("Arial")}p{font-family:f}',
+    'other at-rules': `@page{background:url(${u('page')})}@document url(${u('document')}){p{color:red}}@counter-style x{system:cyclic;symbols:url(${u('symbol')})}@layer x{p{background:url(${u('layer')})}}@container (min-width:1px){p{background:url(${u('container')})}}@scope(p){:scope{background:url(${u('scope')})}}@starting-style{p{background:url(${u('start')})}}@view-transition{navigation:auto}@font-palette-values --x{font-family:f}`,
+    animations: `@keyframes k{to{background:url(${u('key')})}}@-webkit-keyframes k{from{left:0}}p{animation:k 1s infinite;transition:all 9s;-webkit-animation:k 1s}`,
+    'nested rules': `p{& span{background:url(${u('nest')})}@media screen{background:url(${u('nest')})}}`,
+    'out of the frame, over everything': '*{position:fixed;inset:0;z-index:2147483647;top:-999px}div{position:absolute;width:100vw;height:100vh}html,body{position:sticky;overflow:auto;writing-mode:vertical-rl}',
+    'an end of the style element': `p{float:none}</style><script>1</script><style>p::before{content:"</style><img src=${u('end')}>"}`,
+    'selectors that ask': `a[href^="http"]{background:url(${u('ask')})}p:has(span){background:url(${u('has')})}a:visited{background:url(${u('visited')})}`,
+    'important': `p{background:url(${u('important')})!important}`,
+    'bytes that are no text': `\u0000p\u0000{background:url(${u('nul')})}\ufeff@import "${u('bom')}";p{background\u0000:url(${u('nul')})}`
+  }
+}
+
 /** The whole chapter. */
 export const hostileChapter = far => `<?xml version="1.0"?><?xml-stylesheet href="${far}/pi.css"?>
 <!DOCTYPE html [ <!ENTITY ext SYSTEM "${far}/external"> <!ENTITY img "<img src='${far}/entity'/>"> <!ENTITY lol "lol"> <!ENTITY lol9 "&lol;&lol;&lol;"> <!-- ]> --> ]>

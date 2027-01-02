@@ -11,12 +11,14 @@ import { askKids } from './pairview.js'
  *   pair(facts, lang) -> bookspan.js createPair() or null, heard() -> { T, at, finished }, play(T) and open() (both leave the reader),
  *   answer(0, 1 or 2), info { title, kind, sound }, arrive: seconds into the recording the reader came from, or null
  * page() -> { c, end } of the open page; known(): the counted book; lang(); lines(from, to): bookframe.js, in characters of the book;
- * jump(c, done); back(): to the place left by the last jump; own(): the reader's own place [c, , at] or null; chapter(c);
+ * jump(c, done); back(): to the place left by the last jump; own(): the reader's own place [c, , at] or null; since(): when the place the book opened at was read;
+ * other(): when a newer place of another device was read that is still to be offered, or 0; answered(at): none from before then is to be offered; chapter(c);
  * card(kind, modal, title, ...kids), shut(), say(kind, text, ...buttons), button, acts, height(): of the window
  */
-export function createReadListen ({ env, page, known, lang, lines, jump, back, own, chapter, card, shut, say, button, acts, height }) {
+export function createReadListen ({ env, page, known, lang, lines, jump, back, own, since, other, answered, chapter, card, shut, say, button, acts, height }) {
   const layer = h('div', { class: 'rspans', 'aria-hidden': 'true' })
   let marked = null // { from, to }
+  let held = null // what begin() has to look at again, once the other device's place was answered
   /** The lines are marked where they stand now. -> the side of the window the card has to leave free, or null */
   function draw () {
     const found = marked ? lines(marked.from, marked.to) : []
@@ -94,18 +96,25 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
     draw,
     /** The card went. */
     shut () { marked = null; draw() },
-    /** The book is counted. offer: may the place from the recording be offered. */
-    begin (offer) {
-      if (env.arrive != null) { arrive(env.arrive); return }
+    /** The book is counted. wanted(): may the place from the recording be offered. */
+    begin (wanted) {
+      held = null
+      if (env.arrive != null) { answered(env.heard().at); arrive(env.arrive); return }
       const at = page(); const facts = known()
-      const heard = offer && at && facts && env.heard()
+      const heard = wanted() && at && facts && env.heard()
       // only what was heard later, and further on: an earlier place is no progress
-      if (!heard || heard.T == null || heard.finished || !(heard.at > (own()?.[2] ?? 0))) return
+      if (!heard || heard.T == null || heard.finished || !(heard.at > since())) return
       const p = env.pair(facts, lang())
       if (p?.state !== 'go' || compare(p, at.c, heard.T)?.is !== 'heard') return
       const to = readAt(p, heard.T)
       if (to.degree === 'beside' && !to.next) return
-      say('form', offerText(chapter(to.c)), button('read from there', () => { shut(); arrive(heard.T) }, { go: true, k: 'go' }), button(PAIR_TEXT.stay, shut, { link: true, k: 'not' }))
-    }
+      // one offer at a time, the newer place first
+      if (other() > heard.at) { held = wanted; return }
+      say('form', offerText(chapter(to.c)), button('read from there', () => { answered(heard.at); shut(); arrive(heard.T) }, { go: true, k: 'go' }), button(PAIR_TEXT.stay, shut, { link: true, k: 'not' }))
+    },
+    /** The other device's place was answered with staying here, or was this very page. */
+    again () { if (held) this.begin(held) },
+    /** It was gone to. */
+    forget () { held = null }
   }
 }

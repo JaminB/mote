@@ -52,7 +52,6 @@ export const LINK_NAME_MAX = 200
 const KNOWN = new Map(KNOWN_TRACKERS.map(t => [t.replace(/\/+$/, ''), t]))
 /** Whose a list or a tab is. One that has the plugin's own name does not say it twice. */
 const ownName = (label, name) => label.trim().toLowerCase() === name.trim().toLowerCase()
-export const fromWords = (label, name) => ownName(label, name) ? 'a plugin' : 'from ' + name
 /** The line over a plugin's tab. */
 export const attributionOf = (tab, name) => ownName(tab, name) ? ' a plugin' : ` ${tab} · from ${name}, a plugin`
 
@@ -166,19 +165,6 @@ export const imageType = ct => /^image\/(png|jpeg|webp|gif)(;|$)/i.test(String(c
  * referrer, and no redirects, which could lead to a host the plugin did not declare.
  */
 export const IMAGE_FETCH = Object.freeze({ credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', mode: 'cors' })
-/**
- * What a search provider's section shows: 'searching', 'error', 'notice' (the state of a network, in Mote's words), 'empty' (nothing, and no more pages) or
- * 'list' (rows, or none yet on a page while the provider says there are more: "more" stays offered).
- */
-export function providerState (rec) {
-  if (!rec || (rec.loading && !rec.pages.length)) return 'searching'
-  if (rec.err && !rec.pages.length && !rec.more) return 'error'
-  if (rec.notice && !rec.pages.length) return 'notice'
-  if (rec.again && !rec.pages.length) return 'searching' // answers of a network still come
-  if (!rec.pages.length && !rec.more) return 'empty'
-  return 'list'
-}
-
 // Rows from one page of one provider (a source definition's answer has at most 100), and from one search
 export const PROVIDER_ROWS = 100
 export const PROVIDER_TOTAL = 300

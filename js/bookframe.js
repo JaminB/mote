@@ -6,6 +6,7 @@
 //               Mote's own code reach in to build and to measure. Never `allow-scripts` beside it: a program in the
 //               frame could then take the sandbox off.
 //   its policy  nothing is asked of any network: pictures and fonts only as `data:` or `blob:`, styles only Mote's own.
+//               The book's own layout, when it is chosen, is a sheet that bookcss.js wrote: no word of it is the book's.
 //   the tree    built here element by element from the allow-list's result. The browser never parses a book's text, so
 //               nothing can mean one thing when checked and another when shown.
 //
@@ -16,11 +17,14 @@
 // the browser where a character lies; that depends on nothing but what is on the screen now.
 // scripts/book-check.mjs tries all of it in a real browser; run it for every change here, in bookclean.js or the policy.
 import { blobType, pictureInfo } from './bookclean.js'
+import { stillPicture } from './bookstill.js'
+import { FONT_LIMITS, OWN_SHEET, isSound } from './bookcss.js'
 
 export const SANDBOX = 'allow-same-origin'
 /** Pictures: held at once, at most (decoded pixels, bytes); the start of a file that is read for its size; one file. */
 export const PICTURES = { pixels: 80e6, bytes: 64 * 1024 * 1024, head: 64 * 1024, file: 32 * 1024 * 1024 }
 const START_TIMEOUT = 8000
+const FONT_WAIT = 3000
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
 export const framePolicy = nonce => ["default-src 'none'", 'img-src data: blob:', 'font-src data: blob:', `style-src 'nonce-${nonce}'`, "base-uri 'none'", "form-action 'none'"].join('; ')
@@ -246,7 +250,8 @@ const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).joi
  * element of Mote's page that holds it. onGone(): the frame shows something else than Mote wrote, or nothing: it was
  * removed. -> a promise of
  *   { hears,               whether the page's listeners hear the frame's events (asked once, here)
- *     show(tree, source),  one piece in place of the last; resolves when the size of every picture is known
+ *     show(tree, source, style),  one piece in place of the last; resolves when the size of every picture is known. style: what
+ *                          bookcss.js made of its chapter, or null. 'hidden': the book's layout hid its words and was taken off
  *     update(),            pictures near the window get their address, the others lose it; after every turn or resize
  *     pictures(),          the names that have an address now
  *     destroy(),
@@ -260,7 +265,8 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
   frame.setAttribute('referrerpolicy', 'no-referrer')
   frame.setAttribute('title', 'the book\'s page')
   frame.setAttribute('tabindex', '-1')
-  frame.setAttribute('srcdoc', frameHtml(hex(env.crypto.getRandomValues(new Uint8Array(16))), told ? sheet + '\n' + PAGE_SHEET : sheet))
+  const nonce = hex(env.crypto.getRandomValues(new Uint8Array(16)))
+  frame.setAttribute('srcdoc', frameHtml(nonce, told ? sheet + '\n' + PAGE_SHEET : sheet))
 
   let doc = null
   let pages = null // the piece as columns, with the option `pages`
@@ -270,6 +276,11 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
   let boxes = new Map() // name -> { els, info: { type, w, h } | null, bytes }
   const live = new Map() // name -> address, or '' while its bytes are on the way
   let pixelsWait = Promise.resolve()
+  let css = null // the sheet for the book's own layout and letters
+  let style = null // what bookcss.js made of this chapter
+  let wants = {} // look()'s own: { layout, letters, colors }
+  const fonts = new Map() // entry -> address, '' when it is none; held until the book is closed
+  let fontRoom = FONT_LIMITS.all
 
   function take (name) {
     const url = live.get(name)
@@ -289,6 +300,55 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
     }
   }
 
+  const addressOf = bytes => env.URL.createObjectURL(bookBlob(bytes, env))
+
+  /** The fonts this chapter's words ask for get an address, as far as there is room. */
+  async function giveFonts (mine) {
+    for (const { name } of wants.letters && style ? style.faces : []) {
+      if (fonts.has(name)) continue
+      const size = source.size(name)
+      if (fonts.size >= FONT_LIMITS.faces || size > FONT_LIMITS.file || size > fontRoom) continue
+      let bytes = null
+      try { bytes = await source.whole(name) } catch { /* the letters of the reader stand in */ }
+      if (mine !== shown || gone) return
+      const good = bytes?.length <= size && /^font\//.test(blobType(bytes) ?? '')
+      if (good) fontRoom -= bytes.length
+      fonts.set(name, good ? addressOf(bytes) : '')
+    }
+  }
+  /** Writes the second sheet: Mote's words, then what bookcss.js wrote of the book's. */
+  function dress () {
+    const parts = style ? [wants.layout && OWN_SHEET, wants.layout && style.layout, wants.layout && wants.colors && style.colors, wants.letters && style.fonts] : []
+    const own = parts.slice(1).filter(Boolean).every(isSound) ? parts.filter(Boolean) : []
+    const faces = wants.letters && own.length
+      ? style.faces.filter(f => fonts.get(f.name)).map(f => `@font-face{font-family:"${f.family}";src:url("${fonts.get(f.name)}");font-weight:${f.weight};font-style:${f.style}${f.range && ';unicode-range:' + f.range}}`)
+      : []
+    const text = [...faces, ...own].join('\n')
+    if (!css && !text) return
+    if (!css) { css = doc.createElement('style'); css.setAttribute('nonce', nonce); doc.documentElement.append(css) }
+    if (css.textContent !== text) css.replaceChildren(doc.createTextNode(text))
+  }
+  /** Letters that come later would move the pages: waited for, but not for long. */
+  async function fontsReady () {
+    const faces = wants.letters && style?.faces.length ? [...doc.fonts ?? []] : []
+    if (!faces.length) return
+    let timer
+    await Promise.race([Promise.allSettled(faces.map(f => f.load())), new Promise(resolve => { timer = env.setTimeout(resolve, FONT_WAIT) })])
+    env.clearTimeout(timer)
+  }
+  /** Does the book's layout take its words away? Then it is taken off. */
+  function hides () {
+    if (!wants.layout || !style) return false
+    const all = pages.seen()
+    if (all.of <= 200 || all.seen > all.of / 2) return false
+    wants = { ...wants, layout: false }
+    dress()
+    if (pages.seen().seen > all.seen * 1.5) return true
+    wants = { ...wants, layout: true } // it is so without it too
+    dress()
+    return false
+  }
+
   /** The box keeps the picture's shape while the picture is away. */
   function shape (el, { w, h, type }) {
     if (el.namespaceURI === SVG_NS) {
@@ -296,10 +356,11 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
       return
     }
     if (pages && type !== 'image/jpeg') el.classList.add('plate') // it may have no ground of its own
+    const room = wants.layout ? '--w' : 'width' // the book's rules may say another width
     const width = el.getAttribute('width')
     const height = el.getAttribute('height')
     el.style.setProperty('aspect-ratio', width && height ? `${width} / ${height}` : `${w} / ${h}`)
-    el.style.setProperty('width', `${width ?? (height ? Math.round(height * w / h) : w)}px`)
+    el.style.setProperty(room, `${width ?? (height ? Math.round(height * w / h) : w)}px`)
   }
 
   async function measure (name, box, mine) {
@@ -333,7 +394,9 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
     const now = bytes && bytes.length <= box.bytes ? pictureInfo(bytes, true) : null
     // another picture than its first bytes said, or a larger one than was made room for
     if (!now || now.w !== box.info.w || now.h !== box.info.h) { lose(name); return }
-    const url = env.URL.createObjectURL(bookBlob(bytes, env))
+    const still = wants.layout ? stillPicture(bytes, now.type) : bytes
+    if (!still) { lose(name); return }
+    const url = addressOf(still)
     live.set(name, url)
     for (const el of box.els) { el.classList.remove('wait'); el.setAttribute(attr(el), url) }
   }
@@ -370,16 +433,22 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
   function destroy () {
     if (gone) return
     empty()
+    pages?.stop()
+    for (const url of fonts.values()) if (url) env.URL.revokeObjectURL(url)
     gone = true
     doc = null
     frame.remove()
   }
 
-  async function show (tree, from) {
+  async function show (tree, from, own = null) {
     if (gone) return
     empty()
     source = from
+    style = own
     const mine = shown
+    await giveFonts(mine)
+    if (mine !== shown) return
+    if (pages) dress()
     const marks = pages && { texts: [], ids: new Map(), shots: new Map(), wides: [] }
     const body = build(doc, tree, (el, n) => {
       el.classList.add('wait')
@@ -391,8 +460,12 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
       await measure(name, box, mine)
       if (mine !== shown) return
     }
+    if (pages) await fontsReady()
+    if (mine !== shown) return
     pages?.settle() // pictures in a table have their size now
+    const hidden = pages && hides()
     update()
+    return hidden ? 'hidden' : undefined
   }
 
   return new Promise((resolve, reject) => {
@@ -406,7 +479,7 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
       if (inner?.URL !== 'about:srcdoc') { destroy(); reject(new Error('the book\'s frame is not Mote\'s')); return }
       doc = inner
       holdLinks(doc)
-      if (told) pages = pagesOf(doc, env, told)
+      if (told) pages = pagesOf(doc, env, told, own => { wants = own; dress() })
       resolve({ hears: hearsIn(doc, env), ...(pages && { pages: pages.api }), show, update, pictures: () => [...live].filter(([, url]) => url).map(([name]) => name), destroy })
     })
     parent.append(frame)
@@ -418,27 +491,37 @@ const SHAPE = { top: '--top', left: '--left', width: '--width', high: '--high', 
 
 /**
  * One piece as pages. api:
- *   look(shape, paper, { face, track, rtl, lang, even, long })  shape: reading.js pageShape(). long: one long page that
- *                          scrolls; a "page" is then a screenful, and its number may lie between two
+ *   look(shape, paper, { face, track, rtl, lang, even, long, own })  shape: reading.js pageShape(). long: one long page that
+ *                          scrolls; a "page" is then a screenful, and its number may lie between two. own: { layout, letters,
+ *                          colors }: what of the book's own is used; another layout or other letters need show() again
  *   count(), page()        how many pages the piece has now, and the open one, from 0
  *   go(page, slide)        opens one (held inside the piece) -> its number. What is drawn is seen from the first go() on
  *   move(by, slide)        the page after (1) or before (-1); false when the piece has none there
  *   first()                the count of the first character on the open page, null without text
  *   last()                 the count of its last one; null on one long page
  *   pageOf(at), pageOfId(id)   the page a character or an element of the book is on; null when it is not in this piece
+ *   boxes(from, to)        where a stretch of the chapter's characters lies, a box for each line, counted from the piece's corner:
+ *                          [{ left, top, width, height }]. Mote draws a highlight over the frame with them, never into the book
+ *   spot()                 where the piece lies now: { left, top, width, high: its window, x, y: how far it is moved in it, slide }
+ *   laid()                 a number that is another one once the lines may lie elsewhere
+ *   shows(at)              is this character on the open page?
+ *   unselect()             nothing is selected any more
  *   mark(ranges, chosen)   marks stretches [from, to) of the chapter's characters, one of them as the chosen one
  *   lines(from, to)        where the lines that hold these characters stand on the open page, one stretch a column: [{ edge: where the
  *                          lines begin, top, height, rtl }], in px of the window. For a mark Mote draws beside them, outside the frame
  *   shotAt(x, y)           the picture at a point, for a plate above the frame
  *   breaks(lang)           does this browser break words of that language at the end of a line?
  *   linkAt(x, y)           the link at a point, for a plate above the frame
+ * It tells besides what hearPages does: { type: 'moved' }, { type: 'select', from, to, touch } once a choice of words rests (from
+ * is null when nothing is selected any more), and { type: 'shifted' } when a table was scrolled in its box.
  */
-function pagesOf (doc, env, told) {
+function pagesOf (doc, env, told, wear) {
   const root = doc.documentElement
   const box = doc.createElement('div')
   const flow = doc.createElement('div')
   box.setAttribute('class', 'page wait')
   flow.setAttribute('class', 'flow')
+  flow.setAttribute('id', 'own') // the book's rules hold under it
   box.append(flow)
   doc.body.append(box)
   let shape = { width: 1, gap: 0, cols: 1 }
@@ -451,6 +534,7 @@ function pagesOf (doc, env, told) {
   let wides = []
   let unfit = false // the tables have yet to be measured
   let mine = 0 // where Mote itself scrolled to: any other place is the reader's doing
+  let laid = 0
 
   const step = () => shape.width + shape.gap
   const deep = () => Math.max(1, shape.high - Math.round(shape.size * shape.lead)) // a screenful, less a line
@@ -464,6 +548,7 @@ function pagesOf (doc, env, told) {
   function fit () {
     if (!unfit) return
     unfit = false
+    laid++
     for (const el of wides) {
       for (const c of ['wide', 'more', 'less']) el.classList.remove(c)
       const table = el.firstChild ?? el.children[0]
@@ -590,10 +675,73 @@ function pagesOf (doc, env, told) {
     return shift || Math.abs(dx) >= Math.abs(dy) ? el.scrollWidth > el.clientWidth : dy > 0 ? el.scrollTop < el.scrollHeight - el.clientHeight - 1 : el.scrollTop > 0
   }
   const free = (dx, dy, target, shift) => inTable(dx, dy, target, shift) || (long && Math.abs(dy) > Math.abs(dx) && (dy > 0 ? box.scrollTop < most() - 1 : box.scrollTop > 0))
-  const shot = el => shotAt(shots, el, size)
+  const shot = (el, y) => ({ y, ...shotAt(shots, el, size) })
   // scroll does not bubble: caught on the way down
-  doc.addEventListener('scroll', ev => { if (boxed(ev.target)) edges(ev.target) }, true)
-  hearPages(doc, told, { size, chosen: () => !!String(doc.getSelection?.() ?? ''), free, shot })
+  doc.addEventListener('scroll', ev => { if (boxed(ev.target)) { edges(ev.target); laid++; told({ type: 'shifted' }) } }, true)
+  hearPages(doc, told, { size, chosen: () => !!String(doc.getSelection?.() ?? ''), free, shot: (el, _, y) => shot(el, y) })
+
+  /* what is selected: told when it rests, and with a mouse not before its button is let go */
+  let held = false; let touch = false; let rest = null; let late = false // late: it rested while the button was down
+  function selected () {
+    const s = doc.getSelection?.()
+    const r = s?.rangeCount && !s.isCollapsed ? s.getRangeAt(0) : null
+    let from = null; let to = null
+    for (const t of r ? texts : []) {
+      if (!r.intersectsNode(t.node)) { if (from != null) break; continue }
+      const a = t.node === r.startContainer ? r.startOffset : 0
+      const b = t.node === r.endContainer ? r.endOffset : t.len
+      if (b <= a) continue
+      from ??= t.at + a
+      to = t.at + b
+    }
+    return { from, to, touch }
+  }
+  const resting = ms => { env.clearTimeout(rest); rest = env.setTimeout(() => { rest = null; late = held; if (!held) told({ type: 'select', ...selected() }) }, ms) }
+  doc.addEventListener('pointerdown', ev => { touch = ev.pointerType !== 'mouse'; held = !touch })
+  for (const type of ['pointerup', 'pointercancel']) doc.addEventListener(type, () => { if (held) { held = false; if (rest != null || late) resting(20) } })
+  doc.addEventListener('selectionchange', () => resting(250))
+
+  function boxes (from, to) {
+    fit()
+    const own = flow.getBoundingClientRect()
+    const out = []
+    for (let n = Math.max(0, texts.findLastIndex(t => t.at <= from)); n < texts.length && texts[n].at < to; n++) {
+      const t = texts[n]
+      const a = Math.max(0, from - t.at); const b = Math.min(t.len, to - t.at)
+      if (b <= a) continue
+      const r = doc.createRange()
+      r.setStart(t.node, a); r.setEnd(t.node, b)
+      const clip = boxed(t.box)?.getBoundingClientRect() // what is scrolled out of a table's box is not drawn beside it
+      for (let { left, top, right, bottom } of r.getClientRects()) {
+        if (clip) { left = Math.max(left, clip.left); right = Math.min(right, clip.right); top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom) }
+        if (right - left < 1 || bottom - top < 1) continue
+        const box = { left: left - own.left, top: top - own.top, width: right - left, height: bottom - top }
+        const last = out.at(-1)
+        // the same line goes on after a word in italics
+        if (last && Math.abs(last.top - box.top) < 2 && Math.abs(last.height - box.height) < 4 && box.left <= last.left + last.width + 1 && last.left <= box.left + box.width + 1) {
+          const end = Math.max(last.left + last.width, box.left + box.width)
+          last.left = Math.min(last.left, box.left); last.width = end - last.left
+        } else out.push(box)
+      }
+    }
+    return out
+  }
+  const spot = () => ({
+    left: long ? flow.getBoundingClientRect().left : shape.left,
+    top: shape.top,
+    width: shape.width,
+    high: shape.high,
+    x: long ? 0 : (rtl ? 1 : -1) * open * step(),
+    y: long ? flow.getBoundingClientRect().top - shape.top : 0,
+    slide: flow.classList.contains('slide')
+  })
+  function shows (at) {
+    const last = texts.at(-1)
+    if (!last || at < texts[0].at || at > last.at + last.len) return false
+    if (!long) return pageOf(at) === open
+    const y = pageOf(at) * deep() - box.scrollTop
+    return y > -2 && y < shape.high - 2
+  }
 
   function mark (ranges, chosen = -1) {
     const win = doc.defaultView
@@ -647,11 +795,24 @@ function pagesOf (doc, env, told) {
   }
 
   return {
-    clear () { mark([]); texts = []; ids = new Map(); shots = new Map(); wides = []; box.classList.add('wait'); flow.replaceChildren(); box.scrollTop = 0; mine = 0 },
-    hold (body, marks) { texts = marks.texts; ids = marks.ids; shots = marks.shots; wides = marks.wides; unfit = true; open = 0; flow.classList.remove('slide'); flow.style.setProperty('transform', 'none'); flow.append(body) },
+    stop () { env.clearTimeout(rest) },
+    clear () { laid++; mark([]); texts = []; ids = new Map(); shots = new Map(); wides = []; box.classList.add('wait'); flow.replaceChildren(); box.scrollTop = 0; mine = 0 },
+    hold (body, marks) { texts = marks.texts; ids = marks.ids; shots = marks.shots; wides = marks.wides; unfit = true; open = 0; flow.classList.remove('slide'); flow.style.setProperty('transform', 'none'); body.classList.add('m-body'); flow.append(body) },
+    /** How many characters there are and how many of them are drawn, by a look at some forty places. */
+    seen () {
+      const out = { of: 0, seen: 0 }
+      const step = Math.ceil(texts.length / 40)
+      texts.forEach((t, i) => {
+        if (i % step) return
+        out.of += t.len
+        const r = rectOf({ node: t.node }, 0, Math.min(t.len, 200))
+        if (r && [...r].some(x => x.right - x.left >= 1 && x.bottom - x.top >= 4)) out.seen += t.len
+      })
+      return out
+    },
     settle () { unfit = true; fit() },
     api: {
-      look (next, paper, { face, track = 'normal', rtl: back = false, lang = '', even = false, long: one = false }) {
+      look (next, paper, { face, track = 'normal', rtl: back = false, lang = '', even = false, long: one = false, own = {} }) {
         shape = next; rtl = back; long = one
         unfit = true
         root.setAttribute('class', long ? 'long' : '')
@@ -664,6 +825,7 @@ function pagesOf (doc, env, told) {
         flow.setAttribute('dir', back ? 'rtl' : 'ltr')
         if (lang) root.setAttribute('lang', lang)
         flow.classList[even ? 'add' : 'remove']('even')
+        wear(own)
       },
       count,
       page: atPage,
@@ -678,7 +840,12 @@ function pagesOf (doc, env, told) {
       pageOfId: id => { fit(); const el = ids.get('b-' + id); return el ? (long ? down : pageAt)((el.closest?.('.box.wide') ?? el).getBoundingClientRect()) : null },
       mark,
       lines,
-      shotAt: (x, y) => shot(doc.elementFromPoint(x, y)),
+      boxes,
+      spot,
+      shows,
+      laid: () => { fit(); return laid },
+      unselect: () => doc.getSelection?.()?.removeAllRanges?.(),
+      shotAt: (x, y) => shot(doc.elementFromPoint(x, y), y),
       linkAt: (x, y) => linkAt(doc.elementFromPoint(x, y)),
       breaks (lang) {
         if (!lang) return false

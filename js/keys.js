@@ -33,7 +33,7 @@ const GLOBAL_KEYS = { '/': 'focus-search' }
 
 //   reader     a book is open to be read: its keys are the only ones, what each does is reading.js readerDoes's to say.
 //              { controls }: its controls or a card have the page, so Tab moves among them
-const READ_KEYS = { ArrowLeft: 'read-left', ArrowRight: 'read-right', ArrowUp: 'read-up', ArrowDown: 'read-down', ' ': 'read-next', PageDown: 'read-next', PageUp: 'read-prev', Enter: 'read-ok', Backspace: 'read-way', c: 'read-contents', '/': 'read-search', t: 'read-type', f: 'read-full', '-': 'read-smaller' }
+const READ_KEYS = { ArrowLeft: 'read-left', ArrowRight: 'read-right', ArrowUp: 'read-up', ArrowDown: 'read-down', ' ': 'read-next', PageDown: 'read-next', PageUp: 'read-prev', Enter: 'read-ok', Backspace: 'read-way', c: 'read-contents', b: 'read-bookmark', '/': 'read-search', t: 'read-type', f: 'read-full', '-': 'read-smaller' }
 const READ_SHIFT = { ArrowLeft: 'read-far-left', ArrowRight: 'read-far-right', ' ': 'read-prev', Enter: 'read-hit-prev' }
 function readerKey (ev, ctx) {
   if (ev.key === 'Tab') return ctx.reader.controls || ev.shiftKey ? null : 'read-up'
@@ -44,7 +44,7 @@ function readerKey (ev, ctx) {
 }
 
 /** The topmost layer, which Escape closes; so do Back in the Android app and the browser's own way out of full screen. */
-export const closes = ctx => ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.peers ? 'close-peers' : ctx.theater ? 'close-theater' : ctx.queue ? 'close-queue' : ctx.full ? 'dock-full' : null
+export const closes = ctx => ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.peers ? 'close-peers' : ctx.theater ? 'close-theater' : ctx.queue ? 'close-queue' : ctx.full ? 'dock-full' : ctx.search ? 'close-search' : ctx.opening ? 'stop-opening' : null
 
 /**
  * Every key keyAction answers, by where it works: what docs/playing.md must describe (test/docs-content.test.js

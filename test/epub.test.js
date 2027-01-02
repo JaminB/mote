@@ -274,6 +274,7 @@ describe('locks are told and never opened', () => {
       const book = await open({ files, root: { [E]: enc(way, 'OEBPS/f.ttf'), 'META-INF/rights.xml': '<rights/>' } })
       expect(book.reason).toBe('')
       expect([...book.hidden]).toEqual(['OEBPS/f.ttf'])
+      expect(book.fonts).toEqual([])
       expect(await code(book.bytes('OEBPS/f.ttf'))).toBe('locked')
       expect(await code(book.head('OEBPS/f.ttf', 4))).toBe('locked')
       expect(await book.bytes('OEBPS/cover.png')).toEqual(PNG)

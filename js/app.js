@@ -7,9 +7,13 @@ import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, pla
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf, ONLY_SHARERS } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved, isolate } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel, stepLine } from './ui.js'
-import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
+import { lookedPicture, build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf, songsOf, songsAround, picksOf, picksThatCount } from './shelves.js'
 import * as PO from './playorder.js'
+import { W as RANK_W, nameFit, nearest } from './rank.js'
+import { askOf, gather, libraryOnly, libraryWork, ranked, rowWork, stand } from './works.js'
+import { addWord, barred, createFind, findView, linkOnly, nextSweep, askAgain as askAfresh, emptyWords, nextChange, sayings, sourceState, statusLine, troubles, stepTo, stillAsking, wantsDetails, FIND_MS, LAYER_TEXT, MIN_LETTERS } from './searchlayer.js'
+import { outgoing, readTyped } from './filters.js'
 import { rowMenu, actAfter } from './rowmenu.js'
 import { NOW_KEY, createKeeper, hearAgain, without } from './comeback.js'
 import * as DO from './docksong.js'
@@ -74,7 +78,7 @@ import { createPairs, heardTo, recordingKey } from './pairkeep.js'
 import { createHeardBack } from './heardback.js'
 import { askKids, checkKids } from './pairview.js'
 import { PAIR_TEXT, furtherWords, standLine } from './pairwords.js'
-import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, foundWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
+import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
 import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
@@ -83,7 +87,7 @@ import { PLAYLIST_LIMITS, PLAYLIST_TEXT } from './playlists.js'
 import { rowsOf, rowNote, plays, listLine, mosaic, letterOf, waitingLine, pushedLine, gripKey, songsOfRows, keepPlace, standAt, idsAfter, spareNo, everyEntry } from './listview.js'
 import { songsOfItem, songOfTrack, chooserRows, newWhy, newOnes, askAgain as askTwice, addedWords, addedRefs, farLine, sameSongs } from './adding.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
-import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
+import { group as groupHits, whyText, HINT, rowsFor, createIndex, usesHealth } from './search.js'
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, whoLists, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
@@ -121,7 +125,7 @@ import {
 } from './labels.js'
 import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
 import { FIRST as USE_FIRST, LINE_PREF, PREF as USES_PREF, TEXT as UTEXT, awayGuide, devices, firstRows, greet, press, readAll, readWishes, pick as pickUse, removal, send as sendUses, sharedRead, startPlan, tabModel, tickedOf, writeWishes } from './uses.js'
-import { readSettings, packSettings, SETTINGS_TEXT, FOOTS } from './readset.js'
+import { readSettings, packSettings, SETTINGS_TEXT, FOOTS, hasOwnLayout, keepOwnLayout } from './readset.js'
 import { pivotRow, SETTINGS_TABS, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, playsAlone, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -146,12 +150,16 @@ import { borrowed, BORROWED, parseRepo, pinnedRepo, readPinned, assemble, repoSt
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { hintNow, hintsEmpty, pluginHints, hintRow, hintsSig, hintLine, hintWords, hintsSteps, claimedRepo, HINT_TEXT, CLAIM_TEXT } from './plugin-hints.js'
-import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, providerRound, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, pluginTold, sourceLink, linkRules, carriesOwn, attributionOf, fromWords, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { playerActions, itemActions, panelArgs, readImage, pictureAnswer, settingInput, pictureStore, thumbPicture, consentModel, librarySource, rowModel, removeModel, searchResults, providerRound, doneWords, classifyPass, nextInTorrent, sizeWords, reduceLink, pluginTold, sourceLink, linkRules, carriesOwn, attributionOf, createSharing, IMAGE_LIMITS, IMAGE_FETCH, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, choosePlugins, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
-import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
+import { marksSection } from './markview.js'
+import { countMarks, stayWords } from './markwords.js'
+import { marksToFile, takeMarks } from './markfile.js'
+import { twoPlaces } from './otherplace.js'
+import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, entryCheck, exportRows, exportShown, exportParts, exportTick, backupNotes, saveLabel, EXPORT_DEFAULTS, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
-import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, holdsHealth, lineWanted, swapLine, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K, markHash } from './health.js'
+import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, holdsHealth, lineWanted, swapLine, takesHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, markHash } from './health.js'
 
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
@@ -171,6 +179,7 @@ const PAD_ACTIONS = {
   'music-repeat': r => { if (r !== modes().repeat) { putRepeat(r); toast('Repeat ' + r) } return true },
   click: () => padPress(),
   back: () => {
+    if (FL.find.open) { closeFind(); padDrawn(); return true }
     const to = padBack({ depth: NAV.depth, view: pageRoute().view })
     if (to === 'back') history.back()
     return to === 'home' ? PAD_ACTIONS.home() : to === 'back'
@@ -180,6 +189,7 @@ const PAD_ACTIONS = {
   home: () => {
     if (!$('#modal').hidden) $('#modal').click()
     if (!theater.hidden) closeTheater(false)
+    closeFind({ left: true })
     document.body.classList.add('pad')
     if (location.hash === '#/' || location.hash === '') padStart(padItems(), true)
     // home's start target once it is drawn (padAfterDraw), even when a pivot or the search box kept focus
@@ -189,10 +199,10 @@ const PAD_ACTIONS = {
   submit: () => {
     const el = document.activeElement
     const f = padField(el); const search = el === qInput
-    if (!padMaySubmit({ view: pageRoute().view, padNo: f.padNo, kind: fieldKind(f), value: el?.value ?? el?.textContent ?? '', search })) return false
+    if (!padMaySubmit({ view: viewNow(), padNo: f.padNo, kind: fieldKind(f), value: el?.value ?? el?.textContent ?? '', search })) return false
     // the search box only searches: its own Enter opens a magnet or an info-hash, which a remote may not;
     // focus goes to the first result once they are drawn (padAfterDraw)
-    if (search) { PAD.land = 'search'; document.body.classList.add('pad'); searchNow(el.value.trim()); padDrawn(); return true }
+    if (search) { document.body.classList.add('pad'); searchNow(el.value.trim()); PAD.land = 'search'; padDrawn(); return true }
     if (el.form) el.form.requestSubmit?.()
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     return true
@@ -1165,7 +1175,9 @@ function header (what) {
   Object.assign(HEAD, what)
   const m = headerModel(HEAD)
   const had = document.activeElement
-  inOrder($('.bar1'), m.order.map(id => $('#' + id)))
+  // wide: the field stands in the middle, between the two sides; narrow: the sides are no boxes (style.css .trail)
+  inOrder($('#trail'), m.order.filter(id => HEAD.narrow || id !== 'search').map(id => $('#' + id)))
+  if (!HEAD.narrow && $('#search').nextElementSibling !== $('#trail')) $('#trail').before($('#search'))
   for (const [box, items] of Object.entries(m.groups)) {
     inOrder($('#' + box), items.map(x => $('#' + x.id)))
     for (const x of items) {
@@ -1689,7 +1701,13 @@ function deleteKept (hash, idx) {
 // Asks first when anything is on disk; kept files need an explicit choice.
 async function removeTorrent (hash, done = () => {}) {
   const name = lib.get(hash)?.n || cacheTorrent(hash)?.name || hash.slice(0, 12)
-  if (engine.mode !== 'bridge') { release(hash); lib.remove(hash); done(); return }
+  const marked = bookMarks.files().filter(f => f.b === hash && f.m.length)
+  const stays = stayWords(countMarks(marked.flatMap(f => f.m)), marked.length) // '' without marks in its books
+  if (engine.mode !== 'bridge') {
+    const go = () => { release(hash); lib.remove(hash); done() }
+    if (stays) confirmBox('remove torrent?', [h('p', {}, h('strong', {}, name)), h('p', {}, 'The torrent leaves your library. ' + stays)], [{ label: 'remove', danger: true, run: go }]); else go()
+    return
+  }
   await refreshCache()
   const finish = async kept => {
     release(hash) // a torrent being played cannot be deleted (409)
@@ -1708,13 +1726,14 @@ async function removeTorrent (hash, done = () => {}) {
     h('p', {}, plan.cached > 0
       ? `It leaves the library, and the bridge deletes its ${fmtBytes(plan.cached)} of cached data and its record of the magnet.`
       : 'It leaves the library, and the bridge forgets its record of the magnet.'),
+    stays && h('p', {}, stays),
     plan.kept.length > 0 && h('p', {}, plural(plan.kept.length, 'kept file') + ' on disk:'),
     plan.kept.length > 0 && h('ul', { class: 'kept' }, plan.kept.map(k => h('li', {}, h('span', { class: 'mono path' }, k.localPath || k.path), ' · ', fmtBytes(k.length))))
   ], plan.kept.length
     ? [{ label: 'remove, keep files', run: () => finish('leave') }, { label: 'remove and delete files', danger: true, run: () => finish('delete') }]
     : [{ label: 'remove', danger: true, run: () => finish(null) }])
   const plan = forgetPlan(cacheTorrent(hash))
-  if (plan.confirm) ask(plan); else finish(null)
+  if (plan.confirm || stays) ask(plan); else finish(null)
 }
 
 /* -------------------------------------------- peek: covers and tags from inside the files */
@@ -1931,12 +1950,10 @@ function healthReset () { HL.on = null; HL.me = null; HL.incoming = null; HL.fro
 // a search by health (`health:`, `sort:health`) is drawn again as scores arrive, at most once a second
 function healthRerun () {
   if (HL.rerun) return
-  const r = pageRoute()
-  if (r.view !== 'search' || !usesHealth(parseQuery(r.query.q || ''))) return
+  if (!FL.find.open) return
   HL.rerun = setTimeout(() => {
     HL.rerun = null; HL.ranAt = Date.now()
-    // the guarded redraw: focus and scroll kept, nothing drawn under a dialog or the player
-    if (pageRoute().view === 'search') refreshSection()
+    findSoon()
   }, waitBefore(HL.ranAt, Date.now()))
 }
 function healthProbe () {
@@ -2025,7 +2042,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg'
 const MARKS = { draw: null, rows: false, named: '[]' }
 function marks () {
   if (MARKS.draw) return MARKS.draw
-  const screen = MARKS.rows && pageRoute().view === 'search'
+  const screen = MARKS.rows && FL.find.open
   const on = NETWORKS_OFFERED && marking({ entries: lib.all(), fetched: [...(DL.snap?.items || []), ...(C.state?.torrents || [])], screen, netOf })
   MARKS.draw = markDraw({ on, netOf, facts: factsNamed(netList()) })
   queueMicrotask(() => { MARKS.draw = null })
@@ -2214,6 +2231,7 @@ async function drawRoute () {
   SRC.seen = lib.revision() // a new screen shows what quiet saves changed (cat)
   // the entry animation plays once per navigation, not on every re-render of the same view
   if (at !== lastRoute) {
+    leaveFind(at)
     PT.arrived = true
     closeChoice(false)
     if (PL.panel?.at === 'item') closePanel() // it is about the page that was left; one over a video goes with the video
@@ -2221,7 +2239,6 @@ async function drawRoute () {
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter')
     clearTimeout(route.t); route.t = setTimeout(() => view.classList.remove('enter'), 400)
   }
-  if (r.view !== 'search') TYPED.shows(null)
   if (r.view !== 'torrent') S.shelf = null // only the torrent opened from a shelf leads back to it
   try {
     switch (r.view) {
@@ -2229,7 +2246,7 @@ async function drawRoute () {
       case 'netlink': return showNetLink(r.value)
       case 'magnet': return await openMagnet(r.uri)
       case 'torrent': return showTorrent(r.hash, r.idx)
-      case 'search': return showSearch(r)
+      case 'search': return await landSearch(r)
       case 'plugins': return showPlugins()
       case 'bridge': case 'network': return showBridge()
       case 'mote': return showMote()
@@ -3290,7 +3307,7 @@ async function fillArt () {
 }
 const KIND_LABEL = { movie: 'movie', series: 'series', episode: 'episode', video: 'video', album: 'album', music: 'music', track: 'track', audiobook: 'audiobook', images: 'photos', ebook: 'book', other: 'files' }
 const SECTION_VIEWS = new Set(['home', 'about', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'playlist', 'audiobooks', 'book', 'files', 'disk'])
-const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
+const REFRESH_VIEWS = SECTION_VIEWS
 
 // The catalog is rebuilt lazily: only when something reads it after the library changed.
 let catalog = null
@@ -3643,7 +3660,6 @@ function showSection (r, { quiet = false } = {}) {
   // the strip is not cleared first: the view draws it again (listNav, filesNav, seasons) while the tab that had
   // the keyboard is still there to find; a view without one clears it below
   const draws = STRIP.draws
-  if (document.activeElement !== qInput) qInput.value = '' // left the search: the field no longer describes the screen
   const items = lib.all()
   const c = cat()
   let kids
@@ -3688,13 +3704,14 @@ lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() =>
   if (S.kept && !isSong(S.kept.order.now.h, S.kept.order.now.i)) dropKept(); else { drawModes(); coverCame(); if (PV.on) drawView() } // it was filed as something else
 }, 300) }) // a song added can give next something to go to
 function refreshSection (force = false) {
+  findSoon()
   if (LV.held) return // a playlist's row is being moved: drawn when it is let go (dropRow)
   if (force) clearTimeout(refreshTimer)
   const r = pageRoute()
   if (!REFRESH_VIEWS.has(r.view) || !theater.hidden || !$('#modal').hidden || S.cur) return
   const fk = focusKeyOf(document.activeElement)
   const y = scrollY
-  if (r.view === 'search') showSearch(r, { typing: true }); else showSection(r, { quiet: true })
+  showSection(r, { quiet: true })
   scrollTo(0, y)
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   // a control that left the page for a while (a lookup's line while it is looked up) takes focus back when it returns,
@@ -3748,6 +3765,8 @@ function playRef (ref, { fromStart = false, order } = {}) {
   location.hash = href.torrent(ref.h, ref.i)
 }
 function rememberOrigin () {
+  S.fromFind = FL.find.open
+  if (S.fromFind) { S.from = pageHash(); S.fromKey = null; return }
   if (!REFRESH_VIEWS.has(pageRoute().view)) return
   S.from = pageHash()
   S.fromKey = focusKeyOf(document.activeElement)
@@ -3911,130 +3930,279 @@ function deckTile (x, { sq = false } = {}) {
   })
 }
 
-/* ---- search ---- */
+/* ---- search: a layer over the page one is on (searchlayer.js says and draws, works.js and rank.js make the list) ---- */
 
-// One field in the header, on every screen. Typing updates #/search?q= in place (replaceState, so
-// each keystroke is not a history entry); Enter on a magnet link or info-hash opens it instead.
 const qInput = $('#q')
-let searchTimer = null
 // Only what is typed here may go out in a network's search: neither an address nor a remote's text (its event is the page's own).
 const TYPED = createTyped()
+// n: the page of one network's find, in the layer; off: sources switched off for this search; seq: the order the answers came in;
+// opener, openerKey: what had the focus; left, back: a search another page took the place of, and may come back; none of it is stored
+// job: what a press is opening, doing: what it says meanwhile; added: what was put into the library from here, so that it stays in its card; old: when its plugins' answers go, next: the list is drawn after the key
+qInput.title = HINT
+const FL = { find: createFind(), n: null, off: new Set(), seq: 0, opener: null, openerKey: null, left: null, back: null, rest: 0, late: 0, soon: 0, look: 0, sheet: null, sheetShut: null, info: null, looked: new Map(), asked: new Set(), shown: null, sent: null, job: 0, auto: null, old: 0, next: 0, doing: new Map(), added: new Set(), over: 0 }
+const FIND_PHONE = matchMedia('(max-width: 900px)') // the pane is a sheet (style.css .find)
+const SCOPE_OF = { movies: 'kind:film', movie: 'kind:film', collection: 'kind:film', shows: 'kind:show', show: 'kind:show', music: 'kind:music', artist: 'kind:music', album: 'kind:music', audiobooks: 'kind:book', book: 'kind:book' }
+/** What is on screen: the search while it is open, else the page's own view. */
+const viewNow = () => FL.find.open ? 'search' : pageRoute().view
+const findMotes = () => R.list.map(r => ({ id: r.id, name: r.name || 'a Mote' }))
+/** The words that go out: what was typed, also what the page takes for a filter, but never a linked Mote's name. null: no search is open. */
+const wordsNow = () => FL.find.open ? outgoing(FL.find.text, findMotes()) : null
+
+qInput.addEventListener('focus', ev => openFind({ from: ev.relatedTarget }))
 qInput.addEventListener('input', ev => {
   if (ev.isTrusted) TYPED.said(qInput.value)
-  clearTimeout(searchTimer)
   const link = linkIn(qInput.value)
-  // a network is asked by itself for what the owner typed, once it stands still (netsearch.js)
-  FIND.typed(ev.isTrusted && !link ? qInput.value : null)
   if (link) {
+    // a network is asked by itself for what the owner typed, once it stands still (netsearch.js); never for a link
+    FIND.typed(null)
     // pasted: opened at once. Typed: Enter opens it, since more of it may follow
     const typed = !ev.inputType || (ev.inputType === 'insertText' && !(ev.data?.length > 1)) || ev.inputType.startsWith('delete')
-    if (!typed) { qInput.value = ''; openLink(link) }
+    if (!typed) { closeFind(); openLink(link) }
     return
   }
-  searchTimer = setTimeout(() => {
-    const v = qInput.value
-    const target = href.search(v.trim() ? v : '')
-    if (parseRoute(location.hash).view === 'search') { putPage(target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
-  }, 120)
+  openFind()
+  typeFind(qInput.value)
+  FIND.typed(ev.isTrusted ? wordsNow() : null)
 })
 qInput.addEventListener('keydown', ev => {
-  if (ev.key === 'Enter') {
-    const v = qInput.value.trim()
-    const link = linkIn(v)
-    if (link) { ev.preventDefault(); clearTimeout(searchTimer); qInput.value = ''; openLink(link); return }
-    if (/^magnet:/i.test(v) || /^[0-9a-f]{40}$/i.test(v) || /^[a-z2-7]{32}$/i.test(v)) {
-      ev.preventDefault(); clearTimeout(searchTimer); qInput.value = ''
-      // openInput takes a hex hash bare; a base32 one goes through the magnet parser
-      openInput(/^[a-z2-7]{32}$/i.test(v) ? 'magnet:?xt=urn:btih:' + v : v)
-      return
-    }
-    if (ev.isTrusted) TYPED.said(v)
-    searchNow(v)
-    // sent by the owner: a plugin's networks are asked at once
-    if (ev.isTrusted) FIND.want(v)
-  } else if (ev.key === 'Escape') {
-    ev.preventDefault()
-    TYPED.said(null)
-    FIND.typed(null)
-    clearTimeout(searchTimer) // a pending keystroke must not reopen the search after leaving it
-    qInput.value = ''
-    if (parseRoute(location.hash).view === 'search') history.back()
-    qInput.blur()
-  } else if (ev.key === 'ArrowDown' && parseRoute(location.hash).view === 'search') {
-    const first = view.querySelector('.shelf a[href], .shelf button')
-    if (first) { ev.preventDefault(); first.focus() }
+  if (ev.key !== 'Enter') return
+  const v = qInput.value.trim()
+  const link = linkIn(v)
+  if (link) { ev.preventDefault(); closeFind(); openLink(link); return }
+  if (/^magnet:/i.test(v) || /^[0-9a-f]{40}$/i.test(v) || /^[a-z2-7]{32}$/i.test(v)) {
+    ev.preventDefault(); closeFind()
+    // openInput takes a hex hash bare; a base32 one goes through the magnet parser
+    openInput(/^[a-z2-7]{32}$/i.test(v) ? 'magnet:?xt=urn:btih:' + v : v)
+    return
   }
+  ev.preventDefault() // the tile that gets the focus is not pressed by the same key
+  if (!v || ev.repeat) return
+  if (ev.isTrusted) TYPED.said(qInput.value)
+  // everybody was asked for these words already: on to the results, where Enter plays
+  const went = !findAsks().some(s => s.state === 'idle') && FL.sent === wordsNow()
+  searchNow(v)
+  // sent by the owner: a plugin's networks are asked at once
+  if (ev.isTrusted) FIND.want(wordsNow())
+  if (went) stepFind('ArrowDown')
 })
+$('#qx').onclick = () => closeFind()
 // Enter's search, without the magnet and info-hash shortcut (a remote's Enter in the box comes here only)
 function searchNow (v) {
   const link = linkIn(v)
   // a network's own link only shows its card, whose presses a remote is refused
-  if (link?.value?.startsWith?.('#l=')) { qInput.value = ''; openLink(link); return }
-  if (link) { qInput.value = ''; toast('That is a Mote link, not a search. Open it on this device.', 'bad'); return }
-  clearTimeout(searchTimer); qInput.dispatchEvent(new Event('input')); clearTimeout(searchTimer)
-  const target = href.search(v)
-  if (location.hash !== target) location.hash = target; else showSearch(parseRoute(target))
+  if (link?.value?.startsWith?.('#l=')) { closeFind(); openLink(link); return }
+  if (link) { closeFind(); toast('That is a Mote link, not a search. Open it on this device.', 'bad'); return }
+  openFind({ text: v })
+  askPlugins()
+}
+// A search the owner pressed for: one from today, or the title that was meant
+function meanFind (text) {
+  if (!padPresses) TYPED.said(text)
+  qInput.value = text
+  searchNow(text)
+  if (!padPresses) { FIND.want(wordsNow()); qInput.focus({ preventScroll: true }) }
 }
 
-function showSearch (r, { typing = false } = {}) {
-  if (!typing) {
-    S.cur = null; V.hash = null; S.from = S.fromKey = null
-    closeTheater(false); gc()
-  }
-  const text = r.query.q || ''
+/** Opens the layer, or changes what an open one searches for. was: a search to come back to. */
+function openFind ({ text = null, from = null, n = null, was = null } = {}) {
+  if (!FL.find.open) {
+    closeChoice(false); if (scopeOpen()) closeScope(false)
+    FL.opener = from && from !== qInput && from !== document.body ? from : null
+    FL.openerKey = focusKeyOf(FL.opener)
+    FL.off = new Set(was?.off); FL.back = null; FL.sent = null; FL.shown = null
+    if (was) FL.find.restore(was.state); else FL.find.start({ text: text ?? qInput.value, scope: SCOPE_OF[pageRoute().view] || null })
+    if (was) text = was.state.text
+    PL.host?.release() // the plugins section held them back; the search asks them
+    document.body.classList.add('finding'); view.inert = true // the page behind it is out of reach
+    FINDV.veil.hidden = FINDV.el.hidden = $('#qx').hidden = false
+    placeFind()
+    LAYERS.open(backFind)
+    FL.n = n
+    if (text == null || was) { TYPED.shows(FL.find.text); drawFind() }
+    if (was) {
+      askPlugins()
+      const tile = FINDV.tiles().find(t => t.dataset.id === was.state.cur) || qInput
+      tile.focus({ preventScroll: true }); tile.scrollIntoView?.({ block: 'nearest' })
+    }
+  } else if (n != null) FL.n = n
+  if (text != null) { if (qInput.value !== text) qInput.value = text; typeFind(text) }
+}
+const backFind = () => { if (pageHash() !== lastRoute) keepFind(); else if (FL.n) { FL.n = null; drawFind(); setTimeout(() => FL.find.open && LAYERS.open(backFind), 0) } else closeFind() }
+/** Closed: the page is as it was, its focus where it was. left: another page took its place. */
+function closeFind ({ left = false } = {}) {
+  if (!FL.find.open) return
+  for (const k of ['rest', 'late', 'soon', 'look', 'next']) { clearTimeout(FL[k]); FL[k] = 0 }
+  shutFindSheet()
+  FL.find.end(); FL.n = null
+  TYPED.said(null); FIND.typed(null); FIND.at('')
+  FL.job++ // what was pressed and is not open yet stays closed, and does not start on the page that is coming
+  if (!left && FL.auto && S.autoplay === FL.auto) S.autoplay = null
+  PL.host?.stopRuns(); restFindHealth()
+  sweepFind()
+  MARKS.rows = false
+  LAYERS.shut(backFind)
+  document.body.classList.remove('finding'); view.inert = false
+  FINDV.veil.hidden = FINDV.el.hidden = $('#qx').hidden = true
+  qInput.value = ''
+  const inside = document.activeElement === qInput || FINDV.el.contains(document.activeElement) || document.activeElement === document.body
+  FINDV.update({ ...FL.find.view(), text: '', recent: [], deck: [], page: '' })
+  if (left || !inside) { if (document.activeElement === qInput) qInput.blur(); return }
+  const to = FL.opener?.isConnected ? FL.opener : FL.openerKey && byFocusKey(FL.openerKey) // drawn again meanwhile: the same one
+  if (to) to.focus({ preventScroll: true }); else document.activeElement?.blur()
+}
+/** Another page was opened from the search: it stands there again when one comes back. */
+function keepFind () {
+  FL.left = { hash: lastRoute, state: FL.find.save(), off: FL.off }
+  closeFind({ left: true })
+}
+function leaveFind (to) {
+  if (FL.find.open) keepFind()
+  const was = FL.left; FL.left = null
+  const back = FL.back
+  if (was) FL.back = { ...was, depth: NAV.depth - 1 }
+  else if (back && back.hash === to && (back.depth === NAV.depth || back.depth == null)) { FL.back = null; LAYERS.settled(() => openFind({ was: back })) }
+}
+// #/search?q=…: the layer over home. The address goes, so the words stay out of the history.
+async function landSearch (r) {
+  const { q = '', n = null } = r.query
+  if (FL.find.open) closeFind({ left: true })
+  putPage(href.home())
+  await drawRoute()
+  openFind({ text: q, n })
+  askPlugins()
+  qInput.focus({ preventScroll: true })
+}
+function placeFind () {
+  const style = document.documentElement.style
+  style.setProperty('--find-top', Math.max(0, Math.round($('header.top').getBoundingClientRect().bottom)) + 'px')
+  style.setProperty('--find-dock', (dock.hidden ? 0 : dock.offsetHeight) + 'px')
+}
+addEventListener('resize', () => { if (FL.find.open) { placeFind(); if (!FIND_PHONE.matches) shutFindSheet() } })
+new ResizeObserver(() => { if (FL.find.open) placeFind() }).observe($('header.top'))
+
+function typeFind (text) {
+  const was = wordsNow()
+  if (FL.find.type(text, findMotes())) { FL.n = null; restFindHealth() }
   TYPED.shows(text)
-  if (document.activeElement !== qInput) qInput.value = text
-  renderTabs(r); renderSubnav(null)
-  cornersReset()
-  view.replaceChildren(...searchView(text))
-  followChoice()
-  document.title = (text ? text + ' · ' : '') + 'search · Mote'
-  markNowPlaying()
-  // back from the theater: focus the result that started it, as showSection does
-  if (wantFocusKey) { const el = byFocusKey(wantFocusKey); wantFocusKey = null; if (el) el.focus() }
+  if (wordsNow() !== was) askSoon()
+  drawNext()
+}
+/** Other words in the field: the plugins are asked once it rests. */
+function askSoon () {
+  clearTimeout(FL.rest); FL.rest = 0
+  if (wordsNow().replace(/\s/g, '').length >= MIN_LETTERS) FL.rest = setTimeout(askPlugins, FIND_MS.rest)
+}
+/** The list for the words, once the key itself is on the screen: in a large library it takes longer than a key may. */
+function drawNext () {
+  if (FL.next) return
+  const go = () => { clearTimeout(FL.next); if (FL.next) { FL.next = 0; drawFind() } }
+  FL.next = setTimeout(go, 100) // a page out of sight has no frames
+  requestAnimationFrame(() => setTimeout(go, 0))
 }
 
-function searchView (text) {
-  const hint = h('p', { class: 'qhint', id: 'q-hint' }, HINT)
-  const { q, hits } = lib.search(text, { disk: refMark, health: hh => healthScore(hh), ...booksNow() })
-  if (emptyQuery(q)) return [h('h1', { class: 'sr' }, 'search'), hint]
-  const n = pageRoute().query.n
-  if (n) return [h('h1', { class: 'sr' }, 'search'), netFindSection(text, n)]
-  const providers = providerSections(text) // plugins' own sections: filled in as they answer, never waited for
-  // other bridges' lists answer too; an entry outside the filter is no hit (byHash: what the merge shows)
+/* what the plugins are asked, and when */
+const findKey = (s, words = wordsNow()) => `${s.pid}|${s.id}|${words}`
+/** Why no plugin is asked now, or null. */
+function findHeld () {
+  const words = stoppedWords(gateHere())
+  return words && gateClosed() ? words : null
+}
+/** The press that opens the gate again, as its own page offers it. */
+const findGate = () => gateModel(gateHere())?.rows.flatMap(r => r.acts).find(a => ['choose', 'go', 'useAgain'].includes(a.id)) || null
+function findAsks (now = Date.now()) {
+  const words = wordsNow() || ''
+  if (words.trim().length < 2 || findHeld() || libraryOnly(parseQuery(words))) return []
+  return PL.contrib.search.filter(s => !FL.off.has('p:' + s.pid)).map(s => { const rec = PL.results.get(findKey(s, words)); return { s, name: s.name, rec, state: sourceState(rec, now) } })
+}
+// again: those that did not answer are asked once more
+function askPlugins (again = false) {
+  clearTimeout(FL.rest); FL.rest = 0
+  if (!FL.find.open) return
+  const words = wordsNow(); const now = Date.now()
+  if (FL.sent !== words) FL.find.sent()
+  FL.sent = words
+  for (const { s, rec, state } of findAsks(now)) {
+    if (rec && !(rec.untyped && !rec.loading && TYPED.is(FL.find.text)) && !(again === true && ['failed', 'late', 'off'].includes(state)) && !askAfresh(rec.err ? { ...rec, err: null } : rec, now)) { goOn(s, words, rec); continue }
+    const k = findKey(s, words)
+    dropResult(k)
+    const made = { pages: [], more: false, page: 0, err: null, loading: true, at: now, got: false, seq: 0 }
+    PL.results.set(k, made)
+    if (PL.results.size > 60) dropResult(PL.results.keys().next().value)
+    loadProviderPage(s, words, made, 1)
+  }
+  drawFind()
+}
+
+/* the list */
+const findHealth = (h, size, dur) => healthScore(h, needFor({ kind: 'video', size: size || undefined, dur: dur || undefined }) || undefined)
+function findCtx () {
   const m = merged()
-  const g = m.origin
-    ? groupHits(cat(), mergeHits(hits, remoteHits(q)), hh => m.byHash.get(hh), q.sort, itemHealth, itemSeeders)
-    : groupHits(cat(), hits, hh => lib.get(hh), q.sort, itemHealth, itemSeeders)
-  const status = h('p', { class: 'sr', role: 'status' }, g.total ? plural(g.total, 'result') : 'No results')
-  // a search by health on a fresh load: most items have no score yet (only tiles seen on screen are asked about)
-  const unscoredText = usesHealth(q) && healthHere() && unscoredWords(lib.all().filter(e => isHash(e.h) && healthScore(e.h) == null && HL.cache.get(e.h)?.facts.state !== 'private' && !onDiskByChoice(e.h)).length)
-  const unscored = unscoredText && h('p', { class: 'quietline', data: { k: 'unscored' } }, unscoredText)
-  const found = netFindSection(text)
-  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, unscored, empty('Nothing in the library matches.'), found, ...providers, hint].filter(Boolean)
-  const more = n => n > 0 && h('p', { class: 'quietline' }, `${n} more: narrow the search to see them`)
-  const sec = (label, list, body) => {
-    const c = cap(list)
-    return h('section', { class: 'shelf', 'aria-label': label }, heading(label, list.length), body(c.shown), more(c.more))
+  const motes = new Map(R.list.map(r => [r.id, { id: r.id, name: r.name || 'a Mote', on: R.status.get(r.id) === 'online', lends: HL.fromMotes && R.listings.get(r.id)?.relay === true }]))
+  return {
+    self: { kind: 'here', id: 'here', name: 'this Mote', via: null },
+    has: h => lib.has(h),
+    disk: (h, i) => i == null ? !!cacheTorrent(h)?.files?.length && cacheTorrent(h).files.every((_, n) => !!refMark(h, n)) : !!refMark(h, i),
+    motes: h => (m.origin?.get(h)?.from || []).filter(id => !FL.off.has('m:' + id)).map(id => motes.get(id)).filter(Boolean),
+    isPrivate: h => entryAt(h)?.facts?.state === 'private' || HL.cache.get(h)?.facts.state === 'private',
+    health: findHealth,
+    facts: bookFacts,
+    plays: (h, i) => {
+      const f = entryAt(h)?.files?.[i]
+      return !f ? null : f.m?.kind === 'audio' ? (convertFirst(f.p, type => audio.canPlayType(type)) ? 'convert' : null) : f.m?.kind === 'video' && hintsUndecodableAudio(f.p) ? 'convert' : null
+    }
   }
-  const tileWith = (t, w) => { if (w?.length) t.append(why(w)); return t }
-  const out = [h('h1', { class: 'sr' }, 'search results'), status, unscored].filter(Boolean)
-  if (g.movies.length) out.push(sec('movies', g.movies, rows => h('div', { class: 'grid pt' }, rows.map(x => tileWith(movieTile(x.item), x.why)))))
-  // tiles in one grid; a show or album whose match picks out some episodes or tracks lists them below
-  const tilesThenRows = (rows, tileOf, total, rowOf, sq, shape = sq ? 'sq' : 'poster') => {
-    const picked = rows.map(x => [x, rowsFor(x, total(x.item))]).filter(([, r]) => r.length)
-    return h('div', {},
-      h('div', { class: 'grid' + shapeClass(shape) }, rows.map(x => tileWith(tileOf(x.item), x.why))),
-      picked.map(([x, r]) => h('div', { class: 'qrows' }, h('h3', {}, x.item.title), h('div', { class: 'list' }, r.map(y => rowOf(x.item, y))))))
-  }
-  if (g.shows.length) out.push(sec('shows', g.shows, rows => tilesThenRows(rows, showTile, it => it.counts.episodes, episodeRow)))
-  if (g.music.length) out.push(sec('music', g.music, rows => tilesThenRows(rows, it => albumTile(it), it => it.tracks.length, trackRow, true)))
-  if (g.books.length) out.push(sec('books', g.books, rows => tilesThenRows(rows, foundBook, it => Math.max(0, ...it.versions.map(v => v.chapters.length)), foundChapter, true)))
-  if (g.files.length) out.push(sec('files', g.files, rows => h('div', { class: 'list' }, rows.map(searchFileRow))))
-  out.push(found, ...providers, hint)
-  return out
 }
-
+// a search by health on a fresh load: most items have no score yet (only tiles seen on screen are asked about)
+const findUnscored = words => usesHealth(parseQuery(words)) && healthHere() && unscoredWords(lib.all().filter(e => isHash(e.h) && healthScore(e.h) == null && HL.cache.get(e.h)?.facts.state !== 'private' && !onDiskByChoice(e.h)).length)
+const FOUND_MAX = 300 // of one group of the library: a broad word is narrowed, not listed
+/** Everything there is for what is typed: the library's and the linked ones' at once, the plugins' as they answered. */
+function findWorks () {
+  const { words, at } = readTyped(FL.find.text, findMotes())
+  const typed = at.length ? { ask: askOf(parseQuery(FL.find.text)), at } : null
+  const ctx = findCtx(); FL.over = 0
+  const q = parseQuery(words)
+  if (emptyQuery(q)) return []
+  const ask = askOf(q)
+  const m = merged(); const c = cat()
+  const { hits } = lib.search(words, { disk: refMark, health: hh => healthScore(hh), ...booksNow() })
+  const g = m.origin
+    ? groupHits(c, mergeHits(hits, remoteHits(q)), hh => m.byHash.get(hh), q.sort, itemHealth, itemSeeders)
+    : groupHits(c, hits, hh => lib.get(hh), q.sort, itemHealth, itemSeeders)
+  const found = []; const have = new Set()
+  const over = rows => { FL.over += Math.max(0, rows.length - FOUND_MAX) }
+  const take = (kind, rows, total) => { over(rows); for (const x of rows) have.add(x.item); rows.slice(0, FOUND_MAX).forEach((x, n) => found.push({ kind, item: x.item, why: x.why, rows: total ? rowsFor(x, total(x.item)) : [], floor: true, n })) }
+  take('movie', g.movies); take('show', g.shows, it => it.counts.episodes)
+  take('album', g.music, it => it.tracks.length); take('book', g.books, it => Math.max(0, ...it.versions.map(v => v.chapters.length)))
+  // names with a mistake in them, which the library's own index does not know
+  if (!q.filters.length && !q.terms.some(t => t.field || t.neg) && ask.words.length) {
+    const fits = name => nameFit(ask, name) >= RANK_W.tiers[2]
+    for (const [kind, list] of [['movie', c.movies], ['show', c.shows], ['album', c.albums], ['book', c.books]]) {
+      for (const item of list) if (!have.has(item) && fits({ title: item.title, by: item.artist || item.author, year: item.year })) found.push({ kind, item })
+    }
+  }
+  over(g.files); g.files.slice(0, FOUND_MAX).forEach((x, n) => {
+    const e = x.entry; const f = x.i == null ? null : e.files?.[x.i]
+    found.push({ kind: 'file', item: { id: e.h + ':' + (x.i ?? ''), h: e.h, i: x.i, title: f ? f.p.split('/').pop() : e.n || e.h.slice(0, 12), size: f ? f.l : e.size, media: ['video', 'audio'].includes(f?.m?.kind), th: f ? f.th : e.th }, why: x.why, floor: true, n })
+  })
+  const works = found.map(x => libraryWork(x, ctx, ask)).filter(w => w.copies.length && w.copies.some(x => x.inLib || x.from.length))
+  // until the plugins answer for a filter typed just now, what they said without it stands
+  const recs = findAsks().map(a => a.rec?.seq ? a : { ...a, rec: PL.results.get(findKey(a.s, words)) }).filter(a => a.rec?.seq).sort((a, b) => a.rec.seq - b.rec.seq)
+  for (const { s, rec } of recs) rec.pages.forEach((x, n) => works.push(stand(rowWork(x, { id: s.pid, sid: s.id, name: s.name, via: null }, n), ctx)))
+  return ranked(gather(works, FL.added), ask, HL.me || {}, typed)
+}
+// Only the library's own torrents, and the rows of a plugin that holds `health`, are asked about by themselves; the rest
+// after "check the sources" (rule 10). Never what only a linked Mote lists, and never one that may be private.
+function askFindHealth (list, pressed = false) {
+  if (!healthHere()) return
+  for (const w of list.slice(0, 50)) {
+    for (const c of w.copies) {
+      const may = c.inLib || (c.row && badgesRow(c.row.x, false, pressed || holdsHealth(PL.host?.get(c.row.pid)?.rec.granted)))
+      if (!c.hash || !may || c.here || c.private || FL.asked.has(c.hash)) continue
+      FL.asked.add(c.hash)
+      if (HL.seen.enter(c.hash) && wantsAsk(HL.cache.get(c.hash))) healthQueue.want(c.hash)
+    }
+  }
+}
 // What only this moment knows of the books a search asks for: how far one is read, and in which forms it is here.
 function booksNow () {
   const book = (hh, i) => { const hit = cat().byRef.get(key(hh, i)); return hit?.kind === 'book' ? hit.item : null }
@@ -4043,30 +4211,314 @@ function booksNow () {
     forms: (hh, i) => { const b = book(hh, i); return b && ['read', 'listen'].filter(f => b.forms[f]) }
   }
 }
-// a found book says its forms, and where it is read
-function foundBook (b) {
-  const el = bookTile(b)
-  el.append(h('div', { class: 'why whole' }, foundWords(b, b.texts && bookFacts(b.texts[0]))))
-  return el
+function restFindHealth () { for (const hh of FL.asked) if (HL.seen.leave(hh)) healthQueue.drop(hh); FL.asked.clear() }
+// Details of at most 8 cards without a picture, once the search is over and rests: for this visit only, never stored
+function lookFind (v) {
+  clearTimeout(FL.look)
+  if (!mediaOn() || findAsks().some(a => a.state === 'asking' || a.state === 'slow') || FL.rest) return
+  FL.look = setTimeout(() => {
+    FL.info ||= createMediaInfo({ ...mediaReaders(), store: null, onChange: () => findSoon() })
+    for (const w of wantsDetails(v, w => !!findPic(w) || FL.looked.has(w.id))) {
+      const kind = { film: 'movie', show: 'show', music: 'album' }[w.kind]
+      if (!kind) continue
+      FL.looked.set(w.id, { kind, item: { id: w.id, title: w.title, artist: w.by || undefined, year: w.year || undefined } })
+      FL.info.want(kind, [FL.looked.get(w.id).item])
+    }
+    if (FL.looked.size > 400) FL.looked.clear()
+  }, FIND_MS.details)
+}
+const findInfo = w => { const x = FL.looked.get(w.id); return x && mediaOn() ? FL.info?.get(x.kind, x.item) : null }
+
+/* drawing */
+const findSoon = () => { if (FL.find.open && !FL.soon) FL.soon = setTimeout(() => { FL.soon = 0; drawFind() }, 60) }
+const findThumb = w => w.item?.item.th || null
+const findPic = w => findThumb(w) || w.pic?.src || lookedPicture(findInfo(w)) || null
+const fileGlyph = () => svgNode('svg', { class: 'ffile', viewBox: '0 0 48 72', 'aria-hidden': 'true' }, [svgNode('path', { d: 'M12 18h16l9 9v27H12z' })])
+function findArt (w, size) {
+  const sq = w.kind === 'music' || w.kind === 'book'
+  const cls = 'art' + (sq ? ' sq' : '')
+  const th = findThumb(w)
+  if (!th && w.pic) {
+    const img = w.pic.src.startsWith('data:') ? h('img', { src: w.pic.src, alt: '', decoding: 'async' }) : h('img', { alt: '', crossorigin: 'anonymous', referrerpolicy: 'no-referrer', decoding: 'async', data: { psrc: w.pic.src, pid: w.pic.pid } })
+    return h('span', { class: cls, 'aria-hidden': 'true' }, img)
+  }
+  if (w.raw && !th) return h('span', { class: cls + ' nopic', 'aria-hidden': 'true' }, fileGlyph())
+  const { art, made } = coverArt({ th: th || lookedPicture(findInfo(w)), own: w.item?.item.ownTh, up: !!w.item?.item.up, seed: w.item?.item.id || w.title, title: w.title, year: size === 'tile' ? undefined : w.year, shape: sq ? 'sq' : 'poster', cls })
+  return h('span', { class: cls, 'aria-hidden': 'true', ...art }, made && made.kids)
+}
+function drawFind () {
+  if (!FL.find.open) return
+  clearTimeout(FL.soon); clearTimeout(FL.next); FL.soon = FL.next = 0
+  const motes = findMotes(); const words = wordsNow()
+  const at = FINDV.el.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  const asks = findAsks()
+  const any = FL.find.text.trim()
+  if (any) FL.find.results(findWorks())
+  const v = FL.find.view(motes)
+  const held = PL.contrib.search.length ? findHeld() : null
+  const off = !navigator.onLine
+  const list = asks.map(a => ({ name: a.name, state: off && a.state === 'failed' ? 'off' : a.state, err: a.rec?.err, soon: a.rec?.again > 0 }))
+  const waits = FL.rest > 0 || stillAsking(list)
+  const net = words.trim() && !FL.n ? netFindSection(words) : null
+  const empty = !v.list.length && !v.waiting && any && !(net && !net.hidden)
+  FL.shown = { ...v, all: FL.find.all, text: FL.find.text, checked: FL.find.checked, canCheck: healthHere(), page: pivotOf(pageRoute()) || 'the page',
+    status: off ? null : statusLine(list),
+    says: sayings({
+      offline: off, plugins: PL.contrib.search.length, gate: held && { text: held, label: findGate()?.label || 'torrent traffic' },
+      vpn: R.list.filter(r => R.vpn.has(r.id)).map(r => r.name || 'A Mote'),
+      notes: [findUnscored(words), ...asks.map(a => a.rec?.notice && NETS.notice(a.s.pid, a.rec.notice))].filter(Boolean),
+      asks: asks.filter(a => a.rec?.untyped && !a.rec.loading && NETS.searches(a.s.pid)).map(a => { const to = NETS.searches(a.s.pid); return { id: findKey(a.s), text: USE_TEXT.untyped(to), label: USE_TEXT.agree(to) } })
+    }),
+    troubles: [FL.over > 0 && `${FL.over} more in the library: narrow the search to see them`, ...troubles(list)].filter(Boolean),
+    empty: empty ? emptyWords(v, { asking: waits, motes: R.list.length, plugins: asks.length, near: v.hidden || waits ? null : nearest(FL.find.words(motes), [...cat().movies, ...cat().shows, ...cat().albums, ...cat().books].map(x => x.title)) }) : null,
+    recent: FL.find.recent(), deck: any ? [] : findDeck(), net,
+    more: asks.filter(a => a.rec?.more && !a.rec.loading).map(a => ({ id: findKey(a.s), label: `more from ${a.name}` })),
+    lone: FL.n && words.trim() ? netFindSection(words, FL.n) : null }
+  FINDV.update(FL.shown)
+  if (FL.sheet) fillFindSheet()
+  const t = asks.map(a => a.rec)
+  clearTimeout(FL.late); const ms = nextChange(t, Date.now()); if (ms != null) FL.late = setTimeout(drawFind, ms + 20)
+  askFindHealth(v.list, FL.find.checked)
+  lookFind(v)
+  fillFindPictures(FINDV.el, asks)
+  if (at && !FINDV.el.contains(document.activeElement)) FINDV.el.querySelector(`[data-k="${CSS.escape(at)}"]`)?.focus({ preventScroll: true })
+  if (document.body.classList.contains('pad')) padDrawn()
+}
+// each answer keeps its own pictures (pictureStore), and lets them go with it
+function fillFindPictures (root, asks) {
+  const imgs = [...root.querySelectorAll('img[data-psrc]')]
+  if (!imgs.length) return
+  for (const { s, rec } of asks) {
+    const mine = imgs.filter(i => i.dataset.pid === s.pid && i.dataset.psrc)
+    if (rec && mine.length) fillPluginImages({ querySelectorAll: () => mine }, s.pid, rec.blobs || (rec.blobs = pictureStore(u => URL.revokeObjectURL(u))))
+  }
+}
+// "go on with": the three the home page would start with
+const findDeck = () => onDeck(localCat()).slice(0, 3).map(x => h('button', { class: 'ftile', type: 'button', data: { k: 'fdeck:' + key(x.ref.h, x.ref.i) }, onclick: () => { if (x.form === 'read') return goFind(href.read(x.ref.h, x.ref.i)); if (x.kind === 'book') { playBook(x.item); closeFind() } else playRef(x.ref) } },
+  (() => { const sq = x.kind === 'book'; const t = x.show ? x.show.title : x.item.title; const { art, made } = coverArt({ th: x.show ? x.show.th : x.item.th, own: x.show?.ownTh || x.item.ownTh, up: !!x.item.up, seed: x.show?.id || x.item.id, title: t, shape: sq ? 'sq' : 'poster', cls: 'art' + (sq ? ' sq' : '') }); return h('span', { class: 'art' + (sq ? ' sq' : ''), 'aria-hidden': 'true', ...art }, made && made.kids) })(),
+  h('span', { class: 'ft', dir: 'auto' }, x.show ? x.show.title : x.item.title)))
+
+/* what a card does */
+async function playFind (w, c) {
+  FL.find.remember()
+  const l = c.lib
+  if (l) {
+    if (c.reads) return goFind(href.read(l.text.ref.h, l.text.ref.i))
+    if (c.opens) return goFind(l.kind === 'file' ? href.torrent(l.item.h, l.item.i ?? undefined) : findPage({ item: l }))
+    if (l.kind === 'movie') return playRef(l.v.parts[0])
+    if (l.kind === 'show') {
+      const mine = l.ep ? [l.ep] : l.item.episodes.filter(ep => ep.versions.some(v => v.parts[0]?.h === l.hash))
+      const ep = mine.find(x => x.pos || x.progress) && onDeck({ movies: [], shows: [{ ...l.item, episodes: mine }], books: [] }, 0)[0]?.item || mine.find(x => !x.watched) || mine[0]
+      return playRef((l.v || ep.versions.find(v => v.parts[0]?.h === l.hash) || ep.versions[0]).parts[0])
+    }
+    if (l.kind === 'album') return playSongs('album:' + l.item.id, false, l.v.tracks.map(t => t.ref))
+    if (l.kind === 'book') { closeFind(); return l.v === l.item.versions[0] ? playBook(l.item) : playBookAt(l.v.chapters, 0, 0) }
+    return playRef({ h: l.item.h, i: l.item.i })
+  }
+  if (padPresses && barred(c)) return toast('Open it on this device.', 'bad')
+  if (c.row.x.net) return openNet(c.row.pid, c.row.x.net)
+  if (linkOnly(c)) { if (c.row.x.link) window.open(c.row.x.link, '_blank', 'noopener,noreferrer'); return }
+  return openRow(c, !c.opens)
+}
+/** A plugin's row: its torrent's page, or play. Closing the search before it is there calls it off. */
+async function openRow (c, play) {
+  const { x, pid, sid } = c.row; const job = ++FL.job
+  const still = () => job === FL.job
+  try {
+    if (!x.hash) doing(c, 'fetching…')
+    const { magnet, fields } = x.hash ? { magnet: x.magnet, fields: x.fields } : await sourceResult(pid, x, sid)
+    if (!still()) return
+    const hash = x.hash || parseMagnet(magnet)?.hash
+    if (hash) FL.added.add(hash)
+    const auto = FL.auto = play && hash ? { hash, idx: null } : null // as a share link that says play
+    if (auto) S.autoplay = auto
+    if (await openFromPlugin(magnet, pid, fields, still) !== true && S.autoplay === auto) S.autoplay = null
+  } catch (err) { if (still()) toast(`${pluginName(pid)}: ${err.message}`, 'bad') } finally { if (FL.doing.get(c.id) === 'fetching…') doing(c, null) }
+}
+const goFind = to => { location.hash = to }
+function doing (c, word) { if (word) FL.doing.set(c.id, word); else FL.doing.delete(c.id); findSoon() }
+/** The item's own page here, or null. */
+function findPage (w) {
+  const it = w.item?.item
+  return { movie: () => href.movie(it.id), show: () => href.show(it.id), album: () => href.album(it.artistId, it.id), book: () => href.book(it.id), file: () => href.torrent(it.h, it.i ?? undefined) }[w.item?.kind]?.() || null
+}
+async function addFind (c) {
+  if (c.lib) { addRemote(c.refs); return findSoon() }
+  const { x, pid, sid } = c.row
+  try {
+    if (!x.hash) doing(c, 'fetching…')
+    const { magnet, fields } = x.hash ? { magnet: x.magnet, fields: x.fields } : await sourceResult(pid, x, sid)
+    const r = pluginDeps().lib.add(magnet, fields?.title || x.title, pid, fields)
+    toast(r?.added ? 'Added to the library' : 'Already in the library'); meetsAdd()
+    const hash = x.hash || parseMagnet(magnet)?.hash
+    if (hash) FL.added.add(hash)
+    doing(c, x.hash || !hash ? null : { hash })
+  } catch (err) { doing(c, null); toast(`${pluginName(pid)}: ${err.message}`, 'bad') }
+}
+/** What one copy can do besides play: its page here, into the library, its page at its site. */
+function findActs (_, c) {
+  const out = []; const x = c.row?.x; const add = addWord(c, FL.doing.get(c.id), h => lib.has(h))
+  const page = c.lib && findPage({ item: c.lib })
+  if (page) out.push({ k: 'details:' + c.id, label: 'details', to: page, run: () => FL.find.remember() })
+  else if (x?.hash || x?.resolvable) out.push({ k: 'details:' + c.id, label: 'details', run: () => { FL.find.remember(); openRow(c, false) } })
+  if (add && add !== 'add') out.push({ k: 'add:' + c.id, label: add, off: true })
+  else if (add) out.push({ k: 'add:' + c.id, label: 'add', pad: c.lib ? 'no' : undefined, run: () => addFind(c) })
+  if (c.link) out.push({ k: 'page:' + c.id, label: 'its page', href: c.link })
+  return out
+}
+// the bridge's count once it is known, until then the site's own
+function findSeeds (c) {
+  const n = (c.hash && !c.private ? HL.cache.get(c.hash)?.facts.s : null) ?? c.seeds
+  return n == null ? null : plural(n, 'seeder')
+}
+function findTail (w) {
+  const c = w.copies[0]; const out = []
+  const own = c.private || c.row?.x.ownTrackers
+  const refs = c.refs || (c.hash && !own ? c.hash : null)
+  if (refs && !own) {
+    const motes = motesFor(refs)
+    const a = motes.length ? thereLink(motes, partsNow(refs)) : null
+    if (a?.mote) out.push({ k: 'there', label: a.label, pad: 'no', run: () => pressThere(a, refs, w.title) })
+    else if (a) for (const l of thereLines(motes, partsNow(refs)).filter(l => l.mote && !l.disabled).slice(0, 2)) out.push({ k: l.id, label: l.label, pad: 'no', run: () => pressThere(l, refs, w.title) })
+  }
+  return out
+}
+// the episodes, songs or chapters the words picked out, each plays
+function findRows (w) {
+  const ctx = w.item?.kind
+  return w.rows.map((x, n) => ({ k: 'row:' + n, label: ctx === 'show' ? [x.episode != null && episodeCode(x), x.title].filter(Boolean).join(' ') : x.title || 'untitled', run: () => {
+    FL.find.remember()
+    if (ctx === 'album') playRef(x.ref, { order: orderFrom('album:' + w.item.item.id, x.ref) })
+    else if (ctx === 'book') { const v = w.item.item.versions.find(v => v.chapters.includes(x)); closeFind(); playBookAt(v.chapters, v.chapters.indexOf(x), 0) } else playRef(x.versions[0].parts[0])
+  } }))
 }
 
-// A file or torrent the catalog does not place (or a torrent matched by its name).
-function searchFileRow (x) {
-  const e = x.entry
-  const f = x.i == null ? null : e.files?.[x.i]
-  const name = f ? f.p.split('/').pop() : e.n || e.h.slice(0, 12)
-  const link = f ? href.torrent(e.h, x.i) : href.torrent(e.h)
-  const k = f?.m?.kind
-  return h('div', { class: 'row', data: { ref: f ? key(e.h, x.i) : null } },
-    h('div', { class: 'ficon ' + (k || ''), ...artProps(f ? f.th : e.th) }, icon(k in { video: 1, audio: 1, image: 1, text: 1 } ? k : f ? 'file' : 'folder')),
-    h('div', { class: 'rmain' },
-      h('a', { class: 'rt', href: link, onclick: rememberOrigin, data: { k: 's:' + e.h.slice(0, 12) + ':' + x.i } }, name),
-      h('div', { class: 'rs' }, f && e.n && h('span', {}, e.n), h('span', {}, fmtBytes(f ? f.l : e.size || 0)), !acts(e.h) && h('span', {}, badgeFor({ refs: [{ h: e.h }] })), f && diskChip(e.h, x.i),
-        healthMark(e.h, { num: true, onDisk: f ? !!refMark(e.h, x.i) : false })),
-      why(x.why)),
-    marks().on && h('div', { class: 'ract' }, srcCell([e.h])))
+/* a phone's sheet, and the sheet of the sources */
+function fillFindSheet () {
+  const w = FL.shown.cur
+  if (!w) return shutFindSheet()
+  const at = FL.sheet.contains(document.activeElement) ? document.activeElement.dataset.k : null
+  FL.sheet.replaceChildren(...FINDV.paneKids(w, FL.shown))
+  fillFindPictures(FL.sheet, findAsks())
+  if (at) FL.sheet.querySelector(`[data-k="${CSS.escape(at)}"]`)?.focus({ preventScroll: true })
 }
-const why = w => w?.length ? h('div', { class: 'why' }, whyText(w)) : null
+function openFindSheet () {
+  if (!FL.shown?.cur) return
+  const root = h('div', { class: 'fsheet' })
+  FL.sheet = root
+  fillFindSheet()
+  const shut = FL.sheetShut = modal(root)
+  LAYERS.open(shutFindSheet)
+  root.closest('.dlg').addEventListener('closed', () => { if (FL.sheetShut === shut) { FL.sheet = FL.sheetShut = null; LAYERS.shut(shutFindSheet) } })
+}
+function shutFindSheet () { FL.sheetShut?.() }
+function openFindSources () {
+  const row = (id, name, what, fixed) => h('label', { class: 'fsw' }, h('input', { type: 'checkbox', checked: !FL.off.has(id) || null, disabled: fixed || null, onchange: ev => { if (ev.target.checked) FL.off.delete(id); else FL.off.add(id); FL.find.anew(); askPlugins() } }), h('span', {}, name, h('span', { class: 'what' }, what)))
+  const close = modal(h('h3', {}, LAYER_TEXT.where), row('here', 'this Mote', 'your library', true),
+    R.list.map(r => row('m:' + r.id, r.name || 'a Mote', 'a linked Mote · its library')),
+    [...new Map(PL.contrib.search.map(s => [s.pid, s])).values()].map(s => row('p:' + s.pid, s.name, 'a plugin here')),
+    h('div', { class: 'foot' }, h('span', {}), h('button', { class: 'btn sm', type: 'button', onclick: () => close() }, 'done')))
+}
+
+// a press that may take words out of the field
+function findText (press) {
+  const was = wordsNow()
+  const text = press()
+  if (!padPresses && TYPED.is(FL.shown?.text)) TYPED.said(text)
+  qInput.value = text
+  if (wordsNow() !== was) askSoon()
+  drawFind()
+}
+const FINDV = findView(h, {
+  close: () => closeFind(),
+  art: findArt,
+  artKey: w => findPic(w) ? String(findPic(w)).slice(0, 300) : w.title + (w.year || ''),
+  icon,
+  // a tile under a remote, or Enter on it, plays; a finger or a mouse chooses it
+  press: (id, ev) => {
+    FL.find.pick(id)
+    const w = FL.find.view(findMotes()).cur
+    if (padPresses) return w && playFind(w, w.copies[0])
+    drawFind()
+    if (FIND_PHONE.matches && ev.detail >= 0) openFindSheet()
+  },
+  pick: id => {
+    if (FL.shown?.cur?.id === id) return
+    FL.find.pick(id)
+    FL.shown = { ...FL.shown, ...FL.find.view(findMotes()) }
+    FINDV.ring(id); FINDV.paneNow(FL.shown.cur, FL.shown); fillFindPictures(FINDV.el, findAsks())
+  },
+  play: (w, c) => playFind(w, c),
+  chip: key => findText(() => FL.find.press(key, findMotes())),
+  widen: kind => { FL.find.widen(kind); drawFind() },
+  more: () => { FL.find.more(); drawFind() },
+  sortIn: () => { FL.find.sortIn(); drawFind() },
+  status: () => askPlugins(true),
+  where: () => openFindSources(),
+  check: () => { FL.find.check(); drawFind() },
+  mean: text => meanFind(text),
+  say: (act, id, ev) => {
+    if (act === 'again') askPlugins(true)
+    else if (act === 'motes') loadRemotes().then(findSoon)
+    else if (act === 'gate') { const a = findGate(); if (a) gateAct(a.id, ev); else goFind(href.mote()) } else if (act === 'plugins') goFind(href.plugins())
+    else {
+      const a = findAsks().find(a => findKey(a.s) === id)
+      if (a && act === 'more') loadProviderPage(a.s, wordsNow(), a.rec, (a.rec.page || 1) + 1)
+      if (a && act === 'ask') { a.rec.err = null; loadProviderPage(a.s, wordsNow(), a.rec, 1, 0, true) }
+    }
+  },
+  empty: (id, value) => {
+    if (id === 'clear') findText(() => FL.find.clearFilters(findMotes())); else if (id === 'near') meanFind(value)
+    else if (id === 'plugins') goFind(href.plugins()); else { closeFind(); $('#btn-open').click() }
+  },
+  tail: findTail,
+  acts: findActs,
+  seeds: findSeeds,
+  barred,
+  rows: findRows,
+  // what matched, where the card does not say it already
+  why: w => whyText(w.why.filter(x => !['title', 'artist', 'author', 'name'].includes(x.field)))
+})
+$('header.top').after(FINDV.veil, FINDV.el)
+FINDV.el.addEventListener('scroll', () => { if (FL.find.open && FINDV.el.querySelector('.fres').scrollTop > 0) FL.find.touch() }, { capture: true, passive: true })
+// a link to a page of the search (a network's find) opens in the layer; any other leads away
+FINDV.el.addEventListener('click', ev => {
+  const a = ev.target.closest('a[href^="#"]')
+  if (!a || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
+  const r = parseRoute(a.getAttribute('href'))
+  if (r.view !== 'search') return
+  ev.preventDefault(); FL.n = r.query.n || null; drawFind()
+})
+/** A remote in the layer: the cards and the chosen one's pane are two sides. Up and down stay on theirs, left and right change it. */
+const findSide = (el, a = document.activeElement) => a.closest('.fpane') ? !el.closest('.fres') : !a.closest('.fres') || !el.closest('.fpane')
+const findAcross = dir => document.activeElement.closest('.fpane') ? dir === 'left' && FINDV.el.querySelector('.ftile.cur') : dir === 'right' && document.activeElement.closest('.fres') && FINDV.el.querySelector('.fpane .fgo .btn')
+/** An arrow in the layer. -> did it do something? */
+function stepFind (k) {
+  if (FL.next) drawFind()
+  const tiles = FINDV.tiles(); const a = document.activeElement
+  const i = tiles.indexOf(a)
+  if (i < 0 && a !== qInput) return false
+  const to = stepTo(k, tiles.map(t => { const r = t.getBoundingClientRect(); return { x: r.left, y: r.top } }), i)
+  if (to == null) return false
+  const el = to < 0 ? qInput : tiles[to]
+  el.focus({ preventScroll: true })
+  if (to >= 0) el.scrollIntoView({ block: 'nearest' })
+  return true
+}
+document.addEventListener('keydown', ev => {
+  if (!FL.find.open || !$('#modal').hidden || !theater.hidden || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return
+  const a = document.activeElement
+  if (a !== qInput && !FINDV.el.contains(a) && a !== document.body && a?.id !== 'qx') return
+  const chips = FINDV.chips(); const c = chips.indexOf(a)
+  // from the field straight to the filters, past the header's own controls, and back
+  if (ev.key === 'Tab' && a === qInput && !ev.shiftKey && (chips[0] || FINDV.tiles()[0])) { ev.preventDefault(); (chips[0] || FINDV.tiles()[0]).focus() } else if (ev.key === 'Tab' && ev.shiftKey && a === (chips[0] || FINDV.tiles()[0])) { ev.preventDefault(); qInput.focus() } else if (c >= 0 && (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft')) { ev.preventDefault(); chips[(c + (ev.key === 'ArrowRight' ? 1 : chips.length - 1)) % chips.length].focus() } else if (c >= 0 && ev.key === 'ArrowDown') { ev.preventDefault(); FINDV.tiles()[0]?.focus() } else if (ev.key.startsWith('Arrow') && !ev.shiftKey) { if (stepFind(ev.key)) ev.preventDefault() } else if (ev.key === 'Enter' && a.classList.contains('ftile') && a.dataset.id) {
+    ev.preventDefault()
+    const w = FL.shown?.list.find(x => x.id === a.dataset.id)
+    if (w && !ev.repeat) playFind(w, w.copies[0])
+  }
+})
+addEventListener('online', findSoon); addEventListener('offline', findSoon)
+
 // sort:health: a catalog item by its first torrent, a search's file row by its own
 const itemHealth = x => x.h ? healthScore(x.h) : x.kind === 'movie' ? healthScore(markHash(x), versionNeed(x.versions?.[0])) : healthScore(hashOf(x))
 const itemSeeders = x => HL.cache.get(x.h || (x.kind === 'movie' ? markHash(x) : hashOf(x)))?.facts.s ?? null
@@ -5013,6 +5465,7 @@ function bookView (c, id) {
     next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
     // where it came from is said once, under the title (lookupLines)
     summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary)),
+    b.texts && marksSection({ files: b.texts.map(t => ({ key: key(t.ref.h, t.ref.i), name: t.title + ' (' + t.ext.toUpperCase() + ')', rows: readAt(t.ref.h, t.ref.i)?.m ?? [], facts: bookFacts(t) })), whole: openMarks, open: readMark, again: () => refreshSection(true) }),
     // the pieces a book came in are files, and stay in the files view; only chapters with names are listed
     b.marks.length > 1 && h('section', { class: 'dsec' }, h('details', { class: 'chaps', open: openChapters.has(b.id), ontoggle: ev => { ev.target.open ? openChapters.add(b.id) : openChapters.delete(b.id) } },
       h('summary', { data: { k: 'chapters' } }, plural(b.marks.length, 'chapter')), h('div', { class: 'list' }, b.marks.map((m, n) => markRow(b, b, n, cur))))),
@@ -5026,7 +5479,8 @@ function bookView (c, id) {
 function formsBlock (b) {
   const t = b.texts[0]
   const facts = bookFacts(t)
-  const r = readRow(t, { facts, here: !!refMark(t.ref.h, t.ref.i) })
+  const two = twoPlaces(readAt(t.ref.h, t.ref.i), facts)
+  const r = readRow(two ? { ...t, reading: two.reading } : t, { facts, here: !!refMark(t.ref.h, t.ref.i) })
   const l = b.forms.listen && listenRow(b)
   const first = l && (b.last === 'listen' || r.save) ? 'listen' : 'read'
   const p = l && pairOf(b)
@@ -5034,11 +5488,11 @@ function formsBlock (b) {
   const line = l && wholeLine(b, facts, how?.is === 'same')
   const cls = f => f === first ? 'btn' : 'btn sec'
   const start = f => f === first ? { padStart: '' } : {}
-  const row = (f, x, button) => h('div', { class: 'form' }, h('span', { class: 'w' }, f), h('div', { class: 'p' }, x.line, x.small && h('small', {}, x.small)), button)
+  const row = (f, x, button) => h('div', { class: 'form' }, h('span', { class: 'w' }, f), h('div', { class: 'p' }, x.line, x.small && h('small', {}, x.small), x.other && h('small', {}, x.other)), button)
   const other = p ? '' : langLine(b)
   return [
     h('div', { class: 'two' },
-      row('read', r, r.save
+      row('read', { ...r, other: two?.other }, r.save
         ? !remoteOnly([t.ref]) && h('button', { class: cls('read'), type: 'button', data: { k: 'copy', ...start('read') }, onclick: () => saveFile(t.ref.h, t.ref.i) }, r.button)
         : h('a', { class: cls('read'), href: href.read(t.ref.h, t.ref.i), data: { k: 'read', ...start('read') } }, r.button)),
       l && row('listen', l, inDock(b) && dockOn()
@@ -5204,15 +5658,10 @@ function keptOf (map, k, read) {
 const bookFacts = t => { const k = key(t.ref.h, t.ref.i); return keptOf(kept.facts, k, async () => { const r = await RD.texts.read(k); if (!r) { if (!kept.none.has(k)) { kept.none.add(k); refreshSection() } return null } kept.none.delete(k); const { readText } = await import('./bookplace.js'); const x = readText(r, r.s?.length); return x && { n: x.n, f: x.f, toc: x.toc, s: x.s } }) }
 const detailsHere = t => keptOf(kept.details, key(t.ref.h, t.ref.i), async () => readDetails(await RD.texts.read(DETAILS.key(t.ref.h, t.ref.i))))
 
+const openMarks = new Set() // files whose marks are all listed
+// to a mark: the reader opens where it was left and goes there, so there is a way back
+function readMark (k, c) { RD.mark = { k, c }; location.hash = href.read(...k.split(':').map((x, i) => i ? +x : x)) }
 const openChapters = new Set() // books whose chapter list is open: a redraw keeps it so
-
-// A chapter found by a search: a file, in whichever recording holds it.
-function foundChapter (b, ch) {
-  const v = versionFor(b, ch.ref)
-  const n = v.marks.findIndex(m => m.at === ch.n - 1)
-  // a named file among unnamed ones has no list to be in, and still plays
-  return n >= 0 ? markRow(b, v, n, -1) : markRow(b, { ...v, marks: [{ at: ch.n - 1, t: 0, title: ch.title, time: null }] }, 0, -1)
-}
 
 // Another recording or format of the same book: playing it makes it the one the page resumes.
 // A book the indexer was unsure of: why, and the two ways to settle it. next: the row focus moves to
@@ -6971,11 +7420,14 @@ function closeTheater (navigate) {
     // back to the catalog screen the video was started from, with focus on what started it
     wantFocusKey = S.fromKey
     const to = S.from
+    if (S.fromFind && FL.back?.hash === to) FL.back.depth = null // a new entry, not a step back
     LAYERS.settled(() => { location.hash = to })
     S.from = S.fromKey = null
   } else if (had && navigate && S.cur) { if (/\/\d+$/.test(location.hash)) { const to = href.torrent(S.cur); LAYERS.settled(() => { location.hash = to }) } }
 }
 
+// a torrent's page that plays as soon as its files are known
+const startsSoon = () => !!S.autoplay && S.cur === S.autoplay.hash
 const KEY_ACTIONS = {
   'close-theater': () => closeTheater(true),
   'close-modal': () => $('#modal').click(),
@@ -7002,7 +7454,10 @@ const KEY_ACTIONS = {
   held: () => {},
   'dock-full': () => setFull(!dock.classList.contains('full')),
   'close-remote': () => leaveRemote(),
-  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
+  ...Object.fromEntries(['left', 'right', 'up', 'down', 'far-left', 'far-right', 'next', 'prev', 'ok', 'escape', 'way', 'contents', 'bookmark', 'search', 'hit-prev', 'type', 'full', 'larger', 'smaller'].map(k => ['read-' + k, () => RD.mounted ? RD.mounted.act(k) : k === 'escape' && leaveReader()])),
+  'close-search': () => closeFind(),
+  // a film whose files are not known yet: it does not start, and one is back in the search that opened it
+  'stop-opening': () => { S.autoplay = null; if (FL.back) history.back() },
   'leave-field': () => document.activeElement?.blur(),
   'close-menu': () => DK.menu ? closeChoice() : ROW.menu ? closeRowMenu() : closeScope()
 }
@@ -7020,6 +7475,7 @@ addEventListener('keydown', e => {
     music: !!SB && !DK.menu,
     queue: !PV.panel.hidden,
     full: dock.classList.contains('full'),
+    search: FL.find.open, opening: startsSoon(),
     onControl: !!t?.closest?.('button, a[href], video, summary, details')
   })
   if (!action) return
@@ -7031,7 +7487,7 @@ addEventListener('keydown', e => {
 if (HOST) {
   addEventListener('moteback', ev => {
     const act = backStep({
-      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu || !!ROW.menu, theater: !theater.hidden, modal: !$('#modal').hidden, peers: !!PEERS.open, queue: !PV.panel.hidden, full: dock.classList.contains('full'), remote: RM.at.open() && 'in', reader: readerKeys() }),
+      escape: keyAction({ key: 'Escape' }, { menu: scopeOpen() || !!DK.menu || !!ROW.menu, theater: !theater.hidden, modal: !$('#modal').hidden, peers: !!PEERS.open, queue: !PV.panel.hidden, full: dock.classList.contains('full'), search: FL.find.open, opening: startsSoon(), remote: RM.at.open() && 'in', reader: readerKeys() }),
       depth: NAV.depth
     })
     if (!act) return
@@ -9123,8 +9579,9 @@ const saveMeta = (k, v) => emptyMeta(v) ? PL.store.meta.delete(k) : PL.store.met
 
 // A link from a plugin (search result, view action, mote.open), after a press: reduced to hash, plain
 // name and known trackers; an existing library item is opened as it is, a new one remembers the plugin.
-async function openFromPlugin (link, pid, fields = null) {
+async function openFromPlugin (link, pid, fields = null, still = () => true) {
   const r = await reduceLink(link, rulesOf(pid))
+  if (!still()) return null
   if (!r) return false
   if (refusedNew(r.hash)) return null // said already
   if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); noteTold(r.hash, pluginTold(r)); keepSupplied(r.hash, pid, fields) }
@@ -9257,6 +9714,17 @@ const mediaOn = () => lib.pref('mediainfo') !== 0
 async function startMediaInfo (backend) {
   const at = fn => (...a) => backend[fn](MEDIA_STORE, ...a)
   MI.info = createMediaInfo({
+    ...mediaReaders(),
+    store: backend && { get: at('get'), put: at('put'), del: at('del'), keys: at('keys') },
+    onChange: mediaArrived,
+    onSettle: lookupSettled
+  })
+  await MI.info.load()
+  MI.rev++
+}
+/** How a looked-up record and its picture are fetched: for the library's details, and for the search's (kept nowhere). */
+function mediaReaders () {
+  return {
     get: url => httpGet(url, (u, i) => fetch(u, i), MEDIA_LIMITS),
     art: async url => {
       const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(MEDIA_LIMITS.timeoutMs) })
@@ -9265,13 +9733,8 @@ async function startMediaInfo (backend) {
       const pic = await readImage(res)
       return pic && thumbnail(new Blob([pic.bytes], { type: pic.type }), 320, 0.75)
     },
-    store: backend && { get: at('get'), put: at('put'), del: at('del'), keys: at('keys') },
-    enabled: () => mediaOn() && navigator.onLine,
-    onChange: mediaArrived,
-    onSettle: lookupSettled
-  })
-  await MI.info.load()
-  MI.rev++
+    enabled: () => mediaOn() && navigator.onLine
+  }
 }
 // Something was found: the item's own page shows it at once, a grid of tiles every few seconds.
 function mediaArrived (kind, id) {
@@ -9567,7 +10030,7 @@ function pluginsChanged () {
   clearTimeout(pluginsTimer)
   pluginsTimer = setTimeout(() => {
     const r = pageRoute()
-    if (r.view === 'plugins') { if ($('#modal').hidden) showPlugins({ quiet: true }) } else if (SECTION_VIEWS.has(r.view) || r.view === 'search') refreshSection(true)
+    if (r.view === 'plugins') { if ($('#modal').hidden) showPlugins({ quiet: true }) } else if (SECTION_VIEWS.has(r.view)) refreshSection(true)
     else if (r.view === 'apps' && $('#modal').hidden) showApps()
     else renderTabs(r)
     classifySoon()
@@ -9622,7 +10085,7 @@ lib.onChange(() => {
   clearTimeout(libEventTimer)
   libEventTimer = setTimeout(() => { PL.host?.emit('library', { revision: lib.revision() }); classifySoon() }, 1000)
 })
-addEventListener('hashchange', () => { if (RM.at.stays(location.hash) || RD.at.stays(RM.at.under(location.hash))) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.pictures.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
+addEventListener('hashchange', () => { if (RM.at.stays(location.hash) || RD.at.stays(RM.at.under(location.hash))) return; const r = pageRoute(); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.pictures.clear(); if (!FL.find.open && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
 const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
 hear('play', playerEvent)
 hear('pause', () => { if (!heldPause()) playerEvent() }) // the converter waiting for sound is no pause
@@ -9739,147 +10202,54 @@ async function pluginAction (r, a, values) {
   } catch (err) { toast(`${pluginName(r.pid)}: ${err.message}`, 'bad') }
 }
 
-/* ---- search providers: their own attributed sections, after the library's own results ---- */
-let providerTimer = null
+/* ---- search providers: what each answered for the words of the search (askPlugins, findWorks) ---- */
 // a search's results leave memory with their pictures
 function dropResult (k) { PL.results.get(k)?.blobs?.clear(); PL.results.delete(k) }
+/** With the search closed, answers stay until they are 10 minutes old: the same words ask nobody again. */
+function sweepFind () {
+  clearTimeout(FL.old); FL.old = 0
+  if (FL.find.open) return // closing it comes back here
+  const { old, wait } = nextSweep(PL.results, Date.now())
+  old.forEach(dropResult)
+  if (wait != null) FL.old = setTimeout(sweepFind, wait)
+}
 function clearResults () { for (const k of [...PL.results.keys()]) dropResult(k) }
-function providerSections (text) {
-  if (!PL.contrib.search.length || text.trim().length < 2) return []
-  const out = []
-  const missing = []
-  for (const s of PL.contrib.search) {
-    const rec = PL.results.get(`${s.pid}|${s.id}|${text}`)
-    const sec = h('section', { class: 'shelf psearch', 'aria-label': `${s.label}, from ${s.name}`, data: { prov: s.pid + '|' + s.id } })
-    fillProvider(sec, s, text, rec)
-    if (rec) goOn(s, text, rec); else missing.push(s)
-    out.push(sec)
-  }
-  if (missing.length) { clearTimeout(providerTimer); providerTimer = setTimeout(() => runProviders(text, missing), 500) }
-  return out
-}
-function runProviders (text, list) {
-  if ((pageRoute().query.q || '') !== text) return
-  for (const s of list) {
-    const k = `${s.pid}|${s.id}|${text}`
-    if (PL.results.has(k)) continue
-    const rec = { pages: [], more: false, page: 0, err: null, loading: true }
-    PL.results.set(k, rec)
-    if (PL.results.size > 60) dropResult(PL.results.keys().next().value)
-    loadProviderPage(s, text, rec, 1)
-  }
-}
 // round: of a plugin whose answers come bit by bit (`again`): the first page is asked for once more, and its rows replace the ones there
 // agreed: the user pressed Mote's own button for words that came with the address
 async function loadProviderPage (s, text, rec, page, round = 0, agreed = false) {
   clearTimeout(rec.timer); rec.timer = null
   rec.loading = true
   if (agreed) rec.pages = [] // what it found without leave to search
-  if (!round) rerenderProvider(s, text)
+  if (!round) findSoon()
   try {
     const granted = PL.host.get(s.pid)?.rec.granted
     const nets = !!granted?.permissions.includes('networks')
     const run = () => PL.host.call(s.pid, 'search', [{ provider: s.id, query: text, page, ...(nets && { round }) }])
-    if (page === 1 && !round) rec.untyped = nets && !agreed && !TYPED.is(text)
+    if (page === 1 && !round) rec.untyped = nets && !agreed && !TYPED.is(FL.find.text)
     const raw = rec.untyped ? await run() : await NETS.typed(s.pid, text, { page, round }, run)
     const res = searchResults(raw, granted?.hosts || [], PROVIDER_ROWS, linkRules(granted), nets ? v => NETS.rowOk(s.pid, v) : null)
     noteResults(PLUGIN_RETURNED, s.pid, res.items)
     if (page === 1) providerRound(rec, res, round); else { providerPageDone(rec, res, page); rec.again = 0 }
+    rec.got = true; rec.seq ||= ++FL.seq
   } catch (err) {
     rec.again = 0
     const k = `${s.pid}|${s.id}|${text}`
     if (providerPageFailed(rec, err, page) === 'forget' && PL.results.get(k) === rec) { dropResult(k); return }
   }
   rec.loading = false
-  rerenderProvider(s, text)
+  findSoon()
   goOn(s, text, rec)
 }
-// The next round, while the search is on screen. Coming back to it goes on (providerSections); a tab out of sight waits.
+// The next round, while the search is on screen. Coming back to it goes on (askPlugins); a tab out of sight waits.
 function goOn (s, text, rec) {
   if (!rec.again || rec.timer || rec.loading) return
   rec.timer = setTimeout(() => {
     rec.timer = null
-    const r = pageRoute()
-    if (r.view !== 'search' || (r.query.q || '') !== text || PL.results.get(`${s.pid}|${s.id}|${text}`) !== rec) return
+    if (wordsNow() !== text || PL.results.get(`${s.pid}|${s.id}|${text}`) !== rec) return
     if (document.hidden) return goOn(s, text, rec)
     loadProviderPage(s, text, rec, 1, rec.round + 1)
   }, rec.again)
 }
-function rerenderProvider (s, text) {
-  if ((pageRoute().query.q || '') !== text) return
-  const sec = view.querySelector(`[data-prov="${CSS.escape(s.pid + '|' + s.id)}"]`)
-  if (sec) holdRows(sec, () => fillProvider(sec, s, text, PL.results.get(`${s.pid}|${s.id}|${text}`)))
-}
-function fillProvider (sec, s, text, rec) {
-  // A row not in the library is asked about only when the plugin holds `health` (its consent names the trackers) or
-  // the user pressed "check health" on this list, for this search (rec): a plugin cannot choose what this machine asks
-  // public trackers about. Then "sort: health" orders what is shown, once, when pressed (rows never jump on their own).
-  const inLibOf = x => !!x?.hash && lib.has(x.hash)
-  const { allowed, button } = listHealth({ on: healthHere(), perm: holdsHealth(PL.host?.get(s.pid)?.rec.granted), pressed: rec?.healthAsked, rows: rec?.pages, inLib: inLibOf })
-  const badged = x => badgesRow(x, inLibOf(x), allowed)
-  const sortable = button === 'sort'
-  const btn = !button ? null
-    : button === 'check' ? h('button', { class: 'link hsort', type: 'button', data: { k: 'hcheck:' + s.pid + ':' + s.id }, onclick: () => { rec.healthAsked = true; rerenderProvider(s, text) } }, 'check health')
-      : h('button', { class: 'link hsort', type: 'button', 'aria-pressed': rec.byHealth ? 'true' : 'false', data: { k: 'hsort:' + s.pid + ':' + s.id }, onclick: () => { rec.byHealth = !rec.byHealth; rerenderProvider(s, text) } }, 'sort: health')
-  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, fromWords(s.label, s.name)), btn && h('span', { class: 'acts' }, btn))
-  const state = providerState(rec)
-  if (state === 'searching') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
-  const ask = rec.untyped && NETS.searches(s.pid)
-  if (ask) {
-    // the plugin ran without leave to send anything: what it found otherwise stays below
-    head.append(h('p', { class: 'quietline untyped' }, USE_TEXT.untyped(ask), ' ', h('button', { class: 'btn sm', type: 'button', disabled: rec.loading || null, data: { k: 'pask:' + s.pid + ':' + s.id, pad: 'no' }, onclick: () => { rec.err = null; loadProviderPage(s, text, rec, 1, 0, true) } }, USE_TEXT.agree(ask))))
-    if (!rec.pages.length) { sec.replaceChildren(head); return }
-  }
-  if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
-  if (state === 'notice') { sec.replaceChildren(head, h('p', { class: 'quietline' }, NETS.notice(s.pid, rec.notice) || 'Nothing found.')); return }
-  if (state === 'empty') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'Nothing found.')); return }
-  const rows = rec.pages.map((x, n) => ({ x, n }))
-  const shown = rec.byHealth && sortable ? sortByHealth(rows, ({ x }) => badged(x) ? healthScore(x.hash, inLibOf(x) ? undefined : HEALTH_K.NEED_DEFAULT) : null, 'desc', ({ x }) => badged(x) ? HL.cache.get(x.hash)?.facts.s ?? null : null) : rows
-  // (filtered: replaceChildren would write a false or null out as text)
-  sec.replaceChildren(...[head, rec.pages.length ? h('div', { class: 'list' }, shown.map(({ x, n }) => providerRow(s, x, n, allowed))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
-    rec.notice && NETS.notice(s.pid, rec.notice) && h('p', { class: 'quietline' }, NETS.notice(s.pid, rec.notice)),
-    rec.again > 0 && h('p', { class: 'quietline' }, 'more may still come…'),
-    rec.err && h('p', { class: 'quietline' }, rec.err),
-    rec.more && h('p', {}, h('button', { class: 'btn sec sm', type: 'button', disabled: rec.loading || null, data: { k: 'pm:' + s.pid }, onclick: () => loadProviderPage(s, text, rec, (rec.page || 1) + 1) }, rec.loading ? 'loading…' : 'more'))].filter(Boolean))
-  fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = pictureStore(u => URL.revokeObjectURL(u))))
-}
-function providerRow (s, x, n, allowed = false) {
-  const inLib = x.hash && lib.has(x.hash)
-  const pic = !x.image ? icon('link')
-    : x.image.startsWith('data:') ? h('img', { class: 'pimg', src: x.image, alt: '', loading: 'lazy', decoding: 'async' })
-      : h('img', { class: 'pimg', alt: '', crossorigin: 'anonymous', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async', data: { psrc: x.image } })
-  return h('div', { class: 'row' },
-    h('div', { class: 'ficon' }, pic),
-    h('div', { class: 'rmain' },
-      x.hash ? h('a', { class: 'rt', href: href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openFromPlugin(x.magnet, s.pid, x.fields) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title)
-        : x.net ? h('button', { class: 'rt', type: 'button', 'aria-haspopup': 'dialog', data: { k: 'pn:' + s.pid + ':' + x.net, pad: 'no' }, onclick: () => openNet(s.pid, x.net) }, x.title)
-          : h('span', { class: 'rt' }, x.title),
-      h('div', { class: 'rs' }, x.subtitle && h('span', {}, x.subtitle), x.year && h('span', {}, String(x.year)), x.size != null && h('span', {}, fmtBytes(x.size)),
-        // the plugin's own "N seeders" stays until the bridge's count arrives (.row.hk)
-        x.meta.map(m => h('span', { data: x.fields?.seeders != null && m === `${x.fields.seeders} seeders` ? { said: '' } : null }, m)),
-        x.link && h('a', { class: 'link', href: x.link, target: '_blank', rel: 'noopener noreferrer' }, 'page'),
-        badgesRow(x, inLib, allowed) && healthMark(x.hash, { need: inLib ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, onDisk: inLib && onDiskByChoice(x.hash), asked: true }))),
-    h('div', { class: 'ract' },
-      x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library'); meetsAdd() } }, inLib ? 'in library' : 'add'),
-      x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid, x.fields) }, 'open'),
-      // a result whose info-hash is on its detail page or in its .torrent file: fetched on the press
-      x.resolvable && h('button', { class: 'btn sm sec', type: 'button', onclick: ev => resolvedAction(ev, s, x, 'add') }, 'add'),
-      // a remote reaches only this open (a title without an info-hash is no link)
-      x.resolvable && h('button', { class: 'btn sm', type: 'button', data: { pad: 'target' }, onclick: ev => resolvedAction(ev, s, x, 'open') }, 'open')))
-}
-
-async function resolvedAction (ev, s, x, what) {
-  const b = ev.currentTarget
-  const label = b.textContent
-  b.disabled = true; b.textContent = 'fetching…'
-  try {
-    const { magnet, fields } = await sourceResult(s.pid, x, s.id)
-    if (what === 'open') await openFromPlugin(magnet, s.pid, fields)
-    else { const r = pluginDeps().lib.add(magnet, fields.title, s.pid, fields); toast(r?.added ? 'Added to the library' : 'Already in the library'); meetsAdd() }
-    b.textContent = what === 'add' ? 'in library' : label
-  } catch (err) { b.disabled = false; b.textContent = label; toast(`${s.name}: ${err.message}`, 'bad') }
-}
-
 /* ---- item actions on a torrent's page ---- */
 function pluginActions (hash) {
   return PL.contrib.actions.filter(a => a.on === 'torrent').map(a =>
@@ -10008,7 +10378,7 @@ const FIND = createNetSearch({
   take: item => takeNetItem(item),
   play: (hh, i) => { playFile(hh, i) }, // the press was for this
   say: text => toast(text),
-  stands: () => { const r = pageRoute(); return r.view === 'search' && !r.query.n && TYPED.is(r.query.q) ? r.query.q : null },
+  stands: () => FL.find.open && !FL.n && TYPED.is(FL.find.text) ? wordsNow() : null,
   // for a network where Mote makes the name at the first search (netsearch.js)
   own: () => netAt().own,
   waiting: () => { const why = gateHere()?.why; return why === 'starting' || (why === 'choose' && gateHere().editable) ? why : null },
@@ -10019,21 +10389,21 @@ const FIND = createNetSearch({
 const TOLD_KEY = 'mote.netmade' // how often the line about the made name was up
 const netTold = () => { try { return Number(localStorage.getItem(TOLD_KEY)) || 0 } catch { return 0 } }
 const FINDS = netViews(h, {
-  search: () => FIND.search(qInput.value),
+  search: () => FIND.search(wordsNow() || ''),
   choose: () => openHow(),
   stop: () => FIND.stop(),
   more: what => FIND.more(what),
   fetch: (copy, mode) => FIND.fetch(copy, mode),
   // the button he pressed becomes "picked": on to the play of what he chose
   use: (n, k) => { FIND.use(n, k); document.querySelector('#netfind [data-k^="npage:play:"]')?.focus() },
-  href: n => href.search(qInput.value.trim(), n),
+  href: n => href.search(wordsNow() || '', n),
   mark: net => markNode(h, svgNode, marks().named(net)), // a find is from a network: marked whatever else is here
   get about () { return docsHref('bridge', 'on-without-a-sign-in') },
   off: id => netDo(id, 'off', () => engine.networks.off(id)),
   person: who => NETCARD.person(who),
   read: who => openPerson(who),
   readIcon: sent => personGlyph(sent),
-  back: () => history.back(),
+  back: () => { FL.n = null; drawFind() },
   glyph: () => wayGlyph(),
   hold: ev => gateAct('vpn', ev),
   get settings () { return href.mote() }
@@ -10200,7 +10570,7 @@ function netFindSection (text, n = null) {
 function fillFinds (el) {
   const { q, n } = el.dataset
   // a redraw of the page before (Enter sooner than the field moved it) must not end the newer search
-  if (q === (pageRoute().query.q || '')) FIND.at(q)
+  if (q === wordsNow()) FIND.at(q)
   const m = FIND.model(q)
   el.hidden = !m
   const rows = !!m && (!!n || m.albums.length + m.songs.length > 0)
@@ -10211,7 +10581,7 @@ function fillFinds (el) {
   // the band stays where it is, with the focus it may have and what a screen reader heard
   if (band) fillAround(el, children, band); else el.replaceChildren(...children)
   // the library's results on the same page are marked, or no longer are
-  if (changed && el.isConnected && !lib.all().some(e => netOf(e.h))) queueMicrotask(() => refreshSection(true))
+  if (changed && el.isConnected && !lib.all().some(e => netOf(e.h))) findSoon()
 }
 // filled again in place; the button that had the focus keeps it, so rows that arrive do not move a remote or the keyboard away
 function drawFinds () {
@@ -10226,8 +10596,6 @@ function drawFinds () {
   if (to) el.querySelector(`[data-k="${CSS.escape(to)}"]`).focus()
   else { el.tabIndex = -1; el.focus({ preventScroll: true }) }
 }
-// leaving the search ends what is being listened for at the bridge
-addEventListener('hashchange', () => { const r = pageRoute(); FIND.at(r.view === 'search' ? r.query.q : '') })
 addEventListener('pagehide', () => FIND.stop())
 
 /* ---- networks beside torrents for plugins (plugin-networks.js decides): what the page does for it, in one place ---- */
@@ -10356,20 +10724,6 @@ function searchesMade (pid) {
   const all = NETS.asked(pid)
   return all.length > 0 && h('details', {}, h('summary', {}, USE_TEXT.asked(all.length)), h('ul', { class: 'paccess' }, all.map(x => h('li', { dir: 'auto' }, `${x.name}: ${quoted(x.query)}`))))
 }
-// A section drawn again while rows still come: what the user looks at stays where it is, and the focus on its row.
-function holdRows (sec, draw) {
-  const page = document.scrollingElement
-  const key = sec.contains(document.activeElement) && focusKeyOf(document.activeElement)
-  const top = el => el.getBoundingClientRect().top
-  const at = page.scrollTop > 0 && [...sec.querySelectorAll('.rt[data-k]')].find(el => top(el) >= 0 && top(el) < innerHeight)
-  const was = at && { k: 'k:' + at.dataset.k, top: top(at) }
-  const low = page.scrollTop > 0 && !was && sec.getBoundingClientRect().bottom < 0 ? sec.getBoundingClientRect().bottom : null
-  draw()
-  const to = was && byFocusKey(was.k)
-  if (to) page.scrollTop += top(to) - was.top; else if (low != null) page.scrollTop += sec.getBoundingClientRect().bottom - low
-  if (key) byFocusKey(key)?.focus({ preventScroll: true })
-}
-
 // Install or update after the user agreed to exactly what this package asks for. opts.settings: values
 // that came with it (a library file; left: the names of keys that file left out): applied to a new install, and to an installed plugin only when chosen.
 // motes: what your other Motes say of it (plugin-hints.js). again: the dialog comes back, with the ticks it had, because the installed one stored something meanwhile.
@@ -10484,7 +10838,7 @@ const NETCARD = createNetCard({
   take: takeNetItem,
   play: (hh, i) => { playFile(hh, i) }, // the press was for this
   say: text => toast(text),
-  elsewhere: q => { location.hash = href.search(q); FIND.look(q) },
+  elsewhere: q => { openFind({ text: q }); askPlugins(); FIND.look(q) },
   changed: () => drawCard(),
   closed: () => CARD.shut?.()
 })
@@ -13876,7 +14230,8 @@ function showReading ({ quiet = false } = {}) {
       tick('slide', T.slide, T.slideNote),
       tick('forward', T.forward, T.forwardNote),
       tick('awake', T.awake, T.awakeNote),
-      tick('form', T.form, T.formNote)),
+      tick('form', T.form, T.formNote),
+      tick('other', T.other, T.otherNote)),
     h('p', { class: 'small readnote' }, T.under))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
@@ -13892,7 +14247,7 @@ const IO = {
   local: null, // snapshot({ art: false }) the preview compares with
   rev: null, // lib.revision() when `local` was taken
   mode: 'add',
-  take: { progress: true, edits: true, art: true },
+  take: { progress: true, edits: true, art: true, marks: false, back: false },
   backup: true,
   plan: null,
   error: null, // a notice above the drop zone
@@ -13953,9 +14308,10 @@ function repack (wait = 200) {
   const seq = ++IO.ex.seq
   updateSave()
   IO.ex.timer = setTimeout(async () => {
-    const { snap, list, parts } = IO.ex
+    const { snap, list, m } = IO.ex
     if (!snap) return
     try {
+      const parts = exportParts(exportShown(exportRows(m)), IO.ex.parts)
       const bytes = await pack(selectParts(snap, parts), await choosePlugins(list, parts))
       if (seq !== IO.ex.seq) return
       IO.ex.bytes = bytes
@@ -13989,7 +14345,6 @@ function exportColumn () {
   const parts = IO.ex.parts || EXPORT_DEFAULTS
   const hasPlugins = (PL.host?.list() || []).length > 0
   const out = [h('h2', { id: 'io-ex-h' }, 'export')]
-  if (!items.length && !hasPlugins) return h('section', { class: 'ioex', 'aria-labelledby': 'io-ex-h' }, out, empty(IO_TEXT.nothing))
   if (items.length) {
     const withArt = items.filter(e => e.th).slice(0, 8)
     const pics = [...withArt, ...items.filter(e => !e.th)].slice(0, 8).map(e => [e.th || null, e.h])
@@ -13997,8 +14352,9 @@ function exportColumn () {
   }
   const rows = m
     ? exportRows(m)
-    : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: 1 }, edits: { n: 1 }, art: { n: 1 }, plugins: { n: hasPlugins ? 1 : 0 }, settings: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…', off: false }))
-  const shown = rows.filter(r => items.length ? true : r.id === 'plugins' || r.needs === 'plugins')
+    : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: items.length }, edits: { n: items.length }, art: { n: items.length }, plugins: { n: hasPlugins ? 1 : 0 }, settings: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…' }))
+  const shown = exportShown(rows)
+  if (!shown.length) return h('section', { class: 'ioex', 'aria-labelledby': 'io-ex-h' }, out, empty(m ? IO_TEXT.nothing : IO.ex.status || '…'))
   const opt = r => {
     const { on, off } = exportTick(r, parts)
     return h('label', { class: 'opt' + (off ? ' off' : ''), title: r.hint || null },
@@ -14076,7 +14432,7 @@ async function readLibFile (file) {
   const kinds = new Map()
   const kindOf = e => { if (!kinds.has(e.h)) kinds.set(e.h, lib.kindOf(e)); return kinds.get(e.h) }
   IO.file = { name: plainFileName(file.name), size: file.size, data, counts: countParts(data.payload), checks, kindOf }
-  Object.assign(IO, { mode: 'add', take: { progress: true, edits: true, art: true }, backup: true })
+  Object.assign(IO, { mode: 'add', take: { progress: true, edits: true, art: true, marks: false, back: false }, backup: true })
   IO.local = await librarySnapshot({ art: false })
   IO.rev = lib.revision()
   await frame() // the status paints before the plan is worked out
@@ -14086,12 +14442,12 @@ async function readLibFile (file) {
   $('#io-im-h')?.focus()
 }
 // the library, and beside it where each book was left
-async function librarySnapshot (how) { return { ...await lib.snapshot(how), books: bookMarks.toFile() } }
+async function librarySnapshot (how) { return { ...await lib.snapshot(how), books: bookMarks.toFile(), marks: marksToFile(bookMarks.files()) } }
 const plainFileName = n => String(n || 'library file').replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 80)
 function replan () {
-  IO.plan = importPlan(IO.local, IO.file.data.payload, { mode: IO.mode, parts: IO.take, hasArt: lib.hasArt, kindOf: IO.file.kindOf })
+  IO.plan = importPlan(IO.local, IO.file.data.payload, { mode: IO.mode, parts: IO.take, marksHere: f => bookMarks.read(f), hasArt: lib.hasArt, kindOf: IO.file.kindOf })
 }
-const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h), p.lists.put.map(l => l.h), p.lists.remove.map(l => l.h), p.books])
+const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h), p.lists.put.map(l => l.h), p.lists.remove.map(l => l.h), p.books, p.marks && [p.marks.fresh, p.marks.gone]])
 
 function cancelImport () {
   Object.assign(IO, { stage: 'idle', file: null, plan: null, local: null, error: null, status: '' })
@@ -14142,8 +14498,10 @@ async function runImport () {
       showBackup({ quiet: true }); return
     }
     bookMarks.fromFile(p.books)
+    const marks = p.marks?.on ? await takeMarks(bookMarks, p.marks.take, { back: p.marks.back }) : null
     IO.undo = undoOf(p, before, res.stamps)
-    Object.assign(IO, { stage: 'result', result: resultModel(p, true, res.waiting), progress: null })
+    IO.undo.stays = { books: p.books?.length, marks: marks?.added }
+    Object.assign(IO, { stage: 'result', result: resultModel(p, true, res.waiting, marks), progress: null })
   } catch (err) {
     Object.assign(IO, { stage: 'preview', error: err.code === 'readonly' ? IO_TEXT.readOnly : String(err.message || err), progress: null })
   }
@@ -14153,10 +14511,11 @@ async function runImport () {
 
 async function undoImport () {
   if (!IO.undo) return
+  const { stays } = IO.undo
   const b = undoBatch(IO.undo, lib.stampOf)
   IO.undo = null
   const res = await lib.applyImport(b, { exactArt: true }).catch(err => ({ ok: false, err }))
-  IO.result = { line: res.ok ? undoneText(b.skipped) : IO_TEXT.fullStuck, note: null, undo: false, undone: true }
+  IO.result = { line: res.ok ? undoneText(b.skipped, stays) : IO_TEXT.fullStuck, note: null, undo: false, undone: true }
   showBackup({ quiet: true })
   $('#io-done')?.focus()
 }
@@ -14175,6 +14534,9 @@ function previewBlock () {
   })
   const pics = f.data.payload.items.filter(e => e.th).slice(0, 8).map(e => [e.th, e.h])
   const again = () => { replan(); showBackup({ quiet: true }) }
+  const tickOf = (id, label, note) => h('label', { class: 'opt' },
+    h('input', { type: 'checkbox', checked: IO.take[id] || null, data: { k: 'io-take:' + id }, onchange: ev => { IO.take[id] = ev.target.checked; again() } }),
+    h('span', {}, label, note && h('small', { class: 'small' }, note)))
   const row = r => {
     const head = [h('b', { class: r.bad ? 'bad' : null }, r.verb + ' ' + r.n), h('span', {}, r.words)]
     if (!r.names) return h('div', { class: 'plain' }, head)
@@ -14193,12 +14555,17 @@ function previewBlock () {
       model.take.map(t => h('label', { class: 'opt' },
         h('input', { type: 'checkbox', checked: IO.take[t.id] || null, data: { k: 'io-take:' + t.id }, onchange: ev => { IO.take[t.id] = ev.target.checked; again() } }),
         h('span', {}, t.label), h('span', { class: 'sz' }, t.count)))),
+    model.marks && h('fieldset', { class: 'ioparts iomarks' }, h('legend', { class: 'small' }, model.marks.line),
+      model.marks.here && h('p', { class: 'small' }, model.marks.here),
+      model.marks.add && tickOf('marks', model.marks.add.label, model.marks.add.note),
+      model.marks.back && IO.take.marks && h('p', { class: 'small' }, model.marks.back.line),
+      model.marks.back && IO.take.marks && tickOf('back', model.marks.back.label)),
     h('fieldset', { class: 'iomode' }, h('legend', { class: 'sr' }, 'how to import'),
       model.modes.map(m => h('label', {},
         h('input', { type: 'radio', name: 'io-mode', value: m.id, checked: IO.mode === m.id || null, 'aria-describedby': 'io-mode-' + m.id, data: { k: 'io-mode:' + m.id }, onchange: () => { IO.mode = m.id; again() } }),
         h('span', {}, m.label), h('small', { id: 'io-mode-' + m.id }, m.words)))),
     model.backupOffer && h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: IO.backup || null, data: { k: 'io-backup' }, onchange: ev => { IO.backup = ev.target.checked } }), IO_TEXT.backup),
-    ...(model.backupOffer ? backupNotes(PL.host?.list() || []) : []).map(t => h('p', { class: 'small' }, t)),
+    ...(model.backupOffer ? backupNotes(PL.host?.list() || [], IO.local.marks?.length > 0) : []).map(t => h('p', { class: 'small' }, t)),
     ...model.notices.map(n => h('p', { class: 'notice' }, n)),
     h('div', { class: 'ioact' },
       h('button', { class: 'btn' + (model.button.danger ? ' danger' : ''), type: 'button', data: { k: 'io-go' }, disabled: model.button.disabled || null, onclick: runImport }, model.button.label),
@@ -14343,7 +14710,7 @@ const bookMarks = createMarkStore({
   storage: safeStorage(),
   channel: marksLine,
   onStamp: (id, kind) => sync.changed(id, kind),
-  onChange: () => { RD.rev++; paintReads(); if (!RD.key) { clearTimeout(kept.timer); kept.timer = setTimeout(() => refreshSection(), 300) } },
+  onChange: () => { RD.rev++; paintReads(); RD.mounted?.news(); if (!RD.key) { clearTimeout(kept.timer); kept.timer = setTimeout(() => refreshSection(), 300) } },
   onFail: err => console.warn('places in books are kept in memory only', err)
 })
 function safeStorage () { try { return window.localStorage } catch { return null } }
@@ -14735,6 +15102,7 @@ function padLayer () {
   if (!theater.hidden) return theater
   if (!PV.panel.hidden && dock.dataset.lay !== 'wide') return PV.panel // it covers the rest
   if (dock.classList.contains('full')) return dock
+  if (FL.find.open) return FINDV.el
   return document.body
 }
 function padCtx () {
@@ -14761,7 +15129,7 @@ function padField (el) { return el ? { tag: el.tagName, type: el.getAttribute?.(
 // what a TV's own menus offer, never a field or a pointer's small buttons. Mouse and keyboard are untouched.
 // listed: el came from the query of the target table itself (padItems), so it need not be matched again;
 // shown: padItems measured it and it has a size
-function padTarget (el, view = pageRoute().view, listed = false, shown = false) {
+function padTarget (el, view = viewNow(), listed = false, shown = false) {
   if (!el || el.nodeType !== 1 || el === document.body) return false
   const link = el.matches('a[href]')
   return padClassify({
@@ -14803,7 +15171,7 @@ function padBoxes (layer) {
 }
 // Every target of the layer, measured, as spatial.js takes them.
 function padItems (layer = padLayer()) {
-  const v = pageRoute().view
+  const v = viewNow()
   // measured once: a box of no size is not drawn (hidden), so it needs no other question
   const els = []
   for (const el of layer.querySelectorAll(PAD_SELECT.target + ', [data-pad="target"]')) {
@@ -14867,10 +15235,12 @@ function padMove (dir) {
   const pic = BAND.view?.canvas
   if (pic && document.activeElement === pic && (dir === 'left' || dir === 'right') && BAND.view.press(dir === 'left' ? 'ArrowLeft' : 'ArrowRight')) return true
   const layer = padLayer()
-  const items = padItems(layer)
+  const items = padItems(layer).filter(x => layer !== FINDV.el || findSide(x.el))
   const at = items.findIndex(x => x.el === document.activeElement)
   const { to } = padSpatialMove({ items, at, dir, memory: PAD.mem.groups(padRoute(layer)) })
   if (to >= 0) { padFocus(items[to].el, 'center', items); return true }
+  const across = layer === FINDV.el && findAcross(dir)
+  if (across) { padFocus(across, 'nearest'); return true }
   // nothing that way: a page that goes on scrolls (an item's summary, the end of a list), else the edge
   const se = document.scrollingElement
   const a = document.activeElement
@@ -14901,7 +15271,7 @@ function padAfterDraw () {
   const layer = padLayer()
   if (layer === theater) { padRing(); return } // the player's arrows seek: nothing is focused for them
   const a = document.activeElement
-  const v = pageRoute().view
+  const v = viewNow()
   const lost = !a || a === document.body || a === view || !a.isConnected || !layer.contains(a)
   // most redraws (the dock's clock, a list refreshed) leave focus alone: decided before measuring anything
   if (!lost && PAD.land !== v) { padRing(); return }
@@ -14988,7 +15358,7 @@ function padKey (k, to) {
 
 // The whole value of the field, as the phone has it now: into the focused field, or the search box.
 function padText (v) {
-  const view = pageRoute().view
+  const view = viewNow()
   let el = document.activeElement
   if (!fieldKind(padField(el))) { if (REFUSED_VIEWS.has(view)) return false; el = $('#q'); el.focus() }
   const f = padField(el)
@@ -15018,7 +15388,7 @@ function padCarry (m) {
   if (RM.at.open() && !padPastLayer(m)) ok = false
   else if (m.t === 'key') ok = padKey(m.k, m.to)
   else if (m.t === 'text') ok = padText(m.v)
-  else if (m.t === 'search') { if (!fieldKind(padField(document.activeElement)) && !REFUSED_VIEWS.has(pageRoute().view)) KEY_ACTIONS['focus-search']() }
+  else if (m.t === 'search') { if (!fieldKind(padField(document.activeElement)) && !REFUSED_VIEWS.has(viewNow())) KEY_ACTIONS['focus-search']() }
   else if (m.t === 'submit') ok = PAD_ACTIONS.submit()
   else if (m.t === 'seek') {
     const v = padMedia()
@@ -15389,6 +15759,8 @@ async function openReader ({ hash, idx }) {
     prefs: {
       read: () => lib.pref('read'),
       write: text => lib.setPref('read', text || null),
+      lay: () => hasOwnLayout(lib.pref('readlay'), hash, idx),
+      setLay: on => lib.setPref('readlay', keepOwnLayout(lib.pref('readlay'), hash, idx, on) || null),
       speed: () => lib.pref('readSpeed'),
       setSpeed: n => lib.setPref('readSpeed', n)
     },
@@ -15409,8 +15781,11 @@ async function openReader ({ hash, idx }) {
     site: location.hostname,
     listen: soundFor(hash, idx),
     onTitle: text => { document.title = text + ' \u00b7 Mote' },
-    onPlace: () => { RD.rev++ }
+    onPlace: () => { RD.rev++ },
+    lost: text => toast(text, 'bad')
   })
+  if (RD.mark?.k === k) RD.mounted.openAt(RD.mark.c)
+  RD.mark = null
   RD.broke = null; RD.arrive = null
   RD.watch ??= new ResizeObserver(() => RD.mounted?.fit())
   RD.watch.observe(readerLayer)

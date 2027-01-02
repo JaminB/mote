@@ -17,6 +17,17 @@ describe('the setting', () => {
     for (const bad of [5, {}, 'x'.repeat(300), 'size=9;letters=comic;paper=;even=null;size=null', '__proto__=1;constructor=2;=;;']) expect(S.readSettings(bad)).toEqual(S.defaults())
     expect(S.packSettings({ ...S.defaults(), paper: 'green' })).toBe('')
   })
+  it('letters of the book, and its layout for the books it was chosen for, the newest first', () => {
+    expect(S.readSettings('letters=own').letters).toBe('own')
+    const a = 'a'.repeat(40); const b = 'b1'.repeat(20)
+    let s = S.keepOwnLayout(undefined, a, 0, true)
+    s = S.keepOwnLayout(s, b, 40, true)
+    expect(s).toBe('b1b1b1.14 aaaaaa.0')
+    expect([S.hasOwnLayout(s, a, 0), S.hasOwnLayout(s, a, 1), S.hasOwnLayout(s, b, 40), S.hasOwnLayout(null, a, 0), S.hasOwnLayout('aaaaaa.0<', a, 0)]).toEqual([true, false, true, false, false])
+    expect([S.keepOwnLayout(s, b, 40, true), S.keepOwnLayout(s, b, 40, false), S.keepOwnLayout('x', a, 0, false)]).toEqual([s, 'aaaaaa.0', ''])
+    for (let i = 0; i < 60; i++) s = S.keepOwnLayout(s, a, 999999 - i, true)
+    expect([s.length <= 200, s.split(' ').length, S.hasOwnLayout(s, a, 999940), S.hasOwnLayout(s, a, 999999)]).toEqual([true, 16, true, false])
+  })
   it('steps through the eight sizes', () => {
     expect([S.SIZES.length, S.SIZES[0], S.SIZES.at(-1)]).toEqual([8, 15, 30])
     expect([S.stepSize(20, 1), S.stepSize(15, -1), S.stepSize(30, 1)]).toEqual([4, 0, 7])

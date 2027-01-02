@@ -322,6 +322,10 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     },
     /** All that waits is stored. */
     settled: async () => { let w; do { w = work; await w } while (w !== work) },
+    /** Is what was changed for this file stored? A promise, once the writing is over: false where it failed, or there is no database. */
+    async kept (file) { await this.settled(); return !!backend && !unsaved.has(mine.get(keyOf(file))) },
+    /** Every file with a document, as read() gives it, with { b, i }. */
+    files: () => [...files.keys()].filter(k => files.get(k).size).sort().map(k => { const [b, i] = k.split(':'); return { b, i: +i, ...readTogether(ofFile(k), mine.get(k) ?? null) } }),
 
     /* ---- for sync.js ---- */
     syncDocs: () => ready ? [...docs.values(), ...later.values()].filter(d => d.u > 0 && goes(d.h)) : [],
@@ -374,7 +378,7 @@ export function createMarkStore ({ backend = null, storage = null, channel = nul
     },
 
     /* ---- for the library file ---- */
-    toFile: () => [...files.keys()].filter(k => files.get(k).size).sort().map(k => { const [b, i] = k.split(':'); return toFile({ b, i: +i, ...readTogether(ofFile(k), mine.get(k) ?? null) }) }).filter(Boolean),
+    toFile () { return this.files().map(toFile).filter(Boolean) },
     /** Entries of a library file (cleaned by fromFile). -> how many books they changed something for. */
     fromFile (rows) {
       let n = 0

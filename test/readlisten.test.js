@@ -174,12 +174,12 @@ describe('the question and check', () => {
   })
 })
 
-function reader ({ p = good, at = facts.toc[2][2] + 3000, known = facts, heard = { T: null, at: 0 }, arrive = null, own = null, lines = null, still = false } = {}) {
+function reader ({ p = good, at = facts.toc[2][2] + 3000, known = facts, heard = { T: null, at: 0 }, arrive = null, own = null, lines = null, still = false, other = () => 0 } = {}) {
   const card = new Node3('div'); root.body.append(card)
   const env = { pair: vi.fn(() => p), heard: () => heard, play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: { title: 'The Salt Road', kind: 'EPUB' }, arrive }
-  const said = []; const jump = vi.fn((c, done) => done(!still)); const back = vi.fn()
+  const said = []; const jump = vi.fn((c, done) => done(!still)); const back = vi.fn(); const answered = vi.fn()
   const part = createReadListen({
-    env, page: () => at == null ? null : { c: at, end: at + 900 }, known: () => known, lang: () => 'en', jump, back, own: () => own, button,
+    env, page: () => at == null ? null : { c: at, end: at + 900 }, known: () => known, lang: () => 'en', jump, back, own: () => own, since: () => own?.[2] ?? 0, other, answered, button,
     lines: lines ?? (() => [{ edge: 50, top: 100, height: 60, rtl: false }]),
     chapter: c => facts.toc.findLast(e => e[2] <= c)[1],
     card: (kind, modal, title, ...kids) => { part.shut(); card.attrs = { 'data-kind': kind }; card.replaceChildren(...kids); return card },
@@ -187,7 +187,7 @@ function reader ({ p = good, at = facts.toc[2][2] + 3000, known = facts, heard =
     say: (kind, text, ...b) => { said.push([kind, text, b]); card.replaceChildren(text, ...b) },
     acts: (...b) => new Node3('div', {}, b), height: () => 600
   })
-  return { part, card, env, said, jump, back, marks: () => part.layer.children.length }
+  return { part, card, env, said, jump, back, answered, marks: () => part.layer.children.length }
 }
 
 describe('the switch in the reader', () => {
@@ -221,20 +221,27 @@ describe('the switch in the reader', () => {
     for (const o of [{ at: null }, { p: null }]) { const n = reader(o); n.part.listen(); expect(n.card.children).toHaveLength(0) }
   })
   it('from the recording: to the start of the span, with the way back to the reader\'s own place', () => {
-    const t = reader({ arrive: sec(5) + 200, own: [500, 1, 1] }); t.part.begin(true)
+    const t = reader({ arrive: sec(5) + 200, own: [500, 1, 1] }); t.part.begin(() => true)
     expect([t.jump.mock.calls[0][0], t.card.textContent]).toEqual([readAt(good, sec(5) + 200).c, expect.stringContaining('You were listening at 3:20 in chapter 6.')])
     press(t.card, 'back to where you last read'); expect([t.back.mock.calls.length, t.marks()]).toEqual([1, 0])
-    for (const o of [{}, { own: [500, 1, 1], still: true }]) { const n = reader({ arrive: 200, ...o }); n.part.begin(true); expect(n.card.textContent).not.toContain('back to where') }
+    for (const o of [{}, { own: [500, 1, 1], still: true }]) { const n = reader({ arrive: 200, ...o }); n.part.begin(() => true); expect(n.card.textContent).not.toContain('back to where') }
   })
   it('from the recording where no place is known: the page stays', () => {
-    for (const p of [german, short, createPair(piece), createPair({ ...piece, shown: [['aaaaaaaa', 350000, 0, 25000, 9]] })]) { const t = reader({ p, arrive: 12500 }); t.part.begin(true); expect([t.jump.mock.calls.length, t.card.querySelectorAll('button').length > 0]).toEqual([0, true]) }
-    const t = reader({ p: short, arrive: 100 }); t.part.begin(true); press(t.card, 'they do go together'); t.env.pair.mockReturnValue(good); press(t.card, 'go on'); expect(t.jump).toHaveBeenCalledOnce()
+    for (const p of [german, short, createPair(piece), createPair({ ...piece, shown: [['aaaaaaaa', 350000, 0, 25000, 9]] })]) { const t = reader({ p, arrive: 12500 }); t.part.begin(() => true); expect([t.jump.mock.calls.length, t.card.querySelectorAll('button').length > 0]).toEqual([0, true]) }
+    const t = reader({ p: short, arrive: 100 }); t.part.begin(() => true); press(t.card, 'they do go together'); t.env.pair.mockReturnValue(good); press(t.card, 'go on'); expect(t.jump).toHaveBeenCalledOnce()
+  })
+  it('waits behind a newer place of another device', () => {
+    let at = 30; const own = [facts.toc[2][2] + 3000, 1, 10]; const heard = { T: sec(7) + 200, at: 20 }
+    const t = reader({ heard, own, other: () => at }); t.part.begin(() => true); expect(t.said).toEqual([])
+    at = 0; t.part.again(); t.part.again(); expect(t.said).toHaveLength(1)
+    press(t.card, 'read from there'); expect(t.answered).toHaveBeenCalledWith(20)
+    at = 30; const gone = reader({ heard, own, other: () => at }); gone.part.begin(() => true); gone.part.forget(); at = 0; gone.part.again(); expect(gone.said).toEqual([])
   })
   it('offers a place that was heard later and lies further on, and no other', () => {
     const own = [facts.toc[2][2] + 3000, 1, 10]
-    const t = reader({ heard: { T: sec(7) + 200, at: 20 }, own }); t.part.begin(true)
+    const t = reader({ heard: { T: sec(7) + 200, at: 20 }, own }); t.part.begin(() => true)
     expect(t.said[0][1]).toBe('You heard further than this: chapter 8.')
     press(t.card, 'read from there'); expect(t.jump).toHaveBeenCalledOnce()
-    for (const [o, on] of [[{ heard: { T: sec(7) + 200, at: 5 }, own }, true], [{ heard: { T: 50, at: 20 }, own }, true], [{ heard: { T: null, at: 20 }, own }, true], [{ heard: { T: sec(7), at: 20, finished: true }, own }, true], [{ heard: { T: sec(7) + 200, at: 20 }, own }, false], [{ p: blind, heard: { T: sec(7) + 200, at: 20 } }, true]]) { const n = reader(o); n.part.begin(on); expect(n.said).toEqual([]) }
+    for (const [o, on] of [[{ heard: { T: sec(7) + 200, at: 5 }, own }, true], [{ heard: { T: 50, at: 20 }, own }, true], [{ heard: { T: null, at: 20 }, own }, true], [{ heard: { T: sec(7), at: 20, finished: true }, own }, true], [{ heard: { T: sec(7) + 200, at: 20 }, own }, false], [{ p: blind, heard: { T: sec(7) + 200, at: 20 } }, true]]) { const n = reader(o); n.part.begin(() => on); expect(n.said).toEqual([]) }
   })
 })
