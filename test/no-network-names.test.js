@@ -28,16 +28,21 @@ function driverNames (root) {
 }
 // The word in any case, also inside an identifier: fooBar and foo_bar both hold "foo", "food" does not.
 const plain = s => s.replace(/(\p{Ll}|\d)(\p{Lu})/gu, '$1 $2').replace(/[^\p{L}\d]+/gu, ' ').toLowerCase()
-const names = (text, word) => [text.replace(/[^\p{L}\d]+/gu, ' ').toLowerCase(), plain(text)].some(t => (' ' + t + ' ').includes(' ' + word.replace(/[^\p{L}\d]+/gu, ' ').trim().toLowerCase() + ' '))
+// `low` is the text in lower case. The two spellings below only put spaces into a text and take no letter out of a run, so a word whose
+// parts are not all in `low` is in neither: they are made for the few files that could hold it, not for the whole tree for every word.
+const names = (text, word, low = text.toLowerCase()) => {
+  const w = word.replace(/[^\p{L}\d]+/gu, ' ').trim().toLowerCase()
+  return w.split(' ').every(part => low.includes(part)) && [text.replace(/[^\p{L}\d]+/gu, ' ').toLowerCase(), plain(text)].some(t => (' ' + t + ' ').includes(' ' + w + ' '))
+}
 
 describe('no network is named', () => {
   it('in the page, the documents, the app or the tests', () => {
     const drivers = driverNames(ROOT)
     for (const d of drivers) expect(d.words.length, `${d.id}: its facts' name was not found; teach driverNames() where it stands`).toBeGreaterThan(1)
     const words = drivers.flatMap(d => d.words)
-    const found = !words.length ? [] : PLACES.flatMap(p => [...files(join(ROOT, p))]).flatMap(f => { const t = readFileSync(f, 'utf8'); return words.filter(w => names(t, w)).map(w => `${f}: ${w}`) })
+    const found = !words.length ? [] : PLACES.flatMap(p => [...files(join(ROOT, p))]).flatMap(f => { const t = readFileSync(f, 'utf8'); const low = t.toLowerCase(); return words.filter(w => names(t, w, low)).map(w => `${f}: ${w}`) })
     expect(found).toEqual([])
-  })
+  }, 30000) // reads every file of the tree, some 9 MB: slow on a busy PC
   it('and a planted name is found, in any case and inside an identifier', () => {
     for (const t of ['on Zorbnet today', 'ZORBNET', 'zorbnetRows', 'open_zorbnet', 'myZorbnet = 1', 'zorbnet.js']) expect(names(t, 'zorbnet'), t).toBe(true)
     for (const t of ['zorbnets', 'azorbnet', 'net zorb']) expect(names(t, 'zorbnet'), t).toBe(false)

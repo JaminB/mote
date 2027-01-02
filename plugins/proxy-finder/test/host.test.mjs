@@ -7,10 +7,12 @@ import { createPluginProxy } from '../../../js/plugin-proxy.js'
 import { createActivation } from '../../../js/plugin-api.js'
 
 const DIR = fileURLToPath(new URL('..', import.meta.url))
+const FILES = readPluginDir(DIR)
 const MIN = 60000
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: 1e12 }) })
 afterEach(() => { vi.useRealTimers() })
-const turn = async () => { for (let i = 0; i < 100; i++) await new Promise(resolve => setImmediate(resolve)) }
+// What one step sets off is answered within 20 turns of the event loop; 40 leaves room.
+const turn = async () => { for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve)) }
 /** Lets time go by in small steps, so that what waits for an answer goes on in between. */
 const pass = async ms => { for (let t = 0; t < ms; t += 5000) { vi.advanceTimersByTime(Math.min(5000, ms - t)); await turn() } }
 
@@ -41,7 +43,7 @@ async function world ({ says = () => ({ is: 'no-answer' }), gate = { can: { test
     test: async b => { w.calls.push(b); if (w.slow) await new Promise(resolve => { setTimeout(resolve, w.slow) }); return { results: b.list.map(a => w.says(b.step, a.host, a.port)) } },
     sheet: m => { w.asked.push(m); return { answer: Promise.resolve(answer), close () {} } }
   })
-  const r = await runPlugin(readPluginDir(DIR), { deps })
+  const r = await runPlugin(FILES, { deps })
   w.text = async (path = '') => JSON.stringify(await r.call('view', { tab: 'find', path }))
   w.press = async (event, value) => { await r.call('event', { tab: 'find', path: '', event, value }); await turn() }
   w.close = () => r.close()
@@ -186,7 +188,7 @@ test('after a reload it promises no test before a press, and says how old a pass
   expect(r.calls).toEqual([]); let t = await r.text()
   expect(t).toContain('passed once; press find proxies to try it again'); near(t, 31); expect(t).not.toContain('tried again in about')
   await r.press('find'); await pass(MIN); expect(await r.text()).toContain('use this'); r.close()
-  await pass(26 * 60 * MIN)
+  vi.advanceTimersByTime(26 * 60 * MIN); await turn() // every instance is closed, so nothing goes on in between: one jump, not 18,720 steps
   const old = await world({ says: one, kept }); t = await old.text()
   expect(t).toContain('last passed 26 hours ago'); expect(t).toContain('press find proxies to try it again first'); expect(t).not.toContain('use this')
   await old.press('find'); await pass(MIN); expect(await old.text()).toContain('use this'); old.close()
