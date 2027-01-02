@@ -10,7 +10,7 @@ import { fold } from './query.js'
 import { fmtBytes, plural } from './format.js'
 
 export const FIND_MS = { free: 1200, rest: 600, slow: 8000, late: 20000, again: 600000, details: 1000 }
-export const FIND_MAX = { recent: 8, text: 500, group: 60, details: 8 }
+export const FIND_MAX = { recent: 8, text: 500, group: 60, details: 8, err: 200 }
 export const MIN_LETTERS = 3 // before plugins are asked while somebody still types
 
 export const LAYER_TEXT = {
@@ -28,7 +28,9 @@ export const LAYER_TEXT = {
   seeds: 'Seed counts are the sites’ own word.',
   check: 'check the sources',
   where: 'where it searches',
-  unknown: 'not known yet'
+  unknown: 'not known yet',
+  weak: 'also found',
+  soon: 'more may still come…'
 }
 
 /* ------------------------------------------------------------------ what it holds */
@@ -40,7 +42,8 @@ export function createFind ({ now = Date.now } = {}) {
   let ids = [] // in the order they rank now
   let shown = []
   const recent = []
-  const clear = () => { works = new Map(); ids = []; shown = []; S.cur = null; S.touched = false; S.checked = false; S.sorted = true; S.at = now() }
+  const wide = new Set() // the groups that show all they have
+  const clear = () => { wide.clear(); works = new Map(); ids = []; shown = []; S.cur = null; S.touched = false; S.checked = false; S.sorted = true; S.at = now() }
   const typed = motes => readTyped(S.text, motes)
   const on = motes => new Set([...S.on, ...typed(motes).keys])
   const free = () => !S.touched && now() - S.at < FIND_MS.free
@@ -70,12 +73,12 @@ export function createFind ({ now = Date.now } = {}) {
     results (list) {
       const known = new Map() // the copies of what is shown -> its id here
       for (const id of shown) for (const c of works.get(id)?.copies || []) if (!known.has(c.id)) known.set(c.id, id)
-      const next = new Map(); const order = []
+      const next = new Map(); const order = []; const here = new Set(shown)
       for (const w of list) {
-        const id = shown.includes(w.id) ? w.id : w.copies.map(c => known.get(c.id)).find(x => x && !next.has(x)) || w.id
+        const id = here.has(w.id) ? w.id : w.copies.map(c => known.get(c.id)).find(x => x && !next.has(x)) || w.id
         if (next.has(id)) continue
         const was = works.get(id)
-        next.set(id, { ...w, id, kind: was && shown.includes(id) && !free() ? was.kind : w.kind })
+        next.set(id, { ...w, id, kind: was && here.has(id) && !free() ? was.kind : w.kind })
         order.push(id)
       }
       if (free() || !shown.length) { works = next; ids = order; take(); return }
@@ -93,6 +96,8 @@ export function createFind ({ now = Date.now } = {}) {
     touch () { S.touched = true },
     check () { S.checked = true; S.touched = true },
     pick (id) { if (works.has(id)) { S.cur = id; S.touched = true } },
+    /** "show 10 more" under a group. */
+    widen (kind) { wide.add(kind); S.touched = true },
     more () { S.all = !S.all },
     /** A chip pressed. A typed one goes out of the field with its words. -> the field as it then is */
     press (key, motes) {
@@ -117,15 +122,19 @@ export function createFind ({ now = Date.now } = {}) {
     titles: () => [...works.values()].map(w => w.title),
     /** What is to be seen: { chips, rest, every, list, groups, top, cur, waiting, order, hidden } */
     view (motes = []) {
-      const keys = on(motes)
+      const keys = on(motes); const soft = new Set([...typed(motes).keys].filter(k => !S.on.has(k)))
       const all = shown.map(id => works.get(id)).filter(Boolean)
-      const late = ids.filter(id => !shown.includes(id)).map(id => works.get(id))
-      const list = apply(all, keys, motes)
-      const made = chips(all, keys, motes)
+      const here = new Set(shown)
+      const late = ids.filter(id => !here.has(id)).map(id => works.get(id))
+      const list = apply(all, keys, motes, soft)
+      const made = chips(all, keys, motes, soft)
       const lit = made.filter(c => c.on); const off = made.filter(c => !c.on)
-      const waiting = apply(late, keys, motes).length
-      const top = list[0]?.r.tier === 3 ? list[0] : null
-      const groups = GROUPS.map(([kind, label]) => ({ kind, label, works: list.filter(w => w.kind === kind) })).filter(g => g.works.length)
+      const waiting = apply(late, keys, motes, soft).length
+      const top = list[0]?.whole || list[0]?.r.tier === 3 ? list[0] : null
+      const weak = w => w.r.tier === 0 // what a plugin answered although its name does not fit
+      const groups = [...GROUPS.map(([kind, label]) => ({ kind, label, all: list.filter(w => w.kind === kind && !weak(w)) })), { kind: 'weak', label: LAYER_TEXT.weak, all: list.filter(weak) }]
+        .filter(g => g.all.length).map(({ kind, label, all }) => { const works = wide.has(kind) ? all : all.slice(0, FIND_MAX.group); return { kind, label, works, more: all.length - works.length } })
+      if (top?.whole) groups.sort((a, b) => b.works.includes(top) - a.works.includes(top)) // the title as typed stands first
       const first = top || groups[0]?.works[0] || null // the name as typed, else the first tile one sees
       if (!list.some(w => w.id === S.cur)) S.cur = first?.id ?? null
       const every = S.scope && keys.has(S.scope) ? apply([...all, ...late], new Set([...keys].filter(k => k !== S.scope)), motes).length : 0
@@ -171,11 +180,16 @@ export const askAgain = (rec, now) => !rec || !!rec.err || !!rec.off || now - re
 /** The one quiet word about them, or null while all is well. list: [{ name, state }] -> { text, bad, again, turn } */
 export function statusLine (list) {
   const bad = list.filter(s => s.state === 'failed' || s.state === 'late')
-  if (bad.length) return { text: `${bad.length === 1 ? bad[0].name : bad.length + ' plugins'} did not answer`, bad: true, again: true }
+  if (bad.length) return { text: `${bad.length === 1 ? bad[0].name : bad.length + ' plugins'} ${bad.every(s => s.state === 'failed') ? 'could not search' : 'did not answer'}`, bad: true, again: true }
   const slow = list.filter(s => s.state === 'slow')
   if (slow.length) return { text: slow.length === 1 ? `${slow[0].name} is slow` : `${slow.length} plugins are slow`, turn: true }
   const n = list.filter(s => s.state === 'asking').length
   return n ? { text: n === 1 ? '1 plugin still answers' : `${n} plugins still answer`, turn: true } : null
+}
+/** What a plugin says went wrong, and that more is on its way: [text]. list: [{ name, state, err, soon }]. Its words are a stranger's. */
+export function troubles (list) {
+  const said = e => typeof e === 'string' ? e.slice(0, 1000).replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().slice(0, FIND_MAX.err) : ''
+  return list.flatMap(s => [s.state === 'failed' && said(s.err) && `${s.name} could not search: ${said(s.err)}`, s.soon && `${s.name}: ${LAYER_TEXT.soon}`].filter(Boolean))
 }
 export const stillAsking = list => list.some(s => s.state === 'asking' || s.state === 'slow')
 
@@ -245,7 +259,8 @@ const tone = s => s == null ? 'unk' : s >= 0.75 ? 'good' : s >= 0.4 ? 'mid' : 'p
 /**
  * h: ui.js h(). on: what its buttons do and the pictures, from app.js:
  *   art(w, size) -> element, artKey(w) -> what it is drawn from; pick(id), play(w, copy), chip(key), clear(), more(), sortIn(),
- *   say(act, id), status(), where(), check(), near(text), mean(text); tail(w) -> [{ k, label, run, pad }], rows(w) -> the same,
+ *   widen(kind), say(act, id), status(), where(), check(), near(text), mean(text); rows(w) and tail(w) -> [{ k, label, run | to | href, pad, off }],
+ *   acts(w, copy) -> the same for one copy, seeds(copy) -> "212 seeders" or null, barred(copy): a remote does not open it,
  *   why(w) -> text; tiles(list) -> what the deck shows; icon(name) -> element
  * -> { veil, el, update(m), pane(w, m), tiles() }
  */
@@ -282,22 +297,26 @@ export function findView (h, on) {
   }
   function copyLine (w, c, lone) {
     const inner = [
-      h('span', { class: 'fq', dir: 'auto' }, [c.quality || 'not stated', c.lang && langWord(c.lang)].filter(Boolean).join(' · ')),
+      h('span', { class: 'fq', dir: 'auto', title: c.note || null }, [c.quality || 'not stated', c.lang && langWord(c.lang)].filter(Boolean).join(' · '), c.note && h('span', { class: 'fsub' }, ' ' + c.note)),
       h('span', { class: 'ff' }, !lone && reason(c.r), c.size != null && h('span', {}, fmtBytes(c.size)), h('span', { class: 'ffrom' }, c.from.map(s => s.name).join(', ')))]
-    return lone ? h('div', { class: 'fver' }, inner)
-      : h('button', { class: 'fver', type: 'button', data: { k: 'fc:' + c.id }, onclick: () => on.play(w, c) }, inner, h('span', { class: 'fp', 'aria-hidden': 'true' }, on.icon(c.reads ? 'read' : 'play')))
+    const seeds = on.seeds(c)
+    return h('div', { class: 'fcopy' }, lone ? h('div', { class: 'fver' }, inner)
+      : h('button', { class: 'fver', type: 'button', data: { k: 'fc:' + c.id, ...(on.barred(c) && { pad: 'no' }) }, onclick: () => on.play(w, c) }, inner, h('span', { class: 'fp', 'aria-hidden': 'true' }, on.icon(c.reads ? 'read' : 'play'))),
+    h('p', { class: 'fline' }, seeds && h('span', {}, seeds), links(on.acts(w, c))))
   }
+  const links = list => list.map(a => a.off ? h('span', {}, a.label)
+    : a.href || a.to ? h('a', { class: 'flink', href: a.href || a.to, ...(a.href && { target: '_blank', rel: 'noopener noreferrer' }), data: { k: 'f' + a.k, ...(a.href && { pad: 'no' }) }, onclick: a.run || null }, a.label)
+      : quiet(a.label, a.run, a.k, a.pad ? { pad: a.pad } : {}))
   /** The chosen card, large: for the pane, and for the sheet on a phone. */
   function paneKids (w, m) {
     const best = w.copies[0]
-    const links = list => list.map(a => a.href ? h('a', { class: 'flink', href: a.href, target: '_blank', rel: 'noopener noreferrer', data: { k: 'f' + a.k, pad: 'no' } }, a.label) : quiet(a.label, a.run, a.k, a.pad ? { pad: a.pad } : {}))
     const rows = on.rows(w); const why = on.why(w); const tail = on.tail(w)
     return [
       on.art(w, 'pane'),
       h('p', { class: 'fk' }, KIND_WORDS[w.kind]),
       h('h2', { class: 'fh', dir: 'auto' }, title(w, m.words)),
       h('p', { class: 'fmeta', dir: 'auto' }, metaWords(w)),
-      h('p', { class: 'fgo' }, h('button', { class: 'btn', type: 'button', data: { k: 'fplay' }, onclick: () => on.play(w, best) }, verb(best)), reason(w.r)),
+      h('p', { class: 'fgo' }, h('button', { class: 'btn', type: 'button', data: { k: 'fplay', ...(on.barred(best) && { pad: 'no' }) }, onclick: () => on.play(w, best) }, verb(best)), reason(w.r)),
       why && h('p', { class: 'fnote fwhere', dir: 'auto' }, why),
       rows.length > 0 && h('div', { class: 'frows' }, links(rows)),
       h('div', { class: 'fvers' }, w.copies.map(c => copyLine(w, c, w.copies.length === 1))),
@@ -316,7 +335,7 @@ export function findView (h, on) {
     el,
     /**
      * m: { ...view(), text, page, status, says, empty: emptyWords() | null, recent, deck: [element], canCheck, checked,
-     *      net: element | null, more: [{ id, label, busy }], lone: element (one thing alone instead of the results) }
+     *      troubles: [text], net: element | null, more: [{ id, label, busy }], lone: element (one thing alone instead of the results) }
      */
     update (m) {
       const top = res.scrollTop
@@ -342,7 +361,7 @@ export function findView (h, on) {
       el.classList.toggle('bare', !!bare)
       const says = (m.says || []).map(say)
       const more = (m.more || []).map(x => quiet(x.label, () => on.say('more', x.id), 'next:' + x.id))
-      const end = [more.length > 0 && h('p', { class: 'fsay fend' }, more), m.net].filter(Boolean)
+      const end = [more.length > 0 && h('p', { class: 'fsay fend' }, more), ...(m.troubles || []).map(t => h('p', { class: 'fsay ftrouble', dir: 'auto' }, t)), m.net].filter(Boolean)
       if (m.lone) res.replaceChildren(m.lone)
       else if (start) {
         res.replaceChildren(...[
@@ -359,7 +378,7 @@ export function findView (h, on) {
         const hit = t && h('div', { class: 'ftop' }, h('button', { class: 'ftopgo', type: 'button', data: { k: 'ftop', pad: 'skip' }, onclick: ev => on.press(t.id, ev) }, on.art(t, 'top'), h('span', { class: 'ftoph' }, h('span', { class: 'fh', dir: 'auto' }, title(t, m.words)), h('span', { class: 'fmeta', dir: 'auto' }, metaWords(t)), reason(t.r))),
           h('button', { class: 'btn', type: 'button', data: { k: 'ftopplay', pad: 'skip' }, onclick: () => on.play(t, t.copies[0]) }, verb(t.copies[0])))
         res.replaceChildren(...[...says, hit,
-          ...m.groups.flatMap(g => [m.groups.length > 1 && label(g.label), h('div', { class: 'fgrid' }, g.works.slice(0, FIND_MAX.group).map(w => tile(w, m))), g.works.length > FIND_MAX.group && h('p', { class: 'fsay fend' }, `${g.works.length - FIND_MAX.group} more: narrow the search to see them`)]), ...end].filter(Boolean))
+          ...m.groups.flatMap(g => [(m.groups.length > 1 || g.kind === 'weak') && label(g.label), h('div', { class: 'fgrid' }, g.works.map(w => tile(w, m))), g.more > 0 && h('p', { class: 'fsay fend' }, quiet(`show ${g.more} more`, () => on.widen(g.kind), 'wide:' + g.kind))]), ...end].filter(Boolean))
       }
       const there = new Set(m.list.map(w => w.id))
       for (const id of kept.keys()) if (!there.has(id)) kept.delete(id)

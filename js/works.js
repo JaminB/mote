@@ -4,18 +4,18 @@
 //   libraryWork(hit, ctx, ask)  a catalog item (js/catalog.js), this library's or a linked one's -> { ...work, copies }
 //   rowWork(row, source)        a plugin's row (js/plugin-page.js searchResults) -> the same, with one copy
 //   gather(list)                works with the same work joined, in the order they came
-//   ranked(works, ask, me)      the works that fit what was typed, the best first, their copies in the same order
+//   ranked(works, ask, me)      the best first, their copies in the same order; what a plugin answered stays, however little it fits
 //
 // A row is a stranger's: searchResults and source-fields.js have checked its values, and here every name is cut again
 // before it is read, a row can join one work only, and the joining looks at a bounded number of works.
 //
 // A copy: { id, hash, work fields it says itself (title, by, year, season, episode), quality, res, form, lang, size, dur,
-//   here, mote, health, seeds, plays, reads, private, inLib, from: [source], lib | row: what app.js plays and adds }
+//   note (what its site says of it), link (its page there), here, mote, health, seeds, plays, reads, private, inLib, from: [source], lib | row: what app.js plays and adds }
 // A source: { kind: 'here' | 'mote' | 'plugin', id, name, via } via: the Mote a plugin was borrowed from (none yet).
 import { identify, packOf } from './naming.js'
 import { LOSSLESS } from './catalog.js'
 import { tokens, normRes, normSource, normCodec } from './query.js'
-import { parseQuery, nameFit, rank, order, W } from './rank.js'
+import { parseQuery, nameFit, nameWords, rank, order, W } from './rank.js'
 import { canRead, foundWords } from './booklines.js'
 
 export const WORK_LIMITS = { copies: 200, twins: 50, name: 200, seeds: 1e7 }
@@ -188,6 +188,7 @@ function readRow (row, source, n) {
   const ext = f.audioCodec ? String(f.audioCodec) : read.ext
   const form = kind === 'music' || kind === 'book' ? formOf(ext) : null
   const quality = kind === 'music' || kind === 'book' ? join([ext && ext.toUpperCase()]) : join([partWords({ seasons: read.seasons, season, episode }), res, f.source || read.source, f.hdr])
+  const note = cut(join([row.subtitle, ...(row.fields ? [] : row.meta || [])])) || null // the fields are said by themselves
   const seeds = Number.isFinite(f.seeders) ? Math.min(WORK_LIMITS.seeds, f.seeders) : null
   const copy = {
     id: row.hash || `${source.id}|${source.sid}|${n}|${cut(row.title)}`,
@@ -200,6 +201,8 @@ function readRow (row, source, n) {
     res,
     form,
     lang: f.language || null,
+    note,
+    link: row.link || null,
     here: null,
     mote: null,
     health: null,
@@ -217,7 +220,7 @@ function readRow (row, source, n) {
     kind,
     title,
     by,
-    also: uniq([f.originalTitle, f.title, f.episodeTitle && f.show ? `${f.show} ${f.episodeTitle}` : null].filter(x => x && x !== title).map(cut)),
+    also: uniq([row.title, f.originalTitle, f.title, f.episodeTitle && f.show ? `${f.show} ${f.episodeTitle}` : null].filter(x => x && x !== title).map(cut)),
     year: f.year || row.year || clean.year || null,
     ids,
     raw: kind === 'other',
@@ -226,7 +229,6 @@ function readRow (row, source, n) {
     dur: kind === 'show' ? null : f.runtime || null,
     len: '',
     about: f.summary || null,
-    link: row.link ? { href: row.link, pid: source.id } : null,
     why: [],
     rows: [],
     floor: false,
@@ -249,7 +251,7 @@ function addCopy (w, c, byHash) {
   const twin = c.hash && byHash.get(c.hash)
   if (twin && !c.lib) { // a library's torrent may hold several films: each is a copy of its own
     for (const s of c.from) if (!twin.from.some(x => x.kind === s.kind && x.id === s.id)) twin.from.push(s)
-    for (const k of ['size', 'dur', 'lang', 'res', 'form', 'seeds', 'row']) twin[k] ??= c[k]
+    for (const k of ['size', 'dur', 'lang', 'res', 'form', 'seeds', 'note', 'link', 'row']) twin[k] ??= c[k]
     if (c.seeds > twin.seeds) twin.seeds = c.seeds
     twin.quality ||= c.quality
     return
@@ -279,7 +281,7 @@ export function gather (list) {
       out.push(w)
       if (!x.raw && named.push(w) === 1) byName.set(key, named)
     } else {
-      for (const k of ['year', 'by', 'pic', 'about', 'link', 'dur']) w[k] ||= x[k]
+      for (const k of ['year', 'by', 'pic', 'about', 'dur']) w[k] ||= x[k]
       for (const k of IDS) w.ids[k] ||= x.ids[k]
       if (w.raw && !x.raw) Object.assign(w, { title: x.title, kind: x.kind, raw: false })
     }
@@ -323,27 +325,37 @@ export function keeps (w, c, q) {
 }
 
 /**
- * ask: askOf(); me: { limit, peak }. -> the works that fit, each { ...work, r, copies: [{ ...copy, r }] }, in order.
- * A work its library found some other way (a file's name, a song on it) stands at least in the last tier.
+ * ask: askOf(); me: { limit, peak }. -> the works, each { ...work, r, copies: [{ ...copy, r }] }, in order.
+ * A work its library found some other way (a file's name, a song on it) stands at least in the last tier. What a plugin
+ * answered stays although its name does not fit: its site may know why (tier 0).
+ * typed: { ask: askOf() of every typed word, at: readTyped()'s } when some of them were taken for filters. A name that holds
+ * such a word is not hidden by it (free), and one that is all of them stands first (whole).
  */
-export function ranked (works, ask, me = {}) {
+export function ranked (works, ask, me = {}, typed = null) {
   const out = []
   for (const w of works) {
-    const copies = []
+    const copies = []; let whole = false
     for (const c of w.copies) {
       if (!c.lib && !keeps(w, c, ask.q)) continue
       // the file's own number is the tie: one and the same work in the same order every time
-      const fit = ask.any ? 1 : nameFit(ask, { title: w.title, by: w.by, also: w.also, year: w.year, season: c.season ?? null, episode: c.episode ?? null })
+      const name = { title: w.title, by: w.by, also: w.also, year: w.year, season: c.season ?? null, episode: c.episode ?? null }
+      const all = typed ? nameFit(typed.ask, name) : 0
+      if (all >= W.tiers[0]) whole = true
+      const fit = ask.any ? 1 : Math.max(all, nameFit(ask, name))
       const m = w.floor && c.lib ? Math.max(fit, W.tiers[2]) : fit
       const r = rank(ask, c, me, m)
-      if (r.tier > 0) copies.push({ ...c, r })
+      if (r.tier > 0 || !c.lib) copies.push({ ...c, r })
     }
     if (!copies.length) continue
     copies.sort((a, b) => b.r.key - a.r.key || (b.size || 0) - (a.size || 0) || (a.id < b.id ? -1 : 1))
-    out.push({ ...w, copies, r: copies[0].r, c: { title: w.title, id: w.id, inLib: copies.some(c => c.inLib), copies: copies.length } })
+    out.push({ ...w, copies, r: copies[0].r, whole, free: typed ? freeOf(w, typed.at) : null, c: { title: w.title, id: w.id, inLib: copies.some(c => c.inLib), copies: copies.length } })
   }
   if (ask.q.sort && ask.q.sort.by !== 'relevance') return sorted(out)
-  return out.sort(order)
+  return out.sort((a, b) => b.whole - a.whole || order(a, b))
+}
+function freeOf (w, at) {
+  const names = new Set([w.title, ...w.also].flatMap(nameWords))
+  return new Set(at.filter(x => x.words.every(t => names.has(t))).map(x => x.key))
 }
 // `sort:`: the library's items stand as its own search ordered them (n), what came from elsewhere after them
 function sorted (list) {

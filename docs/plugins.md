@@ -107,14 +107,14 @@ If the page was opened straight at the plugins section, it starts no plugin and 
 
 ## Searching with plugins
 
-Type in the search box as usual. What your search plugins find stands among your library's results: a copy of something you have joins its card, and each copy names the plugin it came from. Choose a card, then:
+Type in the search box as usual. What your search plugins find stands among your library's results: a copy of something you have joins its card, and each copy names the plugin it came from, with what its site says of it. What fits your words badly stands last, under **also found**. Choose a card, then, for each copy:
 
-- **play** adds the torrent if needed and plays it;
+- a press on the copy, or **play** for the best one, adds the torrent if needed and plays it. `Esc` calls it off while it is being opened;
 - **details** adds it if needed and goes to its page;
-- **add to the library** only adds it;
-- **its page** opens the site's own page, where the plugin gives one.
+- **add** only adds it to your library;
+- **its page** opens the site's own page, where the plugin gives one. A remote does not open it.
 
-They are asked once you stop typing for a moment, with three letters or more, or when you press Enter. The same words are not sent again for 10 minutes. When one is slow or does not answer, a word beside the filters (at the foot on a phone) says so, with **try again**. Plugins are not asked for words only your library can answer, such as `is:watched`, nor while torrent traffic is stopped. **where it searches** turns one off for this search.
+They get all the words you typed. They are asked once you stop typing for a moment, with three letters or more, or when you press Enter. The same words are not sent again for 10 minutes: what was found is kept that long, in memory only. When one is slow or does not answer, a word beside the filters (at the foot on a phone) says so, with **try again**, and what a plugin said went wrong stands under the results. Plugins are not asked for words only your library can answer, such as `is:watched`, nor while torrent traffic is stopped. **where it searches** turns one off for this search.
 
 With the bridge and its **stream health** setting on, copies in your library are checked for [stream health](playing.md#stream-health) by themselves. Others are not, because a check asks public trackers about torrents the plugin chose: until then **many sources** and **few sources** are the site's own word. Press **check the sources** to check what is shown, for this search only; a new search needs a new press. Then **show in order** sorts the cards anew. A plugin with the **health** permission has its copies checked without the press. One that keeps the plugin's own trackers is never checked until you add it.
 

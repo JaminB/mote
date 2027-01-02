@@ -2112,6 +2112,11 @@ body.finding { overflow: hidden; }
 .ff { grid-column: 1; display: flex; gap: var(--s2); min-width: 0; font-size: var(--t-micro); line-height: 1.4; color: var(--faint); }
 .ff > span { flex: none; white-space: nowrap; }
 .ff > .ffrom { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fsub { color: var(--faint); }
+/* under each copy: how many share it, and what else it can do */
+.fline, .dlg p.fline { display: flex; align-items: center; gap: var(--s3); min-height: 20px; margin: 0 0 var(--s2); font-size: var(--t-micro); line-height: 1.4; color: var(--faint); white-space: nowrap; }
+.fline .flink { text-decoration: none; }
+.fline .flink:is(:hover, :focus-visible) { text-decoration: underline; }
 .fp { grid-column: 2; grid-row: 1 / 3; display: grid; place-items: center; width: 30px; height: 30px; margin-right: 2px; border-radius: 50%; color: var(--dim); box-shadow: inset 0 0 0 1px var(--line); }
 .fp svg.i { width: 12px; height: 12px; vertical-align: 0; }
 .fver:hover .fp, .fver:focus-visible .fp { background: var(--accent); color: var(--ink); box-shadow: none; }
@@ -2157,6 +2162,6 @@ body.finding { overflow: hidden; }
   .dlg:has(> .fsheet) { width: 100%; max-height: 88dvh; border-width: 0; border-radius: 12px 12px 0 0; padding: var(--s4) var(--gutter) calc(var(--s5) + var(--safe-b)); }
   .fsheet .art { width: 112px; }
 }
-@media (pointer: coarse) { .fchip { height: 34px; border-radius: 17px; } .ffoot .flink, .ftail .flink { padding-block: var(--s1); } }
+@media (pointer: coarse) { .fchip { height: 34px; border-radius: 17px; } .ffoot .flink, .ftail .flink { padding-block: var(--s1); } .fline .flink { min-height: 36px; display: inline-flex; align-items: center; padding-inline: var(--s1); } }
 /* a remote's ring goes around the picture; the page's own stays away */
 body.pad .ftile.cur .art { outline: 0; }

@@ -48,6 +48,14 @@ describe('the table of the design', () => {
 })
 
 describe('names', () => {
+  it('a season in words, or alone', () => {
+    for (const t of ['lanterns season 2', 'lanterns s2', 'lanterns s02', 'season 2 lanterns']) expect(parseQuery(t), t).toEqual({ words: ['lanterns'], year: null, season: 2, episode: null })
+    expect(parseQuery('lanterns season 2 episode 5')).toMatchObject({ words: ['lanterns'], season: 2, episode: 5 })
+    expect(parseQuery('season 2')).toMatchObject({ words: ['season', '2'], season: null })
+    expect(parseQuery('the open season')).toMatchObject({ words: ['open', 'season'], season: null })
+    const fit = c => likeness(parseQuery('lanterns season 2'), { title: 'Lanterns', ...c })
+    expect([fit({ season: 2 }), fit({ season: 2, episode: 1 }), fit({}), fit({ season: 3 })]).toEqual([1, 0.9, 0.7, 0.5])
+  })
   it('a year and an episode are taken out of what is typed, small words count only alone', () => {
     expect(parseQuery('The Long Harbor 1998')).toEqual({ words: ['long', 'harbor'], year: 1998, season: null, episode: null })
     expect(parseQuery('salt road 2x05')).toMatchObject({ words: ['salt', 'road'], season: 2, episode: 5 })

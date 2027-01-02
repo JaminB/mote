@@ -3,6 +3,7 @@ import { build } from '../js/catalog.js'
 import { parse } from '../js/query.js'
 import { searchResults } from '../js/plugin-page.js'
 import { entry, GB } from './fixtures.js'
+import { apply, readTyped } from '../js/filters.js'
 import { askOf, formOf, gather, keeps, libraryOnly, libraryWork, metaWords, partWords, ranked, readName, resWord, rowWork, stand, WORK_LIMITS } from '../js/works.js'
 
 const hash = n => n.toString(16).padStart(40, '0')
@@ -126,7 +127,7 @@ describe('a plugin\'s row', () => {
     const raw = { items: [null, 7, [], {}, { title: '<img src=x onerror=alert(1)>', year: 1e9, size: -1, link: 'javascript:alert(1)', image: 'http://127.0.0.1/x' }, { title: 'x'.repeat(1e6), fields: 'no' }, { title: 'A', fields: { title: { toString: 1 }, kind: [], seeders: NaN, season: -4 } }, { title: '\u202eevil' }] }
     const items = searchResults(raw, [], 100).items
     const list = ranked(gather(items.map((x, n) => stand(rowWork(x, PLUG, n), ctx()))), ask('img'), {})
-    for (const w of list) { expect(typeof w.title).toBe('string'); expect(w.link).toBeNull(); expect(w.pic).toBeNull() }
+    for (const w of list) { expect(typeof w.title).toBe('string'); expect(w.copies.every(c => c.link === null)).toBe(true); expect(w.pic).toBeNull() }
     expect(items.length).toBeLessThanOrEqual(4)
   })
 })
@@ -150,7 +151,7 @@ describe('one work, one card', () => {
     const cat = build([entry([['Paper Kites (2007).mkv', GB]])])
     const lib = libraryWork({ kind: 'movie', item: cat.movies[0] }, ctx())
     const [w, ...rest] = gather([lib, plug('Paper.Kites.2007.1080p.BluRay', { hash: hash(5), link: 'https://site.example/1' })])
-    expect(rest).toEqual([]); expect(w.id).toBe(lib.id); expect(w.copies).toHaveLength(2); expect(w.link.href).toBe('https://site.example/1')
+    expect(rest).toEqual([]); expect(w.id).toBe(lib.id); expect(w.copies).toHaveLength(2); expect(w.copies[1].link).toBe('https://site.example/1')
   })
   it('a work holds so many copies and no more', () => {
     const list = Array.from({ length: WORK_LIMITS.copies + 50 }, (_, n) => plug('Paper Kites (2007)', { hash: hash(n + 1) }, n))
@@ -159,6 +160,28 @@ describe('one work, one card', () => {
 })
 
 describe('the order', () => {
+  const typed = (text, rows) => { const t = readTyped(text); return ranked(gather(rows.map((x, n) => rowWork(x, PLUG, n))), ask(t.words), {}, t.at.length ? { ask: ask(text), at: t.at } : null) }
+  it('what a plugin answered is never hidden: a weak match stands last', () => {
+    expect(typed('lanterns season 2', [row('Lanterns.S02.1080p.WEB-DL.x265'), row('Lanterns.S02E01.1080p.WEB-DL'), row('Lanterns Season 2 Complete 720p')])[0].copies).toHaveLength(3)
+    expect(typed('harbor x265', [row('Long.Harbor.1998.1080p.BluRay.x265')])[0].r.tier).toBeGreaterThan(0) // the name as its source wrote it counts too
+    const got = typed('castle in the sky', [row('Sora no Shiro 1986 1080p BluRay'), row('Castle in the Sky (1986)')])
+    expect(got.map(w => [w.title, w.r.tier])).toEqual([['Castle in the Sky', 3], ['Sora No Shiro', 0]])
+    expect(typed('zzz -sora', [row('Sora no Shiro 1986 1080p BluRay')])).toEqual([]) // what the words leave out stays out
+  })
+  it('typed words that are a title are no filter for it, and it comes first', () => {
+    for (const [text, name] of [['the kites of music', 'The.Kites.of.Music.1965.1080p.BluRay'], ['black books', 'Black.Books.S01.1080p'], ['music and letters', 'Music.and.Letters.2007.1080p.BluRay']]) {
+      const got = typed(text, [row('Kites Black Letters - Hits FLAC', { fields: { seeders: 900 } }), row(name)])
+      expect(got[0], text).toMatchObject({ whole: true }); const t = readTyped(text)
+      expect(apply(got, t.keys, [], t.keys).map(w => w.title), text).toContain(got[0].title)
+      expect(apply(got, t.keys).includes(got[0]), text).toBe(false) // the same filter pressed is one
+    }
+  })
+  it('what a row says of itself stays with its copy', () => {
+    const c = x => rowWork(row('Paper Kites (2007)', x), PLUG).copies[0]
+    expect(c({ subtitle: 'from the archive', meta: ['FLAC', '12 files'], link: 'https://site.example/1' })).toMatchObject({ note: 'from the archive · FLAC · 12 files', link: 'https://site.example/1' })
+    expect(c({ subtitle: 'Ada Example', meta: ['film', '4 seeders'], fields: { seeders: 4 } })).toMatchObject({ note: 'Ada Example', seeds: 4 }) // the fields are said by themselves
+    expect(c({ subtitle: 'x'.repeat(1e5) }).note.length).toBeLessThanOrEqual(WORK_LIMITS.name)
+  })
   it('a plugin is not asked for what only the library knows', () => {
     expect(['is:watched harbor', 'added:<7d', 'file:x'].map(t => libraryOnly(parse(t)))).toEqual([true, true, true])
     expect(['harbor', 'kind:movie harbor', 'year:1998 harbor'].map(t => libraryOnly(parse(t)))).toEqual([false, false, false])
@@ -171,7 +194,7 @@ describe('the order', () => {
   it('the best copy first, whatever does not fit gone, the same order every time', () => {
     const rows = [plug('Glass Orchard (2021)', { hash: hash(1), size: 58 * GB, fields: { kind: 'movie', runtime: 6600, seeders: 900 } }), plug('Glass.Orchard.2021.720p.WEB-DL', { hash: hash(2), size: 2 * GB, fields: { seeders: 40 } }), plug('Nothing Alike (1980)', { hash: hash(3) })]
     const a = ranked(gather(rows), ask('glass orchard'), { peak: 3e6 })
-    expect(a).toHaveLength(1); expect(a[0].copies.map(c => c.hash)).toEqual([hash(2), hash(1)])
+    expect(a.map(w => w.r.tier > 0)).toEqual([true, false]); expect(a[0].copies.map(c => c.hash)).toEqual([hash(2), hash(1)])
     const b = ranked(gather([rows[1], rows[0], rows[2]]), ask('glass orchard'), { peak: 3e6 })
     expect(b[0].copies.map(c => c.hash)).toEqual([hash(2), hash(1)])
   })

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { h } from './fakedom.js'
-import { askAgain, createFind, emptyWords, findView, marked, nextChange, sayings, sourceState, statusLine, stepTo, stillAsking, wantsDetails, FIND_MAX, FIND_MS, LAYER_TEXT } from '../js/searchlayer.js'
+import { askAgain, createFind, emptyWords, findView, marked, nextChange, sayings, sourceState, statusLine, stepTo, stillAsking, troubles, wantsDetails, FIND_MAX, FIND_MS, LAYER_TEXT } from '../js/searchlayer.js'
 
 const MOTES = [{ id: 'm1', name: 'Attic' }]
 let uid = 0
@@ -49,6 +49,18 @@ describe('a shown card never moves', () => {
 })
 
 describe('the field', () => {
+  it('a typed filter word that is in a title does not hide that card; the same chip pressed does', () => {
+    const k = kit(); k.find.type('black books', MOTES); const r = { key: 9, tier: 3, s: 1, reason: '' }
+    k.find.results([work('a', { kind: 'show', whole: true, free: new Set(['kind:book']), r }), work('b'), work('c', { kind: 'book' })])
+    const v = k.find.view(MOTES); expect(v.list.map(w => w.id)).toEqual(['a', 'c']); expect(v.top.id).toBe('a'); expect(v.groups.map(g => g.kind)).toEqual(['show', 'book'])
+    k.find.type('black', MOTES); k.find.results([work('a', { kind: 'show', whole: true, free: new Set(['kind:book']), r }), work('c', { kind: 'book' })]); k.find.press('kind:book', MOTES); expect(k.ids()).toEqual(['c'])
+  })
+  it('weak matches are a group of their own, the last; a long group opens with a press', () => {
+    const k = kit(); const weak = { key: 1, tier: 0, s: null, reason: '' }
+    k.find.results([work('s', { kind: 'show' }), work('w', { r: weak }), ...Array.from({ length: 70 }, (_, n) => work('b' + n, { kind: 'book' }))])
+    const v = k.find.view(MOTES); expect(v.groups.map(g => [g.kind, g.works.length, g.more])).toEqual([['show', 1, 0], ['book', 60, 10], ['weak', 1, 0]])
+    k.find.widen('book'); expect(k.find.view(MOTES).groups[1]).toMatchObject({ more: 0 })
+  })
   it('other words are another search; a filter typed after them is not', () => {
     const k = kit(); k.find.results([work('a')])
     expect(k.find.type('long harbor 4k', MOTES)).toBe(false); expect(k.find.words(MOTES)).toBe('long harbor')
@@ -85,6 +97,11 @@ describe('the field', () => {
 })
 
 describe('the sources', () => {
+  it('says what a plugin said, as plain bounded text', () => {
+    expect(troubles([{ name: 'Finder', state: 'failed', err: 'the site\nis\u202e down' }, { name: 'Late', state: 'late' }, { name: 'B', state: 'done', soon: true }])).toEqual(['Finder could not search: the site is down', 'B: more may still come…'])
+    expect(troubles([{ name: 'F', state: 'failed', err: 'x'.repeat(1e5) }])[0].length).toBeLessThan(260)
+    expect(troubles([{ name: 'F', state: 'failed', err: {} }])).toEqual([])
+  })
   const rec = { at: 0, loading: true }
   it('each state', () => {
     expect([null, rec, { ...rec, got: true }, { ...rec, err: 'x' }, { off: true }].map(r => sourceState(r, 1))).toEqual(['idle', 'asking', 'done', 'failed', 'off'])
@@ -96,7 +113,7 @@ describe('the sources', () => {
   })
   it('one quiet word, or none', () => {
     const s = (...l) => statusLine(l.map((state, n) => ({ name: 'P' + n, state })))?.text
-    expect([s('done'), s('asking'), s('asking', 'asking'), s('slow', 'asking'), s('slow', 'slow'), s('failed', 'slow'), s('late', 'failed')]).toEqual([undefined, '1 plugin still answers', '2 plugins still answer', 'P0 is slow', '2 plugins are slow', 'P0 did not answer', '2 plugins did not answer'])
+    expect([s('done'), s('asking'), s('asking', 'asking'), s('slow', 'asking'), s('slow', 'slow'), s('failed', 'slow'), s('late', 'failed')]).toEqual([undefined, '1 plugin still answers', '2 plugins still answer', 'P0 is slow', '2 plugins are slow', 'P0 could not search', '2 plugins did not answer'])
     expect(stillAsking([{ state: 'late' }])).toBe(false); expect(stillAsking([{ state: 'slow' }])).toBe(true)
   })
   it('lines only where somebody can do something', () => {
@@ -126,8 +143,8 @@ describe('arrows and marks', () => {
 
 describe('drawn', () => {
   function drawn () {
-    const on = Object.fromEntries(['close', 'where', 'pick', 'press', 'play', 'chip', 'more', 'sortIn', 'say', 'status', 'check', 'empty', 'mean'].map(k => [k, vi.fn()]))
-    Object.assign(on, { art: (w, s) => h('span', { class: 'art ' + s }), artKey: () => 'x', tail: () => [{ k: 'details', label: 'details', run: on.press }, { k: 'page', label: 'its page', href: 'https://site.example/' }], rows: () => [], why: () => '', icon: () => h('i') })
+    const on = Object.fromEntries(['close', 'where', 'pick', 'press', 'play', 'chip', 'more', 'sortIn', 'say', 'status', 'check', 'empty', 'mean', 'widen'].map(k => [k, vi.fn()]))
+    Object.assign(on, { art: (w, s) => h('span', { class: 'art ' + s }), artKey: () => 'x', tail: () => [], barred: c => !!c.bar, seeds: c => c.seeds == null ? null : c.seeds + ' seeders', acts: (w, c) => [{ k: 'details:' + c.id, label: 'details', to: '#/x' }, { k: 'add:' + c.id, label: c.inLib ? 'in library' : 'add', off: c.inLib, run: () => on.press(c.id) }, { k: 'page', label: 'its page', href: 'https://site.example/' }], rows: () => [], why: () => '', icon: () => h('i') })
     const v = findView(h, on); const k = kit()
     const m = (more = {}) => ({ ...k.find.view(MOTES), text: 'long harbor', page: 'home', status: null, says: [], empty: null, recent: [], deck: [], net: null, more: [], lone: null, canCheck: true, checked: false, ...more })
     return { on, v, k, m, press: (sel, ev) => v.el.querySelector(sel).dispatch('click', ev) }
@@ -144,7 +161,13 @@ describe('drawn', () => {
     d.press('.fgo .btn'); expect(d.on.play.mock.calls[0][1].id).toBe(c1.id)
     const rows = d.v.el.querySelectorAll('.fver'); expect(rows).toHaveLength(2); expect(rows[1].textContent).toContain('not stated · German'); rows[1].dispatch('click'); expect(d.on.play.mock.calls[1][1].id).toBe(c2.id)
     d.press('[data-k=fcheck]'); expect(d.on.check).toHaveBeenCalled(); d.v.update(d.m({ checked: true })); expect(d.v.el.querySelector('[data-k=fcheck]')).toBeNull()
-    expect(d.v.el.querySelector('a').attrs).toMatchObject({ rel: 'noopener noreferrer', target: '_blank' })
+    expect(d.v.el.querySelectorAll('a')[1].attrs).toMatchObject({ rel: 'noopener noreferrer', target: '_blank', 'data-pad': 'no' })
+  })
+  it('every copy has its own line: seeds, details, add, its page; a remote opens no stranger\'s site', () => {
+    const d = drawn(); const all = [copy({ seeds: 212, note: '<b>a note</b>' }), copy({ inLib: true }), copy({ bar: true })]; d.k.find.results([work('a', { copies: all })]); d.v.update(d.m({ troubles: ['Finder could not search: <i>down</i>'] }))
+    const rows = d.v.el.querySelectorAll('.fcopy'); expect(rows.map(r => r.querySelector('.fline').textContent)).toEqual(['212 seedersdetailsaddits page', 'detailsin libraryits page', 'detailsaddits page'])
+    expect(rows[0].querySelector('.fsub').textContent).toBe(' <b>a note</b>'); rows[2].querySelector('button.flink').dispatch('click'); expect(d.on.press).toHaveBeenCalledWith(all[2].id)
+    expect(rows.map(r => r.querySelector('button.fver').getAttribute('data-pad'))).toEqual([null, null, 'no']); expect(d.v.el.querySelector('.ftrouble').textContent).toContain('<i>down</i>')
   })
   it('chips, the line of the sources and what waits', () => {
     const d = drawn(); d.k.find.results([work('a'), work('b', { kind: 'music' })]); d.k.pass(FIND_MS.free + 1); d.k.find.results([work('c'), work('a'), work('b', { kind: 'music' })])
@@ -163,6 +186,6 @@ describe('drawn', () => {
   it('a phone\'s large first card, and no endless list', () => {
     const d = drawn(); const r = { key: 9, tier: 3, s: 1, reason: 'plays at once' }; d.k.find.results([work('a', { r, copies: [copy({ r, opens: true })] }), ...Array.from({ length: 70 }, (_, n) => work('w' + n))]); d.v.update(d.m())
     d.press('.ftopgo'); d.press('.ftop .btn'); expect(d.on.press).toHaveBeenCalled(); expect(d.v.el.querySelector('.ftop .btn').textContent).toBe('open')
-    expect(d.v.tiles()).toHaveLength(FIND_MAX.group); expect(d.v.el.querySelector('.fend').textContent).toContain('11 more')
+    expect(d.v.tiles()).toHaveLength(FIND_MAX.group); expect(d.v.el.querySelector('.fend').textContent).toBe('show 11 more'); d.press('.fend .flink'); expect(d.on.widen).toHaveBeenCalledWith('film')
   })
 })

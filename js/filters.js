@@ -17,7 +17,7 @@ const WORDS = [
 
 /**
  * The words of the field that are filters, and the rest. motes: [{ id, name }], for "on desk". One word alone is a search,
- * never a filter. -> { keys: Set, words: what is searched for, at: [{ key, from, to }] the places of those words }
+ * never a filter. -> { keys: Set, words: what is searched for, at: [{ key, from, to, words }] the places of those words, and the words }
  */
 export function readTyped (text, motes = []) {
   const ws = String(text ?? '').trim().split(/\s+/).filter(Boolean)
@@ -37,6 +37,7 @@ export function readTyped (text, motes = []) {
   const rest = ws.filter((_, i) => !taken.has(i))
   // "4k" or "music" alone, or nothing but such words: they are what is searched for
   if (!rest.some(w => !/^-/.test(w))) return { keys: new Set(), words: ws.join(' '), at: [] }
+  for (const x of at) x.words = ws.slice(x.from, x.to).map(fold)
   return { keys: new Set(at.map(x => x.key)), words: rest.join(' '), at }
 }
 /** The field without the words that stand for this filter. */
@@ -66,15 +67,19 @@ export function filterOf (key, motes = []) {
   if (k === 'year') return { label: v, work: w => String(w.year) === v }
   return { label: v === 'here' ? 'this Mote' : v === 'plug' ? 'plugins' : motes.find(m => m.id === v)?.name || 'a linked Mote', copy: c => isAt(c, v) }
 }
-/** What is left of the works with these filters; a work keeps its place and only the copies that fit. */
-export function apply (works, keys, motes = []) {
-  const all = [...keys].map(k => filterOf(k, motes))
+/**
+ * What is left of the works with these filters; a work keeps its place and only the copies that fit.
+ * soft: the filters that were only typed. They do not hide a work whose name has the word (works.js ranked: free).
+ */
+export function apply (works, keys, motes = [], soft = null) {
+  const all = [...keys].map(k => ({ ...filterOf(k, motes), soft: soft?.has(k) ? k : null }))
   if (!all.length) return works
   const ofWork = all.filter(t => t.work); const ofCopy = all.filter(t => t.copy)
   const out = []
   for (const w of works) {
-    if (!ofWork.every(t => t.work(w))) continue
-    const copies = ofCopy.length ? w.copies.filter(c => ofCopy.every(t => t.copy(c))) : w.copies
+    const not = t => t.soft && w.free?.has(t.soft)
+    if (!ofWork.every(t => not(t) || t.work(w))) continue
+    const copies = ofCopy.length ? w.copies.filter(c => ofCopy.every(t => not(t) || t.copy(c))) : w.copies
     if (copies.length) out.push(copies.length === w.copies.length ? w : { ...w, copies, r: copies[0].r })
   }
   return out
@@ -86,8 +91,8 @@ const counted = list => [...list.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1),
  * The chips above the results: those that are on first, then each that would leave fewer works or copies, and more than
  * none. on: the keys that are on (pressed or typed). -> [{ key, label, on, n: works left, or copies of a lone work }]
  */
-export function chips (works, on, motes = []) {
-  const now = apply(works, on, motes)
+export function chips (works, on, motes = [], soft = null) {
+  const now = apply(works, on, motes, soft)
   const kinds = new Set(now.map(w => w.kind))
   const may = []
   if (![...on].some(k => k.startsWith('kind:'))) may.push(...GROUPS.filter(([k]) => k !== 'other' && kinds.has(k)).map(([k]) => 'kind:' + k))

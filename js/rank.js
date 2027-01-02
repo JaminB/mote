@@ -51,11 +51,20 @@ export function edits (a, b, max = Infinity) {
   return Math.min(d[a.length][b.length], max + 1)
 }
 
-/** "long harbor 1998 s02e05" -> { words, year, season, episode } */
+const SHORT = /^\d{1,2}$/
+/** "long harbor 1998 s02e05", "lanterns season 2" -> { words, year, season, episode } */
 export function parseQuery (text) {
   const q = { words: [], year: null, season: null, episode: null }
   const all = nameWords(text)
-  for (const t of all) {
+  for (let i = 0; i < all.length; i++) {
+    const t = all[i]
+    // a season in words, beside something else that was typed
+    const s = all.length > 2 && t === 'season' && SHORT.test(all[i + 1]) ? [1, all[++i]] : all.length > 1 && /^s(\d{1,2})$/.exec(t)
+    if (s) {
+      q.season = +s[1]
+      if (all[i + 1] === 'episode' && SHORT.test(all[i + 2])) { q.episode = +all[i + 2]; i += 2 }
+      continue
+    }
     const m = /^s(\d{1,2})e(\d{1,3})$/.exec(t) || /^(\d{1,2})x(\d{2,3})$/.exec(t)
     if (m) { q.season = +m[1]; q.episode = +m[2] } else if (/^(19|20)\d\d$/.test(t) && all.length > 1 && q.year == null) q.year = +t
     else q.words.push(t)
@@ -101,7 +110,7 @@ export function likeness (q, c) {
   m *= W.tightBase + W.tightGain * used.size / title.length
   if (at.some((p, i) => i && p < at[i - 1])) m *= W.order
   if (q.year != null) m *= c.year == null ? W.year.unknown : c.year === q.year ? W.year.same : Math.abs(c.year - q.year) === 1 ? W.year.near : W.year.other
-  if (q.episode != null) m *= c.season == null ? W.ep.none : c.season !== q.season ? W.ep.other : c.episode == null ? W.ep.season : c.episode === q.episode ? W.ep.same : W.ep.other
+  if (q.season != null) m *= c.season == null ? W.ep.none : c.season !== q.season ? W.ep.other : (c.episode == null) !== (q.episode == null) ? W.ep.season : q.episode == null ? W.ep.same : c.episode === q.episode ? W.ep.same : W.ep.other
   return round(Math.min(1, m))
 }
 /** The best of a work's names: its title, other titles it goes by, who made it, and both together. */

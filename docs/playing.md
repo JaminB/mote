@@ -217,7 +217,7 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Search | arrows | from the box to the cards, and among them |
 | Search | `Enter` | in the box: search, then go to the first card. On a card: play its best copy |
 | Search | `Tab` | from the box to the filters |
-| Everywhere | `Esc` | close the topmost thing: a menu, a dialog, the peers, the player, the queue in the playing view, the full-screen dock, then the search |
+| Everywhere | `Esc` | close the topmost thing: a menu, a dialog, the peers, the player, the queue in the playing view, the full-screen dock, the search, then a film that is being opened from it |
 | Video player | `Space` or `K` | play or pause |
 | Video player | `Left`, `Right` | back or ahead 10 seconds |
 | Video player | `F` | full screen |
