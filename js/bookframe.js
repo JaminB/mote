@@ -52,7 +52,14 @@ h1+p,h2+p,h3+p,h4+p,h5+p,h6+p,hr+p,blockquote p,figcaption p,li>p:first-child,td
 blockquote{margin:1em 2em}ul,ol{margin:.8em 0;padding-inline-start:1.6em}dl,figure,table,pre{margin:1em 0}dd{margin-inline-start:1.6em}
 hr{border:0;height:1px;width:5em;margin:1.6em auto;background:var(--line)}
 figure{text-align:center}figcaption{font-size:.85em;color:var(--dim)}
-table{border-collapse:collapse;font-size:.9em;text-indent:0;text-align:start}th,td{padding:.25em .7em;border-bottom:1px solid var(--line);vertical-align:top}
+table{border-collapse:collapse;font-size:.9em;text-indent:0;text-align:start}
+.box.wide{max-height:var(--high);overflow:auto;overscroll-behavior:contain;break-inside:avoid;margin:1em 0;scrollbar-width:thin;scrollbar-color:var(--line) transparent;touch-action:pan-x pan-y}
+.box.wide>table{max-width:none;margin:0}
+.box.wide.more{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 2.2em),#0003);mask-image:linear-gradient(90deg,#000 calc(100% - 2.2em),#0003)}
+.box.wide.less{-webkit-mask-image:linear-gradient(270deg,#000 calc(100% - 2.2em),#0003);mask-image:linear-gradient(270deg,#000 calc(100% - 2.2em),#0003)}
+.box.wide.more.less{-webkit-mask-image:linear-gradient(90deg,#0003,#000 2.2em calc(100% - 2.2em),#0003);mask-image:linear-gradient(90deg,#0003,#000 2.2em calc(100% - 2.2em),#0003)}
+::highlight(mote-hit){background:var(--chosen)}
+::highlight(mote-cur){background:var(--accent);color:var(--bg)}th,td{padding:.25em .7em;border-bottom:1px solid var(--line);vertical-align:top}
 pre,code{font-family:ui-monospace,Consolas,monospace;font-size:.85em;white-space:pre-wrap;text-align:start;hyphens:none}
 img,svg{max-height:var(--high);break-inside:avoid;vertical-align:middle}
 img.plate,svg{background:var(--plate);color:#1e1d1a}
@@ -106,21 +113,32 @@ function lostBox (doc) {
   return el
 }
 
-/** A clean node -> a node of the frame's document. each(element, clean): called for every picture. marks: what the pages need to find places: { texts, ids }. */
-function build (doc, n, each, marks = null) {
+/**
+ * A clean node -> a node of the frame's document. each(element, clean): called for every picture. marks: what the pages
+ * need: { texts, ids, shots: element -> the clean node of a picture, wides: the box around each table }. box: of the table
+ * this stands in.
+ */
+function build (doc, n, each, marks = null, box = null) {
   if (n.text != null) {
     const t = doc.createTextNode(n.text)
-    if (marks && n.at != null && n.text.trim()) marks.texts.push({ node: t, at: n.at, len: n.text.length })
+    if (marks && n.at != null && n.text.trim()) marks.texts.push({ node: t, at: n.at, len: n.text.length, box })
     return t
   }
   if (marks && n.tag === 'img' && !n.svg && n.attrs['data-lost'] != null) return lostBox(doc)
   const el = n.svg ? doc.createElementNS(SVG_NS, n.tag) : doc.createElement(n.tag)
   for (const [k, v] of Object.entries(n.attrs)) el.setAttribute(k, v)
   for (const [k, v] of Object.entries(n.style ?? {})) el.style.setProperty(k, v)
-  for (const c of n.children) el.append(build(doc, c, each, marks))
+  // a table gets a box of its own, which scrolls when the table is wider than the column
+  const wide = marks && !n.svg && n.tag === 'table' ? doc.createElement('div') : null
+  for (const c of n.children) el.append(build(doc, c, each, marks, wide ?? box))
   if (marks && n.attrs.id) marks.ids.set(n.attrs.id, el)
+  if (marks && ((n.tag === 'img' && !n.svg) || (n.svg && n.tag === 'svg'))) marks.shots.set(el, n)
   if (n.pic != null) each(el, n)
-  return el
+  if (!wide) return el
+  wide.setAttribute('class', 'box')
+  wide.append(el)
+  marks.wides.push(wide)
+  return wide
 }
 
 /** A link that should not be there leads nowhere: the sandbox lets a middle press open a tab, and `target="_self"` move the frame. Mote's own links have no address. */
@@ -143,9 +161,10 @@ function hearsIn (doc, env) {
  *   { type: 'swipe', dx, dy, ms } | { type: 'wheel', dx, dy, mode } | { type: 'key', key, shiftKey, ctrlKey, altKey, metaKey }
  *   { type: 'move', y, height }   the mouse moved
  * size(): { width, height } of what x and y are measured in. chosen(): is text selected? hit(x, y): the link at a point, for a plate.
- * free(dx, dy): may the wheel scroll by itself (one long page, not at its end)?
+ * shot(target, x, y): the picture pressed there, or null; a press on one is { type: 'press', x, width, picture, big }.
+ * free(dx, dy, target, shift): may the wheel scroll by itself (one long page not at its end, a wide table)?
  */
-export function hearPages (target, tell, { size, chosen = () => false, hit = null, free = null, timers = globalThis }) {
+export function hearPages (target, tell, { size, chosen = () => false, hit = null, shot = null, free = null, timers = globalThis }) {
   let scrolled = -Infinity
   const linkOf = ev => hit ? hit(ev.clientX, ev.clientY) : linkAt(ev.target)
   let down = null
@@ -157,7 +176,7 @@ export function hearPages (target, tell, { size, chosen = () => false, hit = nul
   let paid = -Infinity
   const press = ev => {
     const link = linkOf(ev)
-    if (link) tell({ type: 'link', ...link }); else tell({ type: 'press', x: ev.clientX, width: size().width })
+    if (link) tell({ type: 'link', ...link }); else tell({ type: 'press', x: ev.clientX, width: size().width, ...shot?.(ev.target, ev.clientX, ev.clientY) })
   }
   target.addEventListener('pointerdown', ev => {
     moved = false
@@ -186,7 +205,7 @@ export function hearPages (target, tell, { size, chosen = () => false, hit = nul
   target.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse') tell({ type: 'move', y: ev.clientY, height: size().height }) })
   target.addEventListener('wheel', ev => {
     if (ev.ctrlKey) return // the browser's own zoom
-    if (free?.(ev.deltaX, ev.deltaY)) { scrolled = ev.timeStamp; return }
+    if (free?.(ev.deltaX, ev.deltaY, ev.target, ev.shiftKey)) { scrolled = ev.timeStamp; return }
     ev.preventDefault()
     // what a touchpad still sends after it reached the end turns no chapter
     if (ev.timeStamp - scrolled < 400) { scrolled = ev.timeStamp; return }
@@ -204,6 +223,21 @@ function linkAt (el) {
   const a = el?.closest?.('[data-to],[data-out]')
   return a ? { to: a.getAttribute('data-to'), out: a.getAttribute('data-out') } : null
 }
+
+/** A press on a picture -> { picture: its clean node, big: it fills most of the window }, or {} (a small one is words). */
+function shotAt (shots, el, size) {
+  for (; el; el = el.parentNode) {
+    const node = shots.get(el)
+    if (!node) continue
+    if (node.attrs['data-lost'] != null || el.getAttribute('data-lost') != null) return {} // not there, or did not draw
+    const r = el.getBoundingClientRect()
+    if (r.right - r.left < SHOT.least && r.bottom - r.top < SHOT.least) return {}
+    const { width, height } = size()
+    return { picture: node, big: r.right - r.left > width * SHOT.big && r.bottom - r.top > height * SHOT.big }
+  }
+  return {}
+}
+const SHOT = { least: 48, big: 0.6 }
 
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
 
@@ -346,7 +380,7 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
     empty()
     source = from
     const mine = shown
-    const marks = pages && { texts: [], ids: new Map() }
+    const marks = pages && { texts: [], ids: new Map(), shots: new Map(), wides: [] }
     const body = build(doc, tree, (el, n) => {
       el.classList.add('wait')
       if (!boxes.has(n.pic)) boxes.set(n.pic, { els: [], info: null, bytes: 0 })
@@ -357,6 +391,7 @@ export function createFrame (parent, { sheet = SHEET, onGone = () => {}, pages: 
       await measure(name, box, mine)
       if (mine !== shown) return
     }
+    pages?.settle() // pictures in a table have their size now
     update()
   }
 
@@ -390,6 +425,8 @@ const SHAPE = { top: '--top', left: '--left', width: '--width', high: '--high', 
  *   move(by, slide)        the page after (1) or before (-1); false when the piece has none there
  *   first()                the count of the first character on the open page, null without text
  *   pageOf(at), pageOfId(id)   the page a character or an element of the book is on; null when it is not in this piece
+ *   mark(ranges, chosen)   marks stretches [from, to) of the chapter's characters, one of them as the chosen one
+ *   shotAt(x, y)           the picture at a point, for a plate above the frame
  *   breaks(lang)           does this browser break words of that language at the end of a line?
  *   linkAt(x, y)           the link at a point, for a plate above the frame
  */
@@ -407,12 +444,32 @@ function pagesOf (doc, env, told) {
   let texts = []
   let ids = new Map()
   let long = false
+  let shots = new Map()
+  let wides = []
+  let unfit = false // the tables have yet to be measured
   let mine = 0 // where Mote itself scrolled to: any other place is the reader's doing
 
   const step = () => shape.width + shape.gap
   const deep = () => Math.max(1, shape.high - Math.round(shape.size * shape.lead)) // a screenful, less a line
   const most = () => Math.max(0, flow.scrollHeight - shape.high)
-  const count = () => long ? 1 + Math.ceil(most() / deep()) : Math.max(1, Math.ceil(Math.round((flow.scrollWidth + shape.gap) / (step() / shape.cols)) / shape.cols))
+  const edges = el => {
+    const at = Math.abs(el.scrollLeft)
+    el.classList[at > 1 ? 'add' : 'remove']('less')
+    el.classList[at < el.scrollWidth - el.clientWidth - 1 ? 'add' : 'remove']('more')
+  }
+  /** Which tables are wider than the column: those scroll in their box. */
+  function fit () {
+    if (!unfit) return
+    unfit = false
+    for (const el of wides) {
+      for (const c of ['wide', 'more', 'less']) el.classList.remove(c)
+      const table = el.firstChild ?? el.children[0]
+      if (!(table.offsetWidth > el.clientWidth + 1 || table.offsetHeight > shape.high)) continue
+      el.classList.add('wide')
+      edges(el)
+    }
+  }
+  const count = () => { fit(); return long ? 1 + Math.ceil(most() / deep()) : Math.max(1, Math.ceil(Math.round((flow.scrollWidth + shape.gap) / (step() / shape.cols)) / shape.cols)) }
   // one long page: how far down the piece something stands, in screenfuls
   const down = rect => Math.max(0, rect.top - flow.getBoundingClientRect().top) / deep()
   const atPage = () => long ? box.scrollTop >= most() - 1 && most() > 0 ? count() - 1 : box.scrollTop / deep() : open
@@ -424,15 +481,18 @@ function pagesOf (doc, env, told) {
     const x = rtl ? own.right - rect.right : rect.left - own.left
     return Math.max(0, Math.floor((x + 1) / step()))
   }
-  const rectOf = (node, from, to) => {
+  // words of a wide table that are scrolled out of its box are on the box's page, not further on
+  const boxed = el => el?.classList?.contains?.('wide') ? el : null
+  const rectOf = (t, from, to) => {
     const r = doc.createRange()
-    r.setStart(node, from); r.setEnd(node, to)
+    r.setStart(t.node, from); r.setEnd(t.node, to)
     const rects = r.getClientRects()
-    return rects.length ? rects : null
+    if (!rects.length) return null
+    return boxed(t.box) ? [t.box.getBoundingClientRect()] : rects
   }
   /** The page of one character, or null when it is not drawn (a space at a line's end, hidden text). */
-  const charPage = (t, i) => { const r = rectOf(t.node, i, i + 1); return r && pageAt(r[0]) }
-  const lastPage = t => { const r = rectOf(t.node, 0, t.len); return r && pageAt(r[r.length - 1]) }
+  const charPage = (t, i) => { const r = rectOf(t, i, i + 1); return r && pageAt(r[0]) }
+  const lastPage = t => { const r = rectOf(t, 0, t.len); return r && pageAt(r[r.length - 1]) }
 
   // texts stand in the order of the pages: the first one that reaches page p
   function reaching (p) {
@@ -450,6 +510,7 @@ function pagesOf (doc, env, told) {
     return lo
   }
   function first () {
+    fit()
     const open = here()
     const n = reaching(open)
     const t = texts[n]
@@ -470,12 +531,13 @@ function pagesOf (doc, env, told) {
     return t.at + lo
   }
   function pageOf (at) {
+    fit()
     if (!texts.length) return 0
     let n = texts.findLastIndex(t => t.at <= at)
     if (n < 0) n = 0
     for (let i = Math.max(0, Math.min(at - texts[n].at, texts[n].len - 1)); n < texts.length; n++, i = 0) {
       for (; i < texts[n].len; i++) {
-        const r = rectOf(texts[n].node, i, i + 1)
+        const r = rectOf(texts[n], i, i + 1)
         if (r) return long ? down(r[0]) : pageAt(r[0])
       }
     }
@@ -487,6 +549,7 @@ function pagesOf (doc, env, told) {
     mine = box.scrollTop
   }
   function go (page, slide = false) {
+    fit()
     open = Math.max(0, Math.min(page, count() - 1))
     flow.classList[slide && !long ? 'add' : 'remove']('slide')
     flow.style.setProperty('transform', long ? 'none' : `translateX(${(rtl ? 1 : -1) * open * step()}px)`)
@@ -519,15 +582,54 @@ function pagesOf (doc, env, told) {
     if (by) told({ type: 'moved', page: go(open + (rtl ? -by : by)) })
   })
   const size = () => ({ width: root.clientWidth, height: root.clientHeight })
-  const free = (dx, dy) => long && Math.abs(dy) > Math.abs(dx) && (dy > 0 ? box.scrollTop < most() - 1 : box.scrollTop > 0)
-  hearPages(doc, told, { size, chosen: () => !!String(doc.getSelection?.() ?? ''), free })
+  const inTable = (dx, dy, target, shift) => {
+    const el = target?.closest?.('.box.wide')
+    if (!el) return false
+    return shift || Math.abs(dx) >= Math.abs(dy) ? el.scrollWidth > el.clientWidth : dy > 0 ? el.scrollTop < el.scrollHeight - el.clientHeight - 1 : el.scrollTop > 0
+  }
+  const free = (dx, dy, target, shift) => inTable(dx, dy, target, shift) || (long && Math.abs(dy) > Math.abs(dx) && (dy > 0 ? box.scrollTop < most() - 1 : box.scrollTop > 0))
+  const shot = el => shotAt(shots, el, size)
+  // scroll does not bubble: caught on the way down
+  doc.addEventListener('scroll', ev => { if (boxed(ev.target)) edges(ev.target) }, true)
+  hearPages(doc, told, { size, chosen: () => !!String(doc.getSelection?.() ?? ''), free, shot })
+
+  function mark (ranges, chosen = -1) {
+    const win = doc.defaultView
+    const all = win?.CSS?.highlights
+    if (!all || !win.Highlight) return // an older browser goes to the place and marks nothing
+    all.delete('mote-hit'); all.delete('mote-cur')
+    const end = (at, last) => {
+      const t = texts[texts.findLastIndex(x => x.at <= at)]
+      return t && at - t.at < t.len + (last ? 1 : 0) ? [t.node, at - t.at] : null
+    }
+    const made = ranges.map(([from, to]) => {
+      const a = end(from, false); const b = end(to, true)
+      if (!a || !b) return null
+      const r = doc.createRange()
+      r.setStart(...a); r.setEnd(...b)
+      return r
+    })
+    const cur = made[chosen]
+    const rest = made.filter(r => r && r !== cur)
+    if (rest.length) all.set('mote-hit', new win.Highlight(...rest))
+    if (cur) all.set('mote-cur', new win.Highlight(cur))
+    // a hit in a wide table is brought into sight inside its box
+    const t = cur && texts[texts.findLastIndex(x => x.at <= ranges[chosen][0])]
+    if (t && boxed(t.box)) {
+      const at = cur.getBoundingClientRect(); const own = t.box.getBoundingClientRect()
+      t.box.scrollLeft += at.left - own.left - 24
+      t.box.scrollTop += at.top - own.top - 24
+    }
+  }
 
   return {
-    clear () { texts = []; ids = new Map(); box.classList.add('wait'); flow.replaceChildren(); box.scrollTop = 0; mine = 0 },
-    hold (body, marks) { texts = marks.texts; ids = marks.ids; open = 0; flow.classList.remove('slide'); flow.style.setProperty('transform', 'none'); flow.append(body) },
+    clear () { mark([]); texts = []; ids = new Map(); shots = new Map(); wides = []; box.classList.add('wait'); flow.replaceChildren(); box.scrollTop = 0; mine = 0 },
+    hold (body, marks) { texts = marks.texts; ids = marks.ids; shots = marks.shots; wides = marks.wides; unfit = true; open = 0; flow.classList.remove('slide'); flow.style.setProperty('transform', 'none'); flow.append(body) },
+    settle () { unfit = true; fit() },
     api: {
       look (next, paper, { face, track = 'normal', rtl: back = false, lang = '', even = false, long: one = false }) {
         shape = next; rtl = back; long = one
+        unfit = true
         root.setAttribute('class', long ? 'long' : '')
         box.classList[long ? 'add' : 'remove']('long')
         if (!long) { box.scrollTop = 0; mine = 0 }
@@ -545,7 +647,9 @@ function pagesOf (doc, env, told) {
       move,
       first,
       pageOf,
-      pageOfId: id => { const el = ids.get('b-' + id); return el ? (long ? down : pageAt)(el.getBoundingClientRect()) : null },
+      pageOfId: id => { fit(); const el = ids.get('b-' + id); return el ? (long ? down : pageAt)((el.closest?.('.box.wide') ?? el).getBoundingClientRect()) : null },
+      mark,
+      shotAt: (x, y) => shot(doc.elementFromPoint(x, y)),
       linkAt: (x, y) => linkAt(doc.elementFromPoint(x, y)),
       breaks (lang) {
         if (!lang) return false

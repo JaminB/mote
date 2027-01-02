@@ -53,7 +53,9 @@ function fakeFrame (told, log, { hears = true } = {}) {
     pageOfId: id => ids.has('b-' + id) ? Math.floor(ids.get('b-' + id) / PER) : null,
     move: (by, slide) => { if (open + by < 0 || open + by >= pages.count()) return false; pages.go(open + by, slide); return true },
     breaks: () => true,
-    linkAt: () => null
+    linkAt: () => null,
+    shotAt: () => null,
+    mark: (ranges, chosen) => { if (ranges.length) log.push(['mark', ranges, chosen]) }
   }
   return { hears, pages, destroy: () => log.push(['destroy']), update: () => {}, show: async tree => { texts = []; ids = new Map(); open = 0; walk(tree); log.push(['show', texts.map(t => t.text).join('').trim().slice(0, 12), tree]) }, told }
 }
@@ -250,7 +252,7 @@ describe('turning', () => {
 describe('the controls and the cards', () => {
   it('come with the middle, go with a page, and are walked with the arrows', async () => {
     const r = await open()
-    await r.tell({ type: 'press', x: 200, width: 400 }); expect([r.at().controls, r.$('.rbar').textContent]).toEqual([true, '‹The Paper LighthouseFirstcontentstype⋯'])
+    await r.tell({ type: 'press', x: 200, width: 400 }); expect([r.at().controls, r.$('.rbar').textContent]).toEqual([true, '‹The Paper LighthouseFirstcontentssearchtype⋯'])
     await r.tell({ type: 'press', x: 390, width: 400 }); expect([r.at().controls, r.at().page]).toEqual([false, 0]) // it only puts them away
     await r.press('up'); expect([r.at().controls, root.activeElement.textContent]).toEqual([true, 'previous chapter'])
     await r.press('right'); expect(root.activeElement.textContent).toBe('next chapter')
@@ -533,5 +535,181 @@ describe('one long page', () => {
     await r.tell({ type: 'moved', scrolled: true })
     await flush()
     expect([r.at().place, r.place()]).toEqual([300, [300, 6000]])
+  })
+})
+
+describe('notes, links, pictures and search', () => {
+  const noted = {
+    files: {
+      'one.xhtml': page(`<p>Michaelmas<a epub:type="noteref" href="#n1">1</a> ${words(250, 'a')} <a href="two.xhtml">on</a> lantern</p><aside epub:type="footnote" id="n1"><p>A quarter day.</p></aside>`),
+      'two.xhtml': page(`<p>${words(150, 'b')}</p><p>a Lantern and two lanterns</p>`),
+      'nav.xhtml': page('<nav epub:type="toc"><ol><li><a href="one.xhtml">First</a></li><li><a href="two.xhtml">Second</a></li></ol></nav>')
+    },
+    props: { 'nav.xhtml': 'nav' },
+    spine: ['one', 'two']
+  }
+  const heading = r => r.$('.rcard h3')?.textContent
+
+  it('a note is a card over the same page, and a press closes it', async () => {
+    const r = await open({ book: noted })
+    await r.tell({ type: 'link', to: '#n1', out: null })
+    expect([r.at().card, r.$('.rcard').attrs.class, heading(r), r.$('.rnote').textContent, r.at().page]).toEqual(['note', 'rcard note', 'note 1', 'A quarter day.', 0])
+    await r.tell({ type: 'press', x: 390, width: 400 })
+    expect([r.at().card, r.at().page]).toEqual([null, 0])
+  })
+  it('go to the notes is a jump with the way back', async () => {
+    const r = await open({ book: noted })
+    await r.tell({ type: 'link', to: '#n1', out: null })
+    r.button('go to the notes').click(); await flush()
+    expect([r.at().card, r.at().page > 0, r.text('.rway2').startsWith('‹ back to')]).toEqual([null, true, true])
+    await r.press('way'); expect(r.at().place).toBe(0)
+  })
+  it('a note\'s card scrolls with up and down', async () => {
+    const r = await open({ book: noted })
+    await r.tell({ type: 'link', to: '#n1', out: null })
+    Object.assign(r.$('.rnote'), { scrollHeight: 500, clientHeight: 100, scrollTop: 0 })
+    await r.press('down'); expect(r.$('.rnote').scrollTop).toBe(60)
+    await r.press('up'); expect(r.$('.rnote').scrollTop).toBe(0)
+    await r.press('escape'); expect(r.at().card).toBe(null)
+  })
+  it('a link inside the book that is no note is a jump', async () => {
+    const r = await open({ book: noted })
+    await r.tell({ type: 'link', to: 'OEBPS%2Ftwo.xhtml#', out: null })
+    expect([r.at().card, r.at().item]).toEqual([null, 1])
+    await r.tell({ type: 'link', to: 'nowhere#', out: null })
+    expect(r.at().item).toBe(1)
+  })
+  it('a link to the web asks first; no remote answers it; the address can be copied', async () => {
+    const copy = vi.fn(async () => true)
+    const r = await open({ book: noted, over: { copy, site: 'pages.example.net' } })
+    await r.tell({ type: 'link', to: null, out: 'https://example.org/a?b=1' })
+    expect([heading(r), r.$('.mono').textContent, r.$('.rcard .acts').textContent]).toEqual(['Open example.org in your browser?', 'https://example.org/a?b=1', 'opencopy the addressno'])
+    const a = r.$('.rcard a')
+    expect(a.attrs).toMatchObject({ href: 'https://example.org/a?b=1', target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' })
+    expect([r.$('.rcard .acts').attrs['data-owner'], root.activeElement]).toEqual(['', r.button('no')])
+    const pressed = vi.fn(); a.addEventListener('click', pressed); a.focus()
+    await r.press('ok')
+    expect([pressed.mock.calls.length, r.at().card]).toEqual([0, 'out'])
+    const button = r.button('copy the address'); button.click(); await flush()
+    expect([copy.mock.calls, button.textContent]).toEqual([[['https://example.org/a?b=1']], 'copied'])
+    r.button('no').click(); expect(r.at().card).toBe(null)
+    await r.tell({ type: 'link', to: null, out: 'https://example.org/' })
+    r.$('.rcard a').click(); expect(r.at().card).toBe(null)
+  })
+  it('a copy that fails says so', async () => {
+    const r = await open({ over: { copy: vi.fn(async () => { throw new Error('no') }) } })
+    await r.tell({ type: 'link', to: null, out: 'https://example.org/' })
+    r.button('copy the address').click(); await flush()
+    expect(r.button('could not copy')).toBeTruthy()
+    await r.tell({ type: 'link', to: null, out: 'ftp://example.org/' })
+  })
+  it('a link that leads inward says one line with no button, and a press takes it away without turning', async () => {
+    const r = await open({ over: { site: 'pages.example.net' } })
+    for (const out of ['http://192.168.1.1/', 'http://127.0.0.1:6683/', 'https://pages.example.net/#j=x']) await r.tell({ type: 'link', to: null, out })
+    expect([r.at().card, r.$('.rcard').textContent, r.layer.querySelectorAll('.rcard button').length]).toEqual(['never', 'Mote does not open this link. It leads into your own network or to Mote itself, where a book has no business.', 0])
+    await r.tell({ type: 'press', x: 390, width: 400 })
+    expect([r.at().card, r.at().page]).toEqual([null, 0])
+    await r.tell({ type: 'link', to: null, out: 'http://localhost/' })
+    await r.press('next'); expect([r.at().card, r.at().page]).toEqual([null, 1])
+  })
+  it('a press on a picture opens it alone; one that fills the page leaves the sides for turning', async () => {
+    const made = []
+    const book = { show: vi.fn(async () => {}), update: vi.fn(), destroy: vi.fn() }
+    const q = await open()
+    const real = q.env.frame
+    q.env.frame = async (host, options) => { if (options.pages) return real(host, options); made.push([host, options]); return book }
+    q.reader.destroy()
+    const layer = new Node3('div'); root.body.append(layer)
+    const reader = mountReader(layer, q.env); await flush()
+    const frame = () => q.frame
+    const picture = { tag: 'img', attrs: {}, pic: 'a.png', children: [] }
+    const press = async ev => { frame().told({ type: 'press', width: 400, ...ev }); await flush() }
+    await press({ x: 390, picture, big: true })
+    expect([reader.at().page, layer.querySelector('.rpic')]).toEqual([1, null])
+    await press({ x: 390, picture, big: false })
+    expect([!!layer.querySelector('.rpic'), made.length, book.show.mock.calls.length, reader.at().page]).toEqual([true, 1, 1, 1])
+    expect([reader.act('next'), reader.act('larger'), reader.act('smaller'), reader.at().page]).toEqual([true, true, true, 1])
+    reader.fit(); await flush(); expect(book.update).toHaveBeenCalled()
+    reader.act('escape')
+    expect([layer.querySelector('.rpic'), book.destroy.mock.calls.length]).toEqual([null, 1])
+    await press({ x: 200, picture, big: true }); expect(layer.querySelector('.rpic')).toBeTruthy()
+    reader.act('ok'); expect(layer.querySelector('.rpic')).toBe(null)
+    await press({ x: 200, picture, big: false }); reader.destroy()
+    expect(book.destroy).toHaveBeenCalledTimes(3)
+  })
+
+  async function searched (r, value) {
+    const field = r.$('.rfield')
+    field.value = value; field.dispatch('input', {})
+    await new Promise(resolve => setTimeout(resolve, 300)); await flush()
+    return field
+  }
+  const key = (key, more = {}) => ({ key, preventDefault: vi.fn(), stopPropagation: vi.fn(), ...more })
+  const hitButtons = r => r.layer.querySelectorAll('.rsl2 button')
+
+  it('search: by chapter, whole words first, with the count; a press goes there, marks and offers the way back', async () => {
+    const r = await open({ book: noted })
+    await r.press('search')
+    expect([r.at().card, r.$('.rcard').attrs.class, heading(r), root.activeElement === r.$('.rfield'), r.text('.rscount')]).toEqual(['search', 'rcard sheet search', 'search in this book', true, ''])
+    await searched(r, 'lantern')
+    expect(r.text('.rscount')).toBe('3 places · nothing you type here leaves this device')
+    expect(r.layer.querySelectorAll('.rsl2 li').map(li => li.attrs.class ?? 'hit')).toEqual(['rsch', 'hit', 'rsch', 'hit', 'rsch part', 'rsch', 'hit'])
+    expect(r.layer.querySelectorAll('.rsl2 mark').map(m => m.textContent)).toEqual(['lantern', 'Lantern', 'lantern'])
+    hitButtons(r)[1].click(); await flush()
+    expect([r.at().card, r.at().item, r.text('.rway2').startsWith('‹ back to')]).toEqual([null, 1, true])
+    const marked = () => r.log.filter(x => x[0] === 'mark').at(-1)
+    expect(marked()[1]).toHaveLength(2)
+    expect(marked()[2]).toBe(0)
+    // the next and the one before, in the order of the book
+    await r.press('ok'); expect(marked()[2]).toBe(1)
+    await r.press('ok'); expect(r.at().item).toBe(0)
+    await r.press('hit-prev'); expect([r.at().item, marked()[2]]).toEqual([1, 1])
+    // the way back still leads to where the search began
+    await r.press('way'); expect([r.at().item, r.at().page]).toEqual([0, 0])
+    expect(r.reader.act('hit-prev')).toBe(false)
+    // the sheet remembers while the book is open
+    await r.press('search'); expect([r.$('.rfield').attrs.value, hitButtons(r).length]).toEqual(['lantern', 3])
+  })
+  it('search: a turn and Escape take the marks away', async () => {
+    const r = await open({ book: noted })
+    await r.press('search'); await searched(r, 'lantern')
+    hitButtons(r)[0].click(); await flush()
+    await r.press('escape')
+    expect([r.at().open, r.env.close.mock.calls.length, r.reader.act('hit-prev')]).toEqual([true, 0, false])
+    await r.press('search'); hitButtons(r)[0].click(); await flush()
+    await r.press('prev'); expect(r.reader.act('hit-prev')).toBe(false)
+  })
+  it('search: Enter in the field goes to the hit from here on, Escape shuts it; nothing found is said', async () => {
+    const r = await open({ book: noted })
+    await r.press('search')
+    const field = await searched(r, 'nerwes')
+    expect([r.text('.rscount'), hitButtons(r).length]).toEqual(['Nothing in this book for "nerwes".', 0])
+    field.dispatch('keydown', key('Enter')); await flush(); expect(r.at().card).toBe('search')
+    await searched(r, '  '); expect(r.text('.rscount')).toBe('')
+    field.value = 'lantern'; field.dispatch('input', {})
+    field.dispatch('keydown', key('Enter')); await flush() // before it was looked for: looked for now
+    expect(hitButtons(r)).toHaveLength(3)
+    field.dispatch('keydown', key('Enter')); await flush(); expect(r.at().card).toBe(null)
+    await r.press('search'); r.$('.rfield').dispatch('keydown', key('Enter', { shiftKey: true })); await flush()
+    expect(r.at().item).toBe(1)
+    await r.press('search'); r.$('.rfield').dispatch('keydown', key('Escape')); expect(r.at().card).toBe(null)
+    await r.press('search', 'search'); expect(r.at().card).toBe(null)
+  })
+  it('search: the reader\'s notes are found and marked as theirs', async () => {
+    const before = marks => marks.change(ID, d => ({ ...d, m: [['abcdefgh', 2, 30, 40, 1, 'quoted', 'Ask about the lantern.']] }))
+    const r = await open({ book: noted, before })
+    await r.press('search'); await searched(r, 'about the')
+    expect(r.layer.querySelectorAll('.rsl2 button').map(b => b.textContent)).toEqual(['your note Ask about the lantern.'])
+    hitButtons(r)[0].click(); await flush()
+    expect([r.at().card, r.reader.act('hit-prev')]).toEqual([null, false])
+  })
+  it('search: before the book is counted it says that it is being read', async () => {
+    let let_
+    const held = new Promise(resolve => { let_ = resolve })
+    const r = await open({ book: noted, over: { digest: async b => { await held; return createHash('sha256').update(b).digest() } } })
+    await r.press('search'); await searched(r, 'lantern')
+    expect(r.text('.rscount')).toBe('Reading the book for the first search…')
+    let_(); await flush()
+    expect(r.text('.rscount')).toContain('3 places')
   })
 })
