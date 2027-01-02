@@ -4,7 +4,7 @@ import {
   K, BANDS, bandOf, needFor, score, REASON_WORDS, bandWords, label, ageWords, glyph, sortByHealth,
   takesHealth, checkable, checkFacts, createHealthCache, createHealthQueue,
   needOfEntry, wantsAsk, ASK_AGAIN, createSightings, markView, checkedSecs, lineView, whyView, badgesRow,
-  pluginView, sweepMarks, shown, unscoredWords, waitBefore, listHealth, lineWanted, holdsHealth, swapLine, markHash
+  pluginView, sweepMarks, shown, unscoredWords, waitBefore, lineWanted, holdsHealth, swapLine, markHash
 } from '../js/health.js'
 
 const H = n => String(n).padStart(40, '0').replace(/[^0-9a-f]/g, '0')
@@ -896,20 +896,6 @@ describe('health: second review', () => {
     expect(badgesRow({ ...x, ownTrackers: true }, false, true)).toBe(false)
     expect(badgesRow({ ...x, ownTrackers: true }, true)).toBe(true)
     expect(badgesRow(x, true)).toBe(true)
-  })
-  it('listHealth: a plugin without health is checked only after the press, for that list; own-tracker rows never', () => {
-    const a = { hash: 'ab'.repeat(20) }; const own = { hash: 'cd'.repeat(20), ownTrackers: true }; const lib = { hash: 'ef'.repeat(20), ownTrackers: true }
-    const inLib = x => x === lib
-    expect(listHealth({ on: true, perm: false, pressed: false, rows: [a], inLib })).toEqual({ allowed: false, button: 'check' })
-    expect(listHealth({ on: true, perm: false, pressed: true, rows: [a], inLib })).toEqual({ allowed: true, button: 'sort' })
-    expect(listHealth({ on: true, perm: true, pressed: false, rows: [a], inLib })).toEqual({ allowed: true, button: 'sort' })
-    expect(listHealth({ on: true, perm: true, rows: [own], inLib }).button).toBeNull() // nothing there may be checked
-    expect(listHealth({ on: true, perm: false, rows: [lib], inLib }).button).toBe('check')
-    expect(listHealth({ on: false, perm: true, rows: [a], inLib }).button).toBeNull()
-    expect(listHealth({ on: true, perm: true, rows: undefined, inLib }).button).toBeNull()
-    // what the rows then show: without the press only the library row
-    expect([a, own, lib].map(x => badgesRow(x, inLib(x), false))).toEqual([false, false, true])
-    expect([a, own, lib].map(x => badgesRow(x, inLib(x), true))).toEqual([true, false, true])
   })
   it('pluginView: never the DHT count the user\'s own check fetched', () => {
     const e = fresh({ state: 'fresh', s: 0, l: 0, n: 0, dht: 30 })

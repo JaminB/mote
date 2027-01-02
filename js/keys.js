@@ -44,7 +44,7 @@ function readerKey (ev, ctx) {
 }
 
 /** The topmost layer, which Escape closes; so do Back in the Android app and the browser's own way out of full screen. */
-export const closes = ctx => ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.peers ? 'close-peers' : ctx.theater ? 'close-theater' : ctx.queue ? 'close-queue' : ctx.full ? 'dock-full' : null
+export const closes = ctx => ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.peers ? 'close-peers' : ctx.theater ? 'close-theater' : ctx.queue ? 'close-queue' : ctx.full ? 'dock-full' : ctx.search ? 'close-search' : ctx.opening ? 'stop-opening' : null
 
 /**
  * Every key keyAction answers, by where it works: what docs/playing.md must describe (test/docs-content.test.js

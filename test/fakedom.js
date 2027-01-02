@@ -21,6 +21,14 @@ export class El {
   }
 
   replaceChildren (...kids) { for (const c of [...this.children]) c.parent = null; this.children = []; this.append(...kids) }
+  get classList () {
+    const all = () => (this.attrs.class || '').split(/\s+/).filter(Boolean); const put = l => { this.attrs.class = l.join(' ') }
+    return { contains: c => all().includes(c), add: c => put([...new Set([...all(), c])]), remove: c => put(all().filter(x => x !== c)), toggle (c, on = !this.contains(c)) { this[on ? 'add' : 'remove'](c); return on } }
+  }
+
+  set classList (own) { Object.defineProperty(this, 'classList', { value: own, configurable: true }) } // a test may bring its own
+  get dataset () { return Object.fromEntries(Object.entries(this.attrs).filter(([k]) => k.startsWith('data-')).map(([k, v]) => [k.slice(5), v])) }
+  set dataset (own) { Object.defineProperty(this, 'dataset', { value: own, configurable: true }) }
   get ownerDocument () { let p = this; while (p.parent) p = p.parent; return p.tagName === '#DOCUMENT' ? p : null }
   get isConnected () { return !!this.ownerDocument }
   contains (el) { for (let p = el; p; p = p.parent) if (p === this) return true; return false }
@@ -30,6 +38,7 @@ export class El {
   getAttribute (k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null }
   setAttribute (k, v) { this.attrs[k] = String(v) }
   addEventListener (t, fn) { (this.listeners[t] ||= []).push(fn) }
+  removeAttribute (k) { delete this.attrs[k] }
   removeEventListener (t, fn) { this.listeners[t] = (this.listeners[t] || []).filter(f => f !== fn) }
   dispatch (t, ev = {}) { for (const fn of this.listeners[t] || []) fn(ev) }
   remove () { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null }

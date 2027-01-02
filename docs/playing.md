@@ -56,7 +56,7 @@ With the bridge, Mote tells you before you press play how well a torrent is like
 
 ### The bars and the words
 
-The bars are at the right end of the line under a tile's picture, beside each version of a film, and beside each search result, with the score:
+The bars are at the right end of the line under a tile's picture, and beside each version of a film, with the score. The [search](library.md#search) says it in words:
 
 | Bars | Words | Score |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ How it was checked: the formula was fitted on about a hundred real torrents, eac
 
 On its own, the bridge checks only torrents in your library, and only while their tiles are on screen. Beyond that, it checks a torrent when you press **check again** on its page, and a plugin's search results as below. A torrent is checked whatever trackers it names, but the bridge never asks about one it knows is private. An item that only a linked library holds gets no bars.
 
-In a plugin's search results, rows already in your library show bars. Other rows are checked only when the plugin holds the **health** permission, or after you press **check health** on that results section (for that search; a new search needs a new press). A result that keeps the plugin's own trackers is never checked until you add it to the library. Once a section's rows are checked, **sort: health** orders them by score, then by how many share them. See [Plugins and sources](plugins.md#searching-with-plugins).
+In the search, what is in your library is checked by itself. What a plugin found is checked only when the plugin holds the **health** permission, or after you press **check the sources** (for that search; a new search needs a new press). A result that keeps the plugin's own trackers is never checked until you add it to the library. New scores change the words at once; **show in order** then sorts the cards by them. See [Plugins and sources](plugins.md#searching-with-plugins).
 
 The search box knows only the scores of tiles you have seen: `health:>50` or `sort:health` right after the page loads finds few items. The results say how many items have no score yet, and the search runs again as scores arrive.
 
@@ -214,7 +214,10 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 | Where | Key | What it does |
 | --- | --- | --- |
 | Everywhere but the player and dialogs | `/` | go to the search box |
-| Everywhere | `Esc` | close the topmost thing: a menu, a dialog, the peers, the player, the queue in the playing view, then the full-screen dock |
+| Search | arrows | from the box to the cards, and among them |
+| Search | `Enter` | in the box: search, then go to the first card. On a card: play its best copy |
+| Search | `Tab` | from the box to the filters |
+| Everywhere | `Esc` | close the topmost thing: a menu, a dialog, the peers, the player, the queue in the playing view, the full-screen dock, the search, then a film that is being opened from it |
 | Video player | `Space` or `K` | play or pause |
 | Video player | `Left`, `Right` | back or ahead 10 seconds |
 | Video player | `F` | full screen |

@@ -163,26 +163,15 @@ export const isHash = h => typeof h === 'string' && HASH.test(h)
 export const checkable = item => !!item && isHash(item.hash) && item.bridge === true && !item.onDisk && !item.own && !item.net && (item.inLib === true || item.asked === true)
 /**
  * A plugin's result row gets a glyph: a library item always; any other only when the plugin holds `health` or the
- * user pressed "check health" on that list (allowed), and never a result that kept the plugin's own trackers.
+ * user pressed "check the sources" in the search (allowed), and never a result that kept the plugin's own trackers.
  */
 export const badgesRow = (x, inLib = false, allowed = false) => !!x?.hash && (inLib === true || (!x.ownTrackers && allowed === true))
-/**
- * A plugin's result list: whether its rows outside the library may be checked (allowed: the plugin holds `health`, or
- * the user pressed "check health" on this list, for this search) and which control its heading shows: 'check' (the
- * press), 'sort' (sort: health) or null (nothing there could be checked, or the setting is off).
- * { on, perm, pressed, rows, inLib(row) } -> { allowed, button }
- */
 /** The plugin's grant holds `health` (a granted record: { permissions: [...] }). */
 export const holdsHealth = granted => Array.isArray(granted?.permissions) && granted.permissions.includes('health')
 /** An item line (stream health on an item's page) only for a hash in this library: never one only another bridge holds. */
 export const lineWanted = (h, inLib) => isHash(h) && inLib === true
 /** Put the redrawn line in the old one's place, or take the old one away when there is no line any more. */
 export const swapLine = (el, next) => next ? el.replaceWith(next) : el.remove()
-export function listHealth ({ on, perm, pressed, rows, inLib }) {
-  const allowed = perm === true || pressed === true
-  const could = !!on && (rows || []).some(x => badgesRow(x, inLib(x), true))
-  return { allowed, button: !could ? null : allowed ? 'sort' : 'check' }
-}
 
 /* ----------------------------------------------------------- bridge facts */
 
