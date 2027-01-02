@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { LOCAL, canon, isMarksId, isSingletonId, isPlaylistId, changeKind } from '../js/docs.js'
-import { MARK_LIMITS as L, cleanMarks, joinSame, readTogether, afterOthers, newMarks, marksId, markId, quoteOf, bytesOf, setPlace, setFinished, setFresh, addBack, setBook, putMark, takeAway, clearAll, useCopy, copyOffer, toFile, fromFile, takeFile, sizeOf, inProgress, fileOf } from '../js/bookmarks.js'
+import { MARK_LIMITS as L, cleanMarks, joinSame, readTogether, afterOthers, newMarks, marksId, markId, quoteOf, bytesOf, setPlace, setFinished, setFresh, addBack, setBook, setAnswer, putMark, takeAway, clearAll, useCopy, copyOffer, toFile, fromFile, takeFile, sizeOf, inProgress, fileOf } from '../js/bookmarks.js'
 
 const T = 1_800_000_000 // seconds
 const ms = s => s * 1000
@@ -478,5 +478,22 @@ describe('a time that does not count never will', () => {
   it('a title from elsewhere, however late its time, does not replace the one this browser read in the book', () => {
     for (const e of [T + 9, T + 9 * 365 * DAY, FAR, 9999999999]) expect(readTogether([at(doc('me', T), 0), at(doc('z', T, { e, ti: 'Bought' }), 0)], id('me')).ti).toBe('The Paper Lighthouse')
     expect(readTogether([at(doc('a', T), 0), at(doc('z', T, { e: FAR, ti: 'Bought' }), 0)], id('me')).ti).toBe('The Paper Lighthouse')
+  })
+})
+
+describe('whether a book and its recording go together', () => {
+  it('is a row of `p`, with what was paired by hand behind it; form 1 keeps both, and the newer one holds', () => {
+    const a = setAnswer(doc('one', T - 50), REC, 1, '10=2.10', ms(T - 40))
+    expect(clean(a).p).toEqual({ [REC]: [1, T - 40, '10=2.10'] })
+    const b = setAnswer(doc('two', T - 50), REC, 0, '', ms(T - 30))
+    expect(readTogether([clean(a), clean(b)], id('one')).p[REC]).toEqual([0, T - 30])
+    // later than what was seen of it, also with a clock behind; and no place, mark or shown place is touched
+    const c = setAnswer(a, REC, 2, '', ms(T - 90), readTogether([a, b]))
+    expect(c.p[REC]).toEqual([2, T - 29])
+    expect({ ...c, p: 0 }).toEqual({ ...a, p: 0 })
+  })
+  it('the longest row by hand is within what one may hold', () => {
+    const long = 'z'.repeat(196)
+    expect(clean(setAnswer(doc('one', T - 50), REC, 1, long, ms(T - 40))).p[REC]).toEqual([1, T - 40, long])
   })
 })

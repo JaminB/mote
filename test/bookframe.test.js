@@ -235,7 +235,7 @@ async function paged (body, { rtl = false, look = {} } = {}) {
   const book = await w.open({ pages: told })
   const f = flow()
   Object.defineProperty(f, 'scrollWidth', { get: () => Math.ceil(textsOf(f).reduce((n, t) => n + t.text.length, 0) / PER) * 120 - 20 })
-  f.getBoundingClientRect = () => ({ left: shift() - (rtl ? 100 : 0), right: shift() })
+  f.getBoundingClientRect = () => ({ left: shift() - (rtl ? 100 : 0), right: shift(), top: 0 })
   const shape = { size: 20, lead: 1.5, top: 1, foot: 2, cols: 1, gap: 20, column: 100, width: 100, left: 5, high: 300, ...look }
   const paper = { bg: 'black', text: 'white', dim: 'x', line: 'x', accent: 'x', plate: 'x', chosen: 'x' }
   book.pages.look(shape, paper, { face: 'serif', rtl, lang: 'en', even: true })
@@ -251,6 +251,22 @@ describe('a piece as pages', () => {
     const p = await paged('<p>x</p>')
     expect(p.parent.children[0].attrs.srcdoc).toContain(PAGE_SHEET)
     expect(Object.keys(p.pages).every(k => typeof p.pages[k] === 'function')).toBe(true)
+  })
+  it('says where lines stand on the open page, and which character is the last on it', async () => {
+    for (const rtl of [false, true]) {
+      const { pages } = await paged(`<p>${letters(15)}</p><p>${letters(20)}</p>`, { rtl, look: { top: 40, left: 5 } })
+      pages.go(1)
+      expect(pages.lines(12, 18)).toEqual([{ edge: rtl ? 105 : 5, top: 40, height: 10, rtl }])
+      expect([pages.lines(0, 5), pages.lines(5, 12).length, pages.lines(12, 12), pages.last()]).toEqual([[], 1, [], 19])
+      pages.go(3); expect(pages.last()).toBe(34)
+    }
+    expect((await paged('<hr/>')).pages.last()).toBe(null)
+  })
+  it('in two columns each has its own stretch', async () => {
+    const { pages } = await paged(`<p>${letters(40)}</p>`, { look: { cols: 2, width: 220, gap: 20 } })
+    pages.go(0)
+    expect(pages.lines(0, 40)).toEqual([{ edge: 5, top: 1, height: 10, rtl: false }, { edge: 125, top: 1, height: 10, rtl: false }])
+    expect(pages.last()).toBe(19)
   })
   it('counts its pages, opens one, and holds the number inside the piece', async () => {
     const { pages, flow, box } = await paged(`<p>${letters(35)}</p>`)
@@ -341,6 +357,11 @@ describe('one long page', () => {
     expect(pages.move(-1)).toBe(true)
     pages.go(pages.pageOf(15)); expect([box.scrollTop, pages.first()]).toEqual([100, 10])
     pages.go(0); expect(pages.move(-1)).toBe(false)
+  })
+  it('lines are where they were scrolled to', async () => {
+    const { pages } = await tall()
+    pages.go(1)
+    expect([pages.lines(10, 20), pages.lines(0, 10), pages.last()]).toEqual([[{ edge: 0, top: 1, height: 99, rtl: false }], [], null])
   })
   it('a scroll of the reader’s is told, Mote’s own is not', async () => {
     const { pages, box, told } = await tall()

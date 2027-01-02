@@ -68,7 +68,11 @@ import { watchTeller } from './watchtell.js'
 import { openAtStart } from './idb.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './markstore.js'
 import { setFinished } from './bookmarks.js'
-import { mayBeOne, readState as readingOf } from './texts.js'
+import { langCode, mayBeOne, readState as readingOf } from './texts.js'
+import { compare, listenAt } from './bookspan.js'
+import { createPairs, heardTo } from './pairkeep.js'
+import { askKids, checkKids } from './pairview.js'
+import { PAIR_TEXT, furtherWords, standLine } from './pairwords.js'
 import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, foundWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
 import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
@@ -5024,11 +5028,13 @@ function formsBlock (b) {
   const r = readRow(t, { facts, here: !!refMark(t.ref.h, t.ref.i) })
   const l = b.forms.listen && listenRow(b)
   const first = l && (b.last === 'listen' || r.save) ? 'listen' : 'read'
-  const line = l && wholeLine(b, facts)
+  const p = l && pairOf(b)
+  const how = p && bothPlaces(b, p)
+  const line = l && wholeLine(b, facts, how?.is === 'same')
   const cls = f => f === first ? 'btn' : 'btn sec'
   const start = f => f === first ? { padStart: '' } : {}
   const row = (f, x, button) => h('div', { class: 'form' }, h('span', { class: 'w' }, f), h('div', { class: 'p' }, x.line, x.small && h('small', {}, x.small)), button)
-  const other = langLine(b)
+  const other = p ? '' : langLine(b)
   return [
     h('div', { class: 'two' },
       row('read', r, r.save
@@ -5042,8 +5048,101 @@ function formsBlock (b) {
       h('span', { class: 'fill', style: { width: line.fill.toFixed(2) + '%' } }),
       line.gap && h('span', { class: 'fill gap', style: { left: line.gap[0].toFixed(2) + '%', width: line.gap[1].toFixed(2) + '%' } }),
       line.marks.map(m => h('span', { class: ['mk', m.below && 'b', m.side].filter(Boolean).join(' '), style: { left: m.at.toFixed(2) + '%' } }, h('span', {}, m.text)))),
-    other && h('p', { class: 'small' }, other)
+    other && h('p', { class: 'small' }, other),
+    ...(p ? pairBlock(b, p, how) : l && !other && !r.save && kept.none.has(key(t.ref.h, t.ref.i)) ? [h('p', { class: 'small' }, PAIR_TEXT.once)] : [])
   ].filter(Boolean)
+}
+
+/* ---- a book and its recording: bookpair.js pairs them, bookspan.js reckons, pairkeep.js knows both places ---- */
+
+const pairs = { made: null, get now () { return (pairs.made ??= createPairs({ marks: bookMarks })) } } // bookMarks is made further down
+// the recording that is heard: the dock's, else the one the page plays
+const heardOf = b => inDock(b) ? versionFor(b, { h: S.play.hash, i: S.play.idx }) : b.versions[0]
+const heardNow = b => inDock(b) ? { ...heardTo(b), T: bookNow(), started: true, finished: false, ...(dockOn() && { at: nowSec() }) } : heardTo(b)
+const pairOf = (b, { t = b.texts[0], facts = bookFacts(t), lang = '' } = {}) => b.forms.listen && canRead(t) ? pairs.now.of(heardOf(b), t.ref, facts, [langCode(lang) || t.lang, b.lang]) : null
+const pairInfo = (b, t = b.texts[0]) => ({ title: t.title || b.title, kind: t.ext.toUpperCase(), sound: b.title })
+function bothPlaces (b, p) {
+  const r = b.texts[0].reading; const heard = heardNow(b)
+  if (r.finished || heard.finished || !(r.started || heard.started) || (heard.started && heard.T == null)) return null
+  return compare(p, r.started ? Math.round(r.n > 0 ? Math.min(1, r.c / r.n) * p.n : r.c) : 0, heard.T ?? 0)
+}
+function pairBlock (b, p, how) {
+  const t = b.texts[0]
+  const link = (k, label, run) => h('button', { class: 'link', type: 'button', data: { k: 'pair-' + k }, onclick: run }, label)
+  const w = furtherWords(how, p, t.reading.c, heardNow(b).T)
+  const line = standLine(p)
+  const act = { check: () => checkPair(b), answer: () => askPair(b), together: () => askPair(b) }[line.act]
+  return [
+    how?.is === 'same' && h('p', { class: 'small' }, PAIR_TEXT.same),
+    w && h('p', { class: 'pside' }, h('b', {}, w.strong), ' ', link(w.go, w.label, w.go === 'read' ? () => readHeard(b, heardNow(b).T) : () => listenFrom(b, listenAt(p, t.reading.c)?.T)), ' ' + w.text),
+    h('p', { class: 'pside ' + line.tone }, line.strong && h('b', {}, line.strong), line.strong && ' ', line.text, act && ' ', act && link(line.act, { check: 'check', answer: 'answer', together: PAIR_TEXT.together }[line.act], act))
+  ].filter(Boolean)
+}
+const pairButton = (label, run, { go = false, link = false, k = null } = {}) => h('button', { type: 'button', class: link ? 'link' : go ? 'btn' : 'btn sec', data: { k }, onclick: run }, label)
+function askPair (b) {
+  const p = pairOf(b)
+  const close = modal(h('h2', {}, PAIR_TEXT.ask), ...askKids({ p, info: pairInfo(b), button: pairButton, shut: () => close(), done: a => { pairs.now.answer(heardOf(b), b.texts[0].ref, a, p.hand); close(); refreshSection(true) } }))
+  $('#modal input:checked')?.focus()
+}
+function checkPair (b) {
+  const keep = (a, text) => pairs.now.answer(heardOf(b), b.texts[0].ref, a, text)
+  const close = modal(h('h2', {}, PAIR_TEXT.check), ...checkKids({
+    look: () => pairOf(b),
+    hand: text => { keep(pairOf(b).answer || 1, text); refreshSection(true) },
+    apart: () => { keep(0, pairOf(b).hand); close(); refreshSection(true) },
+    button: pairButton,
+    shut: () => close()
+  }))
+}
+// A switch never leaves a place behind without a way back to it: the dock's "back to", the reader's "where you were".
+function listenFrom (b, T) {
+  if (T == null) return playBook(b)
+  const was = heardNow(b)
+  const { at, t } = placeAt(heardOf(b).chapters, T)
+  const back = was.started && !was.finished ? was.T : null
+  if (inDock(b)) {
+    moveBook(at, t, { hold: false, quiet: true })
+    if (back != null) { wayBack.keep(back); drawTime() }
+  } else {
+    playBookAt(heardOf(b).chapters, at, t)
+    if (back != null) S.wayBack = { id: b.id, time: back }
+  }
+}
+function readHeard (b, T) {
+  const { ref } = b.texts[0]
+  RD.arrive = { key: key(ref.h, ref.i), T }
+  if (inDock(b)) pauseAudio()
+  setFull(false)
+  location.hash = href.read(ref.h, ref.i)
+}
+// The recording in the full-screen dock, paused where it was left: there a chapter is chosen.
+function openRecording (b, tries = 40) {
+  if (!inDock(b) && tries === 40) { const { at, t } = resumePlace(b.chapters); playBookAt(b.chapters, at, t, { hold: true }) }
+  if (inDock(b) && !dock.hidden && !RD.at.open()) setFull(true); else if (tries) setTimeout(() => openRecording(b, tries - 1), 250)
+}
+/** The recording of an open book, for the reader (readlisten.js); null where the library has none. */
+function soundFor (hash, idx) {
+  const k = key(hash, idx)
+  const book = () => { const hit = localCat().byRef.get(k); return hit?.kind === 'book' && hit.item.forms.listen ? hit.item : null }
+  const text = b => b.texts.find(t => t.ref.h === hash && t.ref.i === idx) ?? b.texts[0]
+  const b = book()
+  if (!b) return null
+  const now = () => book() ?? b // it may be parted from its recording meanwhile
+  const arrive = RD.arrive?.key === k ? RD.arrive.T : null
+  return {
+    arrive,
+    info: pairInfo(b, text(b)),
+    pair: (facts, lang) => {
+      const p = pairOf(now(), { t: text(now()), facts, lang })
+      // the book's own word on its language, which a look at the file (peekText) may not have brought yet: its page says the same then
+      if (langCode(lang) && langCode(lang) !== text(now()).lang) lib.learn(hash, idx, { lang: langCode(lang) })
+      return p
+    },
+    heard: () => heardNow(now()),
+    answer: a => pairs.now.answer(heardOf(now()), { h: hash, i: idx }, a),
+    play: T => { listenFrom(now(), T); leaveReader() },
+    open: () => { leaveReader(); openRecording(now()) }
+  }
 }
 // A file of the book besides the one **read** opens: another format, or another edition.
 function otherFile (t, first) {
@@ -5086,7 +5185,7 @@ function finishBook (b) {
 
 // What the reader worked out of a book while it was open (its length, its chapters), and what its file says of itself:
 // both are kept in this browser, read when a page first asks, and drawn when they are there.
-const kept = { facts: new Map(), details: new Map(), timer: null }
+const kept = { facts: new Map(), details: new Map(), none: new Set(), timer: null } // none: books never opened here
 function keptOf (map, k, read) {
   if (map.has(k)) return map.get(k)
   map.set(k, null)
@@ -5098,7 +5197,7 @@ function keptOf (map, k, read) {
   })
   return null
 }
-const bookFacts = t => { const k = key(t.ref.h, t.ref.i); return keptOf(kept.facts, k, async () => { const r = await RD.texts.read(k); if (!r) return null; const { readText } = await import('./bookplace.js'); const x = readText(r, r.s?.length); return x && { n: x.n, f: x.f, toc: x.toc } }) }
+const bookFacts = t => { const k = key(t.ref.h, t.ref.i); return keptOf(kept.facts, k, async () => { const r = await RD.texts.read(k); if (!r) { if (!kept.none.has(k)) { kept.none.add(k); refreshSection() } return null } kept.none.delete(k); const { readText } = await import('./bookplace.js'); const x = readText(r, r.s?.length); return x && { n: x.n, f: x.f, toc: x.toc, s: x.s } }) }
 const detailsHere = t => keptOf(kept.details, key(t.ref.h, t.ref.i), async () => readDetails(await RD.texts.read(DETAILS.key(t.ref.h, t.ref.i))))
 
 const openChapters = new Set() // books whose chapter list is open: a redraw keeps it so
@@ -7944,6 +8043,7 @@ function drawDock () {
     chap: h('button', { class: 'chap', type: 'button', title: 'Chapters', onclick: chapterMenu }),
     chapLeft: h('span', { class: 'chleft' }),
     note: h('span', { class: 'note' }),
+    read: book?.b.texts && canRead(book.b.texts[0]) && h('button', { class: 'dread', type: 'button', title: 'Read on from here', onclick: () => readHeard(dk.book.b, bookNow()) }, PAIR_TEXT.read),
     moon: book && ib('moon', 'Sleep timer', sleepMenu),
     play: ib('play', 'Play', toggleDock, { cls: 'go', data: { padStart: '' } }),
     seek: book
@@ -7969,7 +8069,7 @@ function drawDock () {
       book ? by30('back30', 'Back 30 seconds', -30) : SB?.prev || ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
       book ? by30('ahead30', 'Ahead 30 seconds', 30) : SB?.fwd || ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
       SB?.repeat, SB && h('i', { class: 'brk' }), SB?.queue, // on a phone's full screen the rest goes on a line below
-      chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon,
+      chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon, dk.read,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
       DS.full,
@@ -13738,7 +13838,8 @@ function showReading ({ quiet = false } = {}) {
         h('small', { id: 'set-foot-n' }, h('span', { class: 'bnote' }, T.footNote))),
       tick('slide', T.slide, T.slideNote),
       tick('forward', T.forward, T.forwardNote),
-      tick('awake', T.awake, T.awakeNote)),
+      tick('awake', T.awake, T.awakeNote),
+      tick('form', T.form, T.formNote)),
     h('p', { class: 'small readnote' }, T.under))
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
@@ -15267,10 +15368,11 @@ async function openReader ({ hash, idx }) {
     saveCopy: () => saveFile(hash, idx),
     copy: text => navigator.clipboard.writeText(text).then(() => true, () => false),
     site: location.hostname,
+    listen: soundFor(hash, idx),
     onTitle: text => { document.title = text + ' \u00b7 Mote' },
     onPlace: () => { RD.rev++ }
   })
-  RD.broke = null
+  RD.broke = null; RD.arrive = null
   RD.watch ??= new ResizeObserver(() => RD.mounted?.fit())
   RD.watch.observe(readerLayer)
 }

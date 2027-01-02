@@ -8,6 +8,9 @@ import { epubOf, page } from './bookkit.js'
 import { createMarkStore } from '../js/markstore.js'
 import { createSign, SIGN } from '../js/bookstart.js'
 import { mountReader } from '../js/reader.js'
+import { createPair } from '../js/bookspan.js'
+import { setPlace } from '../js/bookmarks.js'
+import { soundOf } from './pairbooks.js'
 
 const HASH = 'a'.repeat(40)
 const ID = { b: HASH, i: 2 }
@@ -49,6 +52,8 @@ function fakeFrame (told, log, { hears = true } = {}) {
     page: () => open,
     go: (p, slide = false) => { open = Math.max(0, Math.min(p, pages.count() - 1)); log.push(['go', open, slide]); return open },
     first: () => length() ? from() + open * PER : null,
+    last: () => length() ? Math.min(from() + length(), from() + (open + 1) * PER) - 1 : null,
+    lines: (a, b) => { const top = Math.max(a, from() + open * PER); const end = Math.min(b, from() + (open + 1) * PER); return end > top ? [{ edge: 20, top: top % PER * 6, height: (end - top) * 6, rtl: false }] : [] },
     pageOf: at => Math.floor(Math.max(0, at - from()) / PER),
     pageOfId: id => ids.has('b-' + id) ? Math.floor(ids.get('b-' + id) / PER) : null,
     move: (by, slide) => { if (open + by < 0 || open + by >= pages.count()) return false; pages.go(open + by, slide); return true },
@@ -722,5 +727,35 @@ describe('notes, links, pictures and search', () => {
     expect(r.text('.rscount')).toBe('Reading the book for the first search…')
     let_(); await flush()
     expect(r.text('.rscount')).toContain('3 places')
+  })
+})
+
+describe('with a recording', () => {
+  const pair = facts => createPair({ facts, v: soundOf([['First', 40], ['Second', 40], ['Third', 29]]), lang: ['en', 'en'], row: [1, 5] })
+  // a page is 100 characters here: a pace for which these chapters are long enough
+  const sound = o => ({ pair, heard: () => ({ T: null, at: 0 }), play: vi.fn(), open: vi.fn(), answer: vi.fn(), info: { title: 'The Paper Lighthouse', kind: 'EPUB' }, arrive: null, ...o })
+  it('has **listen from here** among its controls; without one there is none', async () => {
+    const r = await open({ over: { listen: sound() } })
+    expect([r.button('listen from here') != null, r.button('listen') != null, (await open()).button('listen from here')]).toEqual([true, true, undefined])
+    await r.press('next', 'listen')
+    expect([r.at().card, r.$('.rspans').children.length]).toEqual(['listen', 1])
+    r.button('not now').click(); await flush()
+    expect([r.at().card, r.$('.rspans').children.length]).toEqual([null, 0])
+    await r.press('listen', 'escape'); expect([r.at().card, r.env.close.mock.calls.length]).toEqual([null, 0])
+    await r.press('listen', 'next'); expect(r.at()).toMatchObject({ card: null, page: 2 })
+  })
+  it('comes from the recording to its place, writes nothing by that, and one press goes back', async () => {
+    const before = marks => marks.change(ID, d => setPlace(d, 120, 620, 5000))
+    const r = await open({ before, over: { listen: sound({ arrive: 85 }) } })
+    const at = r.at()
+    expect([at.card, at.item, r.place()]).toEqual(['arrive', 2, [120, 620]])
+    r.button('back to where you last read').click(); await flush()
+    expect([r.at().item, r.at().page, r.place()]).toEqual([0, 1, [120, 620]])
+  })
+  it('a line that stood there comes again after the card', async () => {
+    const r = await open({ over: { listen: sound({ arrive: 85 }), told: () => false } })
+    expect(r.at().card).toBe('arrive')
+    r.button('close').click(); await flush()
+    expect(r.at().card).toBe('hint')
   })
 })

@@ -424,8 +424,11 @@ const SHAPE = { top: '--top', left: '--left', width: '--width', high: '--high', 
  *   go(page, slide)        opens one (held inside the piece) -> its number. What is drawn is seen from the first go() on
  *   move(by, slide)        the page after (1) or before (-1); false when the piece has none there
  *   first()                the count of the first character on the open page, null without text
+ *   last()                 the count of its last one; null on one long page
  *   pageOf(at), pageOfId(id)   the page a character or an element of the book is on; null when it is not in this piece
  *   mark(ranges, chosen)   marks stretches [from, to) of the chapter's characters, one of them as the chosen one
+ *   lines(from, to)        where the lines that hold these characters stand on the open page, one stretch a column: [{ edge: where the
+ *                          lines begin, top, height, rtl }], in px of the window. For a mark Mote draws beside them, outside the frame
  *   shotAt(x, y)           the picture at a point, for a plate above the frame
  *   breaks(lang)           does this browser break words of that language at the end of a line?
  *   linkAt(x, y)           the link at a point, for a plate above the frame
@@ -509,9 +512,8 @@ function pagesOf (doc, env, told) {
     while (lo < texts.length && lastPage(texts[lo]) == null) lo++
     return lo
   }
-  function first () {
+  function first (open = here()) {
     fit()
-    const open = here()
     const n = reaching(open)
     const t = texts[n]
     const before = k => { const b = texts[k]; return b ? b.at + b.len - 1 : null }
@@ -622,6 +624,28 @@ function pagesOf (doc, env, told) {
     }
   }
 
+  function lines (from, to) {
+    fit()
+    const own = flow.getBoundingClientRect() // it moves with a page that slides, so this holds at once
+    const wide = step() / shape.cols
+    const down = long ? own.top : shape.top
+    const cols = new Map()
+    for (let n = Math.max(0, texts.findLastIndex(t => t.at <= from)); n < texts.length && texts[n].at < to; n++) {
+      const t = texts[n]
+      const a = Math.max(0, from - t.at); const b = Math.min(t.len, to - t.at)
+      for (const r of b > a ? rectOf(t, a, b) ?? [] : []) {
+        const k = long ? 0 : Math.floor(((rtl ? own.right - r.right : r.left - own.left) + 1) / wide)
+        if (!long && Math.floor(k / shape.cols) !== open) continue
+        const top = Math.max(shape.top, r.top - own.top + down); const end = Math.min(shape.top + shape.high, r.bottom - own.top + down)
+        if (end <= top) continue
+        const c = cols.get(k) ?? { top, end }
+        cols.set(k, { top: Math.min(c.top, top), end: Math.max(c.end, end) })
+      }
+    }
+    const left = long ? own.left : shape.left
+    return [...cols].map(([k, c]) => ({ edge: rtl ? left + shape.width - (k % shape.cols) * wide : left + (k % shape.cols) * wide, top: c.top, height: c.end - c.top, rtl }))
+  }
+
   return {
     clear () { mark([]); texts = []; ids = new Map(); shots = new Map(); wides = []; box.classList.add('wait'); flow.replaceChildren(); box.scrollTop = 0; mine = 0 },
     hold (body, marks) { texts = marks.texts; ids = marks.ids; shots = marks.shots; wides = marks.wides; unfit = true; open = 0; flow.classList.remove('slide'); flow.style.setProperty('transform', 'none'); flow.append(body) },
@@ -645,10 +669,15 @@ function pagesOf (doc, env, told) {
       page: atPage,
       go,
       move,
-      first,
+      first: () => first(),
+      last () {
+        if (long || !texts.length) return null
+        return open >= count() - 1 ? texts.at(-1).at + texts.at(-1).len - 1 : Math.max(first(), first(open + 1) - 1)
+      },
       pageOf,
       pageOfId: id => { fit(); const el = ids.get('b-' + id); return el ? (long ? down : pageAt)((el.closest?.('.box.wide') ?? el).getBoundingClientRect()) : null },
       mark,
+      lines,
       shotAt: (x, y) => shot(doc.elementFromPoint(x, y)),
       linkAt: (x, y) => linkAt(doc.elementFromPoint(x, y)),
       breaks (lang) {

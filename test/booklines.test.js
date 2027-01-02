@@ -95,6 +95,7 @@ describe('the line for the whole book', () => {
     expect(w.marks.map(m => [m.text, m.below, m.side])).toEqual([['read to here', false, 'r'], ['heard to here', true, 'l']])
     expect(w.ticks).toHaveLength(9)
     expect(w.gap[0] + w.gap[1]).toBeCloseTo(95)
+    expect(L.wholeLine(b, null, true)).toMatchObject({ marks: [{ text: 'you are here' }], gap: null })
     const many = L.wholeLine(b, { n: 1e5, toc: Array.from({ length: 100 }, (_, i) => [0, 'x', i * 1000]) })
     expect(many.ticks.length).toBeLessThanOrEqual(20)
     expect(L.wholeLine(book({ read: { place: [5e4, 1e5, 9] } }))).toMatchObject({ ticks: [], fill: 50, gap: null, marks: [{ side: '' }] })
