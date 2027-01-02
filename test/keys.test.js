@@ -343,8 +343,8 @@ describe('keys while a song is in the dock', () => {
 
 describe('the playing view and what lies over it', () => {
   it('closes from the top: menu, dialog, the peers, queue, view', () => {
-    const all = { menu: true, modal: true, peers: true, queue: true, full: true }
-    for (const [k, act] of [['menu', 'close-menu'], ['modal', 'close-modal'], ['peers', 'close-peers'], ['queue', 'close-queue'], ['full', 'dock-full']]) {
+    const all = { menu: true, modal: true, peers: true, queue: true, full: true, search: true, opening: true }
+    for (const [k, act] of [['menu', 'close-menu'], ['modal', 'close-modal'], ['peers', 'close-peers'], ['queue', 'close-queue'], ['full', 'dock-full'], ['search', 'close-search'], ['opening', 'stop-opening']]) {
       expect([keyAction({ key: 'Escape' }, all), closes(all)]).toEqual([act, act])
       all[k] = false
     }

@@ -57,7 +57,6 @@ svg.i { width: 1.1em; height: 1.1em; fill: currentColor; vertical-align: -.15em;
 .bar1 { display: flex; align-items: center; gap: var(--s4); font-size: var(--t-small); min-height: 24px; }
 .brand { font-weight: var(--w-bold); color: var(--dim); text-transform: lowercase; letter-spacing: .02em; }
 .brand:hover { color: var(--text); }
-.spacer { flex: 1; }
 .textbtn { background: none; border: 0; padding: var(--s1) 0; color: var(--dim); font-size: var(--t-small); text-transform: lowercase; transition: color var(--ease); }
 .textbtn:hover { color: var(--text); }
 /* the marks (what this Mote is doing and connected to), a hairline, then the words (what you can do): js/topbar.js.
@@ -1042,15 +1041,23 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
   .lline.ind i { width: 100%; opacity: .3; } /* still, and not mistakable for a fraction */
 }
 
-/* search: one field in the header, results grouped as the catalog groups them */
-.qbox { margin: 0; flex: 0 1 260px; min-width: 120px; }
-.qbox input { width: 100%; }
-.qhint { margin: var(--s5) 0; color: var(--faint); font: var(--t-small)/1.6 var(--mono); white-space: pre-wrap; word-spacing: .2em; }
-.why { margin-top: 2px; color: var(--faint); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tile .why { padding: 0 2px; }
-.tile .why.whole { white-space: normal; padding: 0; }
-.qrows { margin-top: var(--s5); }
-.qrows h3 { margin: 0 0 var(--s2); font-size: var(--t-small); font-weight: var(--w-bold); color: var(--dim); }
+/* search: one field in the middle of the header; what it finds is the layer .find, at the end of this file */
+.lead, .trail { display: contents; }
+.qbox { position: relative; margin: 0; flex: 0 1 560px; min-width: 120px; }
+.qbox input { width: 100%; height: 40px; padding: 0 64px 0 44px; border: 0; border-radius: 20px; background: var(--raised); font-size: var(--t-body); }
+.qbox input::placeholder { color: var(--faint); }
+.qbox input::-webkit-search-cancel-button { display: none; }
+.qbox input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+body.finding .qbox input:focus-visible { outline: 0; box-shadow: none; } /* the open layer under it says where one is */
+.qglass { position: absolute; left: 16px; top: 12px; width: 16px; height: 16px; fill: none; stroke: var(--faint); stroke-width: 1.6; pointer-events: none; }
+.qx { position: absolute; right: var(--s1); top: 0; height: 40px; min-width: 44px; padding: 0 var(--s3); background: none; border: 0; color: var(--dim); font-size: var(--t-small); }
+.qx:hover { color: var(--text); }
+@media (min-width: 1081px) {
+  /* the field stands in the middle of the page, whatever is at its sides */
+  .bar1 { display: grid; grid-template-columns: minmax(min-content, 1fr) minmax(200px, 560px) minmax(min-content, 1fr); gap: var(--s5); }
+  .lead, .trail { display: flex; align-items: center; gap: var(--s4); min-width: 0; }
+  .trail { justify-content: flex-end; }
+}
 .syncline { margin: 0 0 var(--s1); }
 
 /* ---- plugins (PLUGINS.md): same tokens, same components; only what plugin views need */
@@ -1091,7 +1098,6 @@ body:has(#theater:not([hidden])) .toast.over { display: none; } /* it waits unti
 .pform.inline > .shabout { flex-basis: 100%; margin: 0; }
 .pform .field small { grid-column: 2; color: var(--faint); }
 .ptabs { padding: 0; }
-.psearch .sec-h .n { text-transform: lowercase; }
 .plist { display: grid; gap: var(--s3); }
 .pitem { padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
 .phead { display: flex; gap: var(--s4); align-items: flex-start; justify-content: space-between; }
@@ -1339,9 +1345,8 @@ p.wayline { display: flex; align-items: center; gap: var(--s2); font-size: var(-
 @media (max-width: 1080px) {
   .bar1, .bar1 :is(.stat, .words, .late) { gap: var(--s3); }
   .bar1 .words { padding-left: var(--s3); }
-  .bar1 .spacer { display: none; }
   .bar1 .scope-wrap { flex: 0 1 auto; min-width: 0; }
-  .bar1 .qbox { flex: 1 1 100px; min-width: 100px; max-width: 260px; margin-left: auto; }
+  .bar1 .qbox { flex: 1 1 100px; min-width: 100px; margin-left: auto; }
   .scope { min-width: 0; max-width: 100%; }
   .scope .scope-name { min-width: 24px; } /* never cut to nothing: it says the library is filtered */
   /* taller than the search field, but the line does not grow for it */
@@ -1357,7 +1362,7 @@ p.wayline { display: flex; align-items: center; gap: var(--s2); font-size: var(-
   .bar1 .scope { gap: var(--s1); }
   .bar1 .qbox { order: 10; flex: 1 1 0; min-width: 80px; max-width: none; margin: var(--s2) 0 0; }
   /* 44 px targets beside a lower field: the line stays as high as the field, so it does not move when one comes */
-  .bar1 .late { order: 11; margin: calc(var(--s2) + (var(--ctl-h-sm) - 44px) / 2) 0 calc((var(--ctl-h-sm) - 44px) / 2); }
+  .bar1 .late { order: 11; margin: calc(var(--s2) - 2px) 0 -2px; }
   /* the glyphs stand in the middle of their targets, so the targets touch what is beside them */
   .bar1 .stat { gap: 0; margin: 0 calc(-1 * var(--s3)); }
   .bar1 .stat .mark { font-size: 0; gap: 0; width: 44px; height: 44px; margin-block: 0; justify-content: center; }
@@ -1675,7 +1680,6 @@ body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
 .rs .hm .hn { display: inline-block; min-width: 3ch; text-align: right; }
 .rs .hm .hsh { display: inline-block; min-width: 13ch; text-align: right; }
 /* and the actions beside them one width, so "in library" and "add" do not move the glyph */
-@media (min-width: 601px) { .psearch .ract { min-width: 9rem; justify-content: flex-end; } }
 .row:has(.hm .hsh) [data-said] { display: none; }
 /* the item page's line: one button; the number in the display face. At 390 px it wraps after the band words. */
 .hline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s2); margin: var(--s2) 0 0; padding: var(--s1) 0; min-height: var(--ctl-h-sm);
@@ -1708,8 +1712,6 @@ p.hline { margin-bottom: 0; }
 .whysheet .wfacts dd { margin: 0; color: var(--dim); font-variant-numeric: tabular-nums; }
 .whysheet .wlink { margin: var(--s4) 0 0; }
 .sec-h .acts { margin-left: auto; }
-.sec-h .acts .hsort { font-size: var(--t-small); }
-.sec-h .acts .hsort[aria-pressed="true"] { color: var(--text); text-decoration-color: var(--accent); text-decoration-thickness: 2px; }
 /* ==== what the bridge holds back (js/gate.js): its mark in the header, the stop by hand under "fetching now" ==== */
 .gmark { display: inline-flex; align-items: center; gap: var(--s2); }
 .gglyph { width: 9px; height: 9px; border: 2px solid var(--faint); flex: none; }
@@ -2075,3 +2077,136 @@ body.remote-open .reader { visibility: hidden; }
 @media (prefers-contrast: more) { .rmarks i { outline: 1px solid var(--p-text); } }
 @media (pointer: coarse) { .rw, .seg button, .sws button, .rsel button, .rtabs button { min-height: 44px; } .rform, .rway2 { min-height: 44px; } .ric, .rx { width: 44px; height: 44px; } .rbtn { min-height: 44px; } .rlk { min-height: 44px; } }
 @media (min-width: 1800px) { .rhead, .rfoot, .rmeta, .rbar .bk, .rchap, .rl small, .rl.rsl2 button, .rcard .rnote p, .tname, .seg button, .sws button, .reader .small, .rcard p, .rcard dt, .rcard dd small { font-size: 17px; } .rbtn, .rbar .bk b, .rcard dd, .rbox p { font-size: 20px; } .rcard { width: 760px; } .rcard.big { width: 960px; } .reader h2, .rcard h3 { font-size: 30px; } }
+
+/* ==== the search: a layer under the header, over whatever page is open (js/searchlayer.js). No borders, no rules:
+   the pictures are the list, and one chosen card is large. ==== */
+.fveil { position: fixed; inset: 0; z-index: calc(var(--z-top) - 2); background: rgb(13 15 16 / .78); }
+.find { position: fixed; z-index: calc(var(--z-top) - 1); left: 50%; top: var(--find-top, 120px); width: min(1120px, calc(100% - 2 * var(--gutter))); transform: translateX(-50%);
+  max-height: calc(100dvh - var(--find-top, 120px) - var(--s6) - var(--find-dock, 0px)); overflow: hidden;
+  display: grid; grid-template: "chips stat" auto "body body" minmax(0, 1fr) "foot foot" auto / minmax(0, 1fr) auto;
+  background: var(--surface); border-radius: 0 0 12px 12px; box-shadow: 0 24px 60px rgb(0 0 0 / .5); }
+body.finding { overflow: hidden; }
+.fchips { grid-area: chips; display: flex; align-items: center; gap: var(--s2); min-height: 46px; padding: var(--s4) 0 0 var(--s5); overflow-x: auto; scrollbar-width: none; }
+.fchips::-webkit-scrollbar { display: none; }
+.fchips.all { flex-wrap: wrap; }
+.find.start .fchips, .find.start .fstat { display: none; }
+.fchip { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 var(--s3); border: 0; border-radius: 15px; background: var(--raised); color: var(--dim); font-size: var(--t-small); white-space: nowrap; }
+.fchip .n { color: var(--faint); font-variant-numeric: tabular-nums; }
+.fchip:hover { color: var(--text); }
+.fchip.on { background: var(--wash); color: var(--accent-hi); }
+.fchip.on .n { color: var(--accent); }
+.fchip:focus-visible, .ftile:focus-visible .art { outline-offset: -2px; }
+.fchip.go { background: none; padding: 0 var(--s2); }
+.fchip.go, .flink, .fagain { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--ctl); }
+.fagain { text-decoration: none; }
+.flink, .fagain { background: none; border: 0; padding: 0; color: var(--dim); font-size: inherit; text-align: left; }
+.flink:hover, .fagain:hover { color: var(--text); }
+.fstat { grid-area: stat; display: flex; align-items: center; height: 30px; margin-top: var(--s4); padding: 0 var(--s5) 0 var(--s4); font-size: var(--t-small); color: var(--faint); white-space: nowrap; }
+.fstat > span { overflow: hidden; text-overflow: ellipsis; }
+.fagain { display: inline-flex; align-items: center; color: var(--text); overflow: hidden; }
+.fdot { display: inline-block; flex: none; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--faint); }
+.good .fdot { background: var(--accent); } .mid .fdot { background: var(--dim); } .poor .fdot { background: var(--warn); } .fdot.bad { background: var(--bad); }
+.fspin { flex: none; width: 8px; height: 8px; margin-right: var(--s2); border: 1.5px solid var(--ctl); border-top-color: var(--accent); border-radius: 50%; animation: fturn .8s linear infinite; }
+@keyframes fturn { to { transform: rotate(1turn); } }
+.fbody { grid-area: body; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-height: 0; }
+.find.bare .fbody { grid-template-columns: minmax(0, 1fr); }
+.find.bare .fpane { display: none; }
+.fres { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s4) var(--s5) var(--s5); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.fsay { margin: 0 0 var(--s4); font-size: var(--t-small); color: var(--dim); }
+.fsay.fend { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); margin: var(--s5) 0 0; }
+.fgl { margin: var(--s5) 0 var(--s3); font: var(--w-reg) var(--t-micro)/1.5 var(--font); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.fgl:first-child, .fsay + .fgl, .ftop + .fgl { margin-top: 0; }
+.fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: var(--s5) var(--s4); align-items: start; }
+.fgrid.fmix { align-items: end; } /* square and tall covers in one row: their names stand on one line */
+.ftile { display: block; width: 100%; min-width: 0; padding: 0; background: none; border: 0; text-align: left; }
+.ftile:focus-visible { outline: 0; }
+.find .art, .fsheet .art { position: relative; display: block; width: 100%; aspect-ratio: 2 / 3; border-radius: var(--r); overflow: hidden; background: var(--raised) center / cover no-repeat; }
+.find .art.sq, .fsheet .art.sq { aspect-ratio: 1; }
+.find .art img, .fsheet .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.find .art .ffile, .fsheet .art .ffile { position: absolute; left: 50%; top: 50%; width: 34%; transform: translate(-50%, -50%); fill: none; stroke: var(--faint); stroke-width: 1.6; }
+/* a cover made here keeps its letter; the name stands under it once */
+.find .art.gen, .fsheet .art.gen { container-type: inline-size; }
+.find .art.gen :is(.gt, .gy), .fsheet .art.gen :is(.gt, .gy) { display: none; }
+.find .art.nopic, .fsheet .art.nopic { background: var(--line); }
+.ftile:hover .art { outline: 2px solid var(--ctl); outline-offset: 2px; }
+.ftile.cur .art, .ftile:focus-visible .art { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ft { display: block; margin-top: var(--s2); font-size: var(--t-small); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.find mark, .fsheet mark { background: none; color: var(--accent-hi); }
+.fwhy { display: inline-flex; align-items: center; max-width: 100%; font-size: var(--t-micro); line-height: 1.4; color: var(--dim); white-space: nowrap; }
+.fwhy.good { color: var(--accent-hi); } .fwhy.poor { color: var(--warn); } .fwhy.unk { color: var(--faint); }
+.flate { position: absolute; left: 0; right: 340px; bottom: var(--s3); display: flex; justify-content: center; pointer-events: none; }
+.find.bare .flate { right: 0; }
+.fmore { pointer-events: auto; height: 32px; padding: 0 var(--s4); border: 0; border-radius: 16px; background: var(--wash); color: var(--accent-hi); font-size: var(--t-small); box-shadow: 0 4px 16px rgb(0 0 0 / .5); }
+.fmore:hover { color: var(--text); }
+.ffoot { grid-area: foot; display: flex; justify-content: flex-end; gap: var(--s4); padding: var(--s3) var(--s5); font-size: var(--t-micro); color: var(--faint); }
+.fkeys { flex: 1; } .fkeys kbd { font: 11px/1 var(--mono); color: var(--dim); }
+
+.fpane { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s5); background: var(--raised); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.fpane .art, .fsheet .art { width: 148px; }
+.fk { margin: var(--s4) 0 0; font-size: var(--t-micro); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.fh { margin: 2px 0 0; font: var(--w-light) 26px/1.2 var(--font-display); letter-spacing: -.01em; overflow-wrap: anywhere; }
+.fmeta, .dlg p.fmeta { margin: var(--s1) 0 0; font-size: var(--t-small); color: var(--dim); overflow-wrap: anywhere; }
+.fgo, .dlg p.fgo { display: flex; align-items: center; gap: var(--s3); margin: var(--s4) 0 0; }
+.fgo .fwhy { font-size: var(--t-small); }
+.fpane .btn, .fsheet .btn { padding-inline: var(--s5); }
+.frows { display: grid; gap: var(--s2); margin-top: var(--s4); font-size: var(--t-small); }
+.frows .flink { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+.fvers { display: grid; gap: var(--s1); margin-top: var(--s5); }
+.fver { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--s3); align-items: center; width: 100%; min-height: 44px; padding: var(--s1) 0; background: none; border: 0; border-radius: var(--r); text-align: left; }
+.fq { font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ff { grid-column: 1; display: flex; gap: var(--s2); min-width: 0; font-size: var(--t-micro); line-height: 1.4; color: var(--faint); }
+.ff > span { flex: none; white-space: nowrap; }
+.ff > .ffrom { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fsub { color: var(--faint); }
+/* under each copy: how many share it, and what else it can do */
+.fline, .dlg p.fline { display: flex; align-items: center; gap: var(--s3); min-height: 20px; margin: 0 0 var(--s2); font-size: var(--t-micro); line-height: 1.4; color: var(--faint); white-space: nowrap; }
+.fline .flink { text-decoration: none; }
+.fline .flink:is(:hover, :focus-visible) { text-decoration: underline; }
+.fp { grid-column: 2; grid-row: 1 / 3; display: grid; place-items: center; width: 30px; height: 30px; margin-right: 2px; border-radius: 50%; color: var(--dim); box-shadow: inset 0 0 0 1px var(--line); }
+.fp svg.i { width: 12px; height: 12px; vertical-align: 0; }
+.fver:hover .fp, .fver:focus-visible .fp { background: var(--accent); color: var(--ink); box-shadow: none; }
+.ftail { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); margin-top: var(--s4); font-size: var(--t-small); }
+.fnote, .dlg p.fnote { margin: var(--s4) 0 0; font-size: var(--t-micro); line-height: 1.5; color: var(--faint); }
+.fnote.fwhere { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+
+.find.start .fres { padding: var(--s5); }
+.find.start .fgrid { grid-template-columns: repeat(auto-fill, minmax(112px, 132px)); }
+.fwords { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.fwords .fchip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.fnone { padding: var(--s6) 0; text-align: center; }
+.fnone p { margin: 0; } .fnone .big { margin-bottom: var(--s2); font: var(--w-light) var(--t-title)/1.3 var(--font-display); }
+.fnone .small { font-size: var(--t-small); color: var(--dim); }
+.facts { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s3); margin-top: var(--s5); }
+.find .netfind { margin-top: var(--s5); }
+.ftop { display: none; }
+.fsw { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 0 var(--s3); align-items: center; min-height: 48px; }
+.fsw input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.fsw .what { display: block; font-size: var(--t-micro); color: var(--faint); }
+
+@media (max-width: 900px) {
+  /* the whole room under the header; the line about the sources stands at the foot, where it moves nothing and covers nothing */
+  .find { left: 0; width: 100%; transform: none; bottom: var(--find-dock, 0px); max-height: none; border-radius: 0; box-shadow: none;
+    grid-template: "chips chips" auto "body body" minmax(0, 1fr) "stat foot" auto / minmax(0, 1fr) auto; }
+  .fchips { padding: var(--s3) var(--gutter) 0; min-height: 42px; }
+  .fstat { height: auto; margin: 0; padding: var(--s3) 0 calc(var(--s3) + var(--safe-b)) var(--gutter); font-size: var(--t-micro); min-width: 0; }
+  .ffoot { padding: var(--s3) var(--gutter) calc(var(--s3) + var(--safe-b)); }
+  .find.start .ffoot { grid-column: 1 / -1; }
+  .fkeys, .fbody > .fpane { display: none; }
+  .fbody { grid-template-columns: minmax(0, 1fr); }
+  .flate { right: 0; }
+  .fres, .find.start .fres { padding: var(--s4) var(--gutter) var(--s6); }
+  .fgrid, .find.start .fgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s4) var(--s3); }
+  .ftop { position: relative; display: block; margin-bottom: var(--s5); }
+  .ftopgo { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: var(--s4); align-items: end; width: 100%; min-height: 144px; padding: 0; background: none; border: 0; text-align: left; }
+  .ftoph { display: grid; align-content: end; justify-items: start; gap: 2px; padding-bottom: calc(44px + var(--s3)); }
+  .ftop .fh { font-size: 24px; }
+  .ftop .fmeta { margin: 0; }
+  .ftop > .btn { position: absolute; left: calc(96px + var(--s4)); bottom: 0; padding-inline: var(--s5); }
+  body:not(.pad) .find.solo .fgrid { display: none; } /* one work, and it stands large already */
+  .modal:has(> .dlg > .fsheet) { place-items: end stretch; padding: 0; }
+  .dlg:has(> .fsheet) { width: 100%; max-height: 88dvh; border-width: 0; border-radius: 12px 12px 0 0; padding: var(--s4) var(--gutter) calc(var(--s5) + var(--safe-b)); }
+  .fsheet .art { width: 112px; }
+}
+@media (pointer: coarse) { .fchip { height: 34px; border-radius: 17px; } .ffoot .flink, .ftail .flink { padding-block: var(--s1); } .fline { gap: var(--s4); } .fline .flink { display: inline-flex; align-items: center; min-height: 36px; } }
+/* a remote's ring goes around the picture; the page's own stays away */
+body.pad .ftile.cur .art { outline: 0; }

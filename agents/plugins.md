@@ -60,8 +60,8 @@ stands here word for word: the root file gives it in short form only, and this i
    is asked about whatever trackers it names (also for tiles and item lines): the bridge is the privacy gate (its info
    dict's `private`, or one it cannot read: no target, state `private`). Health is automatic only for torrents in this
    library (`checkable`'s `inLib`): an item only a linked bridge holds is never asked about. A plugin's result row not in
-   the library is checked only when the plugin holds `health` or after the user presses **check health** on that list,
-   for that search (`listHealth`, `badgesRow(x, inLib, allowed)`; never a row that kept its own trackers and is not in
+   the library is checked only when the plugin holds `health` or after the user presses **check the sources** in the
+   search, for those words only (`askFindHealth` in app.js, `badgesRow(x, inLib, allowed)`; never a row that kept its own trackers and is not in
    the library): a plugin with only `search` cannot choose hashes this machine sends to public trackers.
    **Source definitions** (SOURCES.md) are a stranger's data run by trusted code (`source-*.js`): they are
    never evaluated, their requests go only through the plugin's `net.fetch`, every address built from or

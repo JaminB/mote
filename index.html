@@ -21,15 +21,19 @@
 <a class="skip" href="#view" id="skip">Skip to content</a>
 <header class="top">
   <div class="bar1">
+    <div class="lead">
     <a class="brand" href="#/">mote</a>
     <div class="scope-wrap">
       <button id="scope" class="scope" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="scope-menu" hidden></button>
       <div id="scope-menu" class="scope-menu" role="menu" aria-label="Libraries shown" hidden></div>
     </div>
-    <div class="spacer"></div>
+    </div>
     <form id="search" class="qbox" role="search" onsubmit="return false">
-      <input id="q" type="search" placeholder="search  /" aria-label="Search the library" aria-describedby="q-hint" autocomplete="off" spellcheck="false" enterkeyhint="search">
+      <svg class="qglass" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l4 4"/></svg>
+      <input id="q" type="search" placeholder="search" aria-label="Search everywhere" aria-controls="find" autocomplete="off" spellcheck="false" enterkeyhint="search">
+      <button id="qx" class="qx" type="button" data-pad="no" aria-label="Close the search" hidden>esc</button>
     </form>
+    <div id="trail" class="trail">
     <div id="status" class="stat">
       <button id="update" class="textbtn" type="button" hidden></button>
       <a id="fetching" class="textbtn fetchword" hidden></a>
@@ -45,6 +49,7 @@
       <button id="install" class="textbtn" type="button" hidden></button>
     </div>
     <div id="late" class="late" hidden></div>
+    </div>
   </div>
   <nav id="tabs" class="pivots" aria-label="Sections"></nav>
   <nav id="subnav" class="subpivots" aria-label="In this section" hidden></nav>
