@@ -202,7 +202,7 @@ A book plays in the dock as one recording, whatever the number of files: one len
 
 - **chapters** come from file names or the chapter marks inside an `.m4b`.
 - The moon is a sleep timer. When it stops the book, the dock offers the way back to where you last touched a control; so does a jump of more than a minute.
-- **read**, when you have the book as an ebook too, pauses the recording and opens the page you are at, as near as Mote can tell. See [Read and listen](books.md#read-and-listen).
+- **read**, when you have the book as an ebook too, pauses the recording and opens the page you are at, as near as Mote can tell. See [Read and listen](books.md#read-and-listen). In the full-screen player, **this is the place** tells Mote that the page you last read is what plays now.
 - The end of a book offers the next one of its series.
 - **F** opens the full-screen player.
 

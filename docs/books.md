@@ -164,13 +164,24 @@ The two places stay apart: a switch never writes one from the other. What you le
 - **about here**: most likely in the lines marked at their side. A switch aims a little before the place.
 - **by chapter**: only the chapter is known, and you get its start. Also where the lengths leave a doubt about the chapters around it.
 
+- **in this paragraph**: only between two places you showed it, less than two minutes apart. The paragraph is tinted; Mote never claims the sentence.
+
 A page that is not read aloud, such as the title page, says so and offers the next part that is.
 
 The marked lines are where the place lay 9 times in 10, measured at the ends of chapters of public-domain recordings. In the middle of a chapter of 20 minutes that is 30 seconds to either side when one person reads, and more than a minute when several do. The worst miss was 19 minutes, about 11 pages, in a recording by several readers with more than five hours between two known points. A bought audiobook may behave differently.
 
 **When Mote asks.** Before the first switch it may ask whether the two go together, but only when it has a doubt: the numbers and the lengths disagree, only a part could be paired, or there are too few chapters or names to tell. A language that is not stated is no doubt by itself when the chapters agree. Answer **yes, the same words**, **the same book, but shortened or another edition** or **keep them apart**. **answer** and **they do go together** on the book's page ask again.
 
-**When it does not work.** Two languages that are both known always stay apart. A recording in one piece without chapters gives Mote nothing to go by. A shortened recording, or another book's, is not paired unless you say so.
+**When it does not work.** Two languages that are both known always stay apart. A recording in one piece without chapters gives Mote nothing to go by until you show it a place. A shortened recording, or another book's, is not paired unless you say so.
+
+**This is the place.** You can show Mote where the two meet, and around there it is surer from then on:
+
+- In the book, select the words you heard and choose **this is the place** beside **highlight**. It is there while the recording plays, and for ten minutes after you came over from it. It takes the first of the words.
+- In the dock's full screen, **this is the place** ties the second that plays to the page you last read. For a recording in one piece this is the only way to begin: **show a place** on the book's page opens it there.
+
+One place helps most in its own chapter, or anywhere in a recording in one piece. A place that does not fit the chapters or the other places is kept but left out, and Mote says so; two that agree with each other count even against the chapters. A place shown again close by replaces the older one. Mote keeps 200 places for a recording, then the oldest goes. They go to your other browsers with your place in the book. **check** lists them, also those from another device, each with **forget**. They are not used when you answered that one of the two is shortened or another edition, and there are none between two languages.
+
+In an invented chapter of 80 minutes, read at a pace that wanders, Mote was within 50 seconds 9 times in 10; with one place in the middle within 34, with two within 28, with five within 19. Real recordings may differ.
 
 **check** on the book's page lists what goes with what, and what has no partner. **change** beside a row chooses another partner, and the other chapters follow. **take back my changes** and **keep them apart** stand below. About a dozen changes fit; Mote says so when there is no more room.
 

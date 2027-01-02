@@ -121,9 +121,13 @@ describe('what goes together', () => {
       expect(pair(bookOf(l.slice(0, 6)), readBy(s.slice(0, 6), () => ''), { lang })).toMatchObject({ ask: ['language', 'names'] })
     }
   })
-  it('both together, so that the numbers come out even: nearly always asked about, and a true pair hardly ever', () => {
-    const c = { wrong: 0, asked: 0 }
-    for (const sd of [0.1, 0.2, 0.35, 0.5]) {
+  // 240 books, a spread of lengths to a test; the bounds are for all of them together, and so hold for each part too
+  describe('both together, so that the numbers come out even: nearly always asked about, and a true pair hardly ever', () => {
+    const SPREADS = [0.1, 0.2, 0.35, 0.5]
+    const done = new Map()
+    const counted = sd => {
+      if (done.has(sd)) return done.get(sd)
+      const c = { wrong: 0, asked: 0 }
       for (let s = 1; s <= 60; s++) {
         const r = seeded(s * 31 + 3); const n = 12 + Math.floor(r.next() * 30); const l = lengths(r, n, sd); const d = aloud(r, l).map((x, i) => [x, i])
         const p = pair(bookOf(l), readBy(d.map(x => x[0])), { lang: ['', ''] })
@@ -132,21 +136,25 @@ describe('what goes together', () => {
         const q = pair(bookOf(l), readBy(d.map(x => x[0])), { lang: ['', ''] })
         if (q.verdict !== 'none' && !q.ask.length && q.pairs.filter(x => d[x.j0][1] !== x.i0).length > 2) c.wrong++
       }
+      done.set(sd, c)
+      return c
     }
-    expect([c.wrong <= 10, c.asked <= 5, c]).toEqual([true, true, c])
+    const bounded = c => expect([c.wrong <= 10, c.asked <= 5, c]).toEqual([true, true, c])
+    it.each(SPREADS)('lengths spread by %s', sd => bounded(counted(sd)))
+    it('all of them together', () => {
+      bounded(SPREADS.map(counted).reduce((a, c) => ({ wrong: a.wrong + c.wrong, asked: a.asked + c.asked })))
+    })
   })
-  it('a part counted as a chapter, or a chapter left out and the rest counted on: asked about, and the lengths pair them', () => {
-    for (const kind of ['interlude', 'left out']) {
-      for (const n of [12, 24, 40]) {
-        for (const sd of [0.2, 0.3, 0.5]) {
-          for (let k = 1; k <= 12; k++) {
-            const r = seeded(k * 7919 + n); const l = lengths(r, n, sd); const s = aloud(r, l, { noise: 0.03 }); const at = n / 2
-            const mid = kind === 'interlude'
-            const facts = textOf([...l.slice(0, at).map((x, i) => [chapter(i), x]), ...(mid ? [['Interlude', 7000]] : []), ...l.slice(at).map((x, i) => [chapter(at + i), x])])
-            const p = pair(facts, readBy(mid ? [...s.slice(0, at), 520, ...s.slice(at)] : s.filter((_, i) => i !== at)))
-            if (p.verdict !== 'none') expect([kind, n, sd, k, p.ask.includes('numbers')]).toEqual([kind, n, sd, k, true])
-            if (p.verdict === 'good' && n > 12) expect(p.pairs.filter(q => q.i0 !== q.j0 + (!mid && q.j0 >= at ? 1 : 0)).length).toBeLessThan(4)
-          }
+  it.each(['interlude', 'left out'])('a part counted as a chapter, or a chapter left out and the rest counted on: asked about, and the lengths pair them (%s)', kind => {
+    for (const n of [12, 24, 40]) {
+      for (const sd of [0.2, 0.3, 0.5]) {
+        for (let k = 1; k <= 12; k++) {
+          const r = seeded(k * 7919 + n); const l = lengths(r, n, sd); const s = aloud(r, l, { noise: 0.03 }); const at = n / 2
+          const mid = kind === 'interlude'
+          const facts = textOf([...l.slice(0, at).map((x, i) => [chapter(i), x]), ...(mid ? [['Interlude', 7000]] : []), ...l.slice(at).map((x, i) => [chapter(at + i), x])])
+          const p = pair(facts, readBy(mid ? [...s.slice(0, at), 520, ...s.slice(at)] : s.filter((_, i) => i !== at)))
+          if (p.verdict !== 'none') expect([kind, n, sd, k, p.ask.includes('numbers')]).toEqual([kind, n, sd, k, true])
+          if (p.verdict === 'good' && n > 12) expect(p.pairs.filter(q => q.i0 !== q.j0 + (!mid && q.j0 >= at ? 1 : 0)).length).toBeLessThan(4)
         }
       }
     }
@@ -222,13 +230,25 @@ describe('changed by hand', () => {
   })
 })
 
-it('thousands of chapters, and hostile ones, within a time', () => {
-  const r = seeded()
-  for (const [n, m] of [[2000, 2000], [6000, 900], [6000, 3], [3, 5000], [9000, 9000]]) {
+describe('thousands of chapters, and hostile ones, within a time', () => {
+  const name = i => 'Chapter ' + (i + 1) + ' ' + 'salt '.repeat(20)
+  function made (r, n, m) {
     const l = lengths(r, n)
-    const facts = bookOf(l, i => 'Chapter ' + (i + 1) + ' ' + 'salt '.repeat(20)); const v = readBy(n === m ? aloud(r, l) : lengths(r, m, 0.4, 900), chapter)
-    let p
-    expect([n, m, cpuTime(() => { p = pair(facts, v) }) < 20000]).toEqual([n, m, true])
-    if (n === 2000) expect(p.verdict).toBe('good')
+    return { n, m, facts: bookOf(l, name), v: readBy(n === m ? aloud(r, l) : lengths(r, m, 0.4, 900), chapter) }
   }
-}, 60000)
+  const r = seeded()
+  const cases = [[2000, 2000], [6000, 900], [6000, 3], [3, 5000], [9000, 9000]].map(([n, m]) => made(r, n, m))
+  // Not a number of milliseconds, which another machine misses: against the same with half as much, on this one. Linear work
+  // takes twice as long; a table of all by all, which PAIR.cells forbids, four times.
+  const half = x => x > 3 ? x / 2 : x
+  // the better of two: the first run of anything is slow, and a sweep of the memory may fall into one
+  const best = fn => Math.min(cpuTime(fn), cpuTime(fn))
+  it.each(cases)('$n chapters against $m parts', ({ n, m, facts, v }) => {
+    const less = made(seeded(), half(n), half(m))
+    const small = best(() => { pair(less.facts, less.v) })
+    let p
+    const took = best(() => { p = pair(facts, v) })
+    expect([n, m, took, took < 3 * Math.max(small, 250)]).toEqual([n, m, took, true])
+    if (n === 2000) expect(p.verdict).toBe('good')
+  }, 120000)
+})

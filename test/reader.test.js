@@ -953,6 +953,19 @@ describe('the place on another device', () => {
     // theirs is this very page: nothing to say of it, and the recording's turn comes
     const d = await both(SEC - 900, 5010); await later(); expect(d.at().card).toBe('form')
   }, 20000)
+  it('opening **contents** over it only puts it by: it comes back once the list is closed', async () => {
+    const r = await open({ before: m => { own(100)(m); m.applyRemote([theirs(510, SEC - 3600)]) } }); await later(); expect(r.at().card).toBe('offer')
+    await r.press('contents'); expect(r.at().card).toBe('contents')
+    await r.press('contents'); await flush(); expect(r.at().card).toBe('offer')
+    await r.press('search'); expect(r.at().card).toBe('search'); await r.press('escape'); await flush()
+    // the page is another one by now: the offer speaks of it from there
+    expect([r.at().card, r.text('.rcard')]).toEqual(['offer', expect.stringContaining('On another device you went further: Third.')])
+    r.button('stay here').click(); await flush(); await later(); expect(r.at().card).toBe(null)
+    await r.press('contents', 'contents'); await flush(); expect(r.at().card).toBe(null)
+    // a chapter is chosen in the list, and the other device's place is on that very page: nothing is left to offer
+    const to = await open({ before: m => { own(100)(m); m.applyRemote([theirs(510, SEC - 3600)]) } }); await later(); await to.press('contents')
+    to.$('.rcard').querySelectorAll('button').find(b => b.textContent.startsWith('Third')).click(); await flush(); expect(to.at()).toMatchObject({ place: 500, card: null })
+  })
   it('on this very page, turned off, and while a card is open: nothing', async () => {
     const r = await open({ before: own(100) }); r.marks.applyRemote([theirs(150, SEC - 60)]); await later(); expect(r.at().card).toBe(null)
     const off = await open({ before: own(100), over: { prefs: { read: () => 'other=0', write () {}, speed: () => 0 } } }); off.marks.applyRemote([theirs(510, SEC - 60)]); await later(); expect(off.at().card).toBe(null)

@@ -3,28 +3,31 @@
 // here is the reader's own jump, with its way back, and the recording's place is the player's.
 import { h } from './ui.js'
 import { listenAt, readAt, compare } from './bookspan.js'
-import { PAIR_TEXT, listenWords, readWords, apartCard, apartWords, mayAnswer, offerText } from './pairwords.js'
+import { SHOW } from './pairplaces.js'
+import { PAIR_TEXT, listenWords, readWords, apartCard, apartWords, mayAnswer, mayShow, offerText } from './pairwords.js'
 import { askKids } from './pairview.js'
 
 /**
  * env: of app.js, null where the library has no recording of this book:
  *   pair(facts, lang) -> bookspan.js createPair() or null, heard() -> { T, at, finished }, play(T) and open() (both leave the reader),
- *   answer(0, 1 or 2), info { title, kind, sound }, arrive: seconds into the recording the reader came from, or null
+ *   answer(0, 1 or 2), show(c, T, n: characters of the book) -> a promise of { id, undo() -> a promise of whether } or null: **this is the place**, hears(paused): seconds into the recording in the dock while it plays, or also while it is paused, or null, info { title, kind, sound }, arrive: seconds into the recording the reader came from, or null
  * page() -> { c, end } of the open page; known(): the counted book; lang(); lines(from, to): bookframe.js, in characters of the book;
  * jump(c, done); back(): to the place left by the last jump; own(): the reader's own place [c, , at] or null; since(): when the place the book opened at was read;
  * other(): when a newer place of another device was read that is still to be offered, or 0; answered(at): none from before then is to be offered; chapter(c);
  * card(kind, modal, title, ...kids), shut(), say(kind, text, ...buttons), button, acts, height(): of the window
  */
-export function createReadListen ({ env, page, known, lang, lines, jump, back, own, since, other, answered, chapter, card, shut, say, button, acts, height }) {
+export function createReadListen ({ env, page, known, lang, lines, jump, back, own, since, other, answered, chapter, card, shut, say, button, acts, height, now = Date.now }) {
   const layer = h('div', { class: 'rspans', 'aria-hidden': 'true' })
   let marked = null // { from, to }
+  let came = null // { T, at }: where the recording was heard to, when the reader came from there
   let held = null // what begin() has to look at again, once the other device's place was answered
   /** The lines are marked where they stand now. -> the side of the window the card has to leave free, or null */
   function draw () {
-    const found = marked ? lines(marked.from, marked.to) : []
+    const found = marked ? lines(marked.from, marked.to, marked.whole) : []
     layer.replaceChildren(...found.map(l => {
-      const el = h('i', {})
-      el.style.left = Math.round(l.rtl ? l.edge + 8 : l.edge - 10) + 'px'
+      const el = h('i', marked.whole ? { class: 'wash' } : {})
+      el.style.left = Math.round(marked.whole ? (l.rtl ? l.edge - l.width : l.edge) : l.rtl ? l.edge + 8 : l.edge - 10) + 'px'
+      if (marked.whole) el.style.width = Math.round(l.width) + 'px'
       el.style.top = Math.round(l.top) + 'px'
       el.style.height = Math.round(l.height) + 'px'
       return el
@@ -34,7 +37,7 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
     return top > height() - end ? 'top' : 'bottom'
   }
   function show (kind, w, span, buttons) {
-    marked = span?.from != null ? { from: span.from, to: Math.max(span.from + 1, span.to) } : null
+    marked = span?.from != null ? { from: span.from, to: Math.max(span.from + 1, span.to), whole: span.exact === 'paragraph' } : null
     const side = draw()
     const keep = marked // a card that is shut for this one takes its own marks away, not these
     const el = card(kind, false, null, w.label && h('p', { class: 'rdeg' }, w.label), h('p', { class: 'rtit' }, w.title), w.text && h('p', {}, w.text), acts(...buttons))
@@ -74,24 +77,41 @@ export function createReadListen ({ env, page, known, lang, lines, jump, back, o
 
   /** The book is opened where the recording was heard to. */
   function arrive (T) {
+    came = { T, at: now() }
     const p = ready(() => arrive(T))
     if (!p) return
     if (p.state === 'apart') {
       const w = p.reason === 'one-piece'
-        ? { title: 'This recording is one piece without chapters, so Mote cannot find its place in the book.' }
+        ? { title: 'This recording is one piece without chapters, so Mote cannot find its place in the book.', text: PAIR_TEXT.find }
         : { title: 'This recording does not follow this book.', text: apartWords(p) + ' This page is where you last read.' }
       show('arrive', w, null, [button('close', shut, { k: 'not' }), mayAnswer(p) && button(PAIR_TEXT.together, () => ask(p, () => arrive(T)), { link: true, k: 'again' })].filter(Boolean))
       return
     }
     const to = readAt(p, T)
     const w = readWords(p, to, T)
+    if (mayShow(p)) w.text += ' ' + PAIR_TEXT.find
     if (to.degree === 'guess' || (to.degree === 'beside' && !to.next)) { show('arrive', w, null, [button('close', shut, { k: 'not' })]); return }
     const had = own()
     jump(to.c, moved => show('arrive', w, to, [moved && had && button('back to where you last read', () => { shut(); back() }, { k: 'back' }), button('close', shut, { link: moved && !!had, k: 'not' })].filter(Boolean)))
   }
 
+  /** c: the first of the words that were chosen. -> what **this is the place** does, null where nothing was heard just now or the two cannot be tied */
+  function tie (c) {
+    const T = env.hears?.() ?? (came && now() - came.at < SHOW.for * 1000 ? env.hears?.(true) ?? came.T : null)
+    const p = T != null && known() ? env.pair(known(), lang()) : null
+    if (!mayShow(p)) return null
+    return async () => {
+      const kept = await env.show(c, T, known().n)
+      if (kept) came = null // one sentence was heard last
+      shut()
+      const fits = kept && env.pair(known(), lang()).places.used.some(x => x.id === kept.id)
+      say('place', !kept ? PAIR_TEXT.unkept : fits ? PAIR_TEXT.kept : PAIR_TEXT.unfit, button('fine', shut), ...(kept ? [button('undo', async () => { shut(); if (!await kept.undo()) say('place', PAIR_TEXT.stuck, button('fine', shut)) }, { link: true, k: 'undo' })] : []))
+    }
+  }
+
   return {
     layer,
+    tie,
     listen,
     draw,
     /** The card went. */

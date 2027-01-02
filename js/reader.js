@@ -136,11 +136,13 @@ export function mountReader (layer, env) {
     file: env.saveMarks && (() => env.saveMarks(known)),
     say (text, act) {
       if (gone) { env.lost?.(text, act); return }
+      park()
       lines.unshift({ kind: 'mark', text, buttons: [button('fine', shutCard), ...(act ? [button(act.label, () => { shutCard(); act.run() }, { link: true, k: act.label === 'undo' ? 'undo' : 'act' })] : [])] })
       if (shown && !shown.modal) shutCard(); else nextLine()
     },
     told: text => setText(said, text),
     button,
+    tie: c => aloud?.tie(c),
     lists: () => { if (shown?.kind === 'contents' && tab !== 'contents') drawContents() }
   })
   const top = h('div', { class: 'rbar t', role: 'toolbar', 'aria-label': 'book' }, h('div', { class: 'in' }, back, h('div', { class: 'bk' }, barTitle, barChapter), h('span', { class: 'sp' }), h('div', { class: 'rwords wide' }, ...words2(true)), notes.toggle, more))
@@ -168,7 +170,8 @@ export function mountReader (layer, env) {
     page: () => { const c = placeNow(); const end = pos && frame.pages.last(); return c == null ? null : { c, end: Math.max(c, end == null ? c + 1500 : startsOf(sums.slice(0, pos.item))[pos.item] + end) } },
     known: () => known,
     lang: () => book.details.language ?? '',
-    lines: (from, to) => { const c = startsOf(sums.slice(0, pos.item))[pos.item]; return frame.pages.lines(from - c, to - c) },
+    lines: (from, to, whole) => { const c = startsOf(sums.slice(0, pos.item))[pos.item]; return frame.pages.lines(from - c, to - c, whole) },
+    now,
     jump: (c, done) => { unmark(); then(async () => { const was = placeNow(); const to = itemOf(known.s, c); if (to && !(to.item === pos.item && to.at >= frame.pages.first() && to.at <= (frame.pages.last() ?? -1))) await jumpTo(c); if (!gone) done(placeNow() !== was) }) },
     back: () => act('way'),
     own: () => env.marks.read(id)?.own ?? null,
@@ -176,7 +179,7 @@ export function mountReader (layer, env) {
     other: () => offer.due(),
     answered: at => offer.drop(at),
     chapter: c => chapterOf(c),
-    card: (...of) => { if (shown && !shown.modal && saying) lines.unshift(saying); controls(false); showCard(...of); return card },
+    card: (...of) => { controls(false); showCard(...of); return card },
     shut: () => shutCard(),
     say: (...of) => sayLine(...of),
     button,
@@ -191,7 +194,16 @@ export function mountReader (layer, env) {
   let closing = null // what is to be done when it goes
   const closed = () => { const run = closing; closing = null; run?.() }
   const SHEETS = ['type', 'contents', 'search']
+  /** Another card takes the place of the line that stands there: the line comes again once that one is closed. */
+  function park () {
+    if (!shown || !saying) return
+    const line = saying; const at = placeNow()
+    saying = null
+    if (line.kind === 'offer') closing = null // it was not answered
+    lines.unshift({ ...line, holds: () => line.kind === 'offer' || line.kind === 'mark' || placeNow() === at })
+  }
   function showCard (kind, modal, title, ...kids) {
+    park()
     closed()
     notes.shutBar()
     shown = { kind, modal }; saying = null
@@ -229,9 +241,12 @@ export function mountReader (layer, env) {
   // one line at the foot at a time, in this order
   const lines = []
   const sayLine = (kind, text, ...buttons) => { lines.push({ kind, text, buttons }); nextLine() }
+  const cover = () => { if (shown?.modal || !saying) shutCard() } // before another card: a line that stands there is only put by
   function nextLine () {
     if (shown || !lines.length || !pos) return
     const next = lines.shift()
+    if (next.holds && !next.holds()) { nextLine(); return }
+    if (next.holds && next.redo) { Promise.resolve().then(() => then(() => { if (!gone) { next.redo(); nextLine() } }, true)); return } // after the jump that closed the card: its words are for the page that is open then
     showCard(next.kind, false, null, h('p', {}, next.text), next.buttons.length ? acts(...next.buttons) : null)
     saying = next
     // what the recording offers waits behind a newer place of another device, until that was answered
@@ -448,13 +463,14 @@ export function mountReader (layer, env) {
     on: () => set.other,
     free: () => !gone && !!pos && !!known && !shown && !lines.length && !notes.open && !picture && dragging == null && !waiting,
     tell: async at => { offered = at; const r = await env.texts.read(key); if (r && offeredAt(r) < at) env.texts.write(key, { ...r, offered: at }) },
-    show (place) {
+    show: function show (place) {
       const { c } = readPlace(place, place[3], known)
       const here = placeNow()
       const to = itemOf(known.s, c)
       if (here == null || !to || Math.abs(c - here) < 2 || (to.item === pos.item && frame.pages.shows(to.at))) { aloud?.again(); return }
       const w = offerWords(known, here, c, place[2], now())
-      sayLine('offer', w.title + ' ' + w.text, button(w.go, () => { aloud?.forget(); shutCard(); unmark(); then(() => jumpTo(c)) }, { go: true, k: 'go' }), button(w.stay, shutCard, { link: true, k: 'stay' }))
+      lines.push({ kind: 'offer', text: w.title + ' ' + w.text, redo: () => show(place), buttons: [button(w.go, () => { aloud?.forget(); shutCard(); unmark(); then(() => jumpTo(c)) }, { go: true, k: 'go' }), button(w.stay, shutCard, { link: true, k: 'stay' })] })
+      nextLine()
     },
     timers
   })
@@ -1090,10 +1106,10 @@ export function mountReader (layer, env) {
     }
     if (name === 'prev' && shown?.kind === 'end') { shutCard(); return true }
     if (name === 'contents' || name === 'type' || name === 'search') {
-      if (shown?.kind === name) shutCard(); else { if (shown) shutCard(); ({ type: showType, contents: showContents, search: showSearch })[name]() }
+      if (shown?.kind === name) shutCard(); else { cover(); ({ type: showType, contents: showContents, search: showSearch })[name]() }
       return true
     }
-    if (name === 'listen') { if (shown) shutCard(); aloud?.listen(); return !!aloud }
+    if (name === 'listen') { cover(); aloud?.listen(); return !!aloud }
     if (name === 'escape' && !shown?.modal && notes.shutBar()) { if (pos) frame.pages.unselect(); return true }
     if (name === 'escape' && (shown?.kind === 'listen' || shown?.kind === 'arrive')) { shutCard(); return true }
     if (name === 'hit-prev') return !shown?.modal && search.step(-1)

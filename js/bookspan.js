@@ -6,6 +6,7 @@
 // nobody knows how many, it is 2.5 times that.
 import { PAIR, pairBook } from './bookpair.js'
 import { placeAt, timeline } from './books.js'
+import { placesIn, weigh } from './pairplaces.js'
 
 export const SPAN = { at: 3.7, power: 0.7, many: 2.5, pages: 3, near: 120, slip: 1.5, pad: 8, most: 120 }
 const MANY = /,|;|&|\/|\band\b|\bund\b|\bet\b|various|full cast|several|volunteers|librivox|multiple|divers/i
@@ -69,27 +70,31 @@ export function padOf (pairs) {
  *   state 'go'     a place in one has a place in the other
  *         'ask'    the reader has to say first whether the two go together
  *         'apart'  each keeps its own place; reason: also 'by-hand'
+ *   places: what was shown, as pairplaces.js has it: { used, left }; rate: characters a second
  */
 export function createPair ({ facts, v, lang = ['', ''], row = null, shown = [] }) {
   const book = pairBook({ facts, v, lang, hand: row?.[2] })
   const line = timeline(v.chapters)
   const answer = row?.[0] ?? null
-  const out = { state: 'apart', lang, hand: row?.[2] ?? '', reason: book.reason, ask: book.ask, book, one: oneReader(v.narrator), total: line?.total ?? 0, points: [], answer, v, n: facts.n, shown: 0, pad: 0 }
+  const out = { state: 'apart', lang, hand: row?.[2] ?? '', reason: book.reason, ask: book.ask, book, one: oneReader(v.narrator), total: line?.total ?? 0, points: [], answer, v, n: facts.n, shown: 0, places: { used: [], left: [] }, rate: 0, pad: 0 }
   // no answer lifts these
   if (book.reason === 'language' || book.reason === 'unknown') return out
   if (answer === 0) return { ...out, reason: 'by-hand' }
-  const places = shown.map(([, c, file, t, at]) => ({ c, at, n: v.chapters.findIndex(x => x.ref.i === file), t })).filter(p => p.n >= 0 && p.c <= facts.n).map(p => ({ ...p, T: line.starts[p.n] + p.t }))
   const body = book.T.filter(t => t.kind !== 'never')
   const ends = { c0: body[0]?.c0 ?? 0, c1: body.at(-1)?.c1 ?? facts.n, total: out.total }
-  out.shown = places.length
-  if (book.reason === 'one-piece') return places.length ? { ...out, state: 'go', reason: null, points: pointsOf([], places, ends) } : out
-  if (answer == null && !places.length) {
+  out.rate = book.pairs.length ? book.rate : (ends.c1 - ends.c0) / out.total
+  const given = placesIn(shown, v, facts.n)
+  // another edition: only what a name pairs. The same words: what is paired, or, where that is nothing, both ends
+  const named = answer === 2 ? book.pairs.filter(p => p.name === 1 || p.byHand) : book.pairs
+  const pad = padOf(named)
+  const { pairs, ...places } = answer === 2 ? { pairs: named, used: [], left: given } : weigh(given, { pairs: book.reason === 'one-piece' ? [] : named, ends, rate: out.rate, one: out.one, pad })
+  out.places = places; out.shown = places.used.length
+  if (book.reason === 'one-piece') return out.shown ? { ...out, state: 'go', reason: null, points: pointsOf([], places.used, ends) } : out
+  if (answer == null && !out.shown) {
     if (book.reason) return out
     if (book.ask.length) return { ...out, state: 'ask' }
   }
-  // another edition: only what a name pairs. The same words: what is paired, or, where that is nothing, both ends
-  const pairs = answer === 2 ? book.pairs.filter(p => p.name === 1 || p.byHand) : book.pairs
-  return { ...out, state: 'go', reason: null, pairs, pad: padOf(pairs), points: pointsOf(pairs, answer === 2 ? [] : places, pairs.length || answer === 2 ? null : ends) }
+  return { ...out, state: 'go', reason: null, pairs, pad, points: pointsOf(pairs, places.used, pairs.length || answer === 2 ? null : ends) }
 }
 
 // The two points around a place. key: 'c' or 'T'
@@ -116,14 +121,17 @@ export function reckon (p, { c = null, T = null }) {
   const known = a && b && b.c > a.c && b.T > a.T && (pair || a.by === 'shown' || b.by === 'shown' || !pairs.length)
   if (known) {
     // what is not in the book stands before the words or behind them, nobody knows which: half of it is taken for before
-    const pad = pair && a.T === pair.t0 && b.T === pair.t1 ? Math.min(p.pad, (b.T - a.T) / 4) : 0
+    // and at a place the reader showed there is none of it
+    const [head, tail] = [pair && a.by !== 'shown' && a.T === pair.t0, pair && b.by !== 'shown' && b.T === pair.t1]
+    const all = head || tail ? Math.min(p.pad, (b.T - a.T) / 4) : 0
+    const pad = head ? all : 0
     const t0 = a.T + pad / 2
     const f = key === 'c' ? (x - a.c) / (b.c - a.c) : Math.max(0, (x - t0) / (b.T - t0))
     const rate = (b.c - a.c) / (b.T - t0)
-    const half = halfAt((b.T - a.T) / 60, f, p.one) + pad / 2
+    const half = halfAt((b.T - a.T) / 60, f, p.one) + all / 2 * (head && tail ? 1 : head ? 1 - f : f)
     const at = { c: Math.round(a.c + f * (b.c - a.c)), T: t0 + f * (b.T - t0), half, halfChars: half * rate, pair, c0: a.c, t0: a.T, lo: a, hi: b }
-    const close = a.by === 'shown' && b.by === 'shown' && b.T - a.T < SPAN.near && Math.abs(Math.log(rate / p.book.rate)) <= Math.log(SPAN.slip)
-    if (p.answer !== 2 && !pair?.doubt && 2 * at.halfChars <= SPAN.pages * PAIR.page) return { degree: 'about', ...(close && { exact: 'paragraph' }), ...at }
+    const close = a.by === 'shown' && b.by === 'shown' && b.T - a.T < SPAN.near && Math.abs(Math.log(rate / p.rate)) <= Math.log(SPAN.slip)
+    if (p.answer !== 2 && (!pair?.doubt || a.by === 'shown' || b.by === 'shown') && 2 * at.halfChars <= SPAN.pages * PAIR.page) return { degree: 'about', ...(close && { exact: 'paragraph' }), ...at }
     if (pair) return { ...at, degree: 'chapter', c: pair.c0, T: pair.t0, c0: pair.c0, t0: pair.t0 }
     return { ...at, degree: 'guess' }
   }

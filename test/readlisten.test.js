@@ -87,7 +87,7 @@ describe('the words', () => {
     expect(W.standLine(blind)).toEqual({ tone: 'ask', strong: 'Do the book and the recording go together?', text: 'The recording has 8 parts without names, the book 8 chapters.', act: 'answer' })
     expect(W.standLine(short)).toMatchObject({ tone: 'apart', strong: 'The book and the recording keep their own places.', act: 'together' })
     expect(W.standLine(german).act).toBe(null)
-    expect(W.standLine(createPair(piece))).toMatchObject({ strong: 'The recording is one piece without chapters.', act: null })
+    expect(W.standLine(createPair(piece))).toMatchObject({ strong: 'The recording is one piece without chapters.', text: 'Mote cannot find a page in it until you have shown it one place.', act: 'show' })
     for (const ask of [['partial'], ['numbers'], ['language'], ['readers']]) expect(W.askWords({ ...blind, ask, lang: ['', 'en'] })).toMatch(/^[A-Z].*\.$/)
   })
   it('which place is further on, and never that an earlier one is', () => {
