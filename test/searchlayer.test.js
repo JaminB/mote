@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { h } from './fakedom.js'
 import { addWord, askAgain, barred, createFind, linkOnly, nextSweep, emptyWords, findView, marked, nextChange, sayings, sourceState, statusLine, stepTo, stillAsking, troubles, wantsDetails, FIND_MAX, FIND_MS, LAYER_TEXT } from '../js/searchlayer.js'
 
@@ -186,7 +187,7 @@ describe('arrows and marks', () => {
 describe('drawn', () => {
   function drawn () {
     const on = Object.fromEntries(['close', 'where', 'pick', 'press', 'play', 'chip', 'more', 'sortIn', 'say', 'status', 'check', 'empty', 'mean', 'widen'].map(k => [k, vi.fn()]))
-    Object.assign(on, { art: (w, s) => h('span', { class: 'art ' + s }), artKey: () => 'x', tail: () => [], barred: c => !!c.bar, seeds: c => c.seeds == null ? null : c.seeds + ' seeders', acts: (w, c) => [{ k: 'details:' + c.id, label: 'details', to: '#/x' }, { k: 'add:' + c.id, label: c.inLib ? 'in library' : 'add', off: c.inLib, run: () => on.press(c.id) }, { k: 'page', label: 'its page', href: 'https://site.example/' }], rows: () => [], why: () => '', icon: () => h('i') })
+    Object.assign(on, { art: (w, s) => h('span', { class: 'art ' + s }), artKey: () => 'x', tail: () => [], barred: c => !!c.bar, seeds: c => c.seeds == null ? null : c.seeds + ' seeders', page: () => null, acts: (w, c) => [{ k: 'details:' + c.id, label: 'details', to: '#/x' }, { k: 'add:' + c.id, label: c.inLib ? 'in library' : 'add', off: c.inLib, run: () => on.press(c.id) }, { k: 'page', label: 'its page', href: 'https://site.example/' }], rows: () => [], why: () => '', icon: () => h('i') })
     const v = findView(h, on); const k = kit()
     const m = (more = {}) => ({ ...k.find.view(MOTES), text: 'long harbor', page: 'home', status: null, says: [], empty: null, recent: [], deck: [], net: null, more: [], lone: null, canCheck: true, checked: false, ...more })
     return { on, v, k, m, press: (sel, ev) => v.el.querySelector(sel).dispatch('click', ev) }
@@ -233,5 +234,28 @@ describe('drawn', () => {
     const d = drawn(); const r = { key: 9, tier: 3, s: 1, reason: 'plays at once' }; d.k.find.results([work('a', { r, copies: [copy({ r, opens: true })] }), ...Array.from({ length: 70 }, (_, n) => work('w' + n))]); d.v.update(d.m())
     d.press('.ftopgo'); d.press('.ftop .btn'); expect(d.on.press).toHaveBeenCalled(); expect(d.v.el.querySelector('.ftop .btn').textContent).toBe('open')
     expect(d.v.tiles()).toHaveLength(FIND_MAX.group); expect(d.v.el.querySelector('.fend').textContent).toBe('show 11 more'); d.press('.fend .flink'); expect(d.on.widen).toHaveBeenCalledWith('film')
+  })
+})
+
+describe('leaving the search and coming back', () => {
+  it('what was unfolded is unfolded again', () => {
+    const k = kit(); k.find.start({ text: 'work' }); k.find.more(); k.find.widen('film')
+    const was = k.find.save(); k.find.end(); k.find.restore(was)
+    k.find.results(Array.from({ length: FIND_MAX.group + 5 }, (_, n) => work('w' + n)))
+    expect(k.find.all).toBe(true); expect(k.find.view(MOTES).groups[0].more).toBe(0)
+  })
+  it('a card with a page is a link to it: a new tab is the browser\'s, a plain click chooses', () => {
+    const press = vi.fn(); const on = new Proxy({ press, page: w => w.id === 'b' ? null : '#/movie/' + w.id, rows: () => [], tail: () => [], acts: () => [], art: () => h('span'), artKey: () => '', icon: () => h('i'), seeds: () => null, barred: () => false, why: () => '' }, { get: (o, n) => o[n] || (() => null) })
+    const v = findView(h, on); const k = kit(); k.find.start({ text: 'work' }); k.find.results([work('a'), work('b')])
+    v.update({ ...k.find.view(MOTES), text: 'work', page: 'home', says: [], recent: [], deck: [], more: [], troubles: [] })
+    const [a, b] = v.tiles(); expect([a.tagName, a.getAttribute('href'), b.tagName]).toEqual(['A', '#/movie/a', 'BUTTON'])
+    const ev = more => ({ preventDefault: vi.fn(), ...more }); const [plain, ctrl, meta, shift] = [ev(), ev({ ctrlKey: true }), ev({ metaKey: true }), ev({ shiftKey: true })]
+    for (const e of [ctrl, meta, shift]) { a.dispatch('click', e); expect(e.preventDefault).not.toHaveBeenCalled() }
+    expect(press).not.toHaveBeenCalled(); a.dispatch('click', plain); expect(press).toHaveBeenCalledTimes(1); expect(plain.preventDefault).toHaveBeenCalled()
+  })
+  it('the field keeps its focus ring while the layer is open', () => {
+    const css = readFileSync('style.css', 'utf8')
+    expect(css).toMatch(/\.qbox input:focus-visible \{ outline: 2px solid var\(--accent\)/)
+    expect(css).not.toMatch(/finding[^{}]*input[^{}]*\{[^}]*outline: 0/)
   })
 })

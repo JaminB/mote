@@ -1076,6 +1076,13 @@ export async function lookForTexts (looked = new Set()) {
   if (out.found.length) emit() // told once: a library's first time may find hundreds
   return out
 }
+/**
+ * How many ebooks are counted in the library and cannot be shown: there was no room to store their list (withRoom), and
+ * this browser keeps no file lists between visits. Opening their torrent brings them back for the visit.
+ */
+export const unshownBooks = () => detail.durable || readOnly
+  ? 0
+  : [...items.values()].reduce((n, e) => n + (e.partial ? Math.max(0, (e.nm?.ebook || 0) - listedTexts(e)) : 0), 0)
 // One of them: its file list is read, and only when a book is in it does the torrent take it up (and its document get
 // `tf`, unless storage is rather full: then it has them while the page is open). -> found? null: this browser has no file
 // list of it (yet)

@@ -73,7 +73,7 @@ import { openAtStart } from './idb.js'
 import { createMarkStore, createTexts, withMarks, DETAILS, LOOKED } from './markstore.js'
 import { setFinished } from './bookmarks.js'
 import { mayBeOne, readState as readingOf } from './texts.js'
-import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, wholeLine } from './booklines.js'
+import { BOOK_TEXT, canRead, fileLine, finishWork, sameMark, farShare, formWords, langLine, listenRow, mayBeLine, otherRow as otherWords, pairWords, readDetails, readRow, sizesLine, unshownLine, wholeLine } from './booklines.js'
 import { createSign, otherFormat, readLine, START_TEXT as READ_TEXT } from './bookstart.js'
 import { handedText, handedTorrent } from './handed.js'
 import { HOST, HOST_TEXT, channelFor, createSaver, createNow, createTaker, saveFailed, backStep, watchUpdate, updateState, updateRow as appUpdateRow, AUTO_LABEL } from './host.js'
@@ -420,7 +420,10 @@ function maybeAutoplay (t) {
   if (idx == null) return
   if (!chosenNet(t.infoHash, idx)) return toast(NET_TEXT.press) // a link or a plugin's row asked for it
   if (kindOf(t.files[idx]?.path || '') === 'audio') openFile(t.infoHash, idx)
-  else location.hash = `#/t/${t.infoHash}/${idx}`
+  else if (a.find && FL.back) { // from the search: closing the film leads there, and no page of the torrent lies between
+    S.from = FL.back.hash; S.fromKey = null; S.fromFind = true
+    putPage(href.torrent(t.infoHash, idx)); route()
+  } else location.hash = `#/t/${t.infoHash}/${idx}`
 }
 
 // opened, playing or about to play, or being saved
@@ -2230,6 +2233,7 @@ async function drawRoute () {
   if (!draw) return
   const over = RD.at.visit(RM.at.under(location.hash))
   if (RD.at.open()) openReader(parseRoute(location.hash)); else if (over.layer === 'close') shutReader()
+  if (!RD.at.open() && FL.book) { const was = FL.book; FL.book = null; if (!over.draw) LAYERS.settled(() => openFind({ was })) } // the book was opened from the search
   if (!over.draw) return
   const at = pageHash()
   const r = pageRoute()
@@ -3944,7 +3948,7 @@ const TYPED = createTyped()
 // opener, openerKey: what had the focus; left, back: a search another page took the place of, and may come back; none of it is stored
 // job: what a press is opening, doing: what it says meanwhile; added: what was put into the library from here, so that it stays in its card; old: when its plugins' answers go, next: the list is drawn after the key
 qInput.title = HINT
-const FL = { find: createFind(), n: null, off: new Set(), seq: 0, opener: null, openerKey: null, left: null, back: null, rest: 0, late: 0, soon: 0, look: 0, sheet: null, sheetShut: null, info: null, looked: new Map(), asked: new Set(), shown: null, sent: null, job: 0, auto: null, old: 0, next: 0, doing: new Map(), added: new Set(), over: 0 }
+const FL = { find: createFind(), n: null, off: new Set(), seq: 0, opener: null, openerKey: null, left: null, back: null, rest: 0, late: 0, soon: 0, look: 0, sheet: null, sheetShut: null, info: null, looked: new Map(), asked: new Set(), shown: null, sent: null, job: 0, auto: null, old: 0, next: 0, book: null, doing: new Map(), added: new Set(), over: 0 }
 const FIND_PHONE = matchMedia('(max-width: 900px)') // the pane is a sheet (style.css .find)
 const SCOPE_OF = { movies: 'kind:film', movie: 'kind:film', collection: 'kind:film', shows: 'kind:show', show: 'kind:show', music: 'kind:music', artist: 'kind:music', album: 'kind:music', audiobooks: 'kind:book', book: 'kind:book' }
 /** What is on screen: the search while it is open, else the page's own view. */
@@ -4014,11 +4018,13 @@ function openFind ({ text = null, from = null, n = null, was = null } = {}) {
     closeChoice(false); if (scopeOpen()) closeScope(false)
     FL.opener = from && from !== qInput && from !== document.body ? from : null
     FL.openerKey = focusKeyOf(FL.opener)
+    if (was) { FL.opener = was.opener; FL.openerKey = was.openerKey }
+    FL.book = null
     FL.off = new Set(was?.off); FL.back = null; FL.sent = null; FL.shown = null
     if (was) FL.find.restore(was.state); else FL.find.start({ text: text ?? qInput.value, scope: SCOPE_OF[pageRoute().view] || null })
     if (was) text = was.state.text
     PL.host?.release() // the plugins section held them back; the search asks them
-    document.body.classList.add('finding'); view.inert = true // the page behind it is out of reach
+    document.body.classList.add('finding'); fitRemote() // the page behind it is out of reach
     FINDV.veil.hidden = FINDV.el.hidden = $('#qx').hidden = false
     placeFind()
     LAYERS.open(backFind)
@@ -4026,13 +4032,20 @@ function openFind ({ text = null, from = null, n = null, was = null } = {}) {
     if (text == null || was) { TYPED.shows(FL.find.text); drawFind() }
     if (was) {
       askPlugins()
-      const tile = FINDV.tiles().find(t => t.dataset.id === was.state.cur) || qInput
-      tile.focus({ preventScroll: true }); tile.scrollIntoView?.({ block: 'nearest' })
+      const tile = FINDV.tiles().find(t => t.dataset.id === FL.shown?.cur?.id) || qInput
+      FINDV.el.querySelector('.fres').scrollTop = was.top
+      tile.focus({ preventScroll: true })
     }
   } else if (n != null) FL.n = n
   if (text != null) { if (qInput.value !== text) qInput.value = text; typeFind(text) }
 }
-const backFind = () => { if (pageHash() !== lastRoute) keepFind(); else if (FL.n) { FL.n = null; drawFind(); setTimeout(() => FL.find.open && LAYERS.open(backFind), 0) } else closeFind() }
+const backFind = () => {
+  if (pageHash() !== lastRoute) return keepFind()
+  // a book lies over this very page: the search stands there again once it is closed (drawRoute)
+  if (parseRoute(location.hash).view === 'read') { FL.book = findNow(); return closeFind({ left: true }) }
+  if (FL.n) { FL.n = null; drawFind(); setTimeout(() => FL.find.open && LAYERS.open(backFind), 0) } else closeFind()
+}
+const findNow = () => ({ hash: lastRoute, state: FL.find.save(), off: FL.off, top: FINDV.el.querySelector('.fres').scrollTop, opener: FL.opener, openerKey: FL.openerKey })
 /** Closed: the page is as it was, its focus where it was. left: another page took its place. */
 function closeFind ({ left = false } = {}) {
   if (!FL.find.open) return
@@ -4046,7 +4059,7 @@ function closeFind ({ left = false } = {}) {
   sweepFind()
   MARKS.rows = false
   LAYERS.shut(backFind)
-  document.body.classList.remove('finding'); view.inert = false
+  document.body.classList.remove('finding'); fitRemote()
   FINDV.veil.hidden = FINDV.el.hidden = $('#qx').hidden = true
   qInput.value = ''
   const inside = document.activeElement === qInput || FINDV.el.contains(document.activeElement) || document.activeElement === document.body
@@ -4057,7 +4070,7 @@ function closeFind ({ left = false } = {}) {
 }
 /** Another page was opened from the search: it stands there again when one comes back. */
 function keepFind () {
-  FL.left = { hash: lastRoute, state: FL.find.save(), off: FL.off }
+  FL.left = findNow()
   closeFind({ left: true })
 }
 function leaveFind (to) {
@@ -4335,7 +4348,7 @@ async function openRow (c, play) {
     if (!still()) return
     const hash = x.hash || parseMagnet(magnet)?.hash
     if (hash) FL.added.add(hash)
-    const auto = FL.auto = play && hash ? { hash, idx: null } : null // as a share link that says play
+    const auto = FL.auto = play && hash ? { hash, idx: null, find: true } : null // as a share link that says play
     if (auto) S.autoplay = auto
     if (await openFromPlugin(magnet, pid, fields, still) !== true && S.autoplay === auto) S.autoplay = null
   } catch (err) { if (still()) toast(`${pluginName(pid)}: ${err.message}`, 'bad') } finally { if (FL.doing.get(c.id) === 'fetching…') doing(c, null) }
@@ -4477,6 +4490,7 @@ const FINDV = findView(h, {
     else if (id === 'plugins') goFind(href.plugins()); else { closeFind(); $('#btn-open').click() }
   },
   tail: findTail,
+  page: findPage,
   acts: findActs,
   seeds: findSeeds,
   barred,
@@ -5402,7 +5416,9 @@ function booksView (c, query) {
     return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h', data: { k: 'look-h' } }, 'needs a look'), toLook > 0 && h('span', { class: 'n' }, toLook)),
       toLook ? h('div', { class: 'rows' }, pairs.map((p, n) => pairRow(p, (pairs[n + 1] || pairs[n - 1])?.text)), look.map((b, n) => lookRow(b, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
   }
-  if (!c.books.length) return [heading('books', 0), empty(BOOK_TEXT.none)]
+  const unshown = st.tab === 'listen' ? 0 : lib.unshownBooks()
+  const unshownNote = unshown > 0 && h('p', { class: 'quietline' }, unshownLine(unshown))
+  if (!c.books.length) return [heading('books', 0), unshownNote, empty(BOOK_TEXT.none)]
   const grid = list => h('div', { class: 'grid sq' }, list.map(b => bookTile(b)))
   if (grouped) {
     return bookShelves(c.books, st.tab === 'series' ? 'series' : 'author').map(g => h('section', { class: 'shelf' }, heading(g.name, g.books.length), grid(g.books)))
@@ -5416,6 +5432,7 @@ function booksView (c, query) {
     st.tab === 'all' && toLook > 0 && h('p', { class: 'quietline' }, look.length > 0 && (look.length === 1 ? '1 book may be filed wrongly. ' : look.length + ' books may be filed wrongly. '), pairs.length > 0 && mayBeLine(pairs.length),
       h('a', { class: 'link', href: href.list('audiobooks', { f: 'look' }) }, 'have a look')),
     st.tab === 'all' && missingNote('audiobooks', nf),
+    unshownNote,
     list.length ? grid(list) : empty(form === 'read' ? BOOK_TEXT.noRead : form ? BOOK_TEXT.noListen : BOOK_TEXT.done),
     h('footer', { class: 'fine' }, (infoOn() ? INFO_TEXT.on : INFO_TEXT.off) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'bookinfo' }, onclick: () => { lib.setPref('bookinfo', infoOn() ? 0 : null); wantInfo(); refreshSection(true) } }, infoOn() ? 'turn off' : 'turn on'))
@@ -15191,7 +15208,7 @@ function padAfterDraw () {
   if (layer === theater) { padRing(); return } // the player's arrows seek: nothing is focused for them
   const a = document.activeElement
   const v = viewNow()
-  const lost = !a || a === document.body || a === view || !a.isConnected || !layer.contains(a)
+  const lost = !a || a === document.body || a === view || !a.isConnected || !(layer.contains(a) || (layer === FINDV.el && a === qInput)) // the search's field stands in the header
   // most redraws (the dock's clock, a list refreshed) leave focus alone: decided before measuring anything
   if (!lost && PAD.land !== v) { padRing(); return }
   const items = padItems(layer)
@@ -15471,7 +15488,8 @@ function fitRemote () {
   // the layers themselves are asked: on the way out of a book the address is still the book's
   const open = !rlayer.hidden; const book = !readerLayer.hidden; const full = (open && REMOTE_FULL.matches) || book
   document.body.classList.toggle('remote-open', open)
-  for (const el of [$('#skip'), $('header.top'), view]) el.inert = full
+  for (const el of [$('#skip'), $('header.top')]) el.inert = full
+  view.inert = full || FL.find.open // the search leaves the header and the dock
   dock.inert = (open && REMOTE_LOW.matches) || book
   rlayer.setAttribute('aria-modal', String(open && REMOTE_FULL.matches))
   if (open) rlayer.style.setProperty('--top-h', $('header.top').offsetHeight + 'px')

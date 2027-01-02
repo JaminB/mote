@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { validateManifest, NETWORKS_OFFERED, NO_NETWORKS, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, sameKeeper, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, grantOf, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+import { newNameProblems, validateManifest, NETWORKS_OFFERED, NO_NETWORKS, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, defaults, changedSettings, settingsToTake, secretKeys, splitSettings, importSettings, keysMissing, carrySettings, sameKeeper, updatePlan, retypeOf, unmarkedKeys, settingsProblem, pick, grantOf, TEXT_MAX, SECRET_MAX, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
 
 export const base = (over = {}) => ({
   mote: 1,
@@ -452,6 +452,15 @@ describe('plugin-manifest: networks', () => {
     expect(r.errors).toEqual([])
     expect(r.manifest.networks.slice(0, 2)).toEqual([{ ...one({ id: 'shelf', name: 'Shelf' }), use: ['browse', 'fetch'] }, one({ use: ['search', 'browse', 'fetch'] })])
     expect(validateManifest(base()).manifest.networks).toEqual([])
+  })
+  it('a network may have a name Mote took after networks: refused only when installed anew', () => {
+    for (const name of ['Books', 'Reading']) {
+      const r = net([one({ name })])
+      expect(r.errors).toEqual([])
+      expect(newNameProblems(r.manifest)).toEqual(['"networks.name" must not be one of Mote\'s own names'])
+      for (const kind of ['library', 'disk']) expect(newNameProblems(r.manifest, { kind })).toEqual([])
+    }
+    expect(newNameProblems(net([one()]).manifest)).toEqual([])
   })
   it.each([
     ['no list', {}, '"networks" must be a list'],

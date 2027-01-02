@@ -20,9 +20,9 @@ Mote joins a recording and a book to read when they are alone together in a fold
 
 ### Title, author and cover
 
-These come from the file itself, then from its name. The page also shows what the file says of its publisher, its language and its ISBN. What a file does not say is [looked up](library.md#details-looked-up-online) by title and author; the ISBN is sent nowhere. **edit** puts right what is wrong.
+These come from the file itself, then from its name. The page also shows what the file says of its publisher, its language and its ISBN. A `metadata.opf` beside a book is not used when the files next to it are known to be in different languages. What a file does not say is [looked up](library.md#details-looked-up-online) by title and author; the ISBN is sent nowhere. **edit** puts right what is wrong.
 
-A library from before this version is looked through once for books. Nothing is fetched for that, and your audiobooks stay as they were. When your library fills about three quarters of the browser's storage, the list of ebooks is no longer kept there but made anew at each visit: the room is for your places, edits and playlists.
+A library from before this version is looked through once for books. Nothing is fetched for that, and your audiobooks stay as they were. When your library fills about three quarters of the browser's storage, the list of ebooks is no longer kept there but made anew at each visit: the room is for your places, edits and playlists. Where the browser also keeps no file lists between visits (some private windows), those ebooks cannot be listed after a reload: **books** says how many, and opening the torrent under **files** shows them again until the next reload.
 
 ### A book in a linked library
 
