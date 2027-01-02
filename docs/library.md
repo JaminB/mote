@@ -19,6 +19,8 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 - **books**: all, **to read**, **to listen**, authors, series and unfinished. A book in many files plays as one, and a book you have as an ebook and as a recording is one book with both (see [Books](books.md#a-book-in-your-library)). Small marks on a tile say which it is. This section was called audiobooks; old links to it still work.
 - **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and a link to the library's backup.
 
+When you remove a torrent, your [marks in its books](books.md#bookmarks-highlights-and-notes) stay, unless you tick **remove them too**.
+
 Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
 
 A film that comes in several formats side by side (`film.mpeg`, `film.mp4`) is one film: **play** opens one your browser can play, and the others are under **versions**. If you stopped one halfway, **play** goes on with that one, and a film you keep in one format counts as kept. A film in parts always plays all its parts: one that is missing in a format comes from another.
